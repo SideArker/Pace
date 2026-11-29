@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { FileEdits, fileTurnActive, type ConversationEdits, type ConversationFileEdit } from "../core/file-edits.js";
 import { reviewFileHistory, undoFileReview } from "../core/file-history.js";

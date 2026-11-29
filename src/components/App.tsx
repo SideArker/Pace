@@ -1,4 +1,3 @@
-import React from "react";
 import { ColorSchemeContext } from "../shared/colors.js";
 import { AppView } from "./app/AppView.js";
 import { useAppController } from "./app/useAppController.js";

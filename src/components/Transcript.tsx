@@ -1,7 +1,6 @@
 import { terminalLink } from "../core/system/links.js";
 import { ColorSweep, WorkSpinner } from "./WorkingStatus.js";
 import { useTheme } from "../shared/colors.js";
-import React from "react";
 import { Box, Text } from "ink";
 import { stripVTControlCharacters } from "node:util";
 import { MarkdownText } from "./TranscriptMarkdown.js";

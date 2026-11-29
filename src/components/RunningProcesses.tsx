@@ -1,5 +1,4 @@
 import { useTheme } from "../shared/colors.js";
-import React from "react";
 import { Box, Text } from "ink";
 import { displayCommand, summarizeCommand } from "./shell-runner.js";
 import type { Progress } from "../integrations/codex.js";

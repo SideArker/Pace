@@ -1,8 +1,8 @@
 import { useTheme } from "../shared/colors.js";
 import { PanelFrame } from "./PanelFrame.js";
 import { terminalLayout } from "./layout.js";
-import React, { useEffect, useRef, useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { useEffect, useRef, useState } from 'react';
+import { Text, useInput } from 'ink';
 import { TextInput } from '@inkjs/ui';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';

@@ -59,7 +59,7 @@ it("creates a checkpoint in the current thread and records both validation attem
   session.route = { model: "gpt-6-sol", effort: "medium" };
   session.turns = Array.from({ length: 16 }, (_, index) => ({ prompt: `p${index}`, result: `r${index}`, at: `turn-${index}` }));
   let calls = 0;
-  const usage = { input_tokens: 100, cached_input_tokens: 25, cache_write_input_tokens: 0, output_tokens: 20, reasoning_output_tokens: 0 };
+  const usage = Object.freeze({ input_tokens: 100, cached_input_tokens: 25, cache_write_input_tokens: 7, output_tokens: 20, reasoning_output_tokens: 3 });
   const runner: CodexRunner = { async run(_prompt, _project, _route, threadId, _progress, _signal, mode) {
     calls++;
     expect(threadId).toBe("thread-1");
@@ -70,7 +70,7 @@ it("creates a checkpoint in the current thread and records both validation attem
   const checkpoint = await createCheckpointIfDue(session, runner, () => {});
   expect(checkpoint?.sourceTurnAt).toBe("turn-15");
   expect(checkpoint?.note.constraints).toContain("Keep copy on parse");
-  expect(checkpoint?.usage?.input_tokens).toBe(200);
+  expect(checkpoint?.usage).toEqual({ input_tokens: 200, cached_input_tokens: 50, cache_write_input_tokens: 14, output_tokens: 40, reasoning_output_tokens: 6 });
   expect(checkpoint?.estimatedCostUsd).toBeGreaterThan(0);
   expect(session.checkpointGenerations?.map(item => item.outcome)).toEqual(["invalid", "valid"]);
   expect(session.contextByThread?.["thread-1"]?.tokens).toBe(120);

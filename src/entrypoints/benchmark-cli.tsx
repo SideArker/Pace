@@ -1,11 +1,10 @@
-import React from 'react';
 import { render } from 'ink';
 import { BenchmarkManager } from '../components/BenchmarkManager.js';
 import { assertDebug } from '../benchmark/storage.js';
 import { preflight } from '../benchmark/preflight.js';
 import { startRun, resumeRun, previewResume } from '../benchmark/service.js';
 import { listResults, resultSummary, resultFiles, readResultFile, analyzeResult } from '../benchmark/results.js';
-import { catalog, categories } from '../benchmark/catalog.js';
+import { catalog } from '../benchmark/catalog.js';
 import { interactiveInkOptions } from './terminal-options.js';
 import type { Selection } from '../benchmark/types.js';
 export const benchmarkHelp=`Usage:

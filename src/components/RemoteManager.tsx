@@ -1,6 +1,6 @@
 import { terminalLayout } from "./layout.js";
 import { useTheme } from "../shared/colors.js";
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { stripVTControlCharacters } from 'node:util';
 import stringWidth from 'string-width';

@@ -1,5 +1,4 @@
 import { useTheme } from "../shared/colors.js";
-import React from "react";
 import { Box, Text } from "ink";
 import type { Task } from "../shared/types.js";
 

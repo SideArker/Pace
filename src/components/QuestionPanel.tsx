@@ -1,5 +1,5 @@
 import { useTheme } from "../shared/colors.js";
-import React, { useState } from "react";
+import { useState } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
 import type { UserAnswers, UserQuestion } from "../integrations/codex-types.js";
 

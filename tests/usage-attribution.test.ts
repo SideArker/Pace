@@ -77,6 +77,20 @@ describe("App Server usage attribution", () => {
     expect(result.knownUsage).toEqual(result.usage);
   });
 
+  it("sums every billing counter across distinct requests without changing their readings", async () => {
+    const first = reading(120);
+    const second = reading(360, 200, 40);
+    Object.assign(first.params.tokenUsage.last, { cachedInputTokens: 13, cacheWriteInputTokens: 7, reasoningOutputTokens: 3 });
+    Object.assign(second.params.tokenUsage.last, { cachedInputTokens: 29, cacheWriteInputTokens: 11, reasoningOutputTokens: 5 });
+    const before = structuredClone([first, second]);
+    const { runner } = fixture([first, second, completed()]);
+
+    const result = await run(runner);
+
+    expect(result.usage).toEqual({ input_tokens: 300, cached_input_tokens: 42, cache_write_input_tokens: 18, output_tokens: 60, reasoning_output_tokens: 8 });
+    expect([first, second]).toEqual(before);
+  });
+
   it("preserves out-of-order distinct model requests without replacing newest context", async () => {
     const { runner } = fixture([reading(240, 200, 40), reading(120), completed()]);
     const result = await run(runner);

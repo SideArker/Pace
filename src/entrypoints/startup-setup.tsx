@@ -1,4 +1,3 @@
-import React from "react";
 import { render } from "ink";
 import { access } from "node:fs/promises";
 import { join } from "node:path";

@@ -45,7 +45,6 @@ export function vexServerPath(): string | undefined {
 export class VexRouter {
   private client?: Client;
   private connecting?: Promise<void>;
-  private transport?: Transport;
   constructor(
     readonly serverPath = vexServerPath(),
     private readonly transportFactory?: () => Transport,
@@ -130,7 +129,6 @@ export class VexRouter {
         if (!tools.tools.some((tool) => tool.name === "vex_choose"))
           throw new VexDiagnosticError("tool validation", "Vex MCP does not offer vex_choose");
         this.client = client;
-        this.transport = transport;
       } catch (error) {
         await transport.close().catch(() => {});
         this.connecting = undefined;
@@ -183,7 +181,6 @@ export class VexRouter {
     await this.connecting?.catch(() => {});
     await this.client?.close();
     this.client = undefined;
-    this.transport = undefined;
     this.connecting = undefined;
   }
 }

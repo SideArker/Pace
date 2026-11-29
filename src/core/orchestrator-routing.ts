@@ -17,7 +17,7 @@ export class VexUnavailableError extends Error {
   }
 }
 export function createTurnRouting({
-  vex, session, prompts, verifierTurn, routing, save, onProgress, signal, trace,
+  vex, session, prompts, verifierTurn, routing, save, signal, trace,
 }: {
   vex: Pick<VexRouter, "choose">;
   session: Session;

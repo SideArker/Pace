@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, unlink, readdir, lstat, open, rm } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, readdir, lstat, open, rm } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostname } from 'node:os';

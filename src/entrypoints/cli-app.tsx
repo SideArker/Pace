@@ -1,11 +1,9 @@
 #!/usr/bin/env node
-import React from "react";
 import { isDebugBuild } from "../core/build-mode.js";
 import { render } from "ink";
 import { createRequire } from "node:module";
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
-import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { PaceStore } from "../core/sessions.js";
 import { VexRouter } from "../core/vex/client.js";

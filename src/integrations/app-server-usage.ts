@@ -1,18 +1,9 @@
 import type { Usage } from "../shared/types.js";
+import { sumUsage } from "../shared/usage.js";
 import type { Execution } from "./codex-types.js";
 import { isRecord } from "./app-server-process.js";
 import { appUsage } from "./app-server-protocol.js";
 import { contextMeasurement } from "../core/context.js";
-
-function sumUsage(left: Usage, right: Usage): Usage {
-  return {
-    input_tokens: left.input_tokens + right.input_tokens,
-    cached_input_tokens: left.cached_input_tokens + right.cached_input_tokens,
-    cache_write_input_tokens: left.cache_write_input_tokens + right.cache_write_input_tokens,
-    output_tokens: left.output_tokens + right.output_tokens,
-    reasoning_output_tokens: left.reasoning_output_tokens + right.reasoning_output_tokens,
-  };
-}
 
 /** A cumulative total identifies one model request within an identified turn.
  * Repeated readings update that request; they are not additional inference. */

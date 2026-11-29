@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve, isAbsolute, join, dirname } from "node:path";
 import type { Session, TurnSummary, Usage } from "../shared/types.js";
+import { sumUsage } from "../shared/usage.js";
 import type { RoutingPrompts } from "./routing/routing-prompts.js";
 import type { StageRecord } from "./orchestrator.js";
 export async function awaitRouting<T>(
@@ -31,15 +32,7 @@ export function addUsage(stages: StageRecord[]): Usage | undefined {
   const values = stages.map((stage) => stage.usage);
   if (values.some((value) => !value)) return undefined;
   return values.reduce<Usage>(
-    (sum, usage) => ({
-      input_tokens: sum.input_tokens + usage!.input_tokens,
-      cached_input_tokens: sum.cached_input_tokens + usage!.cached_input_tokens,
-      cache_write_input_tokens:
-        sum.cache_write_input_tokens + usage!.cache_write_input_tokens,
-      output_tokens: sum.output_tokens + usage!.output_tokens,
-      reasoning_output_tokens:
-        sum.reasoning_output_tokens + usage!.reasoning_output_tokens,
-    }),
+    (sum, usage) => sumUsage(sum, usage!),
     {
       input_tokens: 0,
       cached_input_tokens: 0,

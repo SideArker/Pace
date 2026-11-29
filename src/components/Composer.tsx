@@ -1,5 +1,5 @@
 import { ColorSchemeContext, useTheme } from "../shared/colors.js";
-import React, { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdout } from "ink";
 import {
   deleteDraftRange, deleteWordBackward, deleteWordForward, displayPastedBlocks,

@@ -1,5 +1,5 @@
 import { useTheme } from "../../shared/colors.js";
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { Box, Static, Text } from "ink";
 import { join } from "node:path";
 import { ApprovalPanel } from "../ApprovalPanel.js";

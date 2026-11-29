@@ -12,7 +12,7 @@ import { checkpointDue, createCheckpointIfDue } from "../core/checkpoint.js";
 import { captureCheckpoint } from '../core/memory/checkpoint.js';
 import { formatLiveUsage, formatTurnFooter, modelName } from "./turn-format.js";
 import type { Line } from "./Transcript.js";
-import { formatCommandActivity, formatCommandStatus } from "./shell-runner.js";
+import { formatCommandStatus } from "./shell-runner.js";
 import { readUsageLimits, type UsageLimits } from "../integrations/usage.js";
 import { isUsageLimitError, transientRetryAt, transientRetryReason, usageRetryAt } from "../core/usage-retry.js";
 import type { RunningProcess } from "./RunningProcesses.js";

@@ -1,6 +1,6 @@
 import { readFile, readdir, lstat } from 'node:fs/promises';
-import { join, relative, dirname } from 'node:path';
-import { assertDebug, acquireLock, atomicJson, hash, inside, inventory, json, repositoryRoot, resultsRoot, runDirectory, resourceIsLive } from './storage.js';
+import { join, relative } from 'node:path';
+import { assertDebug, acquireLock, atomicJson, hash, inside, inventory, json, resultsRoot, runDirectory, resourceIsLive } from './storage.js';
 import { account, readEvents } from './service.js';
 import type { RunManifest, RunState } from './types.js';
 export async function listResults(root=resultsRoot) {

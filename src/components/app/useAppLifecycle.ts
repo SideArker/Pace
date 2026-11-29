@@ -45,7 +45,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
       void remoteHost.current?.close();
       for (const pending of pendingApprovals.current.values()) pending.respond("decline");
       for (const pending of pendingQuestions.current.values()) pending.respond({});
-      for (const [sessionId, job] of jobs.current) {
+      for (const job of jobs.current.values()) {
         job.controller.abort();
       }
       for (const controller of titleAborts.current.values()) controller.abort();

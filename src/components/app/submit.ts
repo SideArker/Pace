@@ -37,7 +37,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
 }) {
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
     setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setBenchmarkOpen,
-    approvalMenu, setApprovalMenu, setConfig, latestConfig, setConvoMenu, vexState,
+    setApprovalMenu, setConfig, latestConfig, setConvoMenu, vexState,
     setQueueMenu, activeSessionId } = state;
   const { add, addFor } = transcript;
   const { promptQueue } = queue;

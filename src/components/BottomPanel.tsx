@@ -1,4 +1,3 @@
-import React from "react";
 import { Box } from "ink";
 import { ConversationPicker, type ConversationChoice } from "./ConversationMenus.js";
 import { QueuedMessages } from "./QueuedMessages.js";

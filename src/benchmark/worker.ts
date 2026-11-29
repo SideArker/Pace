@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { rm, unlink } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { configureControl } from './control.js';
-import { assertDebug, json, repositoryRoot, atomicJson } from './storage.js';
+import { assertDebug, json, repositoryRoot } from './storage.js';
 import type { RunManifest } from './types.js';
 export async function worker(payload: {manifest:RunManifest;out:string;events:string;completed:string[];calls:number;knownUsd:number;segment?:number}) {
   assertDebug(); const abort=new AbortController();

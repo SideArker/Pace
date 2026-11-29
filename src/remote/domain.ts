@@ -17,8 +17,8 @@ import { readAvailableModels } from "../integrations/models.js";
 import { readUsageLimits } from "../integrations/usage.js";
 import { validRoute } from "../shared/config.js";
 import type { PushEvent } from "./push.js";
-import type { Config, OperationIntent, QueuedOperation, Session as PaceSession } from "../shared/types.js";
-import { VERSION, MAX_TEXT_BYTES, parseRequest, type ActivityEntry, type SessionSummary, type Method, type PendingInteraction, type RemoteEvent, type Request, type Route, type Session as RemoteSession, type Snapshot } from "./protocol.js";
+import type { OperationIntent, QueuedOperation, Session as PaceSession } from "../shared/types.js";
+import { VERSION, parseRequest, type ActivityEntry, type SessionSummary, type PendingInteraction, type RemoteEvent, type Request, type Route, type Session as RemoteSession, type Snapshot } from "./protocol.js";
 
 export type RemoteBridge = {
   submit(prompt: string, session: PaceSession, intent?: OperationIntent, operation?: QueuedOperation): Promise<void>;

@@ -1,5 +1,5 @@
 import { useTheme } from "../shared/colors.js";
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { Box, Text } from "ink";
 import { basename } from "node:path";
 import { getGitBranch } from "../core/system/git.js";

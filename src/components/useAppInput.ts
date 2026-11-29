@@ -1,6 +1,6 @@
 import { useInput } from "ink";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import type { ApprovalDecision, Progress } from "../integrations/codex.js";
+import type { Progress } from "../integrations/codex.js";
 import { EFFORTS } from "../shared/config.js";
 import type { ApprovalMode, Route, Session } from "../shared/types.js";
 import { PaceStore, rewindConversation, deleteConversationTurn } from "../core/sessions.js";
@@ -83,7 +83,7 @@ export function useAppInput(options: {
   const {
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
     openSessions, activateSession, approval, question, focusPicker, pendingApprovals,
-    activeSessionId, jobs, sideAbort, outputsExpanded, setOutputsExpanded, redrawTranscript,
+    activeSessionId, jobs, sideAbort, setOutputsExpanded, redrawTranscript,
     modelMenu, setModelMenu, approvalMenu, setApprovalMenu, selectApprovalMode,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,
     menuModels, menuEfforts, menuIndex,

@@ -56,7 +56,7 @@ export class FileEdits {
   private readonly directory: string;
   private readonly blobs: string;
   private readonly excludedStorage: string;
-  constructor(private readonly store: PaceStore, session: Pick<Session, "projectPath" | "id">) {
+  constructor(store: PaceStore, session: Pick<Session, "projectPath" | "id">) {
     this.project = resolve(session.projectPath);
     this.directory = join(store.conversationDir(this.project, session.id), "edits");
     this.blobs = join(store.sessionDir(this.project), "edit-blobs");

@@ -1,4 +1,3 @@
-import type { PaceStore } from "../core/sessions.js";
 import type { Session } from "../shared/types.js";
 
 export async function loadResumeChoices(
