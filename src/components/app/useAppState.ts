@@ -71,6 +71,7 @@ export function useAppState() {
   const sessionDrafts = useRef(new Map<string, string>());
   const preSessionLines = useRef<Line[]>([]);
   const sessionStatuses = useRef(new Map<string, string>());
+  const questionAnsweredAt = useRef(new Map<string, number>());
   const unreadCompletions = useRef(new Set<string>());
   const pendingApprovals = useRef(new Map<string, PendingApproval>());
   const pendingQuestions = useRef(new Map<string, PendingQuestion>());
@@ -103,7 +104,7 @@ export function useAppState() {
     setConvoMenu, queueMenu, setQueueMenu, resumeChoices, setResumeChoices,
     resumeProcessIds, setResumeProcessIds, missingProjectPaths, setMissingProjectPaths, nextId,
     turnSequence, jobs, queueSaves, setQueueVersion, activeSessionId,
-    sessionLines, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses,
+    sessionLines, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
     unreadCompletions, pendingApprovals, pendingQuestions, sideAbort, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab,

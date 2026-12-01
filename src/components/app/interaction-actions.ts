@@ -14,6 +14,7 @@ type InteractionActionsOptions = {
 export function createInteractionActions({ state, transcript, routing }: InteractionActionsOptions) {
   const {
     sessionStatuses,
+    questionAnsweredAt,
     activeSessionId,
     pendingApprovals,
     pendingQuestions,
@@ -30,6 +31,7 @@ export function createInteractionActions({ state, transcript, routing }: Interac
   const { setModelMenu } = routing;
 
   const setStatusFor = (sessionId: string, value: string) => {
+    if (!value.startsWith("Answer submitted")) questionAnsweredAt.current.delete(sessionId);
     sessionStatuses.current.set(sessionId, value);
     if (activeSessionId.current === sessionId) setStatus(value);
   };
@@ -77,12 +79,15 @@ export function createInteractionActions({ state, transcript, routing }: Interac
         pendingQuestions.current.delete(sessionId);
         setPendingRevision(value => value + 1);
         if (activeSessionId.current === sessionId) setQuestion(undefined);
+        if (Object.keys(answers).length) {
+          questionAnsweredAt.current.set(sessionId, Date.now());
+          setStatusFor(sessionId, "Answer submitted · waiting for Codex");
+        } else setStatusFor(sessionId, "Question skipped");
         request.respond(answers);
         for (const item of request.questions) {
           const answer = answers[item.id]?.answers[0];
           if (answer) addFor(sessionId, "question", `${item.question}\nYou: ${item.isSecret ? "[hidden]" : answer}`);
         }
-        setStatusFor(sessionId, Object.keys(answers).length ? "Resuming" : "Question skipped");
       },
     };
     pendingQuestions.current.set(sessionId, pending);

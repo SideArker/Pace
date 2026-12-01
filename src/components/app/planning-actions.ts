@@ -43,6 +43,38 @@ export function createPlanningActions({
     const planPath = planFile?.path;
     const planTitle = planPath ? `Plan: ${basename(planPath)}` : undefined;
 
+    if (session.kind === "planning" && !promptText) {
+      const updated: Session = {
+        ...session,
+        kind: undefined,
+        threadId: undefined,
+        threadTurnCount: undefined,
+        autoLaunchThreadId: undefined,
+        activeTask: session.activeTask?.workflow ? {
+          ...session.activeTask,
+          workflow: {
+            ...session.activeTask.workflow,
+            generation: session.activeTask.workflow.generation + 1,
+            shape: "single",
+            stage: "final",
+            status: "pending",
+            mainRoute: undefined,
+            mainThreadId: undefined,
+            scoutHandoff: undefined,
+          },
+        } : session.activeTask,
+      };
+      try {
+        await store.saveChanges(updated);
+        setSession(updated);
+        rememberSession(updated);
+        add("info", "◈ Planning mode disabled. The next turn can work in the project workspace.");
+      } catch (error) {
+        add("error", `Could not update session mode: ${String(error)}`);
+      }
+      return;
+    }
+
     if (!session.turns.length && !session.title) {
       const updated: Session = {
         ...session,

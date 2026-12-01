@@ -177,6 +177,7 @@ for (const command of ["/new", "/plan", "/execute"]) {
     source.title = "Original plan";
     source.plan = "# Saved plan\nImplement all requirements.";
     source.turns.push({ prompt: "Plan request", result: "Saved plan", at: "now" });
+    if (command === "/plan") source.kind = undefined;
     const turn = vi.spyOn(Orchestrator.prototype, "turn").mockImplementation(async (_prompt, session) => ({
       session, result: "Execution finished", note: "Test route", route: session.route,
       durationMs: 1, artifacts: [], stages: [], routing: [],

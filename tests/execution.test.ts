@@ -155,6 +155,32 @@ it('lets Vex route paraphrased implementation follow-ups using conversation stat
   expect(calls[0]?.prompt).not.toContain('Follow-up task context:');
 });
 
+it('reroutes an active task when its saved model has been disabled', async () => {
+  dir = await mkdtemp(join(tmpdir(), 'pace-disabled-task-route-'));
+  const routes: Route[] = [];
+  const runner: CodexRunner = { async run(_prompt, _project, route) {
+    routes.push(route);
+    return { result: 'Continued', completed: true };
+  } };
+  const session = newSession('/example/project', 'auto');
+  session.route = { model: 'gpt-6-sol', effort: 'high' };
+  session.turns.push({ prompt: 'Implement the feature', result: 'In progress', at: '2026-11-01' });
+  session.activeTask = { originalRequest: 'Implement the feature', instructions: [], workflow: {
+    version: 1, generation: 1, shape: 'single', stage: 'final',
+    mainRoute: { model: 'gpt-6-sol', effort: 'high' }, source: 'vex',
+  } };
+  const vex = { choose: async (request: VexRequest) => decision(request,
+    request.options.some(option => option.id === 'continue') ? 'continue' : request.options[0]!.id) };
+  const events: Progress[] = [];
+  const available: Config = { ...config, models: [
+    { model: 'gpt-6-luna', efforts: ['medium'] },
+    { model: 'gpt-6-sol', efforts: ['high'], enabled: false },
+  ] };
+  await new Orchestrator(new PaceStore(dir), runner, vex).turn('Continue', session, available, event => { events.push(event); });
+  expect(routes).toEqual([{ model: 'gpt-6-luna', effort: 'medium' }]);
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'system', text: expect.stringContaining('Saved task route gpt-6-sol is unavailable') }));
+});
+
 it('continues a saved task when Vex would otherwise ask for the deliverable again', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const session = newSession('/example/project', 'auto');

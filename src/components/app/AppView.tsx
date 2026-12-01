@@ -124,7 +124,8 @@ export function AppView({ model }: { model: AppController }) {
       {convoMenu && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
       {queueMenu && session ? <QueueMenu prompts={queued} selectedIndex={menuIndex} /> : null}
       <WorkingStatus hasActivity={hasVisibleActivity} busy={busy} status={status} runningCount={runningIds.length} shellJobs={shellJobs} tick={tick}
-        usage={busy && session ? liveUsage[session.id] : undefined} tip={workingTip} />
+        usage={busy && session ? liveUsage[session.id] : undefined} tip={workingTip}
+        waitingSince={session ? model.questionAnsweredAt.current.get(session.id) : undefined} />
       {backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
       {backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
       {!compact ? <RunningProcesses processes={processes.filter(process => process.sessionId === session?.id)} lines={lines} now={Date.now()} /> : null}

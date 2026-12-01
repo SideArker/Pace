@@ -24,6 +24,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
   const { stdout } = useStdout();
   const animate = supportsAnimation(stdout, process.env, state.config?.colorScheme);
   const activeThinking = lines.some(line => line.activity?.category === "thinking" && !line.activity.completed);
+  const waitingForCodex = state.questionAnsweredAt.current.size > 0;
   const { add } = transcript;
   const { promptQueue } = queue;
   useEffect(() => {
@@ -36,10 +37,10 @@ export function useAppLifecycle({ state, transcript, queue }: {
   }, []);
   useEffect(() => {
     if (!runningIds.length && !sideBusy && shellJobs === 0 && !processes.length && !activeThinking) return;
-    if (!animate && !shellJobs && !processes.length && !activeThinking) return;
-    const timer = setInterval(() => setTick((value) => value + 1), activeThinking ? 100 : animate ? 40 : 1000);
+    if (!animate && !shellJobs && !processes.length && !activeThinking && !waitingForCodex) return;
+    const timer = setInterval(() => setTick((value) => value + 1), activeThinking ? 100 : animate && !waitingForCodex ? 40 : 1000);
     return () => clearInterval(timer);
-  }, [runningIds.length, sideBusy, shellJobs, processes.length, animate, activeThinking]);
+  }, [runningIds.length, sideBusy, shellJobs, processes.length, animate, activeThinking, waitingForCodex]);
   useEffect(
     () => () => {
       void remoteHost.current?.close();

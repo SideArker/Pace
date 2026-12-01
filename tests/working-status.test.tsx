@@ -46,6 +46,13 @@ it.each(['Waiting for approval', 'Waiting for answer', 'Failed'])('keeps actiona
   expect(output).toContain(status);
 });
 
+it('keeps the submitted-answer wait visible over an activity and shows elapsed time', () => {
+  const output = renderToString(<WorkingStatus busy status="Answer submitted · waiting for Codex" runningCount={1}
+    shellJobs={0} tick={1} hasActivity waitingSince={Date.now() - 65_000} />);
+  expect(output).toContain('Answer submitted · waiting for Codex');
+  expect(output).toContain('1m 05s');
+});
+
 it('shows what the agent is doing in the live label', () => {
   for (const status of ['Running: grep error.log', 'Using Sol…', 'Thinking about different approaches']) {
     const output = renderToString(<WorkingStatus busy status={status} runningCount={1} shellJobs={0} tick={1} />);

@@ -310,7 +310,7 @@ export class Orchestrator {
           const lowLunaCompletion = savedRoute?.model === "gpt-6-luna" && savedRoute.effort === "low" && session.kind !== "planning";
           preserveRoute = control === "continue" && !!savedRoute && validRoute(savedRoute, enabled) && !lowLunaCompletion;
           if (control === "continue" && savedRoute && !validRoute(savedRoute, enabled))
-            throw new Error("The task lead route is unavailable. Choose an enabled manual route or ask Vex to reroute.");
+            systemMessage(`Saved task route ${savedRoute.model ?? "Codex default"} is unavailable; choosing an enabled route for this turn.`);
           if (preserveWorkflow) { shape = session.activeTask!.workflow!.shape; route = session.activeTask!.workflow!.mainRoute ?? session.route; }
           if (control === "clarify") shape = "clarify";
         }

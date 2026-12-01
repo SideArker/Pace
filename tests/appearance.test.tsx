@@ -153,3 +153,18 @@ it('moves the color highlight without changing text and emits no color tokens fo
     expect(frame(0, true)).not.toMatch(/\x1b\[(?:38|48);/);
   } finally { chalk.level = oldLevel; }
 });
+
+it('moves the color sweep across visible characters without highlighting whitespace', async () => {
+  const { createRequire } = await import('node:module');
+  const chalk = (await import(createRequire(import.meta.resolve('ink')).resolve('chalk'))).default;
+  const oldLevel = chalk.level;
+  chalk.level = 3;
+  try {
+    for (const tick of [0, 1, 2, 3, 4, 5, 6, 7]) {
+      const output = renderToString(<ColorSweep text="A B" tick={tick} animated />);
+      expect(stripVTControlCharacters(output)).toBe('A B');
+      expect(output).not.toMatch(/\x1b\[38;2;56;189;248m /);
+      expect(output).not.toMatch(/\x1b\[38;2;89;230;167m /);
+    }
+  } finally { chalk.level = oldLevel; }
+});

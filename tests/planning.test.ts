@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { planningPrompt, loadPlanningInstructions, executePlanPrompt, verifyPlanPrompt } from "../src/core/orchestrator-helpers.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getTheme, GlobalColors } from "../src/shared/colors.js";
 import { newSession } from "../src/core/session-model.js";
+import { PaceStore } from "../src/core/sessions.js";
+import { createPlanningActions } from "../src/components/app/planning-actions.js";
+import type { Config, Session } from "../src/shared/types.js";
 
 describe("Planning helpers and theme", () => {
   it("provides planning theme palette", () => {
@@ -20,6 +23,45 @@ describe("Planning helpers and theme", () => {
     const session = newSession("/test/project", "auto", "planning");
     expect(session.kind).toBe("planning");
     expect(session.turns).toEqual([]);
+  });
+
+  it("toggles an existing planning conversation back to normal workspace mode", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pace-planning-toggle-"));
+    try {
+      const store = new PaceStore(root);
+      const project = join(root, "project");
+      const session = newSession(project, "auto", "planning");
+      session.title = "Existing plan";
+      session.threadId = "restricted-plan-thread";
+      session.threadTurnCount = 4;
+      session.turns.push({ prompt: "Plan feature", result: "Drafted plan", at: "2026-11-01" });
+      session.activeTask = { originalRequest: "Plan feature", instructions: [], workflow: {
+        version: 1, generation: 2, shape: "plan", stage: "plan", status: "completed",
+        mainRoute: { model: "gpt-6-sol", effort: "high" }, mainThreadId: "restricted-plan-thread",
+        scoutHandoff: "scout summary", source: "vex",
+      } };
+      let updated: Session | undefined;
+      const add = vi.fn();
+      const actions = createPlanningActions({
+        session, config: {} as Config, store, project,
+        thisPaceIds: { current: new Set<string>() }, switchingSession: { current: false },
+        activeSessionId: { current: session.id }, sessionDrafts: { current: new Map<string, string>() },
+        sessionLines: { current: new Map() }, runTurnRef: { current: undefined }, jobs: { current: new Map() },
+        promptQueue: { current: {} as never }, stopSideQuestion: vi.fn(), onClear: vi.fn(),
+        rememberSession: vi.fn(), showFreshSession: vi.fn(), add,
+        setSession: value => { updated = typeof value === "function" ? value(session) : value; },
+        setLines: vi.fn(), setQueueVersion: vi.fn(),
+      });
+      await actions.startOrTogglePlanning();
+      expect(updated).toMatchObject({ kind: undefined, threadId: undefined, threadTurnCount: undefined, turns: [{ prompt: "Plan feature" }] });
+      expect(updated?.activeTask?.workflow).toMatchObject({ generation: 3, shape: "single", stage: "final", status: "pending" });
+      expect(updated?.activeTask?.workflow?.mainRoute).toBeUndefined();
+      expect(updated?.activeTask?.workflow?.scoutHandoff).toBeUndefined();
+      expect(add).toHaveBeenCalledWith("info", expect.stringContaining("Planning mode disabled"));
+      const saved = await store.load(project, session.id);
+      expect(saved?.kind).toBeUndefined();
+      expect(saved?.threadId).toBeUndefined();
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("formats planning prompt with artifact scope and existing plan", () => {

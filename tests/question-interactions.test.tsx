@@ -5,6 +5,8 @@ import { render } from "ink";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QuestionPanel } from "../src/components/QuestionPanel.js";
 import type { UserAnswers, UserQuestion } from "../src/integrations/codex-types.js";
+import { createInteractionActions } from "../src/components/app/interaction-actions.js";
+import type { AppState } from "../src/components/app/useAppState.js";
 
 class TerminalOutput extends Writable {
   isTTY = true;
@@ -55,6 +57,29 @@ async function panel(items: UserQuestion[] = questions, isActive = true) {
 }
 
 describe("agent question keyboard interaction", () => {
+  it("keeps an answer in a visible waiting state until Codex sends its next event", () => {
+    const setStatus = vi.fn();
+    const state = {
+      sessionStatuses: { current: new Map() }, questionAnsweredAt: { current: new Map() },
+      activeSessionId: { current: "session-1" }, pendingApprovals: { current: new Map() },
+      pendingQuestions: { current: new Map() }, setStatus, setPendingRevision: vi.fn(),
+      setApproval: vi.fn(), setQuestion: vi.fn(), setApprovalMenu: vi.fn(), setResumeMenu: vi.fn(),
+      setConvoMenu: vi.fn(), setQueueMenu: vi.fn(),
+    } as unknown as AppState;
+    const respond = vi.fn();
+    const request = { kind: "question" as const, id: "question-1", questions: [questions[0]!], respond };
+    const actions = createInteractionActions({
+      state,
+      transcript: { addFor: vi.fn() } as never,
+      routing: { setModelMenu: vi.fn() } as never,
+    });
+    actions.showQuestion(request, "session-1");
+    state.pendingQuestions.current.get("session-1")!.respond({ scope: { answers: ["Small"] } });
+    expect(respond).toHaveBeenCalledWith({ scope: { answers: ["Small"] } });
+    expect(setStatus).toHaveBeenLastCalledWith("Answer submitted · waiting for Codex");
+    expect(state.questionAnsweredAt.current.get("session-1")).toBeTypeOf("number");
+  });
+
   it("submits the first choice by default", async () => {
     const ui = await panel();
     await ui.send("\r");
