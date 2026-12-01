@@ -8,7 +8,7 @@ export function usePromptQueue({ state, transcript }: {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
 }) {
-  const { jobs, sessionRef, sessionRecords, queueSaves, activeSessionId, session, setQueueVersion, setDraft } = state;
+  const { jobs, sessionRef, sessionRecords, queueSaves, activeSessionId, session, setQueueVersion } = state;
   const { addFor, add } = transcript;
   const promptQueue = useRef(new PromptQueue((sessionId, prompts) => {
     const running = jobs.current.get(sessionId)?.session;
@@ -30,15 +30,6 @@ export function usePromptQueue({ state, transcript }: {
     });
   }));
   const queued = session ? promptQueue.current.list(session.id) : [];
-  const handleQueueEdit = (index = 0): string | undefined => {
-    if (!session) return undefined;
-    const prompt = promptQueue.current.remove(session.id, index);
-    if (!prompt) return undefined;
-    setQueueVersion(v => v + 1);
-    setDraft(prompt);
-    add("info", `Editing queued message: ${prompt.replace(/\s+/g, " ").slice(0, 80)}`);
-    return prompt;
-  };
   const handleQueueDelete = () => {
     if (!session) return false;
     const popped = promptQueue.current.pop(session.id);
@@ -48,5 +39,5 @@ export function usePromptQueue({ state, transcript }: {
     return true;
   };
 
-  return { promptQueue, queued, handleQueueEdit, handleQueueDelete };
+  return { promptQueue, queued, handleQueueDelete };
 }

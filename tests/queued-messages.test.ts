@@ -35,9 +35,9 @@ it("renders QueueMenu with selected item and navigation hint", () => {
   expect(output).toContain("Alt+Del/Backspace/d delete");
 });
 
-it("shows editing hints in wide QueuedMessages view", () => {
+it("shows navigation hints in wide QueuedMessages view", () => {
   const output = renderToString(React.createElement(QueuedMessages, { prompts: ["Task to run"], width: 80 }));
-  expect(output).toContain("↓ select · → edit");
+  expect(output).toContain("↓ picker · → queue");
   expect(output).toContain("Alt+Del remove");
   expect(output).toContain("S steer");
 });

@@ -75,14 +75,12 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     onApplyVerification: applyVerification,
     diffOpen, modalOpen: mcpOpen || state.benchmarkOpen || state.memoryOpen || state.remoteOpen || state.themeOpen,
   });
-  const focusQueuedOrPicker = () => {
-    if (queued.length && !modelMenu && !convoMenu && !queueMenu && !approvalMenu && !manualMenu) {
-      setQueueMenu(true);
-      setMenuIndex(0);
-      return true;
-    }
-    return focusPicker();
+  const focusQueueMenu = () => {
+    if (!queued.length || modelMenu || convoMenu || queueMenu || approvalMenu || manualMenu) return false;
+    setQueueMenu(true);
+    setMenuIndex(0);
+    return true;
   };
 
-  return { cancelArmed, focusQueuedOrPicker };
+  return { cancelArmed, focusQueueMenu, focusPicker };
 }

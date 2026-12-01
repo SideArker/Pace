@@ -35,7 +35,7 @@ export function AppView({ model }: { model: AppController }) {
     backgroundApprovals, backgroundQuestions, processes, approval, question, pickerFocused, cancelArmed,
     shellMode, draft, setDraft, setSelection, submit, history, add, historyChanging, resumeMenu,
     registeredCommands, matches, selection, commandArgsWithSkills, token, selectedAutoSkill,
-    changeAutoLaunch, focusQueuedOrPicker, handleQueueEdit, handleQueueDelete,
+    changeAutoLaunch, focusPicker, focusQueueMenu, handleQueueDelete,
     commandDescriptionsWithSkills, skillCommands, pickerChoices, missingProjectPaths, activeSessionId,
     pickerIndex, pickerSearch, showConversationsTab, sortedSessions, usageLimits, usageError,
   } = model;
@@ -161,9 +161,9 @@ export function AppView({ model }: { model: AppController }) {
             setSelection(value => (value + (direction === "up" ? -1 : 1) + matches.length) % matches.length);
             return true;
           }}
-          onMoveDown={focusQueuedOrPicker}
+          onMoveDown={focusPicker}
+          onMoveRight={focusQueueMenu}
           onMoveLeft={() => { setDiffOpen(true); onClear(); }}
-          onQueueEdit={() => handleQueueEdit()}
           onDeleteQueued={handleQueueDelete}
           placeholder={modelMenu || approvalMenu || resumeMenu || convoMenu || queueMenu || manualMenu ? "Close menu to type" : shellMode ? "Bash command; ! returns to Pace" : vexState !== "connected" ? "Vex unavailable; manual turns work" : busy ? "Type next prompt to queue it" : "Ask Pace or type /"}
         />

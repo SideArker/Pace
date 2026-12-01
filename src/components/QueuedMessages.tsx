@@ -19,7 +19,7 @@ export function QueuedMessages({
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} width={width} marginTop={marginTop}>
       <Text color={theme.warning} bold wrap="truncate">
-        ◈ Queued messages ({prompts.length}){showHints ? <Text color={theme.muted} dimColor> · ↓ select · → edit · Alt+M/S steer · Alt+Del remove</Text> : null}
+        ◈ Queued messages ({prompts.length}){showHints ? <Text color={theme.muted} dimColor> · ↓ picker · → queue · Alt+M/S steer · Alt+Del remove</Text> : null}
       </Text>
       {visible.map((prompt, index) => (
         <Box key={index} gap={1}>

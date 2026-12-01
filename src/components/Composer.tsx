@@ -37,14 +37,14 @@ type Props = {
   onAutoLaunchToggle?: () => void;
   onHistory?: (direction: "up" | "down") => boolean;
   onMoveDown?: () => boolean;
+  onMoveRight?: () => boolean;
   onMoveLeft?: () => void;
-  onQueueEdit?: () => string | undefined;
   onDeleteQueued?: () => boolean;
   width?: number;
   maxRows?: number;
 };
 
-export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveLeft, onQueueEdit, onDeleteQueued, width, maxRows = 4 }: Props) {
+export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4 }: Props) {
   const theme = useTheme();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
@@ -161,8 +161,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
     }
     if (key.rightArrow) {
       if (!value) {
-        const queued = onQueueEdit?.();
-        if (queued !== undefined) { onChange(queued); setCursor(queued.length); setPastedBlocks([]); setHistoryIndex(undefined); return; }
+        if (onMoveRight?.()) return;
       }
       setCursor(skipPastedBlock(Math.min(value.length, cursor + 1), "right", pastedBlocks));
       return;

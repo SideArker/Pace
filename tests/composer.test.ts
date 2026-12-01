@@ -110,6 +110,33 @@ it("submits the draft as steering with Alt+M while plain m remains editable", as
   } finally { instance.unmount(); }
 });
 
+it("keeps Down for conversation navigation and Right for the queued-message menu", async () => {
+  class Output extends Writable {
+    isTTY = true;
+    columns = 80;
+    rows = 24;
+    override _write(_chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void) { done(); }
+  }
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  const onMoveDown = vi.fn(() => true);
+  const onMoveRight = vi.fn(() => true);
+  const onChange = vi.fn();
+  const instance = render(React.createElement(Composer, {
+    value: "", onChange, onSubmit: () => {}, history: [], disabled: false, shellMode: false,
+    placeholder: "Ask Pace", onComplete: () => {}, onMoveDown, onMoveRight,
+  } as never), { stdin, stdout: new Output(), stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false });
+  try {
+    await instance.waitUntilRenderFlush();
+    stdin.write("\x1b[B");
+    await instance.waitUntilRenderFlush();
+    stdin.write("\x1b[C");
+    await instance.waitUntilRenderFlush();
+    expect(onMoveDown).toHaveBeenCalledOnce();
+    expect(onMoveRight).toHaveBeenCalledOnce();
+    expect(onChange).not.toHaveBeenCalled();
+  } finally { instance.unmount(); }
+});
+
 it("toggles ON-LAUNCH with Alt+A while plain a remains editable", async () => {
   class Output extends Writable {
     isTTY = true;
