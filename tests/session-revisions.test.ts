@@ -93,6 +93,21 @@ it("keeps a spread snapshot usable after many later revisions", async () => {
   expect((await store.load(session.projectPath, session.id))?.threadTurnCount).toBe(2_049);
 });
 
+it("keeps a cloned snapshot usable after its baseline leaves the strong cache", async () => {
+  const { root, store, session } = await setup();
+  const owner = (await store.load(session.projectPath, session.id))!;
+  const detached = structuredClone(owner);
+  const writer = new PaceStore(root);
+  for (let revision = 0; revision < 5; revision++) {
+    await writer.update(session, latest => { latest.threadTurnCount = revision; }, false);
+  }
+
+  detached.title = "Cloned snapshot title";
+  await store.saveChanges(detached, false);
+  expect((await store.load(session.projectPath, session.id))?.title).toBe("Cloned snapshot title");
+  expect((await store.load(session.projectPath, session.id))?.threadTurnCount).toBe(4);
+});
+
 it("merges independent appended turns from separate session snapshots", async () => {
   const { root, store, session } = await setup();
   const secondStore = new PaceStore(root);

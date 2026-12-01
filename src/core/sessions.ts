@@ -44,7 +44,7 @@ const revisionBaselines = new Map<string, WeakRef<Session>>();
 const recentRevisionBaselines = new Map<string, Session>();
 const activeAttempts = new Set<string>();
 const MAX_TRACKED_REVISIONS = 2000;
-const MAX_STRONG_REVISION_BASELINES = 32;
+const MAX_STRONG_REVISION_BASELINES = 4;
 
 function attachBaseline(session: Session, baseline: Session): void {
   // Enumerable symbols survive object spread, but JSON and structuredClone omit
@@ -397,7 +397,8 @@ export class PaceStore {
     const target = caller as unknown as Record<string, unknown>;
     const before = captured as unknown as Record<string, unknown>;
     const after = saved as unknown as Record<string, unknown>;
-    const baseline = structuredClone(saved) as unknown as Record<string, unknown>;
+    const trackedBaseline = (saved as SnapshotSession)[snapshotBaseline] ?? structuredClone(saved);
+    let baseline = trackedBaseline as unknown as Record<string, unknown>;
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
       let value = after[key];
       if (key !== "revision" && key !== "updatedAt" && !isDeepStrictEqual(target[key], before[key])) {
@@ -411,6 +412,7 @@ export class PaceStore {
           if (!(error instanceof SessionConflictError)) throw error;
           // The write already committed. Retain the conflicting local intent
           // and its original baseline so a later save still fails closed.
+          if (baseline === trackedBaseline) baseline = structuredClone(trackedBaseline) as unknown as Record<string, unknown>;
           if (Object.hasOwn(before, key)) baseline[key] = structuredClone(before[key]);
           else delete baseline[key];
           continue;
