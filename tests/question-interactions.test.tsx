@@ -1,8 +1,9 @@
 import React from "react";
 import { PassThrough, Writable } from "node:stream";
 import type { ReadStream, WriteStream } from "node:tty";
-import { render } from "ink";
+import { render, Text } from "ink";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { questionDraft, clearQuestionDraft, type QuestionDraft } from "../src/components/question-draft.js";
 import { QuestionPanel } from "../src/components/QuestionPanel.js";
 import type { UserAnswers, UserQuestion } from "../src/integrations/codex-types.js";
 import { createInteractionActions } from "../src/components/app/interaction-actions.js";
@@ -26,7 +27,7 @@ const questions: UserQuestion[] = [{
 const instances: Array<ReturnType<typeof render>> = [];
 afterEach(() => { for (const instance of instances.splice(0)) instance.unmount(); });
 
-async function panel(items: UserQuestion[] = questions, isActive = true) {
+async function panel(items: UserQuestion[] = questions, isActive = true, draftState?: QuestionDraft) {
   const onSubmit = vi.fn<(answers: UserAnswers) => void>();
   const stdin = new PassThrough() as PassThrough & {
     isTTY: boolean; setRawMode: (value: boolean) => void; ref: () => void; unref: () => void;
@@ -36,7 +37,7 @@ async function panel(items: UserQuestion[] = questions, isActive = true) {
   stdin.ref = () => {};
   stdin.unref = () => {};
   const output = new TerminalOutput();
-  const instance = render(<QuestionPanel questions={items} onSubmit={onSubmit} isActive={isActive} />, {
+  const instance = render(<QuestionPanel questions={items} onSubmit={onSubmit} isActive={isActive} draftState={draftState} />, {
     stdin: stdin as unknown as ReadStream,
     stdout: output as unknown as WriteStream,
     stderr: new PassThrough() as unknown as WriteStream,
@@ -46,6 +47,7 @@ async function panel(items: UserQuestion[] = questions, isActive = true) {
   await instance.waitUntilRenderFlush();
   return {
     onSubmit, instance,
+    async show(visible: boolean) { instance.rerender(visible ? <QuestionPanel questions={items} onSubmit={onSubmit} isActive={isActive} draftState={draftState} /> : <Text>Approval or another conversation</Text>); await instance.waitUntilRenderFlush(); },
     async send(value: string) {
       output.writes.length = 0;
       stdin.write(value);
@@ -71,7 +73,6 @@ describe("agent question keyboard interaction", () => {
     const actions = createInteractionActions({
       state,
       transcript: { addFor: vi.fn() } as never,
-      routing: { setModelMenu: vi.fn() } as never,
     });
     actions.showQuestion(request, "session-1");
     state.pendingQuestions.current.get("session-1")!.respond({ scope: { answers: ["Small"] } });
@@ -173,4 +174,43 @@ describe("agent question keyboard interaction", () => {
       scope: { answers: ["All"] }, note: { answers: ["Next"] },
     });
   });
+});
+
+for (const newline of ['\n', '\x1b[13;2u', '\x1b[13;5u', '\x1b[13;3u', '\x1b[27;2;13~', '[27;2;13~', '[13;2~']) it(`inserts exactly one newline for ${JSON.stringify(newline)}`, async () => {
+  const ui = await panel([{ ...questions[0]!, options: [] }]);
+  await ui.send('first'); await ui.send(newline); expect(ui.onSubmit).not.toHaveBeenCalled();
+  await ui.send('second'); await ui.send('\r'); await ui.send('\r');
+  expect(ui.onSubmit).toHaveBeenCalledExactlyOnceWith({ scope: { answers: ['first\nsecond'] } });
+});
+it('normalizes multiline paste, ignores unknown control tails and keeps choices-only input intact', async () => {
+  const ui = await panel([{ ...questions[0]!, options: [] }]);
+  await ui.send('\x1b[200~first\r\nsecond\x1b[201~'); await ui.send('[27;9;13~'); await ui.send('\r');
+  expect(ui.onSubmit).toHaveBeenCalledExactlyOnceWith({ scope: { answers: ['first\nsecond'] } });
+  const choices = await panel([{ ...questions[0]!, isOther: false }]); await choices.send('\n'); await choices.send('ignored'); await choices.send('\r');
+  expect(choices.onSubmit).toHaveBeenCalledExactlyOnceWith({ scope: { answers: ['Small'] } });
+});
+it('cycles through questions without confirming defaults, rejects incomplete batches and submits revised answers once', async () => {
+  const items = [questions[0]!, { ...questions[0]!, id: 'next', header: 'Next' }];
+  const state = questionDraft(items); const ui = await panel(items, true, state);
+  await ui.send('\x1b[1;5D'); expect(state.index).toBe(1); expect(state.items.scope.confirmed).toBe(false);
+  await ui.send('\r'); expect(ui.onSubmit).not.toHaveBeenCalled(); expect(state.index).toBe(0);
+  await ui.send('first'); await ui.send('\r'); await ui.send('\x1b[1;5D');
+  await ui.send(' revised'); expect(state.items.scope.confirmed).toBe(false);
+  await ui.send('\x1b[1;5C'); await ui.send('\r'); expect(ui.onSubmit).not.toHaveBeenCalled(); expect(state.index).toBe(0);
+  await ui.send('\r'); await ui.send('\r'); await ui.send('\r');
+  expect(ui.onSubmit).toHaveBeenCalledExactlyOnceWith({ scope: { answers: ['first revised'] }, next: { answers: ['Small'] } });
+});
+it('retains option, Other, text and confirmations through actual unmount/remount, with isolated secret state', async () => {
+  const items = [questions[0]!, { ...questions[0]!, id: 'secret', header: 'Credential', options: [], isSecret: true }, { ...questions[0]!, id: 'last' }];
+  const state = questionDraft(items); const ui = await panel(items, true, state);
+  await ui.send('\x1b[B'); await ui.send('\r'); await ui.send('private-draft');
+  await ui.show(false); await ui.show(true);
+  expect(state.index).toBe(1); expect(ui.frame()).not.toContain('private-draft');
+  expect(state.items.scope).toMatchObject({ selected: 1, confirmed: true });
+  await ui.send('\r'); await ui.show(false); await ui.show(true);
+  await ui.send('\x1b[1;5D'); expect(state.items.secret).toMatchObject({ text: 'private-draft', confirmed: true });
+  await ui.send('\x1b[1;5C'); await ui.send('\r');
+  expect(ui.onSubmit).toHaveBeenCalledExactlyOnceWith({ scope: { answers: ['All'] }, secret: { answers: ['private-draft'] }, last: { answers: ['Small'] } });
+  clearQuestionDraft(state); expect(state.items).toEqual({});
+  expect(questionDraft(items).items.secret.text).toBe('');
 });

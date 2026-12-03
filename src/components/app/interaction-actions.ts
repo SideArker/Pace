@@ -1,17 +1,16 @@
+import { questionDraft, clearQuestionDraft } from "../question-draft.js";
 import type { ApprovalDecision, Progress } from "../../integrations/codex.js";
 import type { UserAnswers } from "../../integrations/codex-types.js";
 import type { PendingApproval, PendingQuestion } from "../turn-runner.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { AppState } from "./useAppState.js";
-import type { useModelRouting } from "./useModelRouting.js";
 
 type InteractionActionsOptions = {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
-  routing: ReturnType<typeof useModelRouting>;
 };
 
-export function createInteractionActions({ state, transcript, routing }: InteractionActionsOptions) {
+export function createInteractionActions({ state, transcript }: InteractionActionsOptions) {
   const {
     sessionStatuses,
     questionAnsweredAt,
@@ -22,13 +21,8 @@ export function createInteractionActions({ state, transcript, routing }: Interac
     setPendingRevision,
     setApproval,
     setQuestion,
-    setApprovalMenu,
-    setResumeMenu,
-    setConvoMenu,
-    setQueueMenu,
   } = state;
   const { addFor } = transcript;
-  const { setModelMenu } = routing;
 
   const setStatusFor = (sessionId: string, value: string) => {
     if (!value.startsWith("Answer submitted")) questionAnsweredAt.current.delete(sessionId);
@@ -73,9 +67,11 @@ export function createInteractionActions({ state, transcript, routing }: Interac
     }
     const pending: PendingQuestion = {
       ...request,
+      draft: questionDraft(request.questions),
       owner,
       respond: (answers: UserAnswers) => {
         if (pendingQuestions.current.get(sessionId)?.id !== request.id) return;
+        clearQuestionDraft(pending.draft);
         pendingQuestions.current.delete(sessionId);
         setPendingRevision(value => value + 1);
         if (activeSessionId.current === sessionId) setQuestion(undefined);
@@ -86,24 +82,20 @@ export function createInteractionActions({ state, transcript, routing }: Interac
         request.respond(answers);
         for (const item of request.questions) {
           const answer = answers[item.id]?.answers[0];
-          if (answer) addFor(sessionId, "question", `${item.question}\nYou: ${item.isSecret ? "[hidden]" : answer}`);
+          if (answer) addFor(sessionId, "question", `${item.isSecret ? "[hidden question]" : item.question}\nYou: ${item.isSecret ? "[hidden]" : answer}`);
         }
       },
     };
     pendingQuestions.current.set(sessionId, pending);
     setPendingRevision(value => value + 1);
     if (activeSessionId.current === sessionId) {
-      setModelMenu(undefined);
-      setApprovalMenu(false);
-      setResumeMenu(false);
-      setConvoMenu(false);
-      setQueueMenu(false);
       setQuestion(pending);
     }
     setStatusFor(sessionId, "Waiting for answer");
   };
   const dismissQuestion = (id: string, sessionId: string) => {
     if (pendingQuestions.current.get(sessionId)?.id !== id) return;
+    clearQuestionDraft(pendingQuestions.current.get(sessionId)?.draft);
     pendingQuestions.current.delete(sessionId);
     setPendingRevision(value => value + 1);
     if (activeSessionId.current === sessionId) setQuestion(undefined);
