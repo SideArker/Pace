@@ -63,12 +63,26 @@ it("rejects conflicting changes to the same field or attempt", async () => {
   const second = (await store.load(session.projectPath, session.id))!;
   first.attempts![0]!.result = "First"; second.attempts![0]!.result = "Second";
   await store.saveChanges(first);
-  await expect(store.saveChanges(second)).rejects.toThrow("attempts.one");
+  await expect(store.saveChanges(second)).rejects.toThrow("attempts.one.result");
   const before = (await store.load(session.projectPath, session.id))!;
   const other = structuredClone(before);
   before.title = "First"; other.title = "Second";
   await store.saveChanges(before);
   await expect(store.saveChanges(other)).rejects.toThrow("title");
+});
+
+it("merges independent changes to different fields of the same attempt", async () => {
+  const { store, session } = await setup();
+  session.attempts = [attempt("one")]; await store.saveChanges(session);
+  const first = (await store.load(session.projectPath, session.id))!;
+  const second = (await store.load(session.projectPath, session.id))!;
+  first.attempts![0]!.threadId = "thread-one";
+  second.attempts![0]!.result = "Completed";
+  await store.saveChanges(first);
+  await store.saveChanges(second);
+  expect((await store.load(session.projectPath, session.id))?.attempts?.[0]).toMatchObject({
+    threadId: "thread-one", result: "Completed",
+  });
 });
 
 it("tracks spread snapshots by their revision and preserves unseen latest fields", async () => {

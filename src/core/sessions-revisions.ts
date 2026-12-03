@@ -70,9 +70,12 @@ export function reapplyChanges(base: unknown, desired: unknown, latest: unknown,
     const before = records(base ?? []), after = records(desired), current = records(latest);
     for (const id of new Set([...before.keys(), ...after.keys()])) {
       if (isDeepStrictEqual(before.get(id), after.get(id))) continue;
-      if (!isDeepStrictEqual(before.get(id), current.get(id)) && !isDeepStrictEqual(after.get(id), current.get(id)))
-        throw new SessionConflictError(`${field}.${id}`);
-      if (after.has(id)) current.set(id, structuredClone(after.get(id)));
+      const baseRecord = before.get(id), desiredRecord = after.get(id), latestRecord = current.get(id);
+      if (!isDeepStrictEqual(baseRecord, latestRecord) && !isDeepStrictEqual(desiredRecord, latestRecord)) {
+        if (baseRecord !== undefined && desiredRecord !== undefined && latestRecord !== undefined)
+          current.set(id, reapplyChanges(baseRecord, desiredRecord, latestRecord, `${field}.${id}`));
+        else throw new SessionConflictError(`${field}.${id}`);
+      } else if (after.has(id)) current.set(id, structuredClone(desiredRecord));
       else current.delete(id);
     }
     return [...current.values()];
