@@ -33,6 +33,16 @@ export function newSession(
 export function setSteeringHistoryActive(session: Session, turns: TurnSummary[], active: boolean): void {
   const ids = new Set(turns.flatMap(turn => turn.steeringRecordIds ?? []));
   for (const record of session.steeringRecords ?? []) if (ids.has(record.id)) record.inactive = !active;
+  for (const turn of turns) {
+    const memberIds = new Set([...(turn.attemptIds ?? []), ...(turn.memoryAttemptIds ?? []), ...(turn.memoryAttemptId ? [turn.memoryAttemptId] : [])]);
+    const previous = session.turns.filter(item => item.at < turn.at).at(-1)?.at ?? session.createdAt;
+    for (const attempt of session.attempts ?? []) {
+      if (attempt.role === 'aside' || attempt.role === 'status') continue;
+      if (memberIds.has(attempt.id) || !attempt.publicTurnAt && attempt.startedAt >= previous && attempt.startedAt <= turn.at)
+        attempt.publicInactive = !active;
+      if (!active && !attempt.publicTurnAt && attempt.publicTranscript && attempt.startedAt >= turn.at) attempt.publicInactive = true;
+    }
+  }
   // Retractions are monotonic. Redo restores the turn, but cannot resurrect stale knowledge.
   if (!active) session.memoryRetractedAttempts = [...new Set([...(session.memoryRetractedAttempts ?? []), ...turns.flatMap(turn => [...(turn.memoryAttemptIds ?? []), ...(turn.memoryAttemptId ? [turn.memoryAttemptId] : [])])])];
 }

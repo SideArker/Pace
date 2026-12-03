@@ -88,8 +88,17 @@ function isProjection(value: unknown): boolean {
     ["originalBytes", "finalBytes", "maxBytes"].every(key => integer(value[key])) &&
     typeof value.requiredEvidenceOmitted === "boolean" && Array.isArray(value.omittedClasses) && value.omittedClasses.every(text);
 }
+function isPublicTranscript(value: unknown): boolean {
+  return Array.isArray(value) && value.every(item => isRecord(item) && text(item.id) && typeof item.at === "string" && role(item.role) &&
+    ["message", "activity", "question", "system"].includes(String(item.kind)) && typeof item.text === "string" && optionalText(item.attemptId) &&
+    (item.streaming === undefined || typeof item.streaming === "boolean") && (item.activity === undefined || isRecord(item.activity) &&
+      ["thinking", "command", "files", "tool", "search", "plan"].includes(String(item.activity.category)) && typeof item.activity.text === "string" && optionalText(item.activity.detail) &&
+      (item.activity.outcome === undefined || ["success", "failure"].includes(String(item.activity.outcome))) &&
+      (item.activity.durationMs === undefined || nonnegative(item.activity.durationMs)) && (item.activity.tokens === undefined || nonnegative(item.activity.tokens))));
+}
 function isAttempt(value: unknown): boolean {
-  return isRecord(value) && (value.taskCriteria === undefined || (Array.isArray(value.taskCriteria) && value.taskCriteria.every(isCriterion))) && text(value.id) && text(value.taskId) && integer(value.generation) && text(value.stage) && role(value.role) &&
+  return isRecord(value) && (value.publicTranscript === undefined || isPublicTranscript(value.publicTranscript)) && optionalText(value.publicTurnAt) && (value.publicInactive === undefined || typeof value.publicInactive === "boolean") &&
+    (value.publicRequest === undefined || isRecord(value.publicRequest) && text(value.publicRequest.id) && typeof value.publicRequest.text === "string" && (value.publicRequest.display === undefined || typeof value.publicRequest.display === "boolean")) && (value.taskCriteria === undefined || (Array.isArray(value.taskCriteria) && value.taskCriteria.every(isCriterion))) && text(value.id) && text(value.taskId) && integer(value.generation) && text(value.stage) && role(value.role) &&
     (value.memoryProvenance === undefined || (isRecord(value.memoryProvenance) && text(value.memoryProvenance.projectId) && optionalText(value.memoryProvenance.branch) && optionalText(value.memoryProvenance.commit))) &&
     (value.pricing === undefined || (isRecord(value.pricing) && text(value.pricing.checkedAt) && text(value.pricing.source) && value.pricing.processing === "standard" && text(value.pricing.context) && isRecord(value.pricing.rates) && Object.values(value.pricing.rates).every(rates => isRecord(rates) && ["input", "cachedInput", "cacheWriteInput", "output"].every(key => nonnegative(rates[key]))))) &&
     oneOf(value.status, ["pending", "running", "completed", "failed", "cancelled", "awaiting_user"]) &&
@@ -261,7 +270,8 @@ function isCheckpointGeneration(value: unknown): boolean {
 }
 
 function isTurn(turn: unknown): boolean {
-  return isRecord(turn) && (turn.promptTrace === undefined || isPromptTrace(turn.promptTrace)) && optionalText(turn.scoutHandoff) &&
+  return isRecord(turn) && (turn.publicTranscript === undefined || isPublicTranscript(turn.publicTranscript)) &&
+    (turn.attemptIds === undefined || Array.isArray(turn.attemptIds) && turn.attemptIds.every(text)) && (turn.promptTrace === undefined || isPromptTrace(turn.promptTrace)) && optionalText(turn.scoutHandoff) &&
         optionalText(turn.memoryAttemptId) &&
         (turn.memoryAttemptIds === undefined || Array.isArray(turn.memoryAttemptIds) && turn.memoryAttemptIds.every(text)) &&
         (turn.fileEdits === undefined || turn.fileEdits === "none" || (typeof turn.fileEdits === "string" && /^[0-9a-f-]{36}$/.test(turn.fileEdits))) &&
@@ -314,7 +324,7 @@ export function parseSession(value: unknown, project: string): Session | undefin
       !value.checkpointGenerations.every(isCheckpointGeneration))) ||
     !Array.isArray(value.turns) ||
     !value.turns.every(isTurn) ||
-    (value.undoneTurns !== undefined && (!Array.isArray(value.undoneTurns) || value.undoneTurns.length > 20 || !value.undoneTurns.every(isTurn))) ||
+    (value.undoneTurns !== undefined && (!Array.isArray(value.undoneTurns) || !value.undoneTurns.every(isTurn))) ||
     !isRecord(value.route) ||
     (value.route.model !== undefined &&
       typeof value.route.model !== "string") ||

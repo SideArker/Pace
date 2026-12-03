@@ -24,9 +24,8 @@ function turnBranch(base: unknown[], branch: unknown[]): { turns: Map<string, Re
   const retained = branch.filter(item => isRecord(item) && typeof item.at === "string" && before.has(item.at));
   const additions = [...after.values()].filter(item => !before.has(item.at as string));
   const dropped = base.length - retained.length;
-  // Only the rolling history window may remove turns during a merge. Explicit
-  // undo/deletion remains incompatible with concurrent history changes.
-  if (dropped < 0 || (dropped > 0 && (additions.length === 0 || branch.length !== 20))) return undefined;
+  // Removing retained history conflicts with concurrent edits or appends.
+  if (dropped !== 0) return undefined;
   const expectedRetained = base.slice(dropped);
   if (retained.length !== expectedRetained.length || retained.some((item, index) =>
     !isRecord(item) || !isRecord(expectedRetained[index]) || item.at !== expectedRetained[index]!.at)) return undefined;
@@ -55,7 +54,7 @@ export function reapplyChanges(base: unknown, desired: unknown, latest: unknown,
           : structuredClone(item));
       }
       return [...retained, ...[...additions.values()].sort((a, b) =>
-        (a as { at: string }).at.localeCompare((b as { at: string }).at))].slice(-20);
+        (a as { at: string }).at.localeCompare((b as { at: string }).at))];
     }
   }
   if (keyedRecords.has(field) && (base === undefined || Array.isArray(base)) &&

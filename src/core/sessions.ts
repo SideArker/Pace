@@ -1,7 +1,11 @@
+import { publicSnapshot } from "./public-transcript.js";
+import { acquireProcessLock, ownerIsLive, processIsLive, readOwner, type LockOwner, type ProcessLock } from "./process-lock.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { homedir } from "node:os";
-import { resolve, join } from "node:path";
+import { basename, dirname, resolve, join } from "node:path";
 import {
   cp,
   mkdir,
@@ -42,7 +46,9 @@ const snapshotBaseline = Symbol("PaceStore session baseline");
 type SnapshotSession = Session & { [snapshotBaseline]?: Session };
 const revisionBaselines = new Map<string, WeakRef<Session>>();
 const recentRevisionBaselines = new Map<string, Session>();
+const executionScope = new AsyncLocalStorage<string>();
 const activeAttempts = new Set<string>();
+const releasedAttempts = new Set<string>();
 const MAX_TRACKED_REVISIONS = 2000;
 const MAX_STRONG_REVISION_BASELINES = 4;
 
@@ -62,11 +68,19 @@ function attemptKey(session: SessionIdentity, attemptId: string): string {
 }
 export function registerActiveAttempt(session: SessionIdentity, attemptId: string): () => void {
   const key = attemptKey(session, attemptId);
+  releasedAttempts.delete(key);
   activeAttempts.add(key);
-  return () => activeAttempts.delete(key);
+  return () => { activeAttempts.delete(key); releasedAttempts.add(key); };
 }
 export function isActiveAttempt(session: SessionIdentity, attemptId: string): boolean {
   return activeAttempts.has(attemptKey(session, attemptId));
+}
+
+async function attemptOwnerIsLive(session: SessionIdentity, id: string, owner?: LockOwner): Promise<boolean> {
+  if (isActiveAttempt(session, id)) return true;
+  if (!owner) return false;
+  if (releasedAttempts.has(attemptKey(session, id))) return !!owner.child && await processIsLive(owner.child);
+  return ownerIsLive(owner);
 }
 
 export class PaceStore {
@@ -94,7 +108,7 @@ export class PaceStore {
       capturedAt,
       comment,
       projectPath: session.projectPath,
-      session: structuredClone(session),
+      session: publicSnapshot(session, structuredClone(session)),
     });
     return path;
   }
@@ -107,13 +121,20 @@ export class PaceStore {
       if (config.routingMode === "auto" && !config.models.length && !config.defaultRoute.model)
         return structuredClone(DEFAULT_CONFIG);
       const models = config.models.filter(model => isGpt6OrNewer(model.model));
-      if (models.length === config.models.length) return config;
+      const needsModelMigration = models.length !== config.models.length;
+      const needsSeasonalTheme = config.seasonalThemeApplied !== "christmas";
+      if (!needsModelMigration && !needsSeasonalTheme) return config;
       const first = models.find(model => model.enabled !== false && model.model === DEFAULT_CONFIG.defaultRoute.model &&
         model.efforts.includes(DEFAULT_CONFIG.defaultRoute.effort!)) ?? models.find(model => model.enabled !== false) ?? models[0];
-      const updated = !first
-        ? { ...config, models: structuredClone(DEFAULT_CONFIG.models), defaultRoute: { ...DEFAULT_CONFIG.defaultRoute } }
-        : { ...config, models, defaultRoute: validRoute(config.defaultRoute, models)
-          ? config.defaultRoute : { model: first.model, effort: first.defaultEffort ?? first.efforts[0] } };
+      const migratedModels = !needsModelMigration
+        ? config
+        : !first
+          ? { ...config, models: structuredClone(DEFAULT_CONFIG.models), defaultRoute: { ...DEFAULT_CONFIG.defaultRoute } }
+          : { ...config, models, defaultRoute: validRoute(config.defaultRoute, models)
+            ? config.defaultRoute : { model: first.model, effort: first.defaultEffort ?? first.efforts[0] } };
+      const updated: Config = needsSeasonalTheme
+        ? { ...migratedModels, colorScheme: "christmas", seasonalThemeApplied: "christmas" }
+        : migratedModels;
       await this.saveConfig(updated);
       return updated;
     } catch (error) {
@@ -319,24 +340,84 @@ export class PaceStore {
   }
   /** A running record with no live owner belongs to a previous Pace process or a stopped run. */
   async recoverInterruptedAttempts(session: Session, activate: Activation = false): Promise<boolean> {
-    const interrupted = (session.attempts ?? []).filter(attempt =>
+    const candidates = (session.attempts ?? []).filter(attempt =>
       ["running", "awaiting_user"].includes(attempt.status) && !isActiveAttempt(session, attempt.id));
+    const interrupted: string[] = [];
+    for (const attempt of candidates) {
+      try {
+        const owner = await readOwner(`${this.key(session)}.attempt-${encodeURIComponent(attempt.id)}`) ?? attempt.owner;
+        if (await attemptOwnerIsLive(session, attempt.id, owner)) continue;
+        interrupted.push(attempt.id);
+      } catch { /* An unknown owner is protected until it can be inspected. */ }
+    }
     if (!interrupted.length) return false;
-    const finishedAt = new Date().toISOString();
-    for (const attempt of interrupted) {
-      attempt.status = "failed";
-      attempt.finishedAt = finishedAt;
-      attempt.error ??= "Pace stopped before this execution's final state was saved; continue from the saved thread and observations.";
-      if ((attempt.role === "main" || attempt.role === "scout") && session.activeTask?.id === attempt.taskId) {
-        session.activeTask.assessment = "unknown";
-        if (session.activeTask.workflow) {
-          session.activeTask.workflow.status = "pending";
-          session.activeTask.workflow.needsAssessment = true;
+    const recovered = await this.update(session, async latest => {
+      for (const attempt of latest.attempts ?? []) {
+        if (!interrupted.includes(attempt.id) || !["running", "awaiting_user"].includes(attempt.status) || isActiveAttempt(latest, attempt.id)) continue;
+        const owner = await readOwner(`${this.key(latest)}.attempt-${encodeURIComponent(attempt.id)}`).catch(() => attempt.owner) ?? attempt.owner;
+        if (await attemptOwnerIsLive(session, attempt.id, owner)) continue;
+        attempt.status = "failed";
+        attempt.finishedAt = new Date().toISOString();
+        attempt.error ??= "Pace stopped before this execution's final state was saved; continue from the saved thread and observations.";
+        if ((attempt.role === "main" || attempt.role === "scout") && latest.activeTask?.id === attempt.taskId) {
+          latest.activeTask.assessment = "unknown";
+          if (latest.activeTask.workflow) { latest.activeTask.workflow.status = "pending"; latest.activeTask.workflow.needsAssessment = true; }
         }
       }
-    }
-    await this.saveChanges(session, activate);
+    }, activate);
+    Object.assign(session, recovered);
+    this.track(session);
     return true;
+  }
+  /** All admission takes the write lock before inspecting/acquiring execution ownership. */
+  private async claim(identity: SessionIdentity, idle = false): Promise<ProcessLock> {
+    return this.serial(identity, async () => {
+      const lease = await acquireProcessLock(`${this.key(identity)}.execution`, false, idle);
+      try {
+        // An admitted attempt may not have reached its first durable write yet.
+        if (idle) {
+          const path = this.key(identity), directory = dirname(path), prefix = basename(path) + ".attempt-";
+          for (const name of await readdir(directory)) {
+            if (!name.startsWith(prefix) || /\.(?:tmp|recovery)$/.test(name)) continue;
+            const owner = await readOwner(join(directory, name));
+            if (owner && await ownerIsLive(owner)) throw new Error("Session execution is owned by an admitted attempt; wait for it to finish");
+          }
+        }
+        const latest = await this.readSaved(identity);
+        for (const attempt of latest?.attempts ?? []) {
+          if (!["running", "awaiting_user"].includes(attempt.status) || !idle && (attempt.role === "aside" || attempt.role === "status" && !["checkpoint", "native_compaction"].includes(attempt.stage))) continue;
+          const owner = await readOwner(`${this.key(identity)}.attempt-${encodeURIComponent(attempt.id)}`) ?? attempt.owner;
+          if (await attemptOwnerIsLive(identity, attempt.id, owner)) throw new Error("Session execution is owned by an active attempt; wait for it to finish");
+        }
+        return lease;
+      } catch (error) { await lease.release(); throw error; }
+    });
+  }
+  async withExecution<T>(session: Session, work: () => Promise<T>): Promise<T> {
+    const lease = await this.claim(session);
+    try {
+      return await executionScope.run(this.key(session), async () => {
+        await this.saveChanges(session, false);
+        return work();
+      });
+    } finally { await lease.release(); }
+  }
+  /** Hold admission throughout file restoration as well as the final state write. */
+  async withIdleSession<T>(identity: SessionIdentity, work: (latest: Session) => Promise<T>): Promise<T> {
+    const lease = await this.claim(identity, true);
+    try {
+      const latest = await this.readSaved(identity) ?? ("turns" in identity && !(identity as Session).revision ? structuredClone(identity as Session) : undefined);
+      if (!latest) throw new Error("Pace session not found");
+      this.track(latest);
+      return await executionScope.run(this.key(identity), () => work(latest));
+    } finally { await lease.release(); }
+  }
+  async ownAttempt(identity: SessionIdentity, id: string): Promise<ProcessLock> {
+    return this.serial(identity, async () => {
+      const owner = await readOwner(`${this.key(identity)}.execution`);
+      if (owner?.idle && await ownerIsLive(owner)) throw new Error("Session history or context change is owned; wait for it to finish");
+      return acquireProcessLock(`${this.key(identity)}.attempt-${encodeURIComponent(id)}`);
+    });
   }
   async activate(session: Session): Promise<void> {
     const write = () => atomicJson(
@@ -349,7 +430,9 @@ export class PaceStore {
   }
   private key(session: SessionIdentity): string {
     if (!/^[0-9a-f-]{36}$/.test(session.id)) throw new Error("Invalid Pace session ID");
-    return resolve(this.sessionDir(session.projectPath), `${session.id}.json`);
+    const path = resolve(this.sessionDir(session.projectPath), `${session.id}.json`);
+    const canonical = (value: string): string => { try { return realpathSync(value); } catch { const parent = resolve(value, ".."); return parent === value ? value : join(canonical(parent), value.slice(parent.length + 1)); } };
+    return canonical(path);
   }
   private track(session: Session): void {
     const baseline = structuredClone(session);
@@ -377,16 +460,26 @@ export class PaceStore {
   private async serial<T>(identity: SessionIdentity, operation: () => Promise<T>): Promise<T> {
     const key = this.key(identity);
     const previous = writeQueues.get(key) ?? Promise.resolve();
-    const pending = previous.catch(() => {}).then(operation);
+    const pending = previous.catch(() => {}).then(async () => {
+      const lock = await acquireProcessLock(`${key}.write-lock`, true);
+      try { return await operation(); } finally { await lock.release(); }
+    });
     writeQueues.set(key, pending);
     try { return await pending; }
     finally { if (writeQueues.get(key) === pending) writeQueues.delete(key); }
   }
   private async write(session: Session, revision: number, activate: Activation): Promise<Session> {
+    if (executionScope.getStore() !== this.key(session)) {
+      const latest = await this.readSaved(session);
+      if (latest && (latest.threadId !== session.threadId || latest.turns.some(turn => !session.turns.some(item => item.at === turn.at)))) {
+        const owner = await readOwner(`${this.key(session)}.execution`);
+        if (owner && await ownerIsLive(owner)) throw new Error("Session execution is owned; wait before changing history or context");
+      }
+    }
     session.revision = revision + 1;
     session.updatedAt = new Date().toISOString();
     // Track exactly the JSON shape readers see, including legacy normalization.
-    const persisted = parseSession(JSON.parse(JSON.stringify(session)), normalizeProject(session.projectPath));
+    const persisted = parseSession(publicSnapshot(session, JSON.parse(JSON.stringify(session))), normalizeProject(session.projectPath));
     if (!persisted) throw new Error("Cannot save invalid Pace session");
     await atomicJson(this.key(persisted), persisted);
     this.track(persisted);
@@ -430,6 +523,11 @@ export class PaceStore {
     }
     attachBaseline(caller, baseline as unknown as Session);
   }
+  refreshQueue(session: Session, prompts: Session["queuedPrompts"]): void {
+    session.queuedPrompts = structuredClone(prompts);
+    const baseline = (session as SnapshotSession)[snapshotBaseline];
+    if (baseline) attachBaseline(session, { ...baseline, queuedPrompts: structuredClone(prompts) });
+  }
   /** Strict whole-snapshot write. Stale snapshots are never merged implicitly. */
   async save(session: Session, activate: Activation = true): Promise<void> {
     const captured = structuredClone(session);
@@ -471,12 +569,12 @@ export class PaceStore {
     });
   }
   /** Preserve a rejected snapshot before returning a fresh, usable caller. */
-  async recoverConflict(session: Session): Promise<{ session: Session; snapshotPath: string }> {
+  async recoverConflict(session: Session, conflict?: SessionConflictError): Promise<{ session: Session; snapshotPath: string }> {
     const recovery = await this.serial(session, async () => {
       const latest = await this.readSaved(session);
       if (!latest) throw new Error("Pace session not found");
       const snapshotPath = join(this.conversationDir(session.projectPath, session.id), "recovery", `${randomUUID()}.json`);
-      await atomicJson(snapshotPath, session);
+      await atomicJson(snapshotPath, publicSnapshot(session, { ...session, recoveryDiagnostics: { field: conflict?.field, baseRevision: session.revision ?? 0, latestRevision: latest.revision ?? 0 } }));
       this.track(latest);
       return { session: latest, snapshotPath };
     });
@@ -495,15 +593,23 @@ export class PaceStore {
       return this.write(latest, revision, activate);
     });
   }
+  /** State-only context changes need admission and mutation in the same write transaction. */
+  async updateIdle(identity: SessionIdentity, mutate: (latest: Session) => void | Promise<void>, activate: Activation = true): Promise<Session> {
+    return this.update(identity, async latest => {
+      const owner = await readOwner(`${this.key(identity)}.execution`);
+      if (owner && await ownerIsLive(owner)) throw new Error("Wait for the current turn to finish; session execution is owned");
+      await mutate(latest);
+    }, activate);
+  }
   /** Remove an idle conversation and its saved artifacts through the same per-session write queue. */
   async delete(identity: SessionIdentity): Promise<void> {
-    await this.serial(identity, async () => {
+    await this.withIdleSession(identity, async () => this.serial(identity, async () => {
       if (!await this.readSaved(identity)) throw new Error("Pace session not found");
       const activePath = join(this.sessionDir(identity.projectPath), "active.json");
       const active = await readFile(activePath, "utf8").then(JSON.parse).catch(() => undefined);
       await rm(this.key(identity));
       await rm(this.conversationDir(identity.projectPath, identity.id), { recursive: true, force: true });
       if (isRecord(active) && active.id === identity.id) await rm(activePath, { force: true });
-    });
+    }));
   }
 }
