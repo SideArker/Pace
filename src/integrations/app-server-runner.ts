@@ -1,4 +1,5 @@
 import type { ApprovalMode, Route } from "../shared/types.js";
+import { PACE_VERSION } from "../shared/version.js";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,8 +131,9 @@ export class AppServerRunner implements CodexRunner {
     try {
       if (cancelled) throw new Error("Compaction cancelled");
       const cwd = await race(realpath(project));
+      if (server.pid) await onProgress({ kind: "process", pid: server.pid });
       await race(server.request("initialize", {
-        clientInfo: { name: "pace", title: "Pace", version: "0.1.0" },
+        clientInfo: { name: "pace", title: "Pace", version: PACE_VERSION },
         capabilities: { experimentalApi: true },
       }));
       server.notify("initialized", {});
@@ -171,7 +173,7 @@ export class AppServerRunner implements CodexRunner {
     onProgress: (progress: Progress) => void | Promise<void>,
     signal?: AbortSignal,
     mode: RunnerMode = "main",
-    trustedFolders: string[] = [],
+    artifactWritableRoots: string[] = [],
     approvalMode: ApprovalMode = "request-approval",
     artifactDirectory?: string,
     memoryOptions?: Parameters<CodexRunner['run']>[10],
@@ -305,8 +307,9 @@ export class AppServerRunner implements CodexRunner {
     const approvals = new Map<string, (decision: ApprovalDecision) => void>();
     registerAppServerRequests(server, mode, onProgress, approvals, questions, memory);
     try {
+      if (server.pid) await onProgress({ kind: "process", pid: server.pid });
       const init = await awaitAbort(server.request("initialize", {
-        clientInfo: { name: "pace", title: "Pace", version: "0.1.0" },
+        clientInfo: { name: "pace", title: "Pace", version: PACE_VERSION },
         capabilities: { experimentalApi: true },
       }));
       void init;
@@ -355,7 +358,7 @@ export class AppServerRunner implements CodexRunner {
         await onProgress({ kind: "status", text: "Working…" });
         signal?.throwIfAborted();
         turnRequested = true;
-        const turnParams: ReturnType<typeof appServerTurnParams> & { permissions?: string } = appServerTurnParams(prompt, cwd, route, id, mode, trustedFolders, approvalMode, artifactDirectory);
+        const turnParams: ReturnType<typeof appServerTurnParams> & { permissions?: string } = appServerTurnParams(prompt, cwd, route, id, mode, artifactWritableRoots, approvalMode, artifactDirectory);
         turnParams.input = await boundedInput(turnParams.input);
         signal?.throwIfAborted();
         if (this.permissionsProfile) { delete (turnParams as { sandboxPolicy?: unknown }).sandboxPolicy; turnParams.permissions = this.permissionsProfile; }

@@ -46,7 +46,7 @@ export function appServerTurnParams(
   route: Route,
   threadId: string,
   mode: RunnerMode,
-  trustedFolders: string[],
+  artifactWritableRoots: string[],
   approvalMode: ApprovalMode = "request-approval",
   artifactDirectory?: string,
 ) {
@@ -61,7 +61,7 @@ export function appServerTurnParams(
       : mode === "planning" ? { type: "workspaceWrite", writableRoots: [cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
       : approvalMode === "full-access" ? { type: "dangerFullAccess" }
       : approvalMode === "limited" ? { type: "readOnly", networkAccess: false }
-      : { type: "workspaceWrite", writableRoots: [cwd, ...trustedFolders], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+      : { type: "workspaceWrite", writableRoots: [cwd, ...artifactWritableRoots], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
     ...(route.model ? { model: route.model } : {}),
     ...(route.effort ? { effort: route.effort } : {}),
   };

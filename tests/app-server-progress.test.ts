@@ -9,6 +9,7 @@ import { newSession, PaceStore } from "../src/core/sessions.js";
 import { taskSummary } from "../src/core/tasks.js";
 import type { CodexRunner, Progress } from "../src/integrations/codex-types.js";
 import { serverArgs } from "../src/integrations/app-server-process.js";
+import { PACE_VERSION } from "../src/shared/version.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -42,6 +43,7 @@ it("planning retains native plan events and interactive questions inside the art
   }, undefined, "planning", [process.cwd()], "full-access", root);
   expect(progress.find(event => event.kind === "tasks")).toEqual({ kind: "tasks", items: [{ text: "Inspect dependencies", completed: false }] });
   expect(progress.some(event => event.kind === "question")).toBe(true);
+  expect(calls.find(call => call.method === "initialize")?.params.clientInfo).toEqual({ name: "pace", title: "Pace", version: PACE_VERSION });
   expect(replies).toEqual([{ answers: { scope: { answers: ["Local"] } } }]);
   expect(calls.find(call => call.method === "turn/start")?.params).toMatchObject({ cwd: root, approvalPolicy: "never", sandboxPolicy: { type: "workspaceWrite", writableRoots: [root], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true } });
   expect(serverArgs()).toContain("default_mode_request_user_input");

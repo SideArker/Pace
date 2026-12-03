@@ -69,6 +69,8 @@ export class AppServer {
     });
   }
 
+  get pid(): number | undefined { return this.child.pid; }
+
   setRequestHandler(handler: (message: RpcMessage) => void): void { this.requestHandler = handler; }
 
   request(method: string, params: unknown): Promise<unknown> {
@@ -92,4 +94,4 @@ export class AppServer {
     this.pending.clear();
   }
 }
-export type AppServerConnection = Pick<AppServer, "setRequestHandler" | "request" | "notify" | "respond" | "kill">;
+export type AppServerConnection = Pick<AppServer, "setRequestHandler" | "request" | "notify" | "respond" | "kill"> & { readonly pid?: number };
