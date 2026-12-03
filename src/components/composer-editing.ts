@@ -83,7 +83,7 @@ export function verticalCursor(value: string, cursor: number, direction: "up" | 
 
 export function isNewlineKey(input: string, key: { return: boolean; shift: boolean; ctrl: boolean; meta: boolean }): boolean {
   return (key.return && (key.shift || key.ctrl || key.meta)) || (key.ctrl && input === "j") || input === "\n"
-    || /^\[(?:27;2;13|13;2)~$/.test(input);
+    || /^(?:\x1b)?\[(?:27;[235];13~|13;[235](?:~|u))$/.test(input);
 }
 
 export function deleteWordForward(value: string, cursor: number): { value: string; cursor: number } {

@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import { contextPercent, measuredContext } from "../core/context.js";
 import type { ApprovalMode, Session } from "../shared/types.js";
 import { useTheme } from "../shared/colors.js";
+import { ThemedRule } from "./ThemedRule.js";
 
 import { terminalLayout } from "./layout.js";
 
@@ -25,7 +26,7 @@ export function ComposerFrame({ children, width, session, shellMode, shellCwd, a
 }) {
   const theme = useTheme(session?.kind);
   const isPlanning = session?.kind === "planning";
-  const rule = "─".repeat(Math.max(1, width - 4));
+  const ruleWidth = Math.max(1, width - 4);
   const mode = shellMode ? "bash" : session?.routingMode === "manual" ? "manual" : "auto";
   const approval = approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval";
   const details = `${isPlanning ? "◈ PLANNING · " : ""}${contextLabel(session)} · ${mode} · ${approval}`;
@@ -41,9 +42,9 @@ export function ComposerFrame({ children, width, session, shellMode, shellCwd, a
   );
   return (
     <Box flexDirection="column" width="100%" marginTop={compact ? 0 : 1} flexShrink={0}>
-      <Text color={theme.border} wrap="truncate">{rule}</Text>
+      <ThemedRule width={ruleWidth} />
       {children}
-      {!compact ? <Text color={theme.border} wrap="truncate">{rule}</Text> : null}
+      {!compact ? <ThemedRule width={ruleWidth} /> : null}
       {!compact ? <>
       <Box flexDirection={wide ? "row" : "column"} justifyContent="space-between" gap={wide ? 2 : 0} width="100%">
         {hints}

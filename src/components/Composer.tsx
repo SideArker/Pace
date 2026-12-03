@@ -28,6 +28,7 @@ type Props = {
   onImagePaste?: () => Promise<string | undefined>;
   history: string[];
   disabled: boolean;
+  acceptInput?: () => boolean;
   shellMode: boolean;
   registeredCommands?: readonly string[];
   placeholder: string;
@@ -44,7 +45,7 @@ type Props = {
   maxRows?: number;
 };
 
-export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4 }: Props) {
+export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4 }: Props) {
   const theme = useTheme();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
@@ -92,9 +93,11 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
   const active = useRef(true);
   useEffect(() => () => { active.current = false; }, []);
   usePaste((text) => {
+    if (acceptInput?.() === false) return;
     if (!disabled && text) changeDraft(insertPastedBlock(value, cursor, text.replace(/\r\n?/g, "\n"), pastedBlocks));
   }, { isActive: !disabled });
   useInput((input, key) => {
+    if (acceptInput?.() === false) return;
     if (key.ctrl && input === "c") {
       if (value) {
         onChange("");

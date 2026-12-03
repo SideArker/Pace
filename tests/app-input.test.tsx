@@ -47,7 +47,7 @@ function fixture(overrides: Partial<Options> = {}) {
     manualRoutes: [{ model: "gpt-6-sol", effort: "high" }, { model: "gpt-6-luna", effort: "low" }],
     menuModels: ["first", "second", "third"], menuEfforts: ["medium", "ultra"], menuIndex: 0,
     resumeMenu: false, resumeChoices: [session, second], missingProjectPaths: [],
-    convoMenu: false, session, store: { saveChanges: vi.fn(async () => {}) },
+    convoMenu: false, session, store: { saveChanges: vi.fn(async () => {}), withIdleSession: async (source: unknown, work: (value: unknown) => unknown) => work(structuredClone(source)) },
     queueMenu: false, promptQueue: { current: queue },
     ...overrides,
   } as unknown as Options;
@@ -534,4 +534,10 @@ it("keeps history and main thread unchanged when a menu history save fails", asy
   expect(session.turns).toHaveLength(1);
   expect(session.threadId).toBe("main-thread");
   expect(events.add).toHaveBeenCalledWith("error", expect.stringContaining("Could not save history"));
+});
+
+it.each(['question', 'approval', 'pickerFocused'])('leaves entry expansion unchanged while %s owns focus', async key => {
+  const { options, events } = fixture({ [key]: true, draft: 'keep draft' });
+  const ui = await mount(options); await ui.key('o', { ctrl: true });
+  expect(events.setOutputsExpanded).not.toHaveBeenCalled(); expect(events.setDraft).not.toHaveBeenCalled();
 });
