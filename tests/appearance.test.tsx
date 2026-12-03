@@ -17,6 +17,7 @@ import { terminalLayout } from '../src/components/layout.js';
 import { formatLiveUsage } from '../src/components/turn-format.js';
 import { UsageBar } from '../src/components/UsageBar.js';
 import { ThemeManager } from '../src/components/ThemeManager.js';
+import { HeaderLogo } from '../src/components/Header.js';
 
 let root: string | undefined;
 afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); root = undefined; });
@@ -41,7 +42,7 @@ it('defaults, validates and persists each named scheme without changing semantic
   root = await mkdtemp(join(tmpdir(), 'pace-color-schemes-'));
   const store = new PaceStore(root);
   const old = { ...DEFAULT_CONFIG }; delete old.colorScheme;
-  expect(parseConfig(old).colorScheme).toBe('default');
+  expect(parseConfig(old).colorScheme).toBe('christmas');
   expect(() => parseConfig({ ...old, colorScheme: 'invalid' })).toThrow('colorScheme');
   for (const scheme of COLOR_SCHEMES) {
     const config = parseConfig({ ...old, colorScheme: scheme });
@@ -58,6 +59,39 @@ it('defaults, validates and persists each named scheme without changing semantic
   expect(getTheme('normal', 'ocean').primary).not.toBe(getTheme('normal').primary);
   expect(getTheme('planning').primary).not.toBe(getTheme().primary);
   expect(new Set(COLOR_SCHEMES.filter(scheme => scheme !== 'mono').map(scheme => getTheme('normal', scheme).primary)).size).toBe(COLOR_SCHEMES.length - 1);
+});
+
+it('auto-switches existing users to christmas once without overriding later theme changes', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pace-christmas-migration-'));
+  const store = new PaceStore(root);
+  const legacy = { ...DEFAULT_CONFIG, colorScheme: 'ocean' as const };
+  delete legacy.seasonalThemeApplied;
+  await store.saveConfig(legacy);
+
+  const migrated = await store.loadConfig();
+  expect(migrated.colorScheme).toBe('christmas');
+  expect(migrated.seasonalThemeApplied).toBe('christmas');
+
+  await store.saveConfig({ ...migrated, colorScheme: 'ocean' });
+  expect((await store.loadConfig()).colorScheme).toBe('ocean');
+});
+
+it('renders christmas logo decorations and candy-cane composer rules without overflowing', () => {
+  const session = newSession('/tmp/pace-christmas', 'auto');
+  const logo = stripVTControlCharacters(renderToString(
+    <ColorSchemeContext value="christmas"><HeaderLogo width={90} /></ColorSchemeContext>,
+    { columns: 90 },
+  ));
+  expect(logo).toContain('★');
+  expect(logo).toContain('(o)>');
+  for (const row of logo.trimEnd().split('\n')) expect(stringWidth(row)).toBeLessThanOrEqual(90);
+
+  const composer = stripVTControlCharacters(renderToString(
+    <ColorSchemeContext value="christmas"><Box width={60}><ComposerFrame width={60} session={session} shellMode={false}><Text>Ho ho ho</Text></ComposerFrame></Box></ColorSchemeContext>,
+    { columns: 60 },
+  ));
+  expect(composer).toContain('─'.repeat(56));
+  for (const row of composer.split('\n')) expect(stringWidth(row)).toBeLessThanOrEqual(60);
 });
 
 it.each(COLOR_SCHEMES)('renders %s with a selected marker and both sample previews', scheme => {

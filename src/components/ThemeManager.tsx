@@ -14,6 +14,7 @@ const descriptions: Record<ColorScheme, string> = {
   violet: "Violet and lavender",
   amber: "Gold, cream and orange",
   slate: "Silver, gray and blue",
+  christmas: "Candy cane red and snow white",
   mono: "Terminal foreground",
 };
 const patch = parseDiffRows('@@ -1,3 +1,3 @@\n export function greet() {\n-  return "Hello";\n+  return "Hello, world!";\n }');
@@ -33,7 +34,7 @@ export function ThemeManager({ scheme, width, height, onSave, onClose }: {
   const pending = useRef(false);
   const selected = COLOR_SCHEMES[index]!;
   const theme = getTheme(undefined, selected);
-  const sidebarWidth = Math.min(26, Math.max(13, Math.floor((width - 2) * 0.25)));
+  const sidebarWidth = Math.min(26, Math.max(15, Math.floor((width - 2) * 0.25)));
   const previewWidth = Math.max(1, width - sidebarWidth - 3);
   const compact = height < 24;
   const listRows = Math.max(1, height - 6);

@@ -48,7 +48,7 @@ export const GlobalColors = {
   } satisfies ThemePalette,
 };
 
-export const COLOR_SCHEMES = ["default", "ocean", "warm", "forest", "rose", "violet", "amber", "slate", "mono"] as const;
+export const COLOR_SCHEMES = ["default", "ocean", "warm", "forest", "rose", "violet", "amber", "slate", "christmas", "mono"] as const;
 export type ColorScheme = typeof COLOR_SCHEMES[number];
 export const ColorSchemeContext = createContext<ColorScheme>("default");
 
@@ -62,6 +62,7 @@ export function getTheme(kind?: SessionKind, scheme: ColorScheme = "default"): T
   if (scheme === "violet") return { ...base, primary: "#A78BFA", secondary: "#C4B5FD", accent: "#F0ABFC", border: "#5B21B6", badgeBg: "#4C1D95", badgeText: "#F5F3FF" };
   if (scheme === "amber") return { ...base, primary: "#FBBF24", secondary: "#FDE68A", accent: "#FB923C", border: "#92400E", badgeBg: "#78350F", badgeText: "#FFFBEB" };
   if (scheme === "slate") return { ...base, primary: "#CBD5E1", secondary: "#E2E8F0", accent: "#93C5FD", border: "#475569", badgeBg: "#334155", badgeText: "#F8FAFC" };
+  if (scheme === "christmas") return { ...base, primary: "#F87171", secondary: "#F8FAFC", accent: "#FDE68A", dim: "#94A3B8", muted: "#E2E8F0", border: "#7F1D1D", codeBg: "#1F1215", badgeBg: "#991B1B", badgeText: "#FFFFFF" };
   return base;
 }
 
