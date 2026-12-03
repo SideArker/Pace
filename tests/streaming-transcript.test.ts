@@ -6,7 +6,8 @@ import React from "react";
 import { renderToString } from "ink";
 import { createTurnRunner, type TurnJob } from "../src/components/turn-runner.js";
 import { createTranscriptActions } from "../src/components/app/transcript-actions.js";
-import { splitTranscript, Transcript, type Line } from "../src/components/Transcript.js";
+import { Transcript, type Line } from "../src/components/Transcript.js";
+import { TranscriptHistory } from "../src/components/transcript-history.js";
 import { linesFromSession } from "../src/components/session-transcript.js";
 import { newSession, PaceStore } from "../src/core/sessions.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -39,36 +40,36 @@ async function fixture() {
     turnSequence: { current: 0 }, activeSessionId, jobs, sessionLines, runner,
     promptQueue: { current: new PromptQueue() }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() }, pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() },
     orchestrator: new Orchestrator(store, runner, singleVex("0:high")), store, rememberSession: () => {}, onTurnStart: () => {},
-    setRunningIds: () => {}, ...transcript, resetThoughtUsage: () => {},
+    setRunningIds: () => {}, ...transcript, restoreTranscript: transcript.renderSessionTurns, resetThoughtUsage: () => {},
     getTurnActivities: (sessionId, turnId) => (sessionLines.current.get(sessionId) ?? []).filter(line => line.sourceId?.startsWith(`turn-${turnId}-`) && line.activity?.completed).map(line => ({ category: line.activity!.category, text: line.text, detail: line.activity!.detail })),
     setStatusFor: () => {}, showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, setQueueVersion: () => {}, setProcesses: () => {}, setLiveUsage: () => {}, getConfig: () => config,
   });
   return { root, session, store, config, runner, runTurn, transcript, jobs, activeSessionId, sessionLines, lines: () => sessionLines.current.get(session.id) ?? [], visible: () => visible };
 }
 
-it("holds assistant prose until complete while preserving live activity and message order", async () => {
+it("upserts partial assistant prose while preserving live activity and message order", async () => {
   const env = await fixture();
   env.runner.run = async (_prompt, _project, _route, _thread, output) => {
     await output({ kind: "message", id: "first", text: "Checking", completed: false });
-    expect(env.lines().some(line => line.role === "codex")).toBe(false);
+    expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ streaming: true }]);
     await output({ kind: "message", id: "first", text: "Checking files", completed: false });
-    expect(env.lines().some(line => line.role === "codex")).toBe(false);
+    expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ streaming: true }]);
     await output({ kind: "message", id: "first", text: "Checked files.", completed: true });
     expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ text: "Checked files.", streaming: false }]);
     await output({ kind: "activity", id: "command", category: "command", title: "Running: npm test", detail: "One test", completed: false });
-    expect(splitTranscript(env.lines()).live.some(line => line.activity?.category === "command")).toBe(true);
+    expect(new TranscriptHistory().update(env.lines()).live.some(line => line.activity?.category === "command")).toBe(true);
     await output({ kind: "activity", id: "command", category: "command", title: "Ran: npm test", detail: "All tests passed", completed: true });
     await output({ kind: "message", id: "second", text: "Finishing", completed: false });
-    expect(env.lines().filter(line => line.role === "codex")).toHaveLength(1);
+    expect(env.lines().filter(line => line.role === "codex")).toHaveLength(2);
     await output({ kind: "message", id: "second", text: "Finished.", completed: true });
     return { completed: true, result: "Finished.", threadId: "thread" };
   };
   expect(await env.runTurn("Work", env.session, env.config)).toBe(true);
   expect(env.lines().filter(line => line.role === "codex" || line.role === "activity").map(line => line.text)).toEqual(["Checked files.", "Ran: npm test", "Finished."]);
-  expect(splitTranscript(env.lines()).live).toEqual([]);
+  expect(new TranscriptHistory().update(env.lines()).live).toEqual([]);
   const loaded = (await env.store.load(env.root, env.session.id))!;
   expect(loaded.turns.at(-1)?.result).toBe("Finished.");
-  expect(loaded.turns.at(-1)?.activities).toMatchObject([{ detail: "All tests passed" }]);
+  expect(loaded.turns.at(-1)?.publicTranscript?.filter(entry => entry.kind === "activity").map(entry => entry.activity)).toMatchObject([{ detail: "All tests passed" }]);
 });
 
 it("settles an activity missing its completion event before the final answer enters history", async () => {
@@ -80,7 +81,7 @@ it("settles an activity missing its completion event before the final answer ent
   };
   expect(await env.runTurn("Work", env.session, env.config)).toBe(true);
   expect(env.lines().find(line => line.activity?.category === "thinking")?.activity?.completed).toBe(true);
-  expect(splitTranscript(env.lines()).live).toEqual([]);
+  expect(new TranscriptHistory().update(env.lines()).live).toEqual([]);
 });
 
 for (const cancelled of [false, true]) it(`keeps partial text and settles its row after ${cancelled ? "cancellation" : "stream failure"}`, async () => {
@@ -93,7 +94,7 @@ for (const cancelled of [false, true]) it(`keeps partial text and settles its ro
   };
   expect(await env.runTurn("Work", env.session, env.config)).toBe(false);
   expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ text: "Partial answer", streaming: false }]);
-  expect(splitTranscript(env.lines()).live).toEqual([]);
+  expect(new TranscriptHistory().update(env.lines()).live).toEqual([]);
   const loaded = (await env.store.load(env.root, env.session.id))!;
   expect(loaded.attempts![0]!.observations.filter(item => item.kind === "answer")).toEqual([{ kind: "answer", text: "Partial answer" }]);
 });
@@ -128,5 +129,30 @@ it("updates task snapshots during the turn and restores reasoning summaries behi
   const render = (expanded: boolean) => renderToString(React.createElement(Transcript, { lines, outputsExpanded: expanded, detailsExpanded: expanded }), { columns: 80 });
   expect(render(false)).not.toContain("Checked repository");
   expect(render(true)).toContain("Checked repository");
-  expect(loaded.turns.at(-1)?.activities).toMatchObject([{ category: "thinking", detail: "Checked repository" }]);
+  expect(loaded.turns.at(-1)?.publicTranscript?.filter(entry => entry.kind === "activity").map(entry => entry.activity)).toMatchObject([{ category: "thinking", detail: "Checked repository" }]);
+});
+
+
+it("hydrates saved history before background execution creates its first display entry", async () => {
+  const env = await fixture();
+  env.session.turns = Array.from({ length: 25 }, (_, index) => ({
+    prompt: `Saved request ${index}`, result: `Saved final ${index}`, at: new Date(Date.UTC(2026, 10, 1, 0, index)).toISOString(),
+    publicTranscript: [{ id: `comment-${index}`, kind: 'message' as const, role: 'main' as const, text: `Saved commentary ${index}`, at: new Date(Date.UTC(2026, 10, 1, 0, index)).toISOString() }],
+  }));
+  await env.store.save(env.session);
+  const loaded = (await env.store.load(env.root, env.session.id))!;
+  env.activeSessionId.current = 'another-chat';
+  env.runner.run = async () => ({ completed: true, result: 'Background final' });
+  expect(await env.runTurn('Background request', loaded, env.config)).toBe(true);
+  expect(env.visible()).toEqual([]);
+  for (let index = 0; index < 25; index++) {
+    expect(env.lines().map(line => line.text)).toContain(`Saved request ${index}`);
+    expect(env.lines().map(line => line.text)).toContain(`Saved commentary ${index}`);
+    expect(env.lines().map(line => line.text)).toContain(`Saved final ${index}`);
+  }
+  expect(env.lines().filter(line => line.text === 'Background final')).toHaveLength(1);
+  const reloaded = (await env.store.load(env.root, env.session.id))!;
+  const restored = linesFromSession(reloaded, 1, p => p).lines.map(line => line.text);
+  for (let index = 0; index < 25; index++) expect(restored).toContain(`Saved commentary ${index}`);
+  expect(restored.filter(text => text === 'Background final')).toHaveLength(1);
 });

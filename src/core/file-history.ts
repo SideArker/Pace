@@ -24,7 +24,7 @@ async function restoreAndSave(store: PaceStore, session: Session, next: Session,
   return count;
 }
 
-export async function changeConversationHistory(store: PaceStore, session: Session, direction: "undo" | "redo"):
+async function changeConversationHistoryUnlocked(store: PaceStore, session: Session, direction: "undo" | "redo"):
   Promise<{ turn: TurnSummary; files: number } | undefined> {
   const next = structuredClone(session);
   const turn = direction === "undo" ? undoConversationTurn(next) : next.undoneTurns?.pop();
@@ -36,14 +36,14 @@ export async function changeConversationHistory(store: PaceStore, session: Sessi
   return { turn, files };
 }
 
-export async function changeFileHistory(store: PaceStore, session: Session, id: string, direction: "undo" | "redo", path: string): Promise<number> {
+async function changeFileHistoryUnlocked(store: PaceStore, session: Session, id: string, direction: "undo" | "redo", path: string): Promise<number> {
   const next = structuredClone(session);
   invalidateThread(next);
   return restoreAndSave(store, session, next, id, direction, [path]);
 }
 
 /** Review the complete conversation; restore every contributing snapshot in one transaction. */
-export async function reviewFileHistory(store: PaceStore, session: Session,
+async function reviewFileHistoryUnlocked(store: PaceStore, session: Session,
   decision: "accepted" | "rejected", path?: string): Promise<void> {
   if (fileTurnActive(session.projectPath)) throw new Error("Wait for running turns in this project before changing files.");
   const edits = new FileEdits(store, session);
@@ -73,7 +73,7 @@ export async function reviewFileHistory(store: PaceStore, session: Session,
   Object.assign(session, next);
 }
 
-export async function undoFileReview(store: PaceStore, session: Session): Promise<void> {
+async function undoFileReviewUnlocked(store: PaceStore, session: Session): Promise<void> {
   const last = session.lastFileReview;
   if (!last) return;
   const records = "records" in last ? last.records : [last];
@@ -91,4 +91,17 @@ export async function undoFileReview(store: PaceStore, session: Session): Promis
   await new FileEdits(store, session).restoreSequence(records.filter(record => record.restoredPaths.length)
     .map(record => ({ id: record.fileEdits, direction: "redo", paths: record.restoredPaths })), () => store.saveChanges(next));
   Object.assign(session, next);
+}
+
+export async function changeConversationHistory(store: PaceStore, session: Session, direction: "undo" | "redo") {
+  return store.withIdleSession(session, async latest => { const result = await changeConversationHistoryUnlocked(store, latest, direction); Object.assign(session, latest); return result; });
+}
+export async function changeFileHistory(store: PaceStore, session: Session, id: string, direction: "undo" | "redo", path: string) {
+  return store.withIdleSession(session, async latest => { const result = await changeFileHistoryUnlocked(store, latest, id, direction, path); Object.assign(session, latest); return result; });
+}
+export async function reviewFileHistory(store: PaceStore, session: Session, decision: "accepted" | "rejected", path?: string) {
+  return store.withIdleSession(session, async latest => { await reviewFileHistoryUnlocked(store, latest, decision, path); Object.assign(session, latest); });
+}
+export async function undoFileReview(store: PaceStore, session: Session) {
+  return store.withIdleSession(session, async latest => { await undoFileReviewUnlocked(store, latest); Object.assign(session, latest); });
 }
