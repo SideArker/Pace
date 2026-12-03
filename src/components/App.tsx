@@ -6,5 +6,5 @@ export { commands, isRegisteredCommand, commandArguments, skillArguments, normal
 
 export default function App({ onClear }: { onClear: () => void }) {
   const model = useAppController(onClear);
-  return <ColorSchemeContext value={model.diffOpen ? "default" : model.config?.colorScheme ?? "default"}><AppView model={model} /></ColorSchemeContext>;
+  return <ColorSchemeContext value={model.config?.colorScheme ?? "default"}><AppView model={model} /></ColorSchemeContext>;
 }

@@ -10,7 +10,8 @@ import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 import type { useConversations } from "./useConversations.js";
 
-export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, onClear }: {
+export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, onClear, foreground }: {
+  foreground: ReturnType<typeof import("../foreground-panel.js").foregroundPanel>;
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
@@ -34,7 +35,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   const { interrupt, cancelRetry, activateSession } = sessions;
   const { startOrTogglePlanning, handleExecutePlan, applyVerification } = planning;
   const focusPicker = () => {
-    if (sortedSessions.length < 2 || modelMenu || convoMenu || queueMenu || approvalMenu || manualMenu) return false;
+    if (sortedSessions.length < 2 || !question && !approval && (modelMenu || convoMenu || queueMenu || approvalMenu || manualMenu)) return false;
     const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
     const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
     setPickerIndex(pendingIndex >= 0 ? pendingIndex : current >= 0 ? (current + 1) % sortedSessions.length : 0);
@@ -42,6 +43,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     return true;
   };
   const cancelArmed = useAppInput({
+    foreground, inputConsumed: state.inputConsumed,
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
     pickerSearch, setPickerSearch,
     openSessions: sortedSessions, activateSession, approval, question, focusPicker, pendingApprovals,

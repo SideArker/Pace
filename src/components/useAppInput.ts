@@ -1,3 +1,4 @@
+import { foregroundPanel, consumePanelInput } from "./foreground-panel.js";
 import { useInput } from "ink";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { Progress } from "../integrations/codex.js";
@@ -16,6 +17,8 @@ export function isSecondEscape(previous: { sessionId: string; at: number } | und
 }
 
 export function useAppInput(options: {
+  foreground?: ReturnType<typeof foregroundPanel>;
+  inputConsumed?: { current: boolean };
   historyBusy?: MutableRefObject<boolean>;
   interrupt: () => void;
   cancelRetry: () => void;
@@ -129,7 +132,10 @@ export function useAppInput(options: {
   };
   const historyWrite = useRef(false);
   useInput((input, key) => {
+    if (options.inputConsumed?.current) return;
     if (diffOpen || options.modalOpen) return;
+    const foreground = options.foreground ?? foregroundPanel(options);
+    if (!["passive", "search", "question"].includes(foreground) || foreground === "question" && (key.escape || key.shift && key.tab)) consumePanelInput(options.inputConsumed);
     if (!key.escape) clearEscape();
     else if (pickerFocused || modelMenu || approvalMenu || resumeMenu || convoMenu || queueMenu || manualMenu) clearEscape();
     if (key.ctrl && input === "c") {
@@ -140,6 +146,7 @@ export function useAppInput(options: {
       interrupt();
       return;
     }
+    if (["question", "approval", "picker", "resume"].includes(foreground) && key.ctrl && (input.toLowerCase() === "o" || input === "\x0f")) return;
     if (key.ctrl && (input.toLowerCase() === "o" || input === "\x0f")) {
       redrawTranscript();
       setOutputsExpanded(value => !value);
@@ -279,11 +286,16 @@ export function useAppInput(options: {
         const targetTurn = turns[menuIndex];
         if (!targetTurn) return;
         if (jobs.current.has(session.id) || historyWrite.current || options.historyBusy?.current) { add("info", "Wait for this conversation to finish saving before changing history."); return; }
-        const updated = structuredClone(session);
-        rewindConversation(updated, menuIndex);
+        const selectedAt = targetTurn.at;
         historyWrite.current = true;
         if (options.historyBusy) options.historyBusy.current = true;
-        void store.saveChanges(updated).then(() => {
+        void store.withIdleSession(session, async updated => {
+          const at = updated.turns.findIndex(turn => turn.at === selectedAt);
+          if (at < 0) throw new Error("Selected turn changed; reopen conversation history");
+          rewindConversation(updated, at);
+          await store.saveChanges(updated);
+          return updated;
+        }).then(updated => {
           Object.assign(session, updated);
           setSession({ ...session });
           renderSessionTurns(session);
@@ -298,11 +310,16 @@ export function useAppInput(options: {
       } else if (key.delete || key.backspace || input === "d") {
         if (!session) return;
         if (jobs.current.has(session.id) || historyWrite.current || options.historyBusy?.current) { add("info", "Wait for this conversation to finish saving before changing history."); return; }
-        const updated = structuredClone(session);
-        deleteConversationTurn(updated, menuIndex);
+        const selectedAt = session.turns[menuIndex]?.at;
         historyWrite.current = true;
         if (options.historyBusy) options.historyBusy.current = true;
-        void store.saveChanges(updated).then(() => {
+        void store.withIdleSession(session, async updated => {
+          const at = updated.turns.findIndex(turn => turn.at === selectedAt);
+          if (at < 0) throw new Error("Selected turn changed; reopen conversation history");
+          deleteConversationTurn(updated, at);
+          await store.saveChanges(updated);
+          return updated;
+        }).then(updated => {
           Object.assign(session, updated);
           setSession({ ...session });
           renderSessionTurns(session);

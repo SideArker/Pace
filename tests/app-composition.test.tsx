@@ -6,7 +6,10 @@ import { join } from "node:path";
 import { render } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
-import { PaceStore } from "../src/core/sessions.js";
+import { newSession, PaceStore } from "../src/core/sessions.js";
+import { operation } from "../src/core/operations.js";
+import { parseSessionSummary } from "../src/core/session-record.js";
+import type { Session } from "../src/shared/types.js";
 import { FileEdits } from "../src/core/file-edits.js";
 import { VexRouter } from "../src/core/vex/client.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
@@ -41,11 +44,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function mount(dimensions?: { columns: number; rows: number }) {
+async function mount(dimensions?: { columns: number; rows: number }, saved: Session[] = []) {
   vi.spyOn(memoryConfig, 'loadMemory').mockResolvedValue({ state: 'unconfigured' });
   vi.spyOn(globalMemory, 'loadGlobalMemory').mockResolvedValue({});
-  vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({ ...structuredClone(DEFAULT_CONFIG), skillFolder: null });
-  vi.spyOn(PaceStore.prototype, "listProjects").mockResolvedValue([]);
+  vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({ ...structuredClone(DEFAULT_CONFIG), colorScheme: "default", skillFolder: null });
+  vi.spyOn(PaceStore.prototype, "listProjects").mockResolvedValue(saved.length ? [{ projectPath: saved[0]!.projectPath, exists: true, sessions: saved.map(session => parseSessionSummary(session, session.projectPath)!) }] : []);
   const save = vi.spyOn(PaceStore.prototype, "saveChanges").mockResolvedValue();
   const saveFeedback = vi.spyOn(PaceStore.prototype, "saveFeedback").mockResolvedValue("/tmp/pace/feedback/inbox/feedback.json");
   vi.spyOn(VexRouter.prototype, "start").mockResolvedValue();
@@ -255,6 +258,33 @@ it('shows the execution plan preview and toggles the full handoff with Ctrl+O', 
   expect(ui.stdout.writes.join('')).not.toContain('Execution requirement 15');
 });
 
+it.each([false, true])('Ctrl+O expands entries inline and preserves composer input (running=%s)', async running => {
+  const ui = await mount();
+  let finish!: () => void;
+  vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, progress) => {
+    progress({ kind: 'activity', id: 'tool', category: 'tool', title: 'Inspect fixture', detail: 'InlineDetailMarker', completed: !running });
+    if (running) await new Promise<void>(resolve => { finish = resolve; });
+    return { session, result: 'Inspection completed', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+  try {
+    await ui.submit('inspect');
+    await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain(running ? 'Inspect fixture' : 'Inspection completed'));
+    ui.stdin.write('KeepDraft'); await ui.instance.waitUntilRenderFlush();
+    expect(ui.stdout.writes.join('')).not.toContain('InlineDetailMarker');
+    ui.stdout.writes.length = 0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+    const expanded = ui.stdout.writes.join('');
+    expect(expanded).toContain('InlineDetailMarker');
+    expect(expanded).toContain('KeepDraft'); expect(expanded).toContain('Codex Usage');
+    expect(expanded).not.toContain('Retained history');
+    ui.stdin.write('x'); await ui.instance.waitUntilRenderFlush();
+    expect(ui.stdout.writes.join('')).toContain('KeepDraftx');
+    ui.stdout.writes.length = 0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+    expect(ui.stdout.writes.join('')).not.toContain('InlineDetailMarker');
+    ui.stdin.write('y'); await ui.instance.waitUntilRenderFlush();
+    expect(ui.stdout.writes.join('')).toContain('KeepDraftxy');
+  } finally { finish?.(); ui.instance.unmount(); }
+});
+
 it('planning displays native tasks and interactive questions, and keeps output inspection available', async () => {
   const ui = await mount();
   ui.stdin.write('\x1bp'); await ui.instance.waitUntilRenderFlush();
@@ -267,8 +297,8 @@ it('planning displays native tasks and interactive questions, and keeps output i
   });
   await ui.submit('Plan platform work');
   await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain('Which platform?'));
-  expect(ui.stdout.writes.join('')).toContain('Codex plan');
-  ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush(); expect(ui.onClear).toHaveBeenCalled();
+  expect(ui.stdout.writes.at(-1)).not.toContain('Codex Usage');
+  ui.onClear.mockClear(); ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush(); expect(ui.onClear).not.toHaveBeenCalled();
   ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain('Plan choice recorded'));
   expect(turn).toHaveBeenCalledOnce();
@@ -472,7 +502,7 @@ it('changes themes through the mounted command route and keeps the previous sche
   expect(ui.onClear).toHaveBeenCalledTimes(4);
 });
 
-it.each(['forest', 'rose', 'violet', 'amber', 'slate'])('saves %s through the command and opens its preview', async scheme => {
+it.each(['forest', 'rose', 'violet', 'amber', 'slate', 'christmas'])('saves %s through the command and opens its preview', async scheme => {
   const ui = await mount();
   const saveConfig = vi.spyOn(PaceStore.prototype, 'saveConfig').mockResolvedValue();
   await ui.submit(`/theme ${scheme}`);
@@ -497,8 +527,8 @@ it('scrolls through every theme in a short terminal and saves a new palette from
   expect(saveConfig).not.toHaveBeenCalled();
   ui.stdin.write('\x1b[A'); await ui.instance.waitUntilRenderFlush();
   ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
-  await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ colorScheme: 'slate' })));
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Color scheme: slate.'));
+  await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ colorScheme: 'christmas' })));
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Color scheme: christmas.'));
 });
 
 it('previews themes without saving and applies the selected palette from the dedicated screen', async () => {
@@ -713,4 +743,153 @@ it('shows one command activity and advances its spinner and text color on the sa
     finish();
     await vi.waitFor(() => expect(stripVTControlCharacters(frame())).toContain('Command fixture finished'));
   } finally { ui.instance.unmount(); finish?.(); chalk.level = oldLevel; }
+});
+
+it.each([{ columns: 40, rows: 10 }, { columns: 80, rows: 16 }, { columns: 80, rows: 24 }, { columns: 120, rows: 40 }])('keeps chat and its draft visible when Down focuses conversations at $columns×$rows', async dimensions => {
+  const ui = await mount(dimensions);
+  let finish!: () => void;
+  vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (prompt, session, _config, progress) => {
+    if (prompt === 'seed') return { session, result: 'Seed completed', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
+    progress({ kind: 'message', id: 'response', text: 'LiveChatMarker', completed: false });
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { session, result: 'Completed', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+  try {
+    for (let index = 0; index < 6; index++) {
+      await ui.submit('seed'); await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Seed completed'));
+      await ui.submit('/new');
+    }
+    await ui.submit('work'); await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    ui.stdin.write('DRAFT_MARKER'); await ui.instance.waitUntilRenderFlush();
+    ui.stdout.writes.length = 0; ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush();
+    const frame = ui.stdout.writes.join('');
+    expect(frame).toContain('Conversations'); expect(frame).toContain('Search repo/convo:');
+    expect(frame).toContain('LiveChatMarker'); expect(frame).toContain('DRAFT_MARKER');
+    ui.stdout.writes.length = 0; ui.stdin.write('seed'); await ui.instance.waitUntilRenderFlush();
+    expect(ui.stdout.writes.join('')).not.toContain('DRAFT_MARKERseed');
+    ui.stdin.write('\t'); await ui.instance.waitUntilRenderFlush();
+    ui.stdout.writes.length = 0; ui.stdin.write('x'); await ui.instance.waitUntilRenderFlush();
+    expect(ui.stdout.writes.join('')).toContain('DRAFT_MARKERx');
+  } finally { finish?.(); ui.instance.unmount(); }
+});
+
+it('suspends an explicit menu for a new question and restores it after the answer', async () => {
+  const ui = await mount();
+  let ask!: () => void;
+  vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, callback) => {
+    await new Promise<void>(resolve => {
+      ask = () => { callback({ kind: 'question', id: 'menu-question', questions: [{ id: 'q', header: 'Scope', question: 'Choose fixture scope', options: [{ label: 'Confirm', description: '' }], isSecret: false, isOther: false }], respond: () => resolve() }); };
+    });
+    return { session, result: 'Menu fixture done', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+  await ui.submit('work'); await vi.waitFor(() => expect(ask).toBeTypeOf('function'));
+  await ui.submit('/models'); await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Codex Models'));
+  ui.stdout.writes.length = 0; ask(); await ui.instance.waitUntilRenderFlush();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(ui.stdout.writes.join('')).toContain('Choose fixture scope'); expect(ui.stdout.writes.at(-1)).not.toContain('Codex Models');
+  ui.stdout.writes.length = 0; ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Codex Models'));
+});
+
+it('retains pending question drafts and confirmations across conversation switches and a foreground approval', async () => {
+  const ui = await mount();
+  vi.spyOn(PaceStore.prototype, 'activate').mockResolvedValue();
+  const callbacks = new Map<string, (event: import('../src/integrations/codex-types.js').Progress) => void>();
+  const answers: Record<string, unknown> = {};
+  vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (prompt, session, _config, progress) => {
+    if (prompt === 'seed') { session.turns.push({ prompt, result: 'Seed completed', at: new Date().toISOString() }); return { session, result: 'Seed completed', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] }; }
+    callbacks.set(prompt, progress);
+    await new Promise<void>(resolve => progress({ kind: 'question', id: 'same-request-id', questions: [
+      { id: 'choice', header: 'Choice', question: 'Choose scope', options: [{ label: 'Selected', description: '' }], isOther: true, isSecret: false },
+      { id: 'text', header: 'Text', question: 'Describe scope', options: [], isOther: false, isSecret: false },
+    ], respond: value => { answers[prompt] = value; resolve(); } }));
+    return { session, result: `Answered ${prompt}`, route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+  await ui.submit('seed'); await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Seed completed'));
+  await ui.submit('/new');
+  await ui.submit('first'); await vi.waitFor(() => expect(callbacks.has('first')).toBe(true));
+  ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('first-draft'); await ui.instance.waitUntilRenderFlush();
+  ui.stdin.write('\x1b[Z'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+  await ui.submit('second'); await vi.waitFor(() => expect(callbacks.has('second')).toBe(true));
+  ui.stdin.write('second-other'); await ui.instance.waitUntilRenderFlush();
+  ui.stdin.write('\x1b[Z'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+  ui.stdout.writes.length = 0;
+  callbacks.get('first')!({ kind: 'approval', id: 'temporary-approval', command: 'echo fixture', respond: () => {} });
+  await ui.instance.waitUntilRenderFlush(); expect(ui.stdout.writes.join('')).toContain('echo fixture');
+  ui.stdout.writes.length = 0; ui.stdin.write('y'); await ui.instance.waitUntilRenderFlush();
+  expect(ui.stdout.writes.join('')).toContain('first-draft'); expect(ui.stdout.writes.join('')).not.toContain('second-other');
+  ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+  await vi.waitFor(() => expect(answers.first).toEqual({ choice: { answers: ['Selected'] }, text: { answers: ['first-draft'] } }));
+  expect(answers.second).toBeUndefined();
+});
+
+it.each([{ columns: 40, rows: 10 }, { columns: 80, rows: 24 }])('prints every message to native scrollback behind a running tool at $columns × $rows', async dimensions => {
+  const ui = await mount(dimensions);
+  let finish!: () => void;
+  let progress!: (event: import('../src/integrations/codex-types.js').Progress) => void;
+  vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, output) => {
+    progress = output;
+    output({ kind: 'activity', id: 'tool', category: 'tool', title: 'Long-running fixture tool', completed: false });
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { session, result: 'Final fixture response', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+  try {
+    await ui.submit('inspect');
+    await vi.waitFor(() => expect(progress).toBeDefined());
+    ui.stdout.writes.length = 0;
+    for (let index = 0; index < 35; index++) {
+      progress({ kind: 'message', id: `message-${index}`, text: `RETAIN-MESSAGE-${index}-END`, completed: true });
+      await ui.instance.waitUntilRenderFlush();
+    }
+    const output = ui.stdout.writes.join('');
+    for (let index = 0; index < 35; index++) expect(output.match(new RegExp(`RETAIN-MESSAGE-${index}-END`, 'g'))).toHaveLength(1);
+    expect(output).not.toContain('earlier entries retained');
+    expect(output).not.toContain('\x1b[2J');
+    ui.stdin.write('KeepDraft'); await ui.instance.waitUntilRenderFlush();
+    ui.stdout.writes.length = 0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+    const expanded = ui.stdout.writes.join('');
+    for (let index = 0; index < 35; index++) expect(expanded).toContain(`RETAIN-MESSAGE-${index}-END`);
+    expect(expanded).toContain('KeepDraft'); expect(expanded).not.toContain('Retained history');
+  } finally { finish?.(); ui.instance.unmount(); }
+});
+
+it.each([false, true])('restores every saved entry when switching to and from a long conversation (background queue=%s)', async background => {
+  const saved = newSession('/fixture/project', 'manual'); saved.title = 'Retained fixture';
+  saved.turns = Array.from({ length: 30 }, (_, index) => ({
+    prompt: `REQUEST-${index}-END`, result: `FINAL-${index}-END`, at: new Date(Date.UTC(2026, 10, 1, 0, index)).toISOString(),
+    publicTranscript: [{ id: `comment-${index}`, kind: 'message' as const, role: 'main' as const, text: `COMMENT-${index}-END`, at: new Date(Date.UTC(2026, 10, 1, 0, index)).toISOString() }],
+  }));
+  if (background) saved.queuedPrompts = [operation('Background work', saved.id)];
+  vi.spyOn(PaceStore.prototype, 'load').mockImplementation(async (_project, id) => id === saved.id ? saved : undefined);
+  vi.spyOn(PaceStore.prototype, 'activate').mockResolvedValue();
+  let finish!: () => void;
+  const turn = vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, output) => {
+    output({ kind: 'message', id: 'new-message', text: 'BACKGROUND-ENTRY-END', completed: true });
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { session, result: 'Background complete', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+  const ui = await mount({ columns: 80, rows: 24 }, [saved]);
+  const expectFullHistory = () => {
+    const output = ui.stdout.writes.join('');
+    for (let index = 0; index < 30; index++) for (const kind of ['REQUEST', 'COMMENT', 'FINAL']) expect(output).toContain(`${kind}-${index}-END`);
+    if (background) expect(output).toContain('BACKGROUND-ENTRY-END');
+  };
+  try {
+    if (background) await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
+    ui.stdin.write('FreshDraft'); await ui.instance.waitUntilRenderFlush();
+    ui.stdout.writes.length = 0;
+    ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(expectFullHistory);
+    // Switch away, then back through the already populated display cache.
+    ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('FreshDraft'));
+    ui.stdout.writes.length = 0;
+    ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(expectFullHistory);
+    ui.stdout.writes.length = 0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+    expectFullHistory();
+    // A resize also rebuilds every entry rather than a terminal-sized tail.
+    ui.stdout.writes.length = 0; ui.stdout.columns = 120; ui.stdout.rows = 40; ui.stdout.emit('resize'); await ui.instance.waitUntilRenderFlush();
+    expectFullHistory();
+  } finally { finish?.(); ui.instance.unmount(); }
 });
