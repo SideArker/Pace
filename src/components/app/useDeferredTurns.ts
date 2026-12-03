@@ -1,3 +1,4 @@
+import { retiredOperation } from "../../core/operations.js";
 import { useEffect } from "react";
 import { networkReachable, transientRetryAt } from "../../core/usage-retry.js";
 import type { Session } from "../../shared/types.js";
@@ -27,16 +28,16 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
         if (!pending && !jobs.current.has(target.id) && !checking.has(target.id) && !target.turns.at(-1)?.failed &&
           !target.attempts?.some(item => ["running", "awaiting_user"].includes(item.status))) {
           const item = promptQueue.current.peekOperation(target.id);
-          if (item) {
+          if (item && !retiredOperation(item)) {
             checking.add(target.id);
             void (async () => {
               const full = await store.load(target.projectPath, target.id);
-              if (!active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
+              if (retiredOperation(item) || !active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
               await runTurn(item.text, full, latestConfig.current ?? config, item.intent, undefined, false, item);
             })().catch(error => addFor(target.id, "error", `Could not resume queued operation: ${String(error)}`)).finally(() => checking.delete(target.id));
           }
         }
-        if (!pending || jobs.current.has(target.id)) continue;
+        if (!pending || retiredOperation(pending) || jobs.current.has(target.id)) continue;
         if (Date.parse(pending.retryAt) > Date.now()) continue;
         if (checking.has(target.id)) continue;
         checking.add(target.id);
@@ -44,6 +45,7 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
           const full = await store.load(target.projectPath, target.id);
           if (!active || target.deferredTurn !== pending || jobs.current.has(target.id) || !full?.deferredTurn) return;
           const saved = full.deferredTurn;
+          if (retiredOperation(saved)) return;
           if (Date.parse(saved.retryAt) > Date.now()) return;
           if (saved.reason === "network" && !await networkReachable()) {
             if (!active || target.deferredTurn !== pending || jobs.current.has(target.id)) return;

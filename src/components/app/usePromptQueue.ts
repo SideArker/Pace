@@ -1,5 +1,6 @@
+import { retiredOperation } from "../../core/operations.js";
 import { useRef } from "react";
-import { PromptQueue } from "../../core/prompt-queue.js";
+import { PromptQueue, applyQueueMutation, type QueueMutation } from "../../core/prompt-queue.js";
 import { store } from "./runtime.js";
 import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
@@ -10,26 +11,35 @@ export function usePromptQueue({ state, transcript }: {
 }) {
   const { jobs, sessionRef, sessionRecords, queueSaves, activeSessionId, session, setQueueVersion } = state;
   const { addFor, add } = transcript;
-  const promptQueue = useRef(new PromptQueue((sessionId, prompts) => {
+  const pending = useRef(new Map<string, QueueMutation[]>());
+  const promptQueue = useRef(new PromptQueue((sessionId, _prompts, change) => {
     const running = jobs.current.get(sessionId)?.session;
     const active = sessionRef.current?.id === sessionId ? sessionRef.current : undefined;
     const remembered = sessionRecords.current.get(sessionId);
     const target = running ?? active ?? remembered;
     if (!target) return;
-    const queuedPrompts = [...prompts];
-    for (const record of [running, active, remembered]) {
-      if (record) record.queuedPrompts = queuedPrompts;
-    }
+    const changes = pending.current.get(sessionId) ?? [];
+    changes.push(change); pending.current.set(sessionId, changes);
     const previous = queueSaves.current.get(sessionId) ?? Promise.resolve();
     const saving = previous.catch(() => { }).then(async () => {
-      await store.update(target, latest => { latest.queuedPrompts = queuedPrompts; }, () => activeSessionId.current === sessionId);
+      const saved = await store.update(target, latest => {
+        latest.queuedPrompts = applyQueueMutation(latest.queuedPrompts ?? [], change);
+      }, () => activeSessionId.current === sessionId);
+      changes.splice(changes.indexOf(change), 1);
+      for (const record of [jobs.current.get(sessionId)?.session, sessionRef.current?.id === sessionId ? sessionRef.current : undefined, sessionRecords.current.get(sessionId)]) {
+        if (record) store.refreshQueue(record, saved.queuedPrompts);
+      }
+      let visible = saved.queuedPrompts ?? [];
+      for (const item of changes) visible = applyQueueMutation(visible, item);
+      promptQueue.current.restore(sessionId, visible);
+      setQueueVersion(value => value + 1);
     });
     queueSaves.current.set(sessionId, saving);
     void saving.catch(error => addFor(sessionId, "error", `Could not save queued prompts: ${String(error)}`)).finally(() => {
       if (queueSaves.current.get(sessionId) === saving) queueSaves.current.delete(sessionId);
     });
   }));
-  const queued = session ? promptQueue.current.list(session.id) : [];
+  const queued = session ? promptQueue.current.operations(session.id).map(item => retiredOperation(item) ? `[retired · blocked] ${item.text}` : item.text) : [];
   const handleQueueDelete = () => {
     if (!session) return false;
     const popped = promptQueue.current.pop(session.id);

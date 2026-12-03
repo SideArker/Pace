@@ -1,14 +1,20 @@
 import type { QueuedOperation } from "../shared/types.js";
 import { operation } from "./operations.js";
+export type QueueMutation = { kind: "add"; item: QueuedOperation } | { kind: "remove"; ids: string[] } | { kind: "edit"; id: string; text: string };
+export function applyQueueMutation(prompts: readonly (string | QueuedOperation)[], change: QueueMutation): (string | QueuedOperation)[] {
+  if (change.kind === "add") return prompts.some(item => typeof item !== "string" && item.id === change.item.id) ? [...prompts] : [...prompts, change.item];
+  if (change.kind === "remove") return prompts.filter(item => typeof item === "string" || !change.ids.includes(item.id));
+  return prompts.map(item => typeof item !== "string" && item.id === change.id ? { ...item, text: change.text } : item);
+}
 /** Durable operations waiting for the active turn in each conversation. */
 export class PromptQueue {
   private readonly prompts = new Map<string, QueuedOperation[]>();
-  constructor(private readonly onChange?: (sessionId: string, prompts: readonly QueuedOperation[]) => void) {}
+  constructor(private readonly onChange?: (sessionId: string, prompts: readonly QueuedOperation[], change: QueueMutation) => void) {}
   restore(sessionId: string, prompts: readonly (string | QueuedOperation)[]): void {
     if (prompts.length) this.prompts.set(sessionId, prompts.map(item => operation(item, sessionId)));
     else this.prompts.delete(sessionId);
   }
-  private changed(sessionId: string) { this.onChange?.(sessionId, [...this.operations(sessionId)]); }
+  private changed(sessionId: string, change: QueueMutation) { this.onChange?.(sessionId, [...this.operations(sessionId)], change); }
   operations(sessionId: string): readonly QueuedOperation[] { return this.prompts.get(sessionId) ?? []; }
   peekOperation(sessionId: string): QueuedOperation | undefined { return this.operations(sessionId)[0]; }
   acknowledge(sessionId: string, operationId: string): void {
@@ -18,24 +24,24 @@ export class PromptQueue {
   list(sessionId: string): readonly string[] { return this.operations(sessionId).map(item => item.text); }
   add(sessionId: string, prompt: string | QueuedOperation): number {
     const pending = this.prompts.get(sessionId) ?? [];
-    pending.push(operation(prompt, sessionId)); this.prompts.set(sessionId, pending); this.changed(sessionId); return pending.length;
+    const item = operation(prompt, sessionId); pending.push(item); this.prompts.set(sessionId, pending); this.changed(sessionId, { kind: "add", item }); return pending.length;
   }
   takeOperation(sessionId: string): QueuedOperation | undefined {
     const pending = this.prompts.get(sessionId); const item = pending?.shift();
     if (!pending?.length) this.prompts.delete(sessionId);
-    if (item) this.changed(sessionId); return item;
+    if (item) this.changed(sessionId, { kind: "remove", ids: [item.id] }); return item;
   }
   take(sessionId: string): string | undefined { return this.takeOperation(sessionId)?.text; }
   get(sessionId: string, index: number) { return this.prompts.get(sessionId)?.[index]?.text; }
   set(sessionId: string, index: number, text: string): boolean {
     const item = this.prompts.get(sessionId)?.[index]; if (!item) return false;
-    item.text = text; this.changed(sessionId); return true;
+    item.text = text; this.changed(sessionId, { kind: "edit", id: item.id, text }); return true;
   }
   remove(sessionId: string, index: number): string | undefined {
     const pending = this.prompts.get(sessionId); if (!pending || index < 0 || index >= pending.length) return undefined;
     const [item] = pending.splice(index, 1); if (!pending.length) this.prompts.delete(sessionId);
-    this.changed(sessionId); return item?.text;
+    this.changed(sessionId, { kind: "remove", ids: item ? [item.id] : [] }); return item?.text;
   }
   pop(sessionId: string): string | undefined { return this.remove(sessionId, this.operations(sessionId).length - 1); }
-  clear(sessionId: string): number { const count = this.list(sessionId).length; this.prompts.delete(sessionId); if (count) this.changed(sessionId); return count; }
+  clear(sessionId: string): number { const ids = this.operations(sessionId).map(item => item.id); this.prompts.delete(sessionId); if (ids.length) this.changed(sessionId, { kind: "remove", ids }); return ids.length; }
 }
