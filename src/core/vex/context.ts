@@ -74,7 +74,7 @@ export function projectVexRequest(request: VexRequest): { request: VexRequest; p
   for (const [limit, items] of [[1600, 16], [800, 8], [400, 4], [160, 2], [80, 1]] as const) {
     const context = projectContext(request.context, limit, items);
     projection.omittedClasses = Object.keys(request.context).filter(key => key !== "projection" && JSON.stringify(context[key]) !== JSON.stringify(request.context[key]));
-    projection.requiredEvidenceOmitted = projection.omittedClasses.some(key => ["evidence", "priorAttempts", "attempt", "attempts", "sideAnswers", "recentConversation"].includes(key));
+    projection.requiredEvidenceOmitted = projection.omittedClasses.some(key => ["evidence", "priorAttempts", "attempt", "attempts", "recentConversation"].includes(key));
     const candidate: VexRequest = { ...request, context: { ...context, projection: { ...projection } } };
     const metadata = candidate.context.projection as VexProjection;
     // finalBytes includes its own serialized number.
@@ -87,7 +87,7 @@ export function projectVexRequest(request: VexRequest): { request: VexRequest; p
   const protectedKeys = ["originalRequest", "latestRequest", "request", "stageObjective", "criteria", "constraints", "taskStateUpdates", "activeTask", "goal", "conversationState"];
   const minimal = Object.fromEntries(Object.entries(projectContext(request.context, 80, 1)).filter(([key]) => protectedKeys.includes(key)));
   const omitted = Object.keys(request.context).filter(key => key !== "projection" && JSON.stringify(minimal[key]) !== JSON.stringify(request.context[key]));
-  const knownClasses = ["recentConversation", "priorStageHandoff", "priorAttempts", "attempts", "sideAnswers", "sources", "availableModels", "priceSnapshot", "attempt", "evidence", ...protectedKeys];
+  const knownClasses = ["recentConversation", "priorStageHandoff", "priorAttempts", "attempts", "availableModels", "priceSnapshot", "attempt", "evidence", ...protectedKeys];
   projection.omittedClasses = [...new Set(omitted.map(key => knownClasses.includes(key) ? key : "otherContext"))];
   projection.requiredEvidenceOmitted = true;
   const candidate: VexRequest = { ...request, context: { ...minimal,

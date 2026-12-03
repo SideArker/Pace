@@ -1,4 +1,5 @@
 import { projectVexRequest } from "./context.js";
+import { PACE_VERSION } from "../../shared/version.js";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -54,7 +55,7 @@ export class VexRouter {
     if (!this.transportFactory && (!this.serverPath || !existsSync(this.serverPath)))
       throw new VexDiagnosticError("discovery", "Vex MCP server was not found");
     this.connecting = (async () => {
-      const client = new Client({ name: "pace", version: "0.1.0" });
+      const client = new Client({ name: "pace", version: PACE_VERSION });
       let transport: Transport;
       try {
         transport = this.transportFactory?.() ?? new StdioClientTransport({

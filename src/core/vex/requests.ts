@@ -142,15 +142,15 @@ export function stageRequest(
 }
 
 export function controlRequest(prompt: string, session: Session, prompts = DEFAULT_ROUTING_PROMPTS): VexRequest {
-  const choices = Object.entries(prompts.control.choices).filter(([id]) => id !== "adopt_side" || session.sideAnswers?.some(answer => answer.result && !answer.error && answer.taskId === session.activeTask?.id));
+  const choices = Object.entries(prompts.control.choices).filter(([id]) => id !== "adopt_side");
   return { question: prompts.control.question, decisionType: "routing", options: choices.map(([id, description]) => ({ id, description })), constraints: `${prompts.control.constraints}\n\n${PROJECTION_CONSTRAINT}`,
-    context: { latestRequest: excerpt(prompt, 4_000), recentConversation: recentConversation(session.turns).slice(-5), attempts: (session.attempts ?? []).filter(item => item.taskId === session.activeTask?.id).slice(-4).map(compactAttempt), sideAnswers: session.sideAnswers?.filter(item => item.taskId === session.activeTask?.id).slice(-4).map(item => ({ id: item.id, question: excerpt(item.question, 400), result: item.result ? excerpt(item.result, 500) : undefined })), conversationState: compactState({ previousRoute: session.route, activeTask: session.activeTask, hasCodexThread: !!session.threadId }) } };
+    context: { latestRequest: excerpt(prompt, 4_000), recentConversation: recentConversation(session.turns).slice(-5), attempts: (session.attempts ?? []).filter(item => item.taskId === session.activeTask?.id && ["main", "scout"].includes(item.role)).slice(-4).map(compactAttempt), conversationState: compactState({ previousRoute: session.route, activeTask: session.activeTask, hasCodexThread: !!session.threadId }) } };
 }
 export function assessmentRequest(session: Session, attemptId: string, prompts = DEFAULT_ROUTING_PROMPTS): VexRequest {
-  const attempt = session.attempts?.find(item => item.id === attemptId);
+  const attempt = session.attempts?.find(item => item.id === attemptId && ["main", "scout", "verifier"].includes(item.role));
   // Observations belong in evidence once, rather than both evidence and attempt.
   const { observations, ...summary } = attempt ?? {};
   const catalog = attempt ? assessmentEvidence(attempt) : [];
   return { question: prompts.assessment.question, decisionType: "routing", options: Object.entries(prompts.assessment.choices).map(([id, description]) => ({ id, description })), constraints: `${prompts.assessment.constraints}\n\n${PROJECTION_CONSTRAINT}`,
-    context: { goal: session.activeTask, attempt: attempt ? summary : undefined, priorAttempts: session.attempts?.filter(item => item.taskId === attempt?.taskId && item.id !== attemptId).slice(-10), recentConversation: recentConversation(session.turns), criteria: attempt?.taskCriteria ?? taskCriteria(session.activeTask), evidence: observations?.map((observation, index) => ({ ...observation, ...catalog[index] })), sideAnswers: session.sideAnswers?.filter(item => item.adopted && item.taskId === attempt?.taskId) } };
+    context: { goal: session.activeTask, attempt: attempt ? summary : undefined, priorAttempts: session.attempts?.filter(item => item.taskId === attempt?.taskId && item.id !== attemptId && (attempt?.role === "verifier" ? item.role === "verifier" : ["main", "scout"].includes(item.role))).slice(-10), recentConversation: recentConversation(session.turns), criteria: attempt?.taskCriteria ?? taskCriteria(session.activeTask), evidence: observations?.map((observation, index) => ({ ...observation, ...catalog[index] })) } };
 }

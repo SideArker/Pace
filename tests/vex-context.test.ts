@@ -54,7 +54,7 @@ it("retains small complete evidence and marks no omissions", () => {
 });
 
 const models = [{ model: "gpt-6.1-sol", efforts: ["medium" as const] }];
-for (const kind of ["workflow", "stage", "side", "control", "assessment", "adopt_side"]) it(`budgets the entire ${kind} tool request deterministically without changing saved inputs`, () => {
+for (const kind of ["workflow", "stage", "side", "control", "assessment"]) it(`budgets the entire ${kind} tool request deterministically without changing saved inputs`, () => {
   const session = largeSession();
   session.activeTask!.criteria = [{ id: "criterion", text: "All checks pass", required: true }];
   session.activeTask!.constraints = ["Preserve the API"];
@@ -63,7 +63,7 @@ for (const kind of ["workflow", "stage", "side", "control", "assessment", "adopt
   const raw: VexRequest = kind === "workflow" ? shapeRequest("Work", session.turns, models, undefined, state)
     : kind === "control" ? controlRequest("Continue", session)
     : kind === "assessment" ? assessmentRequest(session, "attempt")
-    : kind === "adopt_side" ? { question: "Choose source", constraints: "One source only", options: [{ id: "source", description: "A side answer" }], decisionType: "routing", context: { request: "Use source", sources: [{ id: "source", result: "x".repeat(100_000) }], activeTask: session.activeTask } }
+
     : stageRequest("Work", session.turns, models, kind === "side" ? "Side answer" : "Complete", "handoff ".repeat(10_000), models, undefined, state);
   const before = JSON.stringify(raw), saved = JSON.stringify(session);
   const projected = projectVexRequest(raw);
