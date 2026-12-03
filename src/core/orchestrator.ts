@@ -1,3 +1,4 @@
+import { transferPublic, publicText, publicFailure, publicAt } from "./public-transcript.js";
 import { tracedRunner, redactTrace, promptChange, type PromptTrace } from "./prompt-trace.js";
 import { randomUUID } from "node:crypto";
 import type { Config, Route, Session, AgentRole, OperationIntent, QueuedOperation, WorkflowShape, Usage } from "../shared/types.js";
@@ -22,15 +23,13 @@ import { decisionAudit } from "./vex/decisions.js";
 export { VexUnavailableError } from "./orchestrator-routing.js";
 import { runPlanningStage } from "./workflow-stages.js";
 import { durableRunner, ensureTask, requiredSave, TransitionSaveError } from "./task-execution.js";
-import { operation, preparePlanExecution, adoptedSidePrompt, currentPlan, validateOperationTarget } from "./operations.js";
+import { operation, preparePlanExecution, retiredOperation, currentPlan, validateOperationTarget } from "./operations.js";
 import { runAside } from "./side-answers.js";
 import { beginFileEdits } from "./file-edits.js";
 import { artifactSnapshot, changedArtifacts } from "./system/artifacts.js";
 import { validRoute } from "../shared/config.js";
-import { existingFolder } from "./system/folders.js";
 import { prepareTurnPrompt, prepareRunnerPrompt } from "./orchestrator-prompts.js";
-import { loadMemory } from './memory/config.js';
-import { loadGlobalMemory } from './memory/global.js';
+import { resolveMemory, initializeMemory } from './memory/resolved.js';
 import { prepareTurnArtifacts, finishPlanArtifact } from "./orchestrator-artifacts.js";
 import { prepareTurnSkills } from "./orchestrator-skills.js";
 import {
@@ -88,14 +87,22 @@ export class Orchestrator {
     displayPrompt?: string,
     queuedOperation?: QueuedOperation,
   ): Promise<TurnOutcome> {
+    const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt, intent });
+    if (retired) throw new Error(retired);
+    if (intent === "aside" || (!intent && !queuedOperation && /^\/btw(?:\s|$)/.test(prompt))) return this.aside(prompt.replace(/^\/btw\s*/, ""), session, config, onProgress, signal, activateOnSave);
+    return this.store.withExecution(session, () => this.executeTurn(prompt, session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation));
+  }
+  private async executeTurn(
+    prompt: string, session: Session, config: Config, onProgress: (progress: Progress) => void,
+    signal?: AbortSignal, activateOnSave: boolean | (() => boolean) = true, intent?: OperationIntent,
+    displayPrompt?: string, queuedOperation?: QueuedOperation,
+  ): Promise<TurnOutcome> {
     const startedAt = performance.now();
+    const publicRequest = { id: randomUUID(), text: displayPrompt ?? prompt, display: !!displayPrompt };
+    const publicSystems: import("../shared/types.js").PublicEntry[] = [];
     const priorMemoryAttempts = new Set(session.attempts?.map(attempt => attempt.id));
     const memoryAttemptIds = () => session.attempts?.filter(attempt => !priorMemoryAttempts.has(attempt.id) && attempt.role === 'main' && attempt.memoryProvenance).map(attempt => attempt.id) ?? [];
     const prompts = loadRoutingPrompts(this.store.baseDir);
-    if (!intent && !queuedOperation && /^\/adopt(?:\s|$)/.test(prompt)) {
-      queuedOperation = { ...operation(prompt, session.id, session.activeTask?.id), intent: "adopt_side", sourceSideId: prompt.replace(/^\/adopt(?:\s+|$)/, "").trim() };
-      intent = "adopt_side";
-    }
     if (queuedOperation) {
       if (session.steeringRecords?.some(record => record.id === queuedOperation?.id))
         throw new Error("This queued operation is already recorded as steering; review delivery before submitting a new message.");
@@ -125,19 +132,14 @@ export class Orchestrator {
     }
     if (queuedOperation) validateOperationTarget(session, queuedOperation);
     if (intent === "aside") return this.aside(prompt.replace(/^\/btw(?:\s+|$)/, ""), session, config, onProgress, signal, activateOnSave);
-    if (intent === "adopt_side") {
-      if (!queuedOperation?.sourceSideId) throw new Error("Choose the source side answer before forwarding it");
-      await requiredSave(this.store, session, activateOnSave);
-      prompt = adoptedSidePrompt(session, queuedOperation.sourceSideId);
-      const side = session.sideAnswers!.find(item => item.id === queuedOperation.sourceSideId)!;
-      side.adopted = true;
-    }
     if (intent === "execute_plan" && session.executionSource) displayPrompt ??= "Executing saved plan in a fresh agent session.";
     const verifierTurn = intent === "verify_plan" || intent === "continue_verify";
-    // A stale or concurrent attempt record must never gate a new prompt. Live
-    // executions are already owned by their runner; new turns can proceed on
-    // the saved thread and the ledger keeps each attempt's outcome separately.
+    // Recover only attempts whose owners and registered children are no longer live.
     await this.store.recoverInterruptedAttempts(session, activateOnSave);
+    const effectiveMemory = await resolveMemory(session.projectPath, this.store.baseDir);
+    const memoryMessage = initializeMemory(session, effectiveMemory);
+    if (memoryMessage) onProgress({ kind: "system", text: memoryMessage });
+    await requiredSave(this.store, session, activateOnSave);
     const preparedSkills = await prepareTurnSkills({ prompt, session, config, store: this.store, activateOnSave, startedAt });
     if ("outcome" in preparedSkills) return preparedSkills.outcome;
     const { skills, routingTurns } = preparedSkills;
@@ -161,10 +163,12 @@ export class Orchestrator {
     const trace: PromptTrace = { version: 1, request: redactTrace(prompt), sections: [], calls: [], vex: [] };
     const runner = tracedRunner(this.runner, trace);
     const secretValues: string[] = [];
-    const systemMessages: string[] = [];
+    const systemMessages: string[] = memoryMessage ? [memoryMessage] : [];
+    if (memoryMessage) publicSystems.push({ id: randomUUID(), at: publicAt(session.activeTask?.id ?? session.id), role: "main", kind: "system", text: memoryMessage });
     const answeredQuestions: { question: string; answer: string }[] = [];
     const systemMessage = (text: string) => {
       systemMessages.push(text);
+      publicSystems.push({ id: randomUUID(), at: publicAt(session.activeTask?.id ?? session.id), role: "main", kind: "system", text });
       onProgress({ kind: "system", text });
     };
     const { choose } = createTurnRouting({
@@ -180,8 +184,6 @@ export class Orchestrator {
         vexAvailable = false;
       }
       const options = decisionRequest.options;
-      if (objective === "side source" && options.length !== 1)
-        throw new Error("Vex could not identify which side answer to adopt; specify its answer ID.");
       const preferredRoute = `${config.defaultRoute.model} at ${config.defaultRoute.effort} reasoning`;
       const choice = objective === "task control" ? (priorTask ? "continue" : "replace")
         : objective === "workflow" ? (session.kind === "planning" ? "plan" : "single")
@@ -296,13 +298,7 @@ export class Orchestrator {
             "Auto routing supports at most 12 model and effort pairs. Narrow /models.",
           );
         if (!verifierTurn && intent !== "revise_plan" && (priorTask || session.turns.length) && intent !== "execute_plan") {
-          control = intent === "adopt_side" ? "continue" : (await chooseWithFallback(controlRequest(request, session, prompts), "task control")).choice;
-          if (control === "adopt_side") {
-            const sources = (session.sideAnswers ?? []).filter(item => item.result && !item.error && item.taskId === session.activeTask?.id);
-            const selected = await chooseWithFallback({ question: "Which side answer did the user select to pass to the main task?", constraints: "Select only the side finding referred to by the user. Do not forward every answer.", context: { request, sources }, options: sources.map(item => ({ id: item.id, description: item.question })), decisionType: "routing" }, "side source");
-            const source = sources.find(item => item.id === selected.choice)!;
-            source.adopted = true; request = adoptedSidePrompt(session, source.id); prompt = request; control = "continue";
-          }
+          control = (await chooseWithFallback(controlRequest(request, session, prompts), "task control")).choice;
           taskRelation = control === "replace" ? "replace" : "continue";
           relationResolved = true;
           preserveWorkflow = ["continue", "reroute"].includes(control) && !!session.activeTask?.workflow;
@@ -368,10 +364,7 @@ export class Orchestrator {
       const { conversationArtifacts, planningTurn, planReference, planPath, planBefore, artifactsBefore } = await prepareTurnArtifacts({
         store: this.store, session, prompt, intent, taskRelation, save,
       });
-      const trustedFolders = await Promise.all(
-        (config.trustedFolders ?? []).map(existingFolder),
-      );
-      trustedFolders.push(conversationArtifacts);
+      const artifactWritableRoots = [conversationArtifacts];
       signal?.throwIfAborted();
       const workflow = session.activeTask?.workflow;
       handoff = workflow?.scoutHandoff;
@@ -389,7 +382,7 @@ export class Orchestrator {
           onProgress(progress);
         };
         const firstHandoff = await runPlanningStage({
-          request, routingTurns, enabled, prompts, routingState, choose: chooseWithFallback, runner: durableRunner(runner, this.store, session, "scout", "scout", activateOnSave, async id => { scoutAttemptId = id; }),
+          request, routingTurns, enabled, prompts, routingState, choose: chooseWithFallback, runner: durableRunner(runner, this.store, session, "scout", "scout", activateOnSave, async id => { scoutAttemptId = id; }, undefined, effectiveMemory, publicRequest, publicSystems),
           session, signal, onProgress: stageProgress, stages, skills,
           routeOverride: manualWorkflow?.routes.scout,
         });
@@ -447,16 +440,6 @@ export class Orchestrator {
       const executionPrompt = intent === "verify_plan" || intent === "continue_verify"
         ? `${promptWithHandoff}\n\nIndependently verify the plan. Propose precise changes for every finding. Work read-only; do not edit or save the plan.`
         : planningTurn ? planningPrompt(promptWithHandoff, session.projectPath, planPath!, planBefore ?? session.plan, await loadPlanningInstructions(), intent === "revise_plan" ? session.turns.at(-1)?.result : undefined) : promptWithHandoff;
-      const memoryConfig = (await loadMemory(session.projectPath, this.store.baseDir)).config;
-      const globalMemory = await loadGlobalMemory(this.store.baseDir);
-      const memoryRevision = `${memoryConfig?.revision ?? 'unconfigured'}:${globalMemory.config?.revision ?? (globalMemory.error ? 'unavailable' : 'unconfigured')}`;
-      if (session.memoryRevision !== memoryRevision && (memoryConfig || globalMemory.config || session.memoryRevision)) {
-        session.threadId = undefined;
-        session.verifierThreadId = undefined;
-        if (session.verifier) session.verifier.threadId = undefined;
-        session.memoryRevision = memoryRevision;
-        systemMessage('Memory settings changed. Starting a fresh agent thread with retained conversation history.');
-      }
       const { runnerPrompt, runThreadId, checkpoint, sections: runnerSections } = prepareRunnerPrompt({
         executionPrompt, session, intent, verifierTurn, planningTurn, skills,
       });
@@ -475,7 +458,7 @@ export class Orchestrator {
       const stageObjective = intent === "verify_plan" ? "Verify plan" : intent === "continue_verify" ? "Continue plan verification" : intent === "revise_plan" ? "Revise plan" : session.kind === "planning" ? "Draft plan" : "Complete request";
       let execution;
       try {
-        execution = await durableRunner(runner, this.store, session, role, verifierTurn ? "verify" : planningTurn ? "plan" : "final", activateOnSave, async id => { completedAttemptId = id; }).run(
+        execution = await durableRunner(runner, this.store, session, role, verifierTurn ? "verify" : planningTurn ? "plan" : "final", activateOnSave, async id => { completedAttemptId = id; }, undefined, effectiveMemory, publicRequest, publicSystems).run(
           runnerPrompt,
           session.projectPath,
           route,
@@ -501,10 +484,10 @@ export class Orchestrator {
           },
           signal,
           intent === "verify_plan" || intent === "continue_verify" ? "side" : planningTurn ? "planning" : "main",
-          trustedFolders,
+          artifactWritableRoots,
           config.approvalMode,
           conversationArtifacts,
-          { recallQuery: taskRelation === 'replace' || !runThreadId ? prompt : undefined },
+          { resolved: effectiveMemory, recallQuery: taskRelation === 'replace' || !runThreadId ? prompt : undefined },
         );
       } catch (error) {
         if (error instanceof CodexRunError) {
@@ -592,7 +575,7 @@ export class Orchestrator {
           result: execution.result,
           memoryAttemptId: completedAttemptId,
           ...(memoryAttemptIds().length ? { memoryAttemptIds: memoryAttemptIds() } : {}),
-          at: new Date().toISOString(),
+          at: publicAt(session.activeTask?.id ?? session.id),
           route,
           routeNote: note,
           ...(systemMessages.length ? { systemMessages } : {}),
@@ -606,7 +589,8 @@ export class Orchestrator {
           routing,
           estimatedCostUsd,
         },
-      ].slice(-20);
+      ];
+      transferPublic(session, (session.attempts ?? []).filter(a => !priorMemoryAttempts.has(a.id) && a.role !== 'status' && a.role !== 'aside'), session.turns.at(-1)!, [], publicSystems);
       const completedAttempt = session.attempts!.find(item => item.id === completedAttemptId)!;
       completedAttempt.observations.push({ kind: "artifacts", paths: artifacts });
       if (!verifierTurn && session.activeTask) { session.activeTask.latestOutcome = execution.result.slice(0, 2000); session.activeTask.failed = false; session.activeTask.assessment = "unknown"; }
@@ -628,6 +612,7 @@ export class Orchestrator {
         estimatedCostUsd,
       };
     } catch (error) {
+      error = publicFailure(session, error);
       await finishFileEdits();
       if (error instanceof TransitionSaveError) throw error;
       const cancelled = !!signal?.aborted;
@@ -655,7 +640,7 @@ export class Orchestrator {
           ...(intent ? { intent } : {}),
           ...(queuedOperation ? { operation: queuedOperation } : {}),
           result: cancelled ? "Turn cancelled by user" : String(error),
-          at: new Date().toISOString(),
+          at: publicAt(session.activeTask?.id ?? session.id),
           route,
           routeNote: note,
           ...(systemMessages.length ? { systemMessages } : {}),
@@ -670,7 +655,8 @@ export class Orchestrator {
           stages,
           routing,
         },
-      ].slice(-20);
+      ];
+      transferPublic(session, (session.attempts ?? []).filter(a => !priorMemoryAttempts.has(a.id) && a.role !== 'status' && a.role !== 'aside'), session.turns.at(-1)!, repeatedFailure && !retainedTurns.includes(previousFailure!) ? [...(previousFailure?.publicTranscript ?? []), { id: `failure:${previousFailure!.at}`, at: previousFailure!.at, role: "main", kind: "system", text: previousFailure!.result }] : [], publicSystems);
       if (!verifierTurn && relationResolved && session.activeTask) { session.activeTask.latestOutcome = String(error).slice(0, 2000); session.activeTask.failed = true; session.activeTask.assessment = "unknown"; }
       await save();
       throw error;

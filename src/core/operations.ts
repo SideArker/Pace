@@ -58,7 +58,7 @@ export async function saveRoutingSelection(
 ): Promise<Session> {
   // Startup conversations stay in memory until their first persisted action.
   if (!source.revision) await store.saveChanges(source, activate);
-  return store.update(source, latest => {
+  return store.updateIdle(source, latest => {
     if (latest.attempts?.some(attempt => attempt.status === "running" &&
       (attempt.role === "main" || attempt.role === "scout" || attempt.role === "verifier" ||
         (attempt.role === "status" && ["checkpoint", "native_compaction"].includes(attempt.stage)))))
@@ -104,9 +104,11 @@ export async function preparePlanExecution(store: PaceStore, source: Session, co
   await store.saveChanges(session);
   return { session, prompt, completed: false };
 }
-export function adoptedSidePrompt(session: Session, sourceSideId: string): string {
-  const answer = session.sideAnswers?.find(item => item.id === sourceSideId);
-  if (!answer?.result || answer.error) throw new Error("Side answer is unavailable or failed.");
-  if (answer.taskId && answer.taskId !== session.activeTask?.id) throw new Error("Side answer belongs to a different task. Select that task before forwarding it.");
-  return `Use this explicitly selected side answer as evidence for the active task. Verify relevant findings before acting.\nSource side answer: ${answer.id}; attempt: ${answer.attemptId}; snapshot: ${answer.snapshotAt}; author: ${answer.route.model} ${answer.route.effort}\nQuestion: ${answer.question}\nAnswer:\n${answer.result}`;
+/** Legacy records remain inspectable, but can never become ordinary prompts or executable work. */
+export function retiredOperation(value: string | { text?: string; prompt?: string; intent?: import("../shared/types.js").OperationIntent; sourceSideId?: string; operation?: QueuedOperation } | undefined): string | undefined {
+  if (!value) return;
+  const text = typeof value === "string" ? value : value.text ?? value.prompt ?? "";
+  if (typeof value !== "string" && (value.intent === "adopt_side" || value.sourceSideId || retiredOperation(value.operation))) return "Unsupported command: /adopt is retired. Remove this blocked operation; /btw remains read-only.";
+  if (/^\s*\/adopt(?:\s|$)/i.test(text)) return "Unsupported command: /adopt is retired. Remove this blocked operation; /btw remains read-only.";
+  if (/^\s*\/trust(?:\s|$)/i.test(text)) return "Unsupported command: /trust is retired. Request Approval writes only to the project and conversation artifacts.";
 }

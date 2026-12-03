@@ -1,3 +1,4 @@
+import { recordPublicProgress, publicText, publicFailure, finishPublic } from "./public-transcript.js";
 import { taskCriteria } from "./task-assessment.js";
 import { randomUUID } from "node:crypto";
 import type { AgentRole, Session, StageAttempt, WorkflowShape } from "../shared/types.js";
@@ -6,8 +7,7 @@ import { CodexRunError } from "../integrations/codex-types.js";
 import { registerActiveAttempt, type PaceStore } from "./sessions.js";
 import { costForUsage, PRICE_SNAPSHOT } from "./routing/pricing.js";
 import { updateAgentTasks } from "./tasks.js";
-import { loadMemory } from './memory/config.js';
-import { loadGlobalMemory } from './memory/global.js';
+import { resolveMemory, type ResolvedMemory } from './memory/resolved.js';
 import { finishMemoryAttempt, type MemoryScope } from './memory/access.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -32,6 +32,9 @@ export function durableRunner(
   runner: CodexRunner, store: PaceStore, session: Session, role: AgentRole, stage: string,
   activate: boolean | (() => boolean), after?: (attemptId: string) => Promise<void>,
   created?: (attemptId: string) => void,
+  resolvedMemory?: ResolvedMemory,
+  publicRequest?: StageAttempt["publicRequest"],
+  publicBefore?: import("../shared/types.js").PublicEntry[],
 ): CodexRunner {
   return { async run(...args) {
     const [, , route, threadId, output, signal] = args;
@@ -39,7 +42,9 @@ export function durableRunner(
     const id = randomUUID();
     let memoryScope: MemoryScope | undefined;
     const taskId = session.activeTask?.id ?? session.id;
+    const lease = await store.ownAttempt(session, id);
     const record: StageAttempt = {
+      owner: lease.owner, publicRequest, publicTranscript: publicBefore?.splice(0),
       taskCriteria: structuredClone(taskCriteria(session.activeTask)),
       pricing: structuredClone(PRICE_SNAPSHOT),
       id, taskId, generation: session.activeTask?.workflow?.generation ?? 0, role, stage,
@@ -53,7 +58,7 @@ export function durableRunner(
     };
     setStageStatus("running");
     try { await requiredSave(store, session, activate); }
-    catch (error) { releaseAttempt(); throw error; }
+    catch (error) { releaseAttempt(); await lease.release(); throw error; }
     const current = () => session.attempts!.find(item => item.id === id)!;
     let progressSave: Promise<void> | undefined;
     let saveAgain = false;
@@ -87,8 +92,10 @@ export function durableRunner(
         throw error;
       }
     };
-    const progress = (event: Progress) => {
+    const progress = (raw: Progress) => {
+      const event = recordPublicProgress(session, current(), raw);
       const attempt = current();
+      if (event.kind === "process") return lease.registerChild(event.pid).then(async () => { attempt.owner = structuredClone(lease.owner); await saveProgress(); });
       if (event.kind === "thread") attempt.threadId = event.text;
       if (event.kind === "activity") {
         const index = activityObservations.get(event.id) ?? attempt.observations.length;
@@ -117,10 +124,10 @@ export function durableRunner(
     let execution: Execution;
     try {
       if (role !== 'status' && !args[10]?.disabled) {
-        const global = await loadGlobalMemory(store.baseDir);
-        if (global.config?.enabled) args[10] = { ...args[10], global: structuredClone(global.config) };
-        if (global.error) await output({ kind: 'system', text: `${global.error}. Continuing without global preferences.` });
-        const state = await loadMemory(session.projectPath, store.baseDir);
+        const memory = args[10]?.resolved ?? resolvedMemory ?? await resolveMemory(session.projectPath, store.baseDir);
+        if (memory.global?.enabled) args[10] = { ...args[10], global: structuredClone(memory.global) };
+        for (const text of memory.messages) await progress({ kind: 'system', text });
+        const state = { config: memory.project };
         if (state.config?.enabled) {
           const git = async (...command: string[]) => (await promisify(execFile)('git', command, { cwd: session.projectPath, timeout: 3000 })).stdout.trim();
           memoryScope = { config: state.config, baseDir: store.baseDir, sessionId: session.id, taskId, attemptId: id, role, startedAt: record.startedAt,
@@ -128,16 +135,18 @@ export function durableRunner(
             branch: await git('branch', '--show-current').catch(() => undefined), commit: await git('rev-parse', 'HEAD').catch(() => undefined) };
           current().memoryProvenance = { projectId: state.config.id, branch: memoryScope.branch, commit: memoryScope.commit };
           args[10] = { ...args[10], scope: memoryScope };
-        } else if (state.state === 'unavailable') await output({ kind: 'system', text: `Project memory degraded: ${state.error}. Continuing without memory.` });
+        }
       }
       try {
         execution = await runner.run(...[...args.slice(0, 4), progress, ...args.slice(5)] as Parameters<CodexRunner["run"]>);
         if (!execution.completed) throw new CodexRunError("Codex invocation did not complete", execution.usage, execution.context,
           { threadId: execution.threadId, turnId: execution.turnId, route: execution.route ?? route, knownUsage: execution.knownUsage, usageComplete: execution.usageComplete ?? !!execution.usage });
       } catch (error) {
+        error = publicFailure(session, error);
         const attempt = current();
         attempt.status = signal?.aborted ? "cancelled" : "failed";
-        attempt.error = String(error);
+        attempt.error = publicText(session, String(error));
+        finishPublic(attempt);
         if (error instanceof CodexRunError) {
           attempt.usage = error.usage; attempt.knownUsage = error.accounting?.knownUsage ?? error.usage;
           attempt.usageComplete = error.accounting?.usageComplete ?? !!error.usage;
@@ -146,11 +155,13 @@ export function durableRunner(
         finish(attempt, started);
         setStageStatus(attempt.status);
         await persistResult();
-        if (memoryScope) await finishMemoryAttempt(memoryScope, false).catch(error => output({ kind: 'system', text: `Memory capture degraded: ${String(error)}` }));
+        if (memoryScope) await finishMemoryAttempt(memoryScope, false).catch(error => progress({ kind: 'system', text: `Memory capture degraded: ${String(error)}` }));
         throw error;
       }
       const attempt = current();
       attempt.status = signal?.aborted ? "cancelled" : execution.completed ? "completed" : "failed";
+      execution = { ...execution, result: publicText(session, execution.result) };
+      finishPublic(attempt, execution.result);
       attempt.result = execution.result; attempt.threadId = execution.threadId ?? attempt.threadId; attempt.turnId = execution.turnId;
       attempt.usage = execution.usage; attempt.knownUsage = execution.knownUsage ?? execution.usage;
       attempt.usageComplete = execution.usageComplete ?? !!execution.usage;
@@ -159,13 +170,14 @@ export function durableRunner(
       finish(attempt, started);
       setStageStatus(attempt.status);
       await persistResult();
-      if (memoryScope) await finishMemoryAttempt(memoryScope, true).catch(error => output({ kind: 'system', text: `Memory capture degraded: ${String(error)}` }));
+      if (memoryScope) await finishMemoryAttempt(memoryScope, true).catch(error => progress({ kind: 'system', text: `Memory capture degraded: ${String(error)}` }));
       await after?.(id);
       return execution;
     } finally {
       if (autosaveTimer) clearInterval(autosaveTimer);
       await progressSave?.catch(() => {});
       releaseAttempt();
+      await lease.release();
     }
   } };
 }
@@ -182,7 +194,7 @@ export function taskAccounting(session: Session, taskId?: string) {
 }
 
 /** Manual compaction changes context, but its inference cost belongs to the same ledger. */
-export async function compactSession(
+async function compactSessionUnlocked(
   store: PaceStore, session: Session,
   runner: Pick<import("../integrations/app-server-runner.js").AppServerRunner, "compact">,
   progress: (event: Progress) => void | Promise<void>, signal?: AbortSignal,
@@ -211,4 +223,8 @@ export async function compactSession(
   if (session.contextByThread) delete session.contextByThread[threadId];
   await requiredSave(store, session, activate);
   return result!;
+}
+
+export async function compactSession(...args: Parameters<typeof compactSessionUnlocked>) {
+  return args[0].withExecution(args[1], () => compactSessionUnlocked(...args));
 }

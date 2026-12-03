@@ -56,7 +56,7 @@ export function handoffPrompt(
 }
 export function retainedConversationPrompt(prompt: string, session: Session, role: "main" | "verifier" = "main"): string {
   if (session.threadId) return prompt;
-  const retained = session.turns.filter(turn => !turn.failed);
+  const retained = session.turns.slice(-20).filter(turn => !turn.failed);
   const represented = new Set(retained.flatMap(turn => turn.steeringRecordIds ?? []));
   const legacyTexts = new Set(retained.filter(turn => !turn.steeringRecordIds).flatMap(turn => turn.steeringPrompts ?? []));
   const steering = (session.steeringRecords ?? []).filter(record =>
