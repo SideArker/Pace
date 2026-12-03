@@ -1,4 +1,5 @@
 import { EFFORTS, isGpt6OrNewer, isRecord } from "../shared/config.js";
+import { PACE_VERSION } from "../shared/version.js";
 import type { Effort } from "../shared/types.js";
 import { AppServer, type AppServerConnection } from "./app-server-process.js";
 
@@ -41,7 +42,7 @@ export async function readAvailableModels(
   const timeout = setTimeout(() => server.kill(), 10_000);
   try {
     await server.request("initialize", {
-      clientInfo: { name: "pace", title: "Pace", version: "0.1.0" },
+      clientInfo: { name: "pace", title: "Pace", version: PACE_VERSION },
       capabilities: null,
     });
     server.notify("initialized", {});

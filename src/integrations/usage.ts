@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { PACE_VERSION } from "../shared/version.js";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
@@ -92,7 +93,7 @@ export async function readUsageLimits(): Promise<UsageLimits | undefined> {
       child.on("close", () => finish());
       child.stdin.on("error", () => finish());
       child.stdin.write(JSON.stringify({ id: 1, method: "initialize", params: {
-        clientInfo: { name: "pace", title: "Pace", version: "0.1.0" }, capabilities: null,
+        clientInfo: { name: "pace", title: "Pace", version: PACE_VERSION }, capabilities: null,
       } }) + "\n");
     });
   } catch {

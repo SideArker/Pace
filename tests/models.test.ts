@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { parseModelPage, readAvailableModels } from "../src/integrations/models.js";
+import { PACE_VERSION } from "../src/shared/version.js";
 import type { AppServerConnection } from "../src/integrations/app-server-process.js";
 
 const entry = (model: string, efforts = ["low", "high"], hidden = false) => ({
@@ -18,6 +19,7 @@ it("uses Codex model IDs, supported efforts, and pagination without duplicate en
   });
   const server = { request, notify: vi.fn(), kill: vi.fn(), setRequestHandler: vi.fn(), respond: vi.fn() } satisfies AppServerConnection;
   const models = await readAvailableModels(() => server);
+  expect(request).toHaveBeenCalledWith("initialize", { clientInfo: { name: "pace", title: "Pace", version: PACE_VERSION }, capabilities: null });
   expect(models.map(model => model.model)).toEqual(["gpt-6.2-sol", "gpt-6.1-terra"]);
   expect(models[1]).toEqual({ model: "gpt-6.1-terra", efforts: ["medium", "ultra", "high"], defaultEffort: "high" });
   expect(request).toHaveBeenCalledWith("model/list", { cursor: "page-2", includeHidden: false });

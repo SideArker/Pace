@@ -5,6 +5,7 @@ export type ApprovalDecision = "accept" | "decline";
 export type UserQuestion = { id: string; header: string; question: string; options: { label: string; description: string }[]; isOther: boolean; isSecret: boolean };
 export type UserAnswers = Record<string, { answers: string[] }>;
 export type Progress = (
+  | { kind: "process"; pid: number }
   | { kind: "prompt"; threadId: string; input: unknown[] }
   | { kind: "handoff"; text: string }
   | { kind: "steering"; steer?: (prompt: string) => Promise<void> }
@@ -45,9 +46,9 @@ export interface CodexRunner {
     onProgress: (progress: Progress) => void | Promise<void>,
     signal?: AbortSignal,
     mode?: RunnerMode,
-    trustedFolders?: string[],
+    artifactWritableRoots?: string[],
     approvalMode?: ApprovalMode,
     artifactDirectory?: string,
-    memory?: { scope?: import('../core/memory/access.js').MemoryScope; global?: import('../core/memory/global.js').GlobalMemory; recallQuery?: string; disabled?: boolean },
+    memory?: { resolved?: import("../core/memory/resolved.js").ResolvedMemory; scope?: import('../core/memory/access.js').MemoryScope; global?: import('../core/memory/global.js').GlobalMemory; recallQuery?: string; disabled?: boolean },
   ): Promise<Execution>;
 }
