@@ -1,10 +1,11 @@
 import { terminalLink } from "../core/system/links.js";
 import { ColorSweep, WorkSpinner } from "./WorkingStatus.js";
 import { useTheme } from "../shared/colors.js";
+import { ThemedRule } from "./ThemedRule.js";
 import { Box, Text } from "ink";
 import { stripVTControlCharacters } from "node:util";
 import { MarkdownText } from "./TranscriptMarkdown.js";
-import { previewCommandDetail, summarizeCommand } from "./shell-runner.js";
+import { summarizeCommand } from "./shell-runner.js";
 export { Header } from "./Header.js";
 export { letterGradients } from "./Header.js";
 
@@ -42,22 +43,6 @@ export type Line = {
   streaming?: boolean;
 };
 
-// Ink can only append settled lines to terminal history. Keep running activity
-// live, along with later lines that may still need to be redrawn.
-export function splitTranscript(lines: Line[]): { history: Line[][]; live: Line[] } {
-  let settledEnd = lines.findIndex(line => line.streaming || line.activity && !line.activity.completed);
-  if (settledEnd < 0) settledEnd = lines.length;
-  while (settledEnd > 0 && lines[settledEnd - 1]?.activity?.category === "thinking") settledEnd--;
-
-  const history: Line[][] = [];
-  for (const line of lines.slice(0, settledEnd)) {
-    const group = history.at(-1);
-    if (line.activity?.category === "thinking" && group?.[0]?.activity?.category === "thinking") group.push(line);
-    else history.push([line]);
-  }
-  return { history, live: lines.slice(settledEnd) };
-}
-
 export function settleTurnActivities(lines: Line[], turnId: number, now = Date.now()): Line[] {
   const prefix = `turn-${turnId}-`;
   return lines.map(line => line.sourceId?.startsWith(prefix) && line.activity && !line.activity.completed
@@ -75,7 +60,7 @@ const activityColors = {
   plan: "accent",
 } as const;
 
-function activityTitle(line: Line, width: number): string {
+function activityTitle(line: Line, width: number, full = false): string {
   const activity = line.activity!;
   const text = line.text.replace(/^(?:Running|Ran|Failed): /, "");
   if (activity.category === "thinking") {
@@ -90,10 +75,10 @@ function activityTitle(line: Line, width: number): string {
     const bash = /^Bash: ([\s\S]*)$/.exec(command);
     const body = shell?.[1] ?? bash?.[1] ?? command;
     const read = /^(?:cat|head|tail)[ \t]+([^\n|;&]+)$/.exec(body);
-    if (body.includes("\n")) return `${shell ? "PS" : "Bash"}(${summarizeCommand(body, Math.max(24, Math.min(45, width - 12)))}) ...`;
+    if (body.includes("\n") && !full) return `${shell ? "PS" : "Bash"}(${summarizeCommand(body, Math.max(24, Math.min(45, width - 12)))}) ...`;
     const maxCmdLen = 45;
     const trimmed = (read && !read[1]!.trim().startsWith("-") ? read[1]! : body).trim().replace(/\s+/g, " ");
-    const shortBody = trimmed.length > maxCmdLen ? `${trimmed.slice(0, maxCmdLen).trimEnd()}…` : trimmed;
+    const shortBody = !full && trimmed.length > maxCmdLen ? `${trimmed.slice(0, maxCmdLen).trimEnd()}…` : trimmed;
     const prefix = read && !read[1]!.trim().startsWith("-") ? "Read" : shell ? "PS" : "Bash";
     return `${prefix}(${shortBody}) ...`;
   }
@@ -105,7 +90,7 @@ function activityTitle(line: Line, width: number): string {
 
 function DiffDetail({ detail, livePreview }: { detail: string; livePreview: boolean }) {
   const theme = useTheme();
-  const lines = detail.slice(-12000).split("\n");
+  const lines = (livePreview ? detail.slice(-12000) : detail).split("\n");
   return <Box flexDirection="column">{(livePreview ? lines.slice(-2) : lines).map((line, index) => (
     <Text key={index} color={line.startsWith("+") && !line.startsWith("+++") ? theme.success : line.startsWith("-") && !line.startsWith("---") ? theme.error : theme.muted} wrap={livePreview ? "truncate" : "wrap"}>{line || " "}</Text>
   ))}</Box>;
@@ -233,8 +218,8 @@ export function Transcript({
                   <Text color={!line.activity.completed ? theme.dim : line.activity.outcome === "failure" ? theme.error : theme.secondary}>{line.activity.completed ? "■" : <WorkSpinner tick={tick} />}</Text>
                 </Box>
                 <Box flexShrink={1}>
-                  <Text wrap={line.activity.category === "command" ? "truncate" : undefined} color={theme[activityColors[line.activity.category]]} bold={line.activity.category === "command"}>
-                    {!line.activity.completed && !expanded ? <ColorSweep text={activityTitle(line, width)} tick={tick} /> : <>◆ {activityTitle(line, width)}</>}
+                  <Text wrap={preview ? "truncate" : "wrap"} color={theme[activityColors[line.activity.category]]} bold={line.activity.category === "command"}>
+                    {!line.activity.completed && !expanded ? <ColorSweep text={activityTitle(line, width)} tick={tick} /> : <>◆ {activityTitle(line, width, expanded)}</>}
                   </Text>
                 </Box>
                 {line.activity.detail ? (
@@ -260,14 +245,14 @@ export function Transcript({
                 >
                   {line.activity.category === "files"
                     ? <DiffDetail detail={line.activity.detail} livePreview={preview} />
-                    : <Text color={theme.dim} wrap={preview || line.activity.category === "command" ? "truncate" : "wrap"}>{preview
+                    : <Text color={theme.dim} wrap={preview ? "truncate" : "wrap"}>{preview
                       ? line.activity.detail.slice(-500).split("\n").slice(-2).join("\n")
-                      : line.activity.category === "command" ? previewCommandDetail(line.activity.detail) : line.activity.detail.slice(-12000)}</Text>}
+                      : line.activity.detail}</Text>}
                 </Box>
               ) : null}
             </Box>
           ) : line.role === "divider" ? (
-            <Text color={theme.border}>{"─".repeat(dividerLength)}</Text>
+            <ThemedRule width={dividerLength} />
           ) : line.role === "meta" ? (
             <Box marginLeft={1} width={width ? Math.max(10, width - 1) : undefined}>
               <Text color={theme.dim}>{line.text}</Text>

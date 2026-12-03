@@ -1,4 +1,5 @@
-import type { Session, TurnSummary } from "../shared/types.js";
+import { publicSnapshot, unfinalizedPublic } from "../core/public-transcript.js";
+import type { PublicEntry, Session, TurnSummary } from "../shared/types.js";
 import { formatTurnFooter } from "./turn-format.js";
 import type { Line } from "./Transcript.js";
 
@@ -7,7 +8,10 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
   lines: Line[];
   nextId: number;
 } {
+  targetSession = publicSnapshot(targetSession, targetSession);
   const lines: Line[] = [];
+  const appendEntry = (entry: PublicEntry) => lines.push({ id: id++, role: entry.kind === 'message' ? 'codex' : entry.kind === 'activity' ? 'activity' : entry.kind, text: entry.text,
+    sourceId: entry.id, spaceBefore: false, ...(entry.activity ? { activity: { ...entry.activity, completed: true } } : {}) });
   let id = firstId;
   if (targetSession.executionSource) lines.push({ id: id++, role: "plan", text: targetSession.executionSource.plan, spaceBefore: false });
   for (const turn of targetSession.turns) {
@@ -15,6 +19,15 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
       id: id++, role: turn.displayPrompt ? "system" : "you",
       text: turn.displayPrompt ?? turn.prompt, spaceBefore: lines.length > 0,
     });
+    if (turn.publicTranscript) {
+      for (const prompt of turn.steeringPrompts ?? []) lines.push({ id: id++, role: "you", text: `Steering: ${prompt}`, spaceBefore: false });
+      for (const handoff of handoffsForTurn(turn)) lines.push({ id: id++, role: "handoff", text: handoff, spaceBefore: false });
+      for (const entry of turn.publicTranscript) {
+        const attempt = targetSession.attempts?.find(item => item.id === entry.attemptId);
+        if (entry.kind === 'message' && attempt?.role === 'scout' && entry.text === attempt.result && handoffsForTurn(turn).length) continue;
+        appendEntry(entry);
+      }
+    } else {
     for (const message of turn.systemMessages ?? []) lines.push({
       id: id++, role: "system", text: message, spaceBefore: false,
     });
@@ -28,7 +41,16 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
     for (const item of turn.questions ?? []) lines.push({
       id: id++, role: "question", text: `${item.question}\nYou: ${item.answer}`, spaceBefore: false,
     });
-    lines.push({ id: id++, role: turn.cancelled ? "meta" : turn.failed ? "error" : "codex", text: turn.result, spaceBefore: false });
+    // A legacy interval is usable only for attempts still belonging to this retained history.
+    const index = targetSession.turns.indexOf(turn);
+    const lower = targetSession.turns[index - 1]?.at ?? targetSession.createdAt;
+    for (const attempt of targetSession.attempts ?? []) {
+      if (attempt.role === 'aside' || attempt.role === 'status' || attempt.publicInactive || attempt.publicTurnAt || attempt.startedAt < lower || attempt.startedAt > turn.at) continue;
+      for (const observation of attempt.observations) if (observation.kind === 'answer' && observation.text && observation.text !== turn.result)
+        lines.push({ id: id++, role: 'codex', text: observation.text, sourceId: `legacy:${attempt.id}:${attempt.observations.indexOf(observation)}`, spaceBefore: false });
+    }
+    }
+    if (!turn.publicTranscript?.some(entry => entry.kind === 'message' && entry.text === turn.result)) lines.push({ id: id++, role: turn.cancelled ? "meta" : turn.failed ? "error" : "codex", text: turn.result, spaceBefore: false });
     if (turn.intent === "verify_plan" && !turn.failed) lines.push({
       id: id++, role: "verify-actions",
       text: "Planner: `/plan <zmiany>` · verifier: użyj `v <wiadomość>`",
@@ -44,6 +66,24 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
       id: id++, role: "artifact", text: artifactPath(artifact), spaceBefore: false,
     });
     lines.push({ id: id++, role: "divider", text: "", spaceBefore: false });
+  }
+  const pendingEntries = unfinalizedPublic(targetSession);
+  const pendingAttempts = new Set(pendingEntries.map(entry => entry.attemptId));
+  const requests = new Set<string>();
+  for (const attempt of targetSession.attempts ?? []) if (pendingAttempts.has(attempt.id) && attempt.publicRequest && !requests.has(attempt.publicRequest.id)) {
+    requests.add(attempt.publicRequest.id);
+    lines.push({ id: id++, role: attempt.publicRequest.display ? 'system' : 'you', text: attempt.publicRequest.text, spaceBefore: true });
+  }
+  for (const entry of pendingEntries) appendEntry(entry);
+  for (const side of [...targetSession.sideAnswers ?? []].sort((a, b) => a.snapshotAt.localeCompare(b.snapshotAt))) {
+    lines.push({ id: id++, role: 'you', text: `/btw ${side.question}`, sourceId: `side:${side.id}:question`, spaceBefore: true });
+    const entries = targetSession.attempts?.find(attempt => attempt.id === side.attemptId)?.publicTranscript ?? [];
+    for (const entry of entries) {
+      if (entry.kind === 'message') lines.push({ id: id++, role: 'side', text: entry.text, sourceId: entry.id, spaceBefore: false });
+      else appendEntry(entry);
+    }
+    const result = side.error ?? side.result ?? '[Side answer interrupted]';
+    if (!entries.some(entry => entry.kind === 'message' && entry.text === result)) lines.push({ id: id++, role: side.error ? 'error' : 'side', text: result, sourceId: `side:${side.id}:answer`, spaceBefore: false });
   }
   if (targetSession.deferredTurn) lines.push({
     id: id++, role: "meta", spaceBefore: false,

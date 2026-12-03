@@ -90,3 +90,28 @@ it("renders saved system messages when rebuilding the active transcript", () => 
     "Pace switched to planning mode", "Vex chose plan",
   ]);
 });
+
+it('initializes saved history once even when background diagnostics created cache rows first', () => {
+  const session = newSession('/project', 'manual');
+  session.turns = Array.from({ length: 30 }, (_, index) => ({ prompt: `request-${index}`, result: `answer-${index}`, at: `${index}` }));
+  const sessionLines = { current: new Map<string, Line[]>() };
+  const hydratedTranscripts = { current: new Set<string>() };
+  const options = {
+    store: {} as PaceStore, nextId: { current: 1 }, activeSessionId: { current: session.id },
+    sessionLines, hydratedTranscripts, preSessionLines: { current: [] }, lastReasoningTokens: { current: new Map<string, number>() },
+    setLines: () => {}, setProcesses: () => {},
+  };
+  const actions = createTranscriptActions(options);
+  actions.addFor(session.id, 'error', 'Earlier background load failed');
+  actions.renderSessionTurns(session, { initialize: true });
+  expect(sessionLines.current.get(session.id)?.filter(line => line.role === 'codex')).toHaveLength(30);
+  expect(sessionLines.current.get(session.id)?.filter(line => line.text === 'Earlier background load failed')).toHaveLength(1);
+  // Recreating actions during a React render must retain the hydration marker.
+  createTranscriptActions(options).renderSessionTurns(session, { initialize: true });
+  expect(sessionLines.current.get(session.id)?.filter(line => line.role === 'codex')).toHaveLength(30);
+  expect(sessionLines.current.get(session.id)?.filter(line => line.text === 'Earlier background load failed')).toHaveLength(1);
+  // Cache eviction still reconstructs the complete saved transcript.
+  sessionLines.current.delete(session.id);
+  createTranscriptActions(options).renderSessionTurns(session, { initialize: true });
+  expect(sessionLines.current.get(session.id)?.filter(line => line.role === 'codex')).toHaveLength(30);
+});
