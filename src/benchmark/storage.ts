@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, unlink, readdir, lstat, open, rm } from 'node:
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostname } from 'node:os';
+import { processIdentity, processIsLive } from '../core/process-lock.js';
 import { isDebugBuild } from '../core/build-mode.js';
 export const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const resultsRoot = join(repositoryRoot,'benchmark/results');
@@ -38,22 +39,10 @@ export async function runDirectory(id: string, root=resultsRoot) {
   if ((await lstat(dir)).isSymbolicLink()) throw new Error('Run directory cannot be a symlink');
   return dir;
 }
-async function processIdentity(pid: number) {
-  if(process.platform!=='linux')return undefined;
-  const fields=(await readFile(`/proc/${pid}/stat`,'utf8')).split(') ')[1]!.split(' ');
-  return {start:fields[19],zombie:fields[0]==='Z'};
-}
-async function owner(pid:number) {return (await processIdentity(pid))?.start;}
-async function ownerIsLive(item:{pid:number;start?:string}) {
-  if(!Number.isSafeInteger(item.pid)||item.pid<=0)throw new Error('Invalid benchmark lock owner; inspect lock before recovery');
-  try {
-    process.kill(item.pid,0);
-    const identity=await processIdentity(item.pid);
-    return !identity?.zombie&&(!item.start||!identity||identity.start===item.start);
-  } catch(error) {
-    if(['ESRCH','ENOENT'].includes((error as NodeJS.ErrnoException).code??''))return false;
-    throw error;
-  }
+async function owner(pid: number) { return (await processIdentity(pid)).start; }
+async function ownerIsLive(item: { pid: number; start?: string }) {
+  if (!Number.isSafeInteger(item.pid) || item.pid <= 0) throw new Error('Invalid benchmark lock owner; inspect lock before recovery');
+  return processIsLive(item);
 }
 export async function acquireLock(root: string) {
   await mkdir(root,{recursive:true});
