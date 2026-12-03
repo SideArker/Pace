@@ -1,8 +1,9 @@
 import { PassThrough, Writable } from "node:stream";
-import React from "react";
+import React, { useMemo } from "react";
 import { Box, render, Static, Text } from "ink";
 import { describe, expect, it } from "vitest";
-import { settleTurnActivities, splitTranscript, Transcript, type Line } from "../src/components/Transcript.js";
+import { settleTurnActivities, Transcript, type Line } from "../src/components/Transcript.js";
+import { TranscriptHistory } from "../src/components/transcript-history.js";
 import { HeaderLogo } from "../src/components/Header.js";
 
 class TerminalOutput extends Writable {
@@ -18,12 +19,13 @@ class TerminalOutput extends Writable {
 }
 
 function View({ lines, status, resetKey = 0, showHeader = true, expanded = false }: { lines: Line[]; status: string; resetKey?: number; showHeader?: boolean; expanded?: boolean }) {
-  const { history, live } = splitTranscript(lines);
+  const transcript = useMemo(() => new TranscriptHistory(), [resetKey]);
+  const { history, live } = transcript.update(lines, expanded);
   return <Box flexDirection="column">
     <Static key={resetKey} items={[...(showHeader ? [{ kind: "logo" as const }] : []), ...history.map(group => ({ kind: "lines" as const, group }))]}>
-      {item => item.kind === "logo" ? <HeaderLogo key="logo" width={80} /> : <Transcript key={item.group[0]?.id} lines={item.group} outputsExpanded={expanded} detailsExpanded={expanded} />}
+      {(item, index) => item.kind === "logo" ? <HeaderLogo key="logo" width={80} /> : <Transcript key={index} lines={item.group} outputsExpanded={expanded} detailsExpanded={expanded} />}
     </Static>
-    <Transcript lines={live.slice(-3)} outputsExpanded={expanded} detailsExpanded={expanded} livePreview />
+    <Transcript lines={live} outputsExpanded={expanded} detailsExpanded={expanded} livePreview />
     <Text>{status}</Text>
   </Box>;
 }
@@ -77,6 +79,33 @@ describe("native terminal history", () => {
     expect(output.match(/Inspection finished\./g)).toHaveLength(1);
     expect(output).toContain("Inspecting files");
     expect(output).not.toContain("\x1b[2J");
+  });
+
+  it("prints messages past a pending tool and appends its late completion only once", async () => {
+    const stdout = new TerminalOutput();
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const tool: Line = { id: 1, role: 'activity', text: 'Tool started', spaceBefore: false,
+      activity: { category: 'tool', completed: false } };
+    const messages: Line[] = Array.from({ length: 35 }, (_, index) => ({ id: index + 2, role: 'codex', text: `MESSAGE-${index}-END`, spaceBefore: false }));
+    const instance = render(<View lines={[tool]} status="Working" showHeader={false} />, {
+      stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false,
+      alternateScreen: false, maxFps: 1000,
+    });
+    try {
+      await instance.waitUntilRenderFlush();
+      instance.rerender(<View lines={[tool, ...messages]} status="Working" showHeader={false} />);
+      await instance.waitUntilRenderFlush();
+      for (let index = 0; index < 35; index++) expect(stdout.writes.join('')).toContain(`MESSAGE-${index}-END`);
+      const completed = { ...tool, text: 'Inspection completed', activity: { ...tool.activity!, completed: true } };
+      for (let index = 0; index < 4; index++) {
+        instance.rerender(<View lines={[completed, ...messages]} status={`Ready ${index}`} showHeader={false} />);
+        await instance.waitUntilRenderFlush();
+      }
+      const output = stdout.writes.join('');
+      for (let index = 0; index < 35; index++) expect(output.match(new RegExp(`MESSAGE-${index}-END`, 'g'))).toHaveLength(1);
+      expect(output.match(/Inspection completed/g)).toHaveLength(1);
+      expect(output).not.toContain('\x1b[2J');
+    } finally { instance.unmount(); }
   });
 
   it("places a new view at top after clearing old history", async () => {
