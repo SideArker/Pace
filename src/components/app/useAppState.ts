@@ -9,6 +9,8 @@ import type { Line } from "../Transcript.js";
 import type { RunningShell, ShellDirectory } from "../shell-runner.js";
 
 export function useAppState() {
+  const inputConsumed = useRef(false);
+  const inputForeground = useRef<ReturnType<typeof import("../foreground-panel.js").foregroundPanel>>("passive");
   const [config, setConfig] = useState<Config>();
   const latestConfig = useRef<Config | undefined>(undefined);
   if (config) latestConfig.current = config;
@@ -67,6 +69,7 @@ export function useAppState() {
   const [, setQueueVersion] = useState(0);
   const activeSessionId = useRef<string | undefined>(undefined);
   const sessionLines = useRef(new Map<string, Line[]>());
+  const hydratedTranscripts = useRef(new Set<string>());
   const lastReasoningTokens = useRef(new Map<string, number>());
   const sessionDrafts = useRef(new Map<string, string>());
   const preSessionLines = useRef<Line[]>([]);
@@ -86,7 +89,7 @@ export function useAppState() {
   const [showConversationsTab, setShowConversationsTab] = useState(false);
 
   return {
-    config, setConfig, latestConfig, skills, setSkills,
+    inputConsumed, inputForeground, config, setConfig, latestConfig, skills, setSkills,
     session, setSession, sessionRef, sessionRecords, openSessions,
     setOpenSessions, thisPaceIds, pickerFocused, setPickerFocused, pickerIndex,
     setPickerIndex, pickerSearch, setPickerSearch, lines, setLines,
@@ -104,7 +107,7 @@ export function useAppState() {
     setConvoMenu, queueMenu, setQueueMenu, resumeChoices, setResumeChoices,
     resumeProcessIds, setResumeProcessIds, missingProjectPaths, setMissingProjectPaths, nextId,
     turnSequence, jobs, queueSaves, setQueueVersion, activeSessionId,
-    sessionLines, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
+    sessionLines, hydratedTranscripts, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
     unreadCompletions, pendingApprovals, pendingQuestions, sideAbort, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab,

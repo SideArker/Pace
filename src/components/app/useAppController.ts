@@ -1,3 +1,4 @@
+import { foregroundPanel } from "../foreground-panel.js";
 import { useApp } from "ink";
 import type { ColorScheme } from "../../shared/colors.js";
 import { useAppState } from "./useAppState.js";
@@ -42,7 +43,7 @@ export function useAppController(onClear: () => void) {
   const routing = useModelRouting({
     ...state, store, rememberSession: conversations.rememberSession, add: transcript.add,
   });
-  const interactions = createInteractionActions({ state, transcript, routing });
+  const interactions = createInteractionActions({ state, transcript });
   const completion = createCommandCompletion({
     state, transcript, rememberSession: conversations.rememberSession,
   });
@@ -59,7 +60,10 @@ export function useAppController(onClear: () => void) {
     rememberSession: conversations.rememberSession,
     add: transcript.add,
   });
+  const foreground = foregroundPanel({ ...state, ...routing, token: completion.token });
+  state.inputForeground.current = foreground;
   const keyboard = useAppKeyboard({
+    foreground,
     state, transcript, queue, conversations, routing, sessions, planning, onClear,
   });
   const execution = createExecutionActions({
@@ -87,7 +91,7 @@ export function useAppController(onClear: () => void) {
 
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
-    ...remote, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment, onClear, saveTheme,
+    ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment, onClear, saveTheme,
   };
 }
 

@@ -19,7 +19,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
 }) {
   const { runningIds, sideBusy, shellJobs, processes, lines, setTick, remoteHost, pendingApprovals,
     pendingQuestions, jobs, titleAborts, shells, setVexState, setConfig, latestConfig, setSkills,
-    sessionRecords, thisPaceIds, activeSessionId, sessionLines, preSessionLines, setSession,
+    sessionRecords, thisPaceIds, activeSessionId, sessionLines, hydratedTranscripts, preSessionLines, setSession,
     setOpenSessions, setMissingProjectPaths, setStatus } = state;
   const { stdout } = useStdout();
   const animate = supportsAnimation(stdout, process.env, state.config?.colorScheme);
@@ -105,6 +105,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
       thisPaceIds.current.add(fresh.id);
       activeSessionId.current = fresh.id;
       sessionLines.current.set(fresh.id, preSessionLines.current);
+      hydratedTranscripts.current.add(fresh.id);
       setSession(fresh);
       const loadedChoices = await loadResumeChoices(localStore, [fresh], []);
       for (const saved of loadedChoices.sessions) promptQueue.current.restore(saved.id, saved.queuedPrompts ?? []);
