@@ -17,7 +17,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
   exit: () => void;
 }) {
   const { session, config, jobs, switchingSession, activeSessionId, sessionDrafts, draft,
-    thisPaceIds, sessionRecords, unreadCompletions, sessionLines, pendingApprovals, pendingQuestions,
+    thisPaceIds, sessionRecords, unreadCompletions, sessionLines, hydratedTranscripts, pendingApprovals, pendingQuestions,
     sessionStatuses, shells, lastInterruptAt, sideAbort, setSideBusy, setSession,
     setResumeMenu, setConvoMenu, setPickerFocused, setPickerIndex, setDraft, setShowHeader,
     setLines, setApproval, setQuestion, setHistory, setStatus, setQueueVersion,
@@ -59,8 +59,8 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       setPickerIndex(targetIndex < 0 ? 0 : targetIndex);
       setDraft(sessionDrafts.current.get(target.id) ?? "");
       setShowHeader(true);
-      if (sessionLines.current.has(target.id)) setLines(sessionLines.current.get(target.id)!);
-      else renderSessionTurns(target);
+      renderSessionTurns(target, { initialize: true });
+      setLines(sessionLines.current.get(target.id)!);
       setApproval(pendingApprovals.current.get(target.id));
       setQuestion(pendingQuestions.current.get(target.id));
       setHistory(target.turns.map(t => t.prompt));
@@ -127,6 +127,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
   }, []);
   const showFreshSession = (fresh: Session, status: string) => {
     sessionLines.current.set(fresh.id, []);
+    hydratedTranscripts.current.add(fresh.id);
     setSession(fresh);
     setOpenSessions(old => {
       const map = new Map<string, Session>();

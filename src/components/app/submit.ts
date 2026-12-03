@@ -2,7 +2,7 @@ import { COLOR_SCHEMES, type ColorScheme } from "../../shared/colors.js";
 import type { ApprovalMode } from "../../shared/types.js";
 import { retryableTurn } from "../../core/sessions.js";
 import { isDebugBuild } from "../../core/build-mode.js";
-import { adoptedSidePrompt, operation } from "../../core/operations.js";
+import { retiredOperation, operation } from "../../core/operations.js";
 import { enabledSkills, skillCommand, skillOption, skillRequest } from "../../core/system/skills.js";
 import { oneOffShellCommand } from "../shell-runner.js";
 import { steerQueuedPrompt } from "../queue-steering.js";
@@ -101,23 +101,21 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       await handleRemote(text);
       return;
     }
+    const retired = retiredOperation(text);
+    if (retired) { setDraft(""); add("error", retired); return; }
     const commandOperation = operation(text, session.id, session.activeTask?.id);
-    const queuedCommand = /^\/(verify|execute|run-plan|adopt)(?:\s+([\s\S]*))?$/.exec(text);
+    const queuedCommand = /^\/(verify|execute|run-plan)(?:\s+([\s\S]*))?$/.exec(text);
     if (queuedCommand) {
-      commandOperation.intent = queuedCommand[1] === "verify" ? "verify_plan" : queuedCommand[1] === "adopt" ? "adopt_side" : "execute_plan";
+      commandOperation.intent = queuedCommand[1] === "verify" ? "verify_plan" : "execute_plan";
       commandOperation.role = commandOperation.intent === "verify_plan" ? "verifier" : "main";
-      if (commandOperation.intent === "adopt_side") {
-        commandOperation.sourceSideId = queuedCommand[2]?.trim();
-        try { adoptedSidePrompt(session, commandOperation.sourceSideId ?? ""); }
-        catch (error) { add("error", String(error)); return; }
-      }
+
     }
     if ((jobs.current.has(session.id) || !!session.deferredTurn) && queuedCommand) {
       const position = promptQueue.current.add(session.id, commandOperation);
       setQueueVersion(value => value + 1); setDraft("");
       add("info", `Queued operation ${position}: ${text}`); return;
     }
-    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|links|compact|context|artifacts|models|mcp|trust|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text)) {
+    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|links|compact|context|artifacts|models|mcp|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text)) {
       if (isRegisteredCommand(text, registeredCommands) && !skillCommand(text, enabledSkills(skills, config))) {
         add("info", "This conversation is working. Use /new or the conversation picker to switch conversations.");
         return;
@@ -158,10 +156,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       if (command === "/execute" || command === "/run-plan") {
         const extraPrompt = parts.join(" ").trim();
         await handleExecutePlan(extraPrompt || undefined);
-        return;
-      }
-      if (command === "/adopt") {
-        void runTurnRef.current?.(text, session, config, "adopt_side", undefined, false, commandOperation);
         return;
       }
       if (command === "/verify") {
@@ -239,7 +233,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         refreshModelCatalog(true);
         return;
       }
-      if (command === "/trust" || command === "/skills") {
+      if (command === "/skills") {
         await configureCommand(command, parts, { config, skills, store, setConfig, setSkills, changeAutoLaunch, add });
         return;
       }
@@ -255,6 +249,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           config,
           pending?.intent ?? failed?.intent,
           pending?.displayPrompt ?? failed?.displayPrompt,
+          false, pending?.operation ?? failed?.operation,
         );
         return;
       }

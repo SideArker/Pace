@@ -42,9 +42,8 @@ export function createAuxiliaryActions({
       rememberSession(result.session);
       if (activeSessionId.current === session.id) setSession({ ...session });
       if (sideAbort.current === controller) {
-        const record = session.sideAnswers?.at(-1);
         add("side", result.result);
-        add("meta", `Side: ${modelName(result.route)} ${result.route.effort ?? "default"} · Main: ${modelName(session.route)} ${session.route.effort ?? "default"}${record ? ` · /adopt ${record.id}` : ""}`);
+        add("meta", `Side: ${modelName(result.route)} ${result.route.effort ?? "default"} · Main: ${modelName(session.route)} ${session.route.effort ?? "default"}`);
       }
     } catch (error) {
       if (controller.signal.aborted) {
