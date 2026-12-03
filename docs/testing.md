@@ -1,0 +1,26 @@
+# Test evidence
+
+`npm test` runs deterministic core/UI suites plus process contracts. Fake runners and synthetic Ink input make state, failure, cancellation, rendering and keyboard regressions repeatable; they do not prove model behavior or a physical terminal's keyboard encoding.
+
+`tests/vex-contract.test.ts` starts the installed MCP process. Its decision test uses a loopback provider stub. It tests discovery, tool arguments and decision validation, without live credentials, routing-quality claims or model tool use. The benchmark driver smoke likewise substitutes inference.
+
+`tests/session-ownership.test.ts` uses real Node processes and IPC barriers before transactions. It checks revision serialization, foreign active attempts, conflicting admission, dead owners, surviving registered child processes and queue mutations. Linux additionally checks process start identity. Other platforms preserve a live or unverifiable PID rather than guessing that its lease expired; unsupported start identity does not disable serialization or dead-owner tests.
+
+## Opt-in live inference
+
+Live calls are excluded from `npm test` and release gates:
+
+```bash
+npm run test:live -- --codex
+npm run test:live -- --vex
+```
+
+Select one path per run. Codex uses the configured default model (`PACE_LIVE_MODEL` can explicitly override its name), production AppServerRunner/PaceStore/Orchestrator and manual routing. It makes at most three invocations: a tool-written fixture plus a real question, a follow-up on the returned thread, and cancellation of an active command. Each invocation has a 60-second timeout; the suite has a 180-second timeout. The existing Linux isolation helper verifies the filesystem sandbox and uses disposable fixture, profile and storage directories. It copies authentication only and removes the disposable directories afterward. It never writes the user's Codex/Pace configuration. Missing authentication, isolation or model access is unavailable evidence, not a pass. Output records observed IDs, status and usage; absent accounting stays unknown. It does not assert exact response prose.
+
+The Vex path requires an explicitly configured provider, makes one bounded decision with a 45-second timeout, and checks its contract and membership in the supplied choices. Usage/billing are unknown because its contract does not expose them. No subjective routing-quality assertion is made.
+
+## Terminal evidence
+
+Windows PowerShell CI explicitly runs keyboard, Markdown/Unicode rendering, viewport and cross-process ownership regressions after build, alongside the existing CLI checks. Synthetic streams verify the application contract; they do not validate physical keyboard/ConPTY behavior.
+
+Manual terminal checks should cover Ctrl+J and modified Enter, Ctrl+Left/Right question navigation, Shift+Tab conversation switching, approval priority, Ctrl+O inline entry expansion with the composer and dock still available, native terminal scrollback, resize, and narrow Unicode tables. Use 40×10, 80×24 and 120×40. Record platform, terminal, gesture and observed behavior separately from automated test results. A Linux PTY exercise is real TTY input/render evidence, but is not physical Windows/macOS terminal evidence.

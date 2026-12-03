@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
       - name: Install and build
         shell: pwsh
@@ -30,3 +30,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           pace exec
           if ($LASTEXITCODE -ne 2) { throw "pace exec expected exit 2, got $LASTEXITCODE" }
+      - name: Deterministic keyboard, rendering and cross-process storage regressions
+        shell: pwsh
+        run: |
+          npm test -- tests/question-panel.test.tsx tests/question-interactions.test.tsx tests/app-input.test.tsx tests/render.test.ts tests/markdown-tables.test.tsx tests/app-composition.test.tsx tests/session-revisions.test.ts tests/session-ownership.test.ts tests/history-retention.test.ts tests/foreground-viewport.test.tsx tests/native-scroll.test.tsx tests/streaming-transcript.test.ts tests/transcript-cache.test.ts
+          if ($LASTEXITCODE -ne 0) { throw "Windows keyboard/render/locking regressions failed: $LASTEXITCODE" }
