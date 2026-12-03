@@ -35,16 +35,23 @@ export type ContextMeasurement = {
 };
 export type Config = {
   colorScheme?: import("./colors.js").ColorScheme;
+  seasonalThemeApplied?: string;
   models: ModelOption[];
   defaultRoute: Route;
   routingMode: "auto" | "manual";
   approvalMode?: ApprovalMode;
-  trustedFolders?: string[];
   skillFolder?: string | null;
   disabledSkills?: string[];
   autoLaunchSkills?: string[];
 };
+export type PublicEntry = {
+  id: string; at: string; attemptId?: string; role: AgentRole;
+  kind: "message" | "activity" | "question" | "system";
+  text: string; activity?: TurnActivity; streaming?: boolean;
+};
 export type TurnSummary = {
+  publicTranscript?: PublicEntry[];
+  attemptIds?: string[];
   memoryAttemptId?: string;
   memoryAttemptIds?: string[];
   scoutHandoff?: string;
@@ -172,6 +179,11 @@ export type VexProjection = {
   maxBytes: number; omittedClasses: string[]; requiredEvidenceOmitted: boolean;
 };
 export type StageAttempt = {
+  publicTranscript?: PublicEntry[];
+  publicTurnAt?: string;
+  publicInactive?: boolean;
+  publicRequest?: { id: string; text: string; display?: boolean };
+  owner?: import("../core/process-lock.js").LockOwner;
   memoryProvenance?: { projectId: string; branch?: string; commit?: string };
   taskCriteria?: { id: string; text: string; required: boolean }[];
   pricing?: import("../core/routing/pricing.js").PriceSnapshot;

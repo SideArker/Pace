@@ -1,7 +1,8 @@
+import { TranscriptHistory } from "../src/components/transcript-history.js";
 import { describe, expect, it, vi } from "vitest";
 import React from "react";
 import { renderToString } from "ink";
-import { Header, Transcript, splitTranscript, type Line } from "../src/components/Transcript.js";
+import { Header, Transcript, type Line } from "../src/components/Transcript.js";
 
 describe("Header component", () => {
   it("creates React element without error", () => {
@@ -125,7 +126,7 @@ describe("activity transcript", () => {
     expect(output).not.toContain('Folded details');
   });
 
-  it("limits expanded command output to ten lines without wrapping", () => {
+  it("retains all expanded command output for native terminal scrollback", () => {
     const detail = Array.from({ length: 70 }, (_, index) => `output ${index + 1}`).join("\n");
     const output = renderToString(React.createElement(Transcript, {
       lines: [{ id: 4, role: "activity", text: "Ran: npm run dev", spaceBefore: false,
@@ -133,8 +134,9 @@ describe("activity transcript", () => {
       outputsExpanded: true, detailsExpanded: true, width: 80,
     }), { columns: 80 });
     expect(output).toContain("output 10");
-    expect(output).not.toContain("output 11");
-    expect(output).toContain("... <60 more lines>");
+    expect(output).toContain("output 11");
+    expect(output).toContain("output 70");
+    expect(output).not.toContain("... <60 more lines>");
   });
 
   it("groups adjacent thoughts while keeping every summary available", () => {
@@ -224,22 +226,24 @@ describe("activity transcript", () => {
     expect(output).toContain("entry-39");
   });
 
-  it("keeps live agent activity out of settled terminal history", () => {
+  it("prints subsequent entries even while an earlier tool is running", () => {
     const lines: Line[] = [
       { id: 1, role: "you", text: "Question", spaceBefore: false },
       { id: 2, role: "activity", text: "Running: test", spaceBefore: false, sourceId: "cmd", activity: { category: "command", completed: false } },
       { id: 3, role: "info", text: "Following notice", spaceBefore: false },
     ];
-    const before = splitTranscript(lines);
-    expect(before.history.flat().map(line => line.id)).toEqual([1]);
-    expect(before.live.map(line => line.id)).toEqual([2, 3]);
+    const transcript = new TranscriptHistory();
+    const before = transcript.update(lines);
+    const first = before.history[0];
+    expect(before.history.flat().map(line => line.id)).toEqual([1, 2, 3]);
+    expect(before.live).toEqual([]);
 
-    const updated = splitTranscript(lines.map(line => line.id === 2
+    const updated = transcript.update(lines.map(line => line.id === 2
       ? { ...line, text: "Ran: test", activity: { category: "command" as const, completed: true } }
       : line));
-    expect(updated.history.flat().map(line => line.id)).toEqual([1, 2, 3]);
+    expect(updated.history.flat().map(line => line.id)).toEqual([1, 2, 3, 2]);
     expect(updated.live).toEqual([]);
-    expect(updated.history[0]).toEqual(before.history[0]);
+    expect(updated.history[0]).toBe(first);
   });
 });
 
@@ -318,13 +322,13 @@ describe("Markdown transcript", () => {
     expect(output).toContain("Pears");
     expect(output).toContain("└");
     const tableLines = output.split("\n").filter(line => /[┌└│├]/.test(line));
-    expect(tableLines).toHaveLength(6);
+    expect(tableLines).toHaveLength(7);
     const rows = tableLines.filter(line => line.includes("│"));
     expect(new Set(rows.map(line => line.indexOf("│", 8))).size).toBe(1);
     for (const line of tableLines) expect(line.length).toBeLessThanOrEqual(48);
   });
 
-  it("shortens wide table cells in a narrow terminal", () => {
+  it("wraps wide table cells in a narrow terminal", () => {
     const output = withoutAnsi(renderMarkdown("| First column | Second column |\n| --- | --- |\n| a very long value | another very long value |", 32));
     expect(output).toContain("┌");
     for (const line of output.split("\n")) expect(line.length).toBeLessThanOrEqual(32);

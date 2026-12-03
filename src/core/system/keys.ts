@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +69,7 @@ export function saveApiKey(
     const target = join(home, ".typesafe_key");
     try {
       writeFileSync(target, key + "\n", { mode: 0o600 });
+      chmodSync(target, 0o600);
       process.env.TYPESAFE_API_KEY = key;
       return { success: true, provider: "typesafe", path: target };
     } catch (error) {
@@ -78,6 +79,7 @@ export function saveApiKey(
     const target = join(home, ".openrouter_key");
     try {
       writeFileSync(target, key + "\n", { mode: 0o600 });
+      chmodSync(target, 0o600);
       process.env.OPENROUTER_API_KEY = key;
       return { success: true, provider: "openrouter", path: target };
     } catch (error) {
