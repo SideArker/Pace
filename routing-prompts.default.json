@@ -66,8 +66,7 @@
       "reroute": "Continue the task, deliberately reconsider model and effort.",
       "replan": "Replan the workflow and explicitly reconsider its stages, including any new scout.",
       "replace": "Start a distinct task and choose its workflow.",
-      "clarify": "The intended action cannot be determined; ask the user.",
-      "adopt_side": "The user asks to transfer a specific side finding to the main task; select its source separately."
+      "clarify": "The intended action cannot be determined; ask the user."
     }
   },
   "assessment": {

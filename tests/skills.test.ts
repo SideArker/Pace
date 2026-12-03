@@ -26,7 +26,7 @@ it('discovers only direct skills in the selected folder and handles folded descr
   expect(skillPrompt('Work', [])).toBe('Work');
 });
 
-it('validates trusted folders before execution and passes skill names to the runner', async () => {
+it('ignores legacy trusted folders and passes skill names plus only the artifact root to the runner', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-skills-'));
   const trusted = await existingFolder(dir);
   const skillFolder = join(dir, 'skills');
@@ -41,18 +41,18 @@ it('validates trusted folders before execution and passes skill names to the run
   } };
   const orchestrator = new Orchestrator(new PaceStore(join(dir, 'store')), runner, singleVex('0:medium'));
   await orchestrator.turn('Check this', newSession(dir, 'auto'), config, () => {});
-  expect(folders[0]).toBe(trusted);
-  expect(folders[1]).toMatch(/\/artifacts$/);
+  expect(folders).toHaveLength(1);
+  expect(folders[0]).toMatch(/\/artifacts$/);
   expect(received).toContain('review: Review code changes.');
   await orchestrator.turn('/review inspect this', newSession(dir, 'auto'), config, () => {});
   expect(received).toContain(`/review (${join(skillFolder, 'review', 'SKILL.md')})`);
   await orchestrator.turn('Check this', newSession(dir, 'auto'), { ...config, disabledSkills: ['review'] }, () => {});
   expect(received).not.toContain('review: Review code changes.');
-  await expect(orchestrator.turn('Check this', newSession(dir, 'auto'), { ...config, trustedFolders: [join(dir, 'missing')] }, () => {})).rejects.toThrow();
+  expect(config).not.toHaveProperty('trustedFolders');
 });
 
 it('rejects invalid folder settings', () => {
-  expect(() => parseConfig({ ...DEFAULT_CONFIG, trustedFolders: 'all' })).toThrow('trustedFolders');
+  expect(parseConfig({ ...DEFAULT_CONFIG, trustedFolders: 'all' })).not.toHaveProperty('trustedFolders');
   expect(() => parseConfig({ ...DEFAULT_CONFIG, skillFolder: 42 })).toThrow('skillFolder');
   expect(() => parseConfig({ ...DEFAULT_CONFIG, disabledSkills: ['/bad'] })).toThrow('disabledSkills');
   expect(() => parseConfig({ ...DEFAULT_CONFIG, autoLaunchSkills: ['/bad'] })).toThrow('autoLaunchSkills');

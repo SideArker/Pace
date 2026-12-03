@@ -39,7 +39,8 @@ export const DEFAULT_CONFIG: Config = {
   defaultRoute: { model: "gpt-6.2-sol", effort: "high" },
   routingMode: "auto",
   approvalMode: "request-approval",
-  colorScheme: "default",
+  colorScheme: "christmas",
+  seasonalThemeApplied: "christmas",
 };
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -129,14 +130,6 @@ export function parseConfig(value: unknown): Config {
   if (value.approvalMode !== undefined && !["full-access", "request-approval", "limited"].includes(value.approvalMode as string))
     throw new Error("approvalMode must be full-access, request-approval, or limited");
   if (
-    value.trustedFolders !== undefined &&
-    (!Array.isArray(value.trustedFolders) ||
-      !value.trustedFolders.every(
-        (path: unknown) => typeof path === "string" && path.length > 0,
-      ))
-  )
-    throw new Error("trustedFolders must be a list of folder paths");
-  if (
     value.skillFolder !== undefined &&
     (value.skillFolder !== null && (typeof value.skillFolder !== "string" || !value.skillFolder.length))
   )
@@ -152,13 +145,15 @@ export function parseConfig(value: unknown): Config {
     throw new Error("autoLaunchSkills must be a list of up to 32 skill names");
   if (value.colorScheme !== undefined && !COLOR_SCHEMES.includes(value.colorScheme as ColorScheme))
     throw new Error(`colorScheme must be ${COLOR_SCHEMES.join(", ")}`);
+  if (value.seasonalThemeApplied !== undefined && typeof value.seasonalThemeApplied !== "string")
+    throw new Error("seasonalThemeApplied must be a string");
   return {
-    colorScheme: (value.colorScheme ?? "default") as Config["colorScheme"],
+    colorScheme: (value.colorScheme ?? "christmas") as Config["colorScheme"],
+    seasonalThemeApplied: value.seasonalThemeApplied as string | undefined,
     models,
     defaultRoute,
     routingMode: value.routingMode,
     approvalMode: (value.approvalMode ?? "request-approval") as Config["approvalMode"],
-    trustedFolders: value.trustedFolders as string[] | undefined,
     skillFolder: value.skillFolder as string | null | undefined,
     disabledSkills: value.disabledSkills as string[] | undefined,
     autoLaunchSkills: value.autoLaunchSkills as string[] | undefined,
