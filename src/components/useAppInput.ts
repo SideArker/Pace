@@ -208,7 +208,7 @@ export function useAppInput(options: {
       else if (key.escape) handleCancelEscape();
       return;
     }
-    if (input.toLowerCase() === "a" && session?.turns.at(-1)?.intent === "verify_plan" && !jobs.current.has(session.id)) {
+    if (!draft && !key.ctrl && !key.meta && !("alt" in key && key.alt) && input.toLowerCase() === "a" && session?.turns.at(-1)?.intent === "verify_plan" && !jobs.current.has(session.id)) {
       onApplyVerification?.();
       return;
     }

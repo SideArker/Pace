@@ -394,6 +394,23 @@ describe("application keyboard input", () => {
     expect(events.interrupt).not.toHaveBeenCalled();
   });
 
+  it("does not consume verifier text as the apply shortcut", async () => {
+    const apply = vi.fn();
+    const { options, session } = fixture({ draft: "v check this", onApplyVerification: apply });
+    session.turns.push({ prompt: "plan", result: "review", at: "now", intent: "verify_plan" });
+    const ui = await mount(options);
+    await ui.key("A");
+    expect(apply).not.toHaveBeenCalled();
+    ui.instance.unmount();
+
+    const emptyDraftApply = vi.fn();
+    const empty = fixture({ draft: "", onApplyVerification: emptyDraftApply });
+    empty.session.turns.push({ prompt: "plan", result: "review", at: "now", intent: "verify_plan" });
+    const emptyUi = await mount(empty.options);
+    await emptyUi.key("a");
+    expect(emptyDraftApply).toHaveBeenCalledOnce();
+  });
+
   it("conversation menu rewinds to the selected turn and restores its prompt", async () => {
     const { options, events, session } = fixture({ convoMenu: true, menuIndex: 1 });
     session.turns.push(
