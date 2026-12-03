@@ -4,6 +4,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { VexRouter, vexServerPath } from '../src/core/vex/client.js';
+import { PACE_VERSION } from '../src/shared/version.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { PaceStore, newSession } from '../src/core/sessions.js';
 import type { Config, Route } from '../src/shared/types.js';
@@ -35,6 +36,7 @@ it('uses one persistent MCP connection and selects a validated route before Code
   const orchestrator = new Orchestrator(new PaceStore(directory), runner, vex);
   try {
     await vex.start();
+    expect(server.getClientVersion()).toEqual({ name: 'pace', version: PACE_VERSION });
     await orchestrator.turn('first task', newSession('/project', 'auto'), config, () => {});
     await orchestrator.turn('second task', newSession('/project', 'auto'), config, () => {});
     expect(calls).toHaveLength(4);
