@@ -253,20 +253,20 @@ it("rejects conflicting contents for the same concurrently appended turn", async
   await expect(secondStore.saveChanges(second)).rejects.toThrow("turns.");
 });
 
-it("keeps the 20 turn window and enriched metadata when concurrent append saves merge", async () => {
+it("retains all turns and enriched metadata when concurrent append saves merge", async () => {
   const { root, store, session } = await setup();
   const secondStore = new PaceStore(root);
   session.turns = Array.from({ length: 20 }, (_, index) => ({ prompt: `Turn ${index}`, result: "Done", at: `2026-10-22T09:${String(index).padStart(2, "0")}:00.000Z` }));
   await store.saveChanges(session);
   const first = (await store.load(session.projectPath, session.id))!;
   const second = (await secondStore.load(session.projectPath, session.id))!;
-  first.turns = [...first.turns.slice(1), { prompt: "Turn 20", result: "Done", at: "2026-10-22T10:00:00.000Z" }];
-  first.turns[18]!.activities = [{ category: "command", text: "npm test" }];
-  second.turns = [...second.turns.slice(1), { prompt: "Turn 21", result: "Done", at: "2026-10-22T10:00:01.000Z" }];
+  first.turns = [...first.turns, { prompt: "Turn 20", result: "Done", at: "2026-10-22T10:00:00.000Z" }];
+  first.turns[19]!.activities = [{ category: "command", text: "npm test" }];
+  second.turns = [...second.turns, { prompt: "Turn 21", result: "Done", at: "2026-10-22T10:00:01.000Z" }];
   await store.saveChanges(first);
   await secondStore.saveChanges(second);
   const turns = (await store.load(session.projectPath, session.id))!.turns;
-  expect(turns).toHaveLength(20);
+  expect(turns).toHaveLength(22);
   expect(turns.at(-2)?.prompt).toBe("Turn 20");
   expect(turns.at(-1)?.prompt).toBe("Turn 21");
   expect(turns.at(-3)?.activities).toEqual([{ category: "command", text: "npm test" }]);
