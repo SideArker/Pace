@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "pace": {
-    "latest": "0.1.0",
+    "latest": "1.1.0",
     "releaseUrl": "https://github.com/SideArker/Pace/releases"
   },
   "models": {
