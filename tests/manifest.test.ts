@@ -22,14 +22,18 @@ it('refreshes prices from GitHub and uses cached data when offline', async () =>
   const base = currentVersionManifest();
   const dir = await mkdtemp(join(tmpdir(), 'pace-manifest-'));
   const cache = join(dir, 'versions-cache.json');
-  const updated = { ...base, pace: { ...base.pace, latest: '0.2.0' }, pricing: {
+  const updated = { ...base, pricing: {
     ...base.pricing, rates: { ...base.pricing.rates, 'gpt-6.1-sol': { input: 3, cachedInput: 0.15, cacheWriteInput: 3.75, output: 15 } },
   } };
   const success = async () => new Response(JSON.stringify(updated), { status: 200 });
   const offline = async (): Promise<Response> => { throw new Error('offline'); };
   try {
-    expect((await refreshVersionManifest(success as typeof fetch, cache, true)).pace.latest).toBe('0.2.0');
+    expect((await refreshVersionManifest(success as typeof fetch, cache, true)).pace.latest).toBe(base.pace.latest);
     expect(currentManifestSource()).toBe('github');
+    expect(modelRates('gpt-6.1-sol')?.input).toBe(3);
+    const older = { ...base, pace: { ...base.pace, latest: '0.0.0' } };
+    await refreshVersionManifest((async () => new Response(JSON.stringify(older))) as typeof fetch, cache, true);
+    expect(currentVersionManifest().pace.latest).toBe(base.pace.latest);
     expect(modelRates('gpt-6.1-sol')?.input).toBe(3);
     expect((await refreshVersionManifest(offline as typeof fetch, cache, true)).pricing.rates['gpt-6.1-sol']?.input).toBe(3);
     expect(currentManifestSource()).toBe('cache');

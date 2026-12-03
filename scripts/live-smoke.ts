@@ -1,0 +1,85 @@
+import { strict as assert } from 'node:assert';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir, homedir } from 'node:os';
+import { join } from 'node:path';
+import { PaceStore, newSession } from '../src/core/sessions.js';
+import { Orchestrator } from '../src/core/orchestrator.js';
+import { AppServerRunner } from '../src/integrations/app-server-runner.js';
+import { AppServer } from '../src/integrations/app-server-process.js';
+import { VexRouter } from '../src/core/vex/client.js';
+import { isolatedAppServer } from '../src/benchmark/isolation.js';
+import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
+import type { Progress } from '../src/integrations/codex-types.js';
+
+// Deliberately separate from Vitest/default tests and release gates. No model output is stubbed.
+const selected = process.argv.slice(2);
+const report: Record<string, unknown> = { suite: 'opt-in live inference', status: 'unavailable', cases: [], accounting: 'Only observed usage; missing usage is unknown' };
+const cases = report.cases as Record<string, unknown>[];
+let root: string | undefined;
+let router: VexRouter | undefined;
+const suite = new AbortController(); const timer = setTimeout(() => suite.abort(new Error('Live suite timeout (180 seconds)')), 180_000);
+const stop = () => suite.abort(new Error('Live smoke interrupted'));
+process.once('SIGINT', stop); process.once('SIGTERM', stop);
+try {
+  if (selected.length !== 1 || !['--codex', '--vex'].includes(selected[0])) throw new Error('Select exactly one provider call set: --codex (at most three invocations) or --vex (one decision)');
+  if (selected[0] === '--vex') {
+    router = new VexRouter();
+    const request = { question: 'Choose one fixture route', context: { task: 'A bounded live protocol smoke' }, constraints: 'Choose only from supplied choices.', decisionType: 'routing' as const, options: [{ id: 'inspect', description: 'Inspect the fixture' }, { id: 'test', description: 'Test the fixture' }] };
+    const decision = await Promise.race([router.choose(request), new Promise<never>((_, reject) => { const timeout = setTimeout(() => reject(new Error('Live Vex timeout (45 seconds)')), 45_000); timeout.unref(); })]);
+    assert(request.options.some(choice => choice.id === decision.choice));
+    cases.push({ case: 'vex-decision', choice: decision.choice, contractVersion: decision.contractVersion, usage: 'unknown', cost: 'unknown', status: 'passed' });
+  } else {
+    const raw = await readFile(join(homedir(), '.pace', 'config.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return JSON.stringify(DEFAULT_CONFIG); throw error; });
+    const configured = parseConfig(JSON.parse(raw));
+    const route = process.env.PACE_LIVE_MODEL ? { model: process.env.PACE_LIVE_MODEL, effort: configured.defaultRoute.effort ?? 'medium' as const } : configured.defaultRoute;
+    if (!route.model) throw new Error('No live Codex model is configured');
+    root = await mkdtemp(join(tmpdir(), 'pace-live-smoke-'));
+    const project = join(root, 'fixture'); await mkdir(project); await writeFile(join(project, 'value.txt'), 'before\n');
+    // Existing isolation path copies only auth into a disposable profile and verifies denied host access.
+    const launch = await isolatedAppServer(project, root);
+    const store = new PaceStore(join(root, 'store'));
+    const session = newSession(project, 'manual'); session.route = route; session.title = 'Disposable live smoke';
+    const config = { ...configured, routingMode: 'manual' as const, approvalMode: 'request-approval' as const, defaultRoute: route, models: [{ model: route.model, efforts: [route.effort ?? 'medium' as const] }], skillFolder: null, autoLaunchSkills: [] };
+    const runner = new AppServerRunner((message, exit) => new AppServer(message, exit, false, launch), undefined, false, 'pace-memory');
+    const orchestrator = new Orchestrator(store, runner);
+    let questions = 0;
+    const output = (event: Progress) => {
+      if (event.kind === 'approval') event.respond('decline');
+      if (event.kind === 'question') { questions++; event.respond(Object.fromEntries(event.questions.map(question => [question.id, { answers: [question.options[0]?.label ?? 'fixture-confirmed'] }]))); }
+    };
+    const invoke = async (name: string, prompt: string, callback = output) => {
+      const call = AbortSignal.any([suite.signal, AbortSignal.timeout(60_000)]);
+      try { await orchestrator.turn(prompt, session, config, callback, call, false); }
+      finally {
+        const attempt = session.attempts?.at(-1);
+        cases.push({ case: name, model: attempt?.route.model ?? route.model, threadId: attempt?.threadId ?? null, turnId: attempt?.turnId ?? null, completion: attempt?.status ?? 'not-started', usage: attempt?.knownUsage ?? 'unknown', usageComplete: attempt?.usageComplete ?? false });
+      }
+    };
+    await invoke('fixture-tool-and-question', 'In this disposable fixture, use a filesystem tool to replace value.txt with exactly after followed by a newline. Then call request_user_input to ask me to confirm the fixture. Wait for the answer and finish in at most 20 words. Only touch value.txt; do not make a plan or use subagents.');
+    assert.equal(await readFile(join(project, 'value.txt'), 'utf8'), 'after\n'); assert(questions > 0, 'No real agent question was observed');
+    const thread = session.threadId; assert(thread, 'No real thread ID was returned');
+    await invoke('real-thread-followup', 'Use a filesystem tool to read value.txt, verify the previous change, then replace it with exactly followup followed by a newline. Only touch that fixture file. Keep the final response under 20 words.');
+    assert.equal(session.threadId, thread); assert.equal(await readFile(join(project, 'value.txt'), 'utf8'), 'followup\n');
+    const cancel = new AbortController(); let requestedCancel = false;
+    await invoke('cancellation', 'Run a command that waits 20 seconds (node -e "setTimeout(()=>{},20000)") and then read value.txt. Do not edit any file.', event => {
+      output(event);
+      if (event.kind === 'activity' && event.category === 'command' && !event.completed) { requestedCancel = true; cancel.abort(); }
+      if (cancel.signal.aborted) suite.abort(new Error('Intentional live cancellation'));
+    }).catch(error => { if (!requestedCancel) throw error; });
+    assert(requestedCancel, 'No active command was observed for cancellation');
+    assert.equal(session.attempts?.length, 3, 'Unexpected additional execution');
+    assert.equal(session.attempts?.at(-1)?.status, 'cancelled');
+  }
+  report.status = 'passed';
+} catch (error) {
+  const message = String(error);
+  report.status = !cases.length || /(?:401|403|unauthorized|authentication|credentials|model.{0,80}(?:unavailable|not found|access))/i.test(message) ? 'unavailable' : 'failed';
+  // Provider errors can contain arbitrary response data. Keep the report free of credentials.
+  report.reason = (await import('../src/core/prompt-trace.js')).redactTrace(message).slice(0, 1500);
+  process.exitCode = report.status === 'unavailable' ? 2 : 1;
+} finally {
+  clearTimeout(timer); process.off('SIGINT', stop); process.off('SIGTERM', stop);
+  await router?.close();
+  if (root) await rm(root, { recursive: true, force: true });
+  console.log(JSON.stringify(report, null, 2));
+}
