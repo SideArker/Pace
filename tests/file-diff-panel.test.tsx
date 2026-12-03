@@ -291,7 +291,9 @@ it.each([undefined, "planning"] as const)("uses Pace colors for each file status
     expect(ui.raw()).toMatch(/\x1b\[38;2;248;113;113m[^\x1b\n]*deleted\.txt/);
     expect(ui.raw()).toMatch(/\x1b\[38;2;52;211;153m[^\x1b\n]*b\.txt/);
     expect(ui.raw()).toMatch(/\x1b\[38;2;251;191;36m[^\x1b\n]*a\.txt/);
-    expect(ui.raw()).toMatch(/\x1b\[38;2;56;189;248m[^\x1b\n]*renamed\.ts/);
+    expect(ui.raw()).toMatch(session.kind === "planning"
+      ? /\x1b\[38;2;192;132;252m[^\x1b\n]*renamed\.ts/
+      : /\x1b\[38;2;56;189;248m[^\x1b\n]*renamed\.ts/);
     for (const prefix of ["modified a.txt", "added b.txt", "deleted deleted.txt"])
       expect(ui.frame()).not.toContain(prefix);
   } finally { chalk.level = previousLevel; }

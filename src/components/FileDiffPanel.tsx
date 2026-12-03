@@ -4,7 +4,7 @@ import { FileEdits, fileTurnActive, type ConversationEdits, type ConversationFil
 import { reviewFileHistory, undoFileReview } from "../core/file-history.js";
 import type { PaceStore } from "../core/sessions.js";
 import type { Session } from "../shared/types.js";
-import { GlobalColors, getTheme } from "../shared/colors.js";
+import { useTheme } from "../shared/colors.js";
 import { Composer } from "./Composer.js";
 
 type Decision = "accepted" | "rejected";
@@ -37,8 +37,8 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
   isActive: () => boolean; onComment: (text: string) => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
 }) {
-  const theme = getTheme(session.kind);
-  const statusColors = { Created: theme.success, Deleted: theme.error, Moved: GlobalColors.default.primary, Modified: theme.warning };
+  const theme = useTheme(session.kind);
+  const statusColors = { Created: theme.success, Deleted: theme.error, Moved: theme.primary, Modified: theme.warning };
   const snapshotIds = JSON.stringify(session.turns.map(turn => turn.fileEdits).filter(id => id && id !== "none"));
   const [record, setRecord] = useState<ConversationEdits>();
   const [fileIndex, setFileIndex] = useState(0);

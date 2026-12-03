@@ -13,6 +13,7 @@ export function ConversationPicker({
   marginTop = 0,
   missingProjectPaths = [],
   searchQuery = "",
+  compact = false,
 }: {
   choices: ConversationChoice[];
   activeId?: string;
@@ -23,6 +24,7 @@ export function ConversationPicker({
   marginTop?: number;
   missingProjectPaths?: string[];
   searchQuery?: string;
+  compact?: boolean;
 }) {
   const theme = useTheme();
   const query = searchQuery.trim().toLowerCase();
@@ -68,7 +70,7 @@ export function ConversationPicker({
   }
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.primary : theme.border} paddingX={1} width={width} marginTop={marginTop}>
+    <Box flexDirection="column" borderStyle={compact ? undefined : "round"} borderColor={focused ? theme.primary : theme.border} paddingX={compact ? 0 : 1} width={width} marginTop={marginTop} flexShrink={compact ? 0 : 1}>
       <Text color={theme.muted} bold wrap="truncate">
         Conversations {showHints ? <Text dimColor>· ↓ to select · Enter switch · Esc back</Text> : null}
       </Text>
@@ -85,7 +87,7 @@ export function ConversationPicker({
         if (!visible.length) return null;
         return (
           <React.Fragment key={section}>
-            {section === "pace" && (!focused || visible[0]?.index === pace[0]?.index) ? (
+            {!compact && section === "pace" && (!focused || visible[0]?.index === pace[0]?.index) ? (
               <Text color={theme.dim} bold>This pace ({pace.length})</Text>
             ) : null}
             {visible.map(({ choice, index }, position) => {
@@ -102,7 +104,7 @@ export function ConversationPicker({
 
               return (
                 <React.Fragment key={choice.id}>
-                  {isFirstInSavedSection ? (
+                  {!compact && isFirstInSavedSection ? (
                     <Text color={theme.dim} bold>{sectionTitle} ({count})</Text>
                   ) : null}
                   {isFirstInSavedSection && choice.projectPath && missingProjectPaths.includes(choice.projectPath)
@@ -121,7 +123,7 @@ export function ConversationPicker({
           </React.Fragment>
         );
       })}
-      {filteredChoices.length > visiblePace.length + visibleSaved.length ? <Text color={theme.dim}>Showing {visiblePace.length + visibleSaved.length} of {filteredChoices.length}</Text> : null}
+      {!compact && filteredChoices.length > visiblePace.length + visibleSaved.length ? <Text color={theme.dim}>Showing {visiblePace.length + visibleSaved.length} of {filteredChoices.length}</Text> : null}
     </Box>
   );
 }

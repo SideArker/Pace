@@ -1,3 +1,4 @@
+import { publicText } from "../../core/public-transcript.js";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { Progress } from "../../integrations/codex.js";
 import type { Session } from "../../shared/types.js";
@@ -13,6 +14,7 @@ type TranscriptOptions = {
   nextId: RefObject<number>;
   activeSessionId: RefObject<string | undefined>;
   sessionLines: RefObject<Map<string, Line[]>>;
+  hydratedTranscripts?: RefObject<Set<string>>;
   preSessionLines: RefObject<Line[]>;
   lastReasoningTokens: RefObject<Map<string, number>>;
   setLines: Dispatch<SetStateAction<Line[]>>;
@@ -20,9 +22,11 @@ type TranscriptOptions = {
 };
 
 export function createTranscriptActions({
-  store, nextId, activeSessionId, sessionLines, preSessionLines, lastReasoningTokens, setLines, setProcesses
+  store, nextId, activeSessionId, sessionLines, hydratedTranscripts, preSessionLines, lastReasoningTokens, setLines, setProcesses
 }: TranscriptOptions) {
+  const hydrated = hydratedTranscripts?.current ?? new Set<string>();
   const addFor = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming">) => {
+    text = publicText({ id: sessionId }, text);
     const old = sessionLines.current.get(sessionId) ?? [];
     const index = options?.sourceId ? old.findIndex(line => line.sourceId === options.sourceId) : -1;
     const updated: Line[] = index >= 0 ? old.map((line, at) => at === index ? { ...line, text, ...options } : line) : [...old, {
@@ -87,11 +91,18 @@ export function createTranscriptActions({
     sessionLines.current.set(sessionId, updated);
     if (activeSessionId.current === sessionId) setLines(updated);
   };
-  const renderSessionTurns = (targetSession: Session) => {
+  const renderSessionTurns = (targetSession: Session, options?: { initialize?: boolean }) => {
+    if (options?.initialize && hydrated.has(targetSession.id) && sessionLines.current.has(targetSession.id)) return;
+    // A background load error can create display rows before saved history is
+    // available. Keep those rows when initializing, without mistaking them for
+    // a fully reconstructed transcript.
+    const pending = options?.initialize ? sessionLines.current.get(targetSession.id) ?? [] : [];
     const { lines: newLines, nextId: id } = linesFromSession(targetSession, nextId.current, reference => artifactLabel(store, targetSession, reference));
     nextId.current = id;
-    sessionLines.current.set(targetSession.id, newLines);
-    if (activeSessionId.current === targetSession.id) setLines(newLines);
+    const updated = [...newLines, ...pending];
+    sessionLines.current.set(targetSession.id, updated);
+    hydrated.add(targetSession.id);
+    if (activeSessionId.current === targetSession.id) setLines(updated);
   };
   return { addFor, add, activityFor, activity, recordThoughtUsage, finishTurnActivities, renderSessionTurns };
 }
