@@ -1,5 +1,5 @@
-import { useTheme } from "../shared/colors.js";
-import { useMemo } from "react";
+import { ColorSchemeContext, useTheme } from "../shared/colors.js";
+import { useContext, useMemo } from "react";
 import { Box, Text } from "ink";
 import { basename } from "node:path";
 import { getGitBranch } from "../core/system/git.js";
@@ -20,8 +20,120 @@ const paceMicroLetters = [
 
 export const letterGradients = ["#59E6A7", "#4ADE80", "#2DD4BF", "#38BDF8"] as const;
 
-export function HeaderLogo({ width }: { width: number }) {
+const christmasTree = [
+  { text: "   ★   ", ornament: "accent" as const },
+  { text: "  ▲▲▲  ", ornament: "tree" as const },
+  { text: " ▲●▲▲▲ ", ornament: "tree" as const },
+  { text: "▲▲▲▲●▲▲", ornament: "tree" as const },
+  { text: "▲▲●▲▲▲▲", ornament: "tree" as const },
+  { text: "   ║   ", ornament: "trunk" as const },
+] as const;
+
+const flyingReindeer = [
+  "         \\ /    \\ /    *  ",
+  "   *     (o)>   (o)>      ",
+  "    ____/ /____/ /     .  ",
+  "   /____/ /____/ /        ",
+  "    //  \\\\ //  \\\\     *   ",
+  "   ^    ^ ^    ^          ",
+] as const;
+
+function ChristmasTreeRow({ row }: { row: typeof christmasTree[number] }) {
   const theme = useTheme();
+  if (row.ornament === "accent") return <Text color={theme.accent} bold>{row.text}</Text>;
+  if (row.ornament === "trunk") return <Text color={theme.warning}>{row.text}</Text>;
+  return (
+    <Text>
+      {[...row.text].map((ch, idx) => (
+        <Text
+          key={idx}
+          color={ch === "●" ? (idx % 2 === 0 ? theme.primary : theme.accent) : theme.success}
+          bold={ch === "●"}
+        >
+          {ch}
+        </Text>
+      ))}
+    </Text>
+  );
+}
+
+function ReindeerRow({ row }: { row: string }) {
+  const theme = useTheme();
+  return (
+    <Text>
+      {[...row].map((ch, idx) => {
+        const color = ch === "o"
+          ? theme.primary
+          : ch === "*"
+            ? theme.accent
+            : ch === "."
+              ? theme.secondary
+              : theme.dim;
+        return (
+          <Text key={idx} color={color} bold={ch === "o" || ch === "*"}>
+            {ch}
+          </Text>
+        );
+      })}
+    </Text>
+  );
+}
+
+export function HeaderLogo({ width }: { width: number }) {
+  const scheme = useContext(ColorSchemeContext);
+  const theme = useTheme();
+  const isChristmas = scheme === "christmas";
+
+  if (isChristmas) {
+    const showTree = width >= 52;
+    const showReindeer = width >= 82;
+    return (
+      <Box flexDirection="column">
+        {width >= 42 ? (
+          <Box flexDirection="column">
+            {paceShadowLetters.map((row, rIdx) => (
+              <Box key={rIdx}>
+                {showTree ? (
+                  <Box marginRight={1}>
+                    <ChristmasTreeRow row={christmasTree[rIdx]!} />
+                  </Box>
+                ) : null}
+                {row.map((letter, lIdx) => (
+                  <Text key={lIdx} color={lIdx % 2 === 0 ? theme.primary : theme.secondary} bold>
+                    {letter}
+                  </Text>
+                ))}
+                {showReindeer ? (
+                  <Box marginLeft={2}>
+                    <ReindeerRow row={flyingReindeer[rIdx]!} />
+                  </Box>
+                ) : null}
+              </Box>
+            ))}
+          </Box>
+        ) : width >= 24 ? (
+          <Box flexDirection="column">
+            {paceMicroLetters.map((row, rIdx) => (
+              <Box key={rIdx}>
+                {row.map((letter, lIdx) => (
+                  <Text key={lIdx} color={lIdx % 2 === 0 ? theme.primary : theme.secondary} bold>
+                    {letter}
+                  </Text>
+                ))}
+                {rIdx === 0 && width >= 28 ? <Text color={theme.accent}> *</Text> : null}
+                {rIdx === 1 && width >= 28 ? <Text color={theme.primary}> *</Text> : null}
+              </Box>
+            ))}
+          </Box>
+        ) : (
+          <Text color={theme.primary} bold>
+            * <Text color={theme.secondary}>PACE</Text> *
+          </Text>
+        )}
+      </Box>
+    );
+  }
+
   return (
     <Box flexDirection="column">
       {width >= 42 ? (
@@ -67,6 +179,7 @@ export function HeaderStatus({
   sessionKind?: "normal" | "planning";
   width?: number;
 }) {
+  const scheme = useContext(ColorSchemeContext);
   const theme = useTheme();
   const branch = useMemo(() => getGitBranch(project), [project]);
 
@@ -93,6 +206,7 @@ export function HeaderStatus({
               ? "⨯ Vex MCP unavailable"
               : "◌ Vex MCP connecting..."}
         </Text>
+        {scheme === "christmas" ? <Text color={theme.primary}>*</Text> : null}
       </Box>
     </Box>
   );

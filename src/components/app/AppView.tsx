@@ -1,4 +1,6 @@
 import { useTheme } from "../../shared/colors.js";
+import { retiredOperation } from "../../core/operations.js";
+import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
 import { Box, Static, Text } from "ink";
 import { join } from "node:path";
@@ -12,13 +14,14 @@ import { BenchmarkManager } from "../BenchmarkManager.js";
 import { McpManager } from "../McpManager.js";
 import { RemoteManager } from '../RemoteManager.js';
 import { MemoryManager } from '../MemoryManager.js';
-import { ApprovalModeMenu, CommandMenu, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu } from "../Menus.js";
+import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu } from "../Menus.js";
 import { readClipboardText, saveClipboardImage } from "../pasted-images.js";
 import { QuestionPanel } from "../QuestionPanel.js";
 import { RunningProcesses } from "../RunningProcesses.js";
 import { TaskPanel } from "../TaskPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
-import { Transcript, splitTranscript, type Line } from "../Transcript.js";
+import { Transcript, type Line } from "../Transcript.js";
+import { TranscriptHistory } from "../transcript-history.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { WorkingStatus } from "../WorkingStatus.js";
 import type { AppController } from './useAppController.js';
@@ -39,7 +42,6 @@ export function AppView({ model }: { model: AppController }) {
     commandDescriptionsWithSkills, skillCommands, pickerChoices, missingProjectPaths, activeSessionId,
     pickerIndex, pickerSearch, showConversationsTab, sortedSessions, usageLimits, usageError,
   } = model;
-  const { history: settledLines, live: liveLines } = useMemo(() => splitTranscript(lines), [lines]);
   const staticState = staticHistory.current;
   if (session?.id && staticState.sessionId && session.id !== staticState.sessionId) {
     staticState.key++;
@@ -52,9 +54,11 @@ export function AppView({ model }: { model: AppController }) {
   }
   staticState.sessionId = session?.id ?? staticState.sessionId;
   const staticKey = `${staticState.key}-${transcriptRevision}`;
+  const transcriptHistory = useMemo(() => new TranscriptHistory(), [staticKey]);
+  const { history: settledLines, live: liveLines } = transcriptHistory.update(lines, outputsExpanded);
   const staticItems: ({ kind: "logo" } | { kind: "status" } | { kind: "lines"; group: Line[] })[] = [
-    ...(showHeader ? [{ kind: "logo" as const }] : []),
-    ...(showHeader && vexState !== "connecting" ? [{ kind: "status" as const }] : []),
+    ...(showHeader && config ? [{ kind: "logo" as const }] : []),
+    ...(showHeader && config && vexState !== "connecting" ? [{ kind: "status" as const }] : []),
     ...settledLines.map(group => ({ kind: "lines" as const, group })),
   ];
   const terminalColumns = terminalDimensions.columns;
@@ -65,8 +69,12 @@ export function AppView({ model }: { model: AppController }) {
   const extraWorkingRows = (busy && session && liveUsage[session.id] ? 1 : 0) + (busy && workingTip ? 1 : 0);
   const maxComposerRows = Math.max(1, terminalRows - composerChromeRows - extraWorkingRows - 1);
 
-  const visibleLiveLines = liveLines.slice(-Math.max(1, Math.floor((terminalRows - 12) / 4)));
-  const hasVisibleActivity = visibleLiveLines.some(line => line.activity && !line.activity.completed);
+  const foreground = model.foreground ?? foregroundPanel(model);
+  const passive = foreground === "passive";
+  const showChat = passive || foreground === "picker";
+  const compactPicker = terminalLayout(terminalColumns, terminalRows).short && foreground === "picker";
+  const blocksComposer = ["question", "approval", "resume"].includes(foreground);
+  const hasVisibleActivity = liveLines.some(line => line.activity && !line.activity.completed);
 
   if (terminalTooSmall(terminalColumns, terminalRows)) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
@@ -108,35 +116,36 @@ export function AppView({ model }: { model: AppController }) {
     // Ink clears the terminal on every update when the live frame exceeds the viewport.
     <Box flexDirection="column" paddingX={1} width={terminalColumns} maxHeight={Math.max(1, terminalRows - 1)} overflowY="hidden">
       <Static key={staticKey} items={staticItems} style={{ width: contentWidth }}>
-        {item => item.kind === "logo"
+        {(item, index) => item.kind === "logo"
           ? <HeaderLogo key="logo" width={contentWidth} />
           : item.kind === "status"
-            ? <HeaderStatus project={session?.projectPath ?? project} vexState={vexState} sessionKind={session?.kind} width={contentWidth} />
-            : <Transcript key={item.group[0]?.id} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} />}
+            ? <HeaderStatus key="status" project={session?.projectPath ?? project} vexState={vexState} sessionKind={session?.kind} width={contentWidth} />
+            : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} />}
       </Static>
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
-        <Transcript tick={tick} lines={visibleLiveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} />
+        {passive && liveLines.length ? <Text dimColor>Live update · Ctrl+O {outputsExpanded ? "collapse" : "expand"} details</Text> : null}
+        {showChat ? <Transcript tick={tick} lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} /> : null}
       </Box>
-      {modelMenu ? <ModelMenu mode={modelMenu} models={menuModels} availableModels={availableModels.map(model => model.model)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
-      {approvalMenu ? <ApprovalModeMenu selectedIndex={menuIndex} currentMode={config?.approvalMode ?? "request-approval"} /> : null}
-      {manualMenu ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
-      {convoMenu && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
-      {queueMenu && session ? <QueueMenu prompts={queued} selectedIndex={menuIndex} /> : null}
-      <WorkingStatus hasActivity={hasVisibleActivity} busy={busy} status={status} runningCount={runningIds.length} shellJobs={shellJobs} tick={tick}
+      {foreground === "model" ? <ModelMenu mode={modelMenu!} models={menuModels} availableModels={availableModels.map(model => model.model)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
+      {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} currentMode={config?.approvalMode ?? "request-approval"} /> : null}
+      {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
+      {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
+      {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={menuIndex} /> : null}
+      {!blocksComposer && !compactPicker ? <WorkingStatus hasActivity={hasVisibleActivity} busy={busy} status={status} runningCount={runningIds.length} shellJobs={shellJobs} tick={tick}
         usage={busy && session ? liveUsage[session.id] : undefined} tip={workingTip}
-        waitingSince={session ? model.questionAnsweredAt.current.get(session.id) : undefined} />
-      {backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
-      {backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
-      {!compact ? <RunningProcesses processes={processes.filter(process => process.sessionId === session?.id)} lines={lines} now={Date.now()} /> : null}
-      {!compact ? <TaskPanel tasks={session?.tasks ?? []} /> : null}
-      {approval ? <ApprovalPanel approval={approval} /> : null}
-      {question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} onSubmit={question.respond} isActive={!pickerFocused && !approval} /> : null}
+        waitingSince={session ? model.questionAnsweredAt.current.get(session.id) : undefined} /> : null}
+      {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
+      {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
+      {!compact && passive ? <RunningProcesses processes={processes.filter(process => process.sessionId === session?.id)} lines={lines} now={Date.now()} /> : null}
+      {!compact && passive ? <TaskPanel tasks={session?.tasks ?? []} /> : null}
+      {foreground === "approval" && approval ? <ApprovalPanel approval={approval} /> : null}
+      {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} draftState={question.draft} width={contentWidth} height={Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
       {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
-      {session?.deferredTurn && !busy ? <Text color={theme.warning}>Automatic retry ({session.deferredTurn.reason ?? "usage"}): {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
+      {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
       </Box>
-      <ComposerFrame compact={compact} width={contentWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable}>
-        <Composer key={session?.id} value={draft} width={contentWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
+      {!blocksComposer ? <ComposerFrame compact={compact} width={contentWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable}>
+        <Composer key={session?.id} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={contentWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
           onImagePaste={async () => {
             try {
               const targetDir = session ? store.conversationDir(session.projectPath, session.id) : join(store.sessionDir(project), "pasted-images");
@@ -148,7 +157,7 @@ export function AppView({ model }: { model: AppController }) {
               return undefined;
             }
           }}
-          disabled={!session || !config || historyChanging || !!approval || !!question || !!modelMenu || approvalMenu || resumeMenu || convoMenu || queueMenu || manualMenu || pickerFocused} shellMode={shellMode} registeredCommands={registeredCommands}
+          disabled={!session || !config || historyChanging || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
           completion={matches[selection] ? (commandArgsWithSkills[matches[selection]!] ? `${matches[selection]} ` : matches[selection]) : matches[0] ? (commandArgsWithSkills[matches[0]!] ? `${matches[0]} ` : matches[0]) : undefined} completionStart={token?.start}
           onComplete={() => {
             const chosen = matches[selection] ?? matches[0];
@@ -167,8 +176,8 @@ export function AppView({ model }: { model: AppController }) {
           onDeleteQueued={handleQueueDelete}
           placeholder={modelMenu || approvalMenu || resumeMenu || convoMenu || queueMenu || manualMenu ? "Close menu to type" : shellMode ? "Bash command; ! returns to Pace" : vexState !== "connected" ? "Vex unavailable; manual turns work" : busy ? "Type next prompt to queue it" : "Ask Pace or type /"}
         />
-      </ComposerFrame>
-      {!modelMenu && !approvalMenu && !resumeMenu && !convoMenu && !queueMenu && !manualMenu && matches.length > 0 ? (
+      </ComposerFrame> : null}
+      {foreground === "search" && matches.length > 0 ? (
         <CommandMenu
           matches={matches}
           descriptions={commandDescriptionsWithSkills}
@@ -179,7 +188,14 @@ export function AppView({ model }: { model: AppController }) {
           autoLaunchSkills={session?.autoLaunchSkills}
         />
       ) : null}
-      {!compact ? <BottomPanel
+      {foreground === "search" && !matches.length ? <Text dimColor>No matching commands or skills.</Text> : null}
+      {foreground === "picker" || foreground === "resume" ? <Box flexDirection="column">
+        <ConversationPicker choices={foreground === "resume" ? model.resumeChoices.map(item => ({ state: "done" as const, id: item.id, projectPath: item.projectPath, title: item.title, prompt: item.turns[0]?.prompt ?? "", updatedAt: item.updatedAt })) : pickerChoices}
+          activeId={activeSessionId.current} selectedIndex={foreground === "resume" ? menuIndex : pickerIndex} focused width={contentWidth}
+          compact={compactPicker} maxItems={compactPicker ? 1 : Math.max(1, Math.min(8, foreground === "resume" ? terminalRows - 8 : Math.floor((terminalRows - 12) / 3)))} missingProjectPaths={missingProjectPaths} searchQuery={foreground === "picker" ? pickerSearch : undefined} />
+        {compact || compactPicker ? <Text dimColor>Enter switch · Esc back</Text> : null}
+      </Box> : null}
+      {!compact && passive ? <BottomPanel
         width={contentWidth}
         height={terminalRows}
         pendingInteraction={!!question || !!approval}
