@@ -7,7 +7,7 @@ export type RoutingCase = {
   acceptable: string[];
   reason: string;
   task?: ActiveTask;
-  expectedAction?: "continue" | "aside" | "reroute" | "replan" | "replace" | "clarify" | "adopt_side";
+  expectedAction?: "continue" | "aside" | "reroute" | "replan" | "replace" | "clarify";
   conversation?: { user: string; assistant: string }[];
   handoff?: {
     summary: string;

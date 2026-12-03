@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { isDebugBuild } from "../core/build-mode.js";
 import { render } from "ink";
-import { createRequire } from "node:module";
+import { PACE_VERSION as version } from "../shared/version.js";
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -30,13 +30,11 @@ export function runTerminalClear(): void {
   }
 }
 
-const require = createRequire(import.meta.url);
-const version = (require("../../package.json") as { version: string }).version;
 const args = process.argv.slice(2);
 if (args.includes("--version")) console.log(`pace ${version}`);
 else if (args.includes("--help"))
   console.log(
-    `Pace ${version} · independent Codex App Server terminal client\n\nUsage: pace [${isDebugBuild ? "benchmark|" : ""}doctor|setup|sessions|mcp [arguments...]|remote start|remote status|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; ${isDebugBuild ? "/benchmark " : ""} /help /theme [scheme] /execute [id|file] /models /mcp /memory /version /auto /manual /workflow /approval /remote /tasks /task /new /convo /compact /context /cancelretry /btw <question> /links [number] /debug [turn] /artifacts [open <id>|folder] /trust /skills /<skill> /stats /clear /exit\nMCP: /mcp opens the interactive manager; pace mcp add|list|get|remove|login|logout wraps native Codex MCP management; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
+    `Pace ${version} · independent Codex App Server terminal client\n\nUsage: pace [${isDebugBuild ? "benchmark|" : ""}doctor|setup|sessions|mcp [arguments...]|remote start|remote status|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; ${isDebugBuild ? "/benchmark " : ""} /help /theme [scheme] /execute [id|file] /models /mcp /memory /version /auto /manual /workflow /approval /remote /tasks /task /new /convo /compact /context /cancelretry /btw <question> /links [number] /debug [turn] /artifacts [open <id>|folder] /skills /<skill> /stats /clear /exit\nMCP: /mcp opens the interactive manager; pace mcp add|list|get|remove|login|logout wraps native Codex MCP management; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
   );
 else if (args[0] === "setup" || args[0] === "set-key") {
   await promptForKey();
@@ -45,7 +43,7 @@ else if (args[0] === "doctor") {
   const notices: string[] = [];
   const store = new PaceStore(undefined, (message) => notices.push(message));
   console.log(
-    `Node: ${process.version} ${Number(process.versions.node.split(".")[0]) >= 20 ? "OK" : "requires 20+"}`,
+    `Node: ${process.version} ${Number(process.versions.node.split(".")[0]) >= 22 ? "OK" : "requires 22+"}`,
   );
   try {
     await access(store.baseDir, constants.R_OK | constants.W_OK);

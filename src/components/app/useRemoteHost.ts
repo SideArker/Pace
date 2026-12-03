@@ -53,6 +53,10 @@ export function useRemoteHost({ state, promptQueue, rememberSession, add }: {
             promptQueue.current.add(target.id, prompt); state.setQueueVersion(value => value + 1);
             await state.queueSaves.current.get(target.id); return true;
           },
+          removeQueued: async (target, ids) => {
+            for (const id of ids) promptQueue.current.acknowledge(target.id, id);
+            await state.queueSaves.current.get(target.id); state.setQueueVersion(value => value + 1);
+          },
           cancel: id => { const job = state.jobs.current.get(id); if (!job) return false; job.controller.abort(); return true; },
           submit: async (prompt, target, intent, item) => {
             const config = state.latestConfig.current;

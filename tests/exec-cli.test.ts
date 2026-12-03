@@ -4,6 +4,7 @@ import { PaceStore } from '../src/core/sessions.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { VexRouter } from '../src/core/vex/client.js';
 import { DEFAULT_CONFIG } from '../src/shared/config.js';
+import { AppServerRunner } from '../src/integrations/codex.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -20,6 +21,15 @@ it('returns usage status for an empty script prompt', async () => {
   const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
   expect(await execTurn('  ')).toBe(2);
   expect(stderr).toHaveBeenCalledWith('Usage: pace exec "prompt"');
+});
+
+it.each(['/trust /tmp/extra', '/adopt old-side-id'])('rejects retired CLI ingress %s before persistence or inference', async prompt => {
+  const { stdout, stderr } = stubServices();
+  const run = vi.spyOn(AppServerRunner.prototype, 'run').mockRejectedValue(new Error('Unexpected inference'));
+  const save = vi.spyOn(PaceStore.prototype, 'saveChanges').mockRejectedValue(new Error('Unexpected persistence'));
+  expect(await execTurn(prompt)).toBe(1);
+  expect(stderr.mock.calls.flat().join('\n')).toContain('Unsupported command:');
+  expect(stdout).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
 });
 
 it('prints only the final answer and removes its SIGINT handler', async () => {
