@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PACE_VERSION } from "../src/shared/version.js";
 
 const { setup, firstLaunch, renderApp, keyPrompt, execTurn } = vi.hoisted(() => ({
   setup: vi.fn(async () => true),
@@ -112,6 +113,7 @@ it.each(["--help", "--version"])("keeps %s free of setup prompts and hides the f
   expect(renderApp).not.toHaveBeenCalled();
   expect(console.log).toHaveBeenCalled();
   expect(vi.mocked(console.log).mock.calls.flat().join("\n")).not.toContain("--setup");
+  expect(vi.mocked(console.log).mock.calls.flat().join("\n")).toContain(PACE_VERSION);
 });
 
 it("keeps the existing routing-key setup command", async () => {

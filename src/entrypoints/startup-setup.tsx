@@ -2,7 +2,7 @@ import { render } from "ink";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { PaceStore } from "../core/sessions.js";
-import { hasConfiguredKey } from "../core/system/keys.js";
+import { hasConfiguredKey, saveApiKey } from "../core/system/keys.js";
 import { StartupSetup } from "../components/StartupSetup.js";
 import { useTerminalDimensions } from "../components/app/useTerminalDimensions.js";
 import { interactiveInkOptions } from "./terminal-options.js";
@@ -29,7 +29,17 @@ export async function runStartupSetup(): Promise<boolean> {
   function Setup() {
     const { columns, rows } = useTerminalDimensions(() => {});
     return <StartupSetup config={config} hasRoutingKey={hasRoutingKey} width={columns} height={Math.max(1, rows - 1)}
-      onSave={updated => store.saveConfig(updated)}
+      onSave={async (updated, apiKey) => {
+        if (apiKey) {
+          const result = saveApiKey(apiKey);
+          if (!result.success) throw new Error(result.error);
+        }
+        try { await store.saveConfig(updated); }
+        catch (error) {
+          if (apiKey) throw new Error(`The routing key was saved, but preferences could not be saved: ${String(error)}`);
+          throw error;
+        }
+      }}
       onFinish={() => { completed = true; instance.unmount(); }} onCancel={() => instance.unmount()} />;
   }
   instance = render(<Setup />, interactiveInkOptions);

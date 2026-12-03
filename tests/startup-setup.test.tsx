@@ -29,11 +29,11 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function mount(config = structuredClone(DEFAULT_CONFIG), save = vi.fn(async (_config: Config) => {}), hasRoutingKey = false) {
+async function mount(config = structuredClone(DEFAULT_CONFIG), save = vi.fn(async (_config: Config, _apiKey?: string) => {}), hasRoutingKey = false, width = 80, height = 23) {
   const stdout = new Output();
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const finish = vi.fn(), cancel = vi.fn();
-  const instance = render(<StartupSetup config={config} width={80} height={23} hasRoutingKey={hasRoutingKey}
+  const instance = render(<StartupSetup config={config} width={width} height={height} hasRoutingKey={hasRoutingKey}
     onSave={save} onFinish={finish} onCancel={cancel} />, {
     stdin, stdout, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, exitOnCtrlC: false, maxFps: 1000,
   });
@@ -58,7 +58,7 @@ it("does not repeat automatic setup after preferences are saved", async () => {
   root = await mkdtemp(join(tmpdir(), "pace-setup-complete-"));
   const store = new PaceStore(root);
   const ui = await mount(await store.loadConfig(), vi.fn(config => store.saveConfig(config)));
-  await ui.key("\r"); await ui.key("\r"); await ui.key("\r"); await ui.key("\r");
+  await ui.key("\r"); await ui.key("\r"); await ui.key("\r"); await ui.key("\r"); await ui.key("\r");
   await vi.waitFor(() => expect(ui.finish).toHaveBeenCalledOnce());
   expect(await needsStartupSetup(root)).toBe(false);
 });
@@ -96,7 +96,7 @@ it("does not treat unexpected storage errors as first use", async () => {
 it("saves the reviewed preferences once, preserves other settings, and finishes only after saving", async () => {
   root = await mkdtemp(join(tmpdir(), "pace-startup-"));
   const store = new PaceStore(root);
-  const initial = { ...structuredClone(DEFAULT_CONFIG), trustedFolders: ["/existing/project"], disabledSkills: ["prototype"] };
+  const initial = { ...structuredClone(DEFAULT_CONFIG), colorScheme: "default" as const, trustedFolders: ["/existing/project"], disabledSkills: ["prototype"] };
   await store.saveConfig(initial);
   let release!: () => void;
   const save = vi.fn(async (config: Config) => { await new Promise<void>(resolve => { release = resolve; }); await store.saveConfig(config); });
@@ -105,9 +105,11 @@ it("saves the reviewed preferences once, preserves other settings, and finishes 
   await ui.key("\r");
   await ui.key("\x1b[B"); // limited
   await ui.key("\r");
+  expect(ui.output()).toContain("Jev key");
+  await ui.key("\r"); // skip key
   expect(ui.output()).toContain("Routing");
   expect(ui.output()).toContain("Optional Vex routing needs a key");
-  await ui.key("\x1b[A"); // manual
+  expect(ui.output()).toContain("❯ manual");
   await ui.key("\r");
   expect(ui.output()).toContain("Theme: ocean");
   expect(ui.output()).toContain("Approval: limited");
@@ -117,10 +119,11 @@ it("saves the reviewed preferences once, preserves other settings, and finishes 
   await ui.key("\r");
   expect(save).toHaveBeenCalledOnce();
   expect(ui.finish).not.toHaveBeenCalled();
-  expect(await store.loadConfig()).toEqual(initial);
+  const { trustedFolders: _retired, ...active } = initial;
+  expect(await store.loadConfig()).toEqual(active);
   release();
   await vi.waitFor(() => expect(ui.finish).toHaveBeenCalledOnce());
-  expect(await store.loadConfig()).toEqual({ ...initial, colorScheme: "ocean", approvalMode: "limited", routingMode: "manual" });
+  expect(await store.loadConfig()).toEqual({ ...active, colorScheme: "ocean", approvalMode: "limited", routingMode: "manual" });
 });
 
 it.each(["\x1b", "\x03"])("cancels with %j without changing an existing config", async key => {
@@ -146,7 +149,7 @@ it("starts with saved choices, supports back navigation, and retries a failed sa
   expect(ui.output()).toContain("❯ full-access");
   await ui.key("\x1b[D");
   expect(ui.output()).toContain("❯ mono");
-  await ui.key("\r"); await ui.key("\r");
+  await ui.key("\r"); await ui.key("\r"); await ui.key("\r");
   expect(ui.output()).toContain("❯ manual");
   expect(ui.output()).toContain("A routing key is configured");
   await ui.key("\r"); await ui.key("\r");
@@ -154,7 +157,7 @@ it("starts with saved choices, supports back navigation, and retries a failed sa
   expect(ui.finish).not.toHaveBeenCalled();
   await ui.key("\r");
   await vi.waitFor(() => expect(ui.finish).toHaveBeenCalledOnce());
-  expect(save).toHaveBeenLastCalledWith(config);
+  expect(save).toHaveBeenLastCalledWith(config, undefined);
 });
 
 it.each([[40, 18], [80, 24], [120, 40]])("keeps choices and navigation visible at %ix%i", (width, height) => {
@@ -162,8 +165,105 @@ it.each([[40, 18], [80, 24], [120, 40]])("keeps choices and navigation visible a
     width={width!} height={height! - 1} hasRoutingKey={false} onSave={async () => {}} onFinish={() => {}} onCancel={() => {}} />,
   { columns: width! }));
   expect(output).toContain("Pace setup");
-  expect(output).toContain("❯ default");
+  expect(output).toContain("❯ christmas");
   expect(output).toContain("Esc cancel");
   expect(output.split("\n")).toHaveLength(height! - 1);
   for (const line of output.split("\n")) expect(stringWidth(line)).toBeLessThanOrEqual(width!);
+});
+
+it.each(["ts-test-jev-secret", "ts_test_jev_secret", "sk-or-v1-test-secret"])("stages a masked %s key and saves it only after review", async secret => {
+  const ui = await mount({ ...structuredClone(DEFAULT_CONFIG), colorScheme: "christmas" });
+  expect(ui.output()).toContain("❯ christmas");
+  await ui.key("\r"); await ui.key("\r");
+  expect(ui.output()).toContain("Jev key");
+  await ui.key(secret);
+  expect(ui.output()).toContain("*".repeat(secret.length));
+  expect(ui.output()).not.toContain(secret);
+  expect(ui.save).not.toHaveBeenCalled();
+  await ui.key("\r");
+  expect(ui.output()).toContain("❯ auto");
+  await ui.key("\r");
+  expect(ui.output()).toContain("Jev key: Ready to save (hidden)");
+  expect(ui.output()).not.toContain(secret);
+  expect(ui.save).not.toHaveBeenCalled();
+  await ui.key("\r");
+  await vi.waitFor(() => expect(ui.finish).toHaveBeenCalledOnce());
+  expect(ui.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ colorScheme: "christmas", routingMode: "auto" }), secret);
+  expect(JSON.stringify(ui.save.mock.calls[0]![0])).not.toContain(secret);
+});
+
+it("keeps invalid input masked and lets the user correct it before proceeding", async () => {
+  const ui = await mount();
+  await ui.key("\r"); await ui.key("\r");
+  await ui.key("bad-key"); await ui.key("\r");
+  expect(ui.output()).toContain("Use a TypeSafe/Jev key");
+  expect(ui.output()).not.toContain("bad-key");
+  expect(ui.save).not.toHaveBeenCalled();
+  for (const _ of "bad-key") await ui.key("\x7f");
+  await ui.key("ts-corrected-key"); await ui.key("\r"); await ui.key("\r"); await ui.key("\r");
+  await vi.waitFor(() => expect(ui.finish).toHaveBeenCalledOnce());
+  expect(ui.save).toHaveBeenCalledWith(expect.anything(), "ts-corrected-key");
+});
+
+it("defaults to manual without a key and prevents selecting automatic routing until a key is added", async () => {
+  const ui = await mount();
+  await ui.key("\r"); await ui.key("\r"); await ui.key("\r");
+  expect(ui.output()).toContain("❯ manual");
+  await ui.key("\x1b[B"); await ui.key("\r");
+  expect(ui.output()).toContain("Add a Jev key in the previous step");
+  expect(ui.save).not.toHaveBeenCalled();
+  await ui.key("\x1b[D");
+  expect(ui.output()).toContain("Jev key");
+  await ui.key("ts-added-key"); await ui.key("\r"); await ui.key("\r"); await ui.key("\r");
+  await vi.waitFor(() => expect(ui.finish).toHaveBeenCalledOnce());
+});
+
+it("keeps an existing key and saved routing choice when the key field is left empty", async () => {
+  const config: Config = { ...structuredClone(DEFAULT_CONFIG), routingMode: "auto" };
+  const ui = await mount(config, undefined, true);
+  await ui.key("\r"); await ui.key("\r");
+  expect(ui.output()).toContain("leave blank to keep it");
+  await ui.key("\r");
+  expect(ui.output()).toContain("❯ auto");
+  await ui.key("\r");
+  expect(ui.output()).toContain("Jev key: Already configured");
+  await ui.key("\r");
+  await vi.waitFor(() => expect(ui.finish).toHaveBeenCalledOnce());
+  expect(ui.save).toHaveBeenCalledWith(config, undefined);
+});
+
+it.each(["\x1b", "\x03"])("cancels a staged key with %j without saving it", async key => {
+  const ui = await mount();
+  await ui.key("\r"); await ui.key("\r");
+  await ui.key("ts-never-save"); await ui.key("\r");
+  await ui.key(key);
+  await vi.waitFor(() => expect(ui.cancel).toHaveBeenCalledOnce());
+  expect(ui.save).not.toHaveBeenCalled();
+});
+
+it("supports back navigation from the key field and retains a staged key on revisit", async () => {
+  const ui = await mount();
+  await ui.key("\r"); await ui.key("\r");
+  await ui.key("\x02"); // Ctrl+B leaves arrows available for editing the key
+  expect(ui.output()).toContain("Approval mode");
+  await ui.key("\r"); await ui.key("ts-staged-key"); await ui.key("\r");
+  await ui.key("\x1b[D");
+  expect(ui.output()).toContain("Enter to keep staged key");
+  expect(ui.output()).not.toContain("ts-staged-key");
+  await ui.key("\r"); await ui.key("\r"); await ui.key("\r");
+  await vi.waitFor(() => expect(ui.finish).toHaveBeenCalledOnce());
+  expect(ui.save).toHaveBeenCalledWith(expect.anything(), "ts-staged-key");
+});
+
+it.each([[40, 10], [80, 24], [120, 40]])("keeps a long masked key and review navigation within %ix%i", async (width, height) => {
+  const ui = await mount(undefined, undefined, false, width!, height! - 1);
+  await ui.key("\r"); await ui.key("\r");
+  await ui.key("ts-" + "x".repeat(150));
+  expect(ui.output()).not.toContain("ts-" + "x".repeat(150));
+  expect(ui.output()).toContain("Enter continue/skip");
+  expect(ui.output()).toContain("Esc cancel");
+  for (const line of ui.output().split("\n")) expect(stringWidth(line)).toBeLessThanOrEqual(width!);
+  await ui.key("\r"); await ui.key("\r");
+  expect(ui.output()).toContain("Save and start Pace");
+  expect(ui.output()).toContain("Esc cancel");
 });
