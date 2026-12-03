@@ -213,6 +213,33 @@ it("keeps revisions across progress-only saves, returns newest metadata on reque
   await expect(request("sessions.snapshot", { transcriptRevision: initial.transcriptRevision })).rejects.toThrow("Transcript changed");
 });
 
+it('invalidates canonical text pages on entry upsert and restores them once through undo/redo and reload', async () => {
+  const { store, value, request } = await fixture();
+  value.turns = [{ at, prompt: 'Request', result: 'Final', publicTranscript: [
+    { id: 'comment', at, role: 'main', kind: 'message', text: 'Intermediate' },
+    { id: 'tool', at, role: 'main', kind: 'activity', text: 'Read fixture', activity: { category: 'command', text: 'Read fixture', detail: 'Complete output' } },
+    { id: 'final', at, role: 'main', kind: 'message', text: 'Final' },
+  ] }];
+  value.attempts = []; await store.saveChanges(value);
+  const before = await request('sessions.snapshot') as Snapshot;
+  const text = await request('sessions.turnText', { turnIndex: 0, field: 'result', transcriptRevision: before.transcriptRevision }) as TurnTextPage;
+  expect(text.text).toBe('Intermediate\n\nFinal');
+  expect((await request('sessions.activity') as ActivityPage).items.filter(item => item.kind === 'activity')).toHaveLength(1);
+  await store.update(value, latest => { latest.turns[0]!.publicTranscript![0]!.text = 'Updated intermediate'; });
+  await expect(request('sessions.turnText', { turnIndex: 0, field: 'result', transcriptRevision: before.transcriptRevision })).rejects.toThrow('Transcript changed');
+  const updated = (await store.load(value.projectPath, value.id))!;
+  const revision = transcriptRevision(updated);
+  const { changeConversationHistory } = await import('../src/core/file-history.js');
+  await changeConversationHistory(store, updated, 'undo');
+  const undone = (await store.load(value.projectPath, value.id))!;
+  expect(activityPage(undone).items.filter(item => item.kind === 'answer' || item.kind === 'activity')).toEqual([]);
+  expect(transcriptRevision(undone)).not.toBe(revision);
+  await changeConversationHistory(store, undone, 'redo');
+  const restored = (await store.load(value.projectPath, value.id))!;
+  expect(transcriptRevision(restored)).toBe(revision);
+  expect(activityPage(restored).items.filter(item => item.kind === 'answer').map(item => item.text)).toEqual(['Updated intermediate', 'Final']);
+});
+
 it("mirrors live tools beyond four chat rows and reports running versus waiting for an approval", async () => {
   let progress!: Parameters<Orchestrator["turn"]>[3];
   let release!: () => void;

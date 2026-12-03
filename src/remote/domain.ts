@@ -11,7 +11,7 @@ import { FileEdits } from "../core/file-edits.js";
 import { changeFileHistory } from "../core/file-history.js";
 import { artifactDirectory, artifactPath } from "../core/system/artifacts.js";
 import { verifyPlanPrompt, tryReadPlanFile } from "../core/orchestrator-helpers.js";
-import { operation, preparePlanExecution, currentPlan, saveRoutingSelection } from "../core/operations.js";
+import { retiredOperation, operation, preparePlanExecution, currentPlan, saveRoutingSelection } from "../core/operations.js";
 import { configuredSkills, enabledSkills } from "../core/system/skills.js";
 import { readAvailableModels } from "../integrations/models.js";
 import { readUsageLimits } from "../integrations/usage.js";
@@ -25,6 +25,7 @@ export type RemoteBridge = {
   cancel(sessionId: string): boolean;
   busy(sessionId: string): boolean;
   queue(session: PaceSession, prompt: QueuedOperation): Promise<boolean>;
+  removeQueued?(session: PaceSession, ids: string[]): Promise<void>;
   session(sessionId: string): PaceSession | undefined;
   changed(session: PaceSession): void;
 };
@@ -220,11 +221,24 @@ export class RemoteDomain {
       case "queue.remove": {
         const session = await this.session(request.params.projectId, request.params.sessionId);
         const items = session.queuedPrompts ?? []; if (request.params.index >= items.length) throw new Error("Queued prompt not found.");
-        items.splice(request.params.index, 1); session.queuedPrompts = items; await this.store.saveChanges(session); this.emit(session); return { removed: true, queuedPrompts: items.map(item => typeof item === "string" ? item : item.text) };
+        const selected = items[request.params.index];
+        if (typeof selected === "string") throw new Error("Reload legacy queue before removing it");
+        if (this.bridge?.removeQueued) await this.bridge.removeQueued(session, [selected.id]);
+        else {
+          const saved = await this.store.update(session, latest => { latest.queuedPrompts = (latest.queuedPrompts ?? []).filter(item => typeof item === "string" || item.id !== selected.id); }, false);
+          this.store.refreshQueue(session, saved.queuedPrompts);
+        }
+        this.emit(session);
+        return { removed: true, queuedPrompts: (session.queuedPrompts ?? []).map(item => typeof item === "string" ? item : item.text) };
       }
       case "turn.cancel": {
         const session = await this.session(request.params.projectId, request.params.sessionId); const removedQueued = session.queuedPrompts?.length ?? 0;
-        session.queuedPrompts = []; await this.store.saveChanges(session);
+        const ids = new Set((session.queuedPrompts ?? []).flatMap(item => typeof item === "string" ? [] : [item.id]));
+        if (this.bridge?.removeQueued) await this.bridge.removeQueued(session, [...ids]);
+        else {
+          const saved = await this.store.update(session, latest => { latest.queuedPrompts = (latest.queuedPrompts ?? []).filter(item => typeof item === "string" || !ids.has(item.id)); }, false);
+          this.store.refreshQueue(session, saved.queuedPrompts);
+        }
         const cancelled = this.bridge ? this.bridge.cancel(session.id) : !!this.controllers.get(session.id);
         if (!this.bridge) this.controllers.get(session.id)?.abort(); this.emit(session); return { cancelled, removedQueued };
       }
@@ -318,7 +332,9 @@ export class RemoteDomain {
     const revision = transcriptRevision(session);
     if (expectedRevision && expectedRevision !== revision) throw new Error("Transcript changed. Refresh this session.");
     if (!turn) throw new Error("Conversation turn not found.");
-    const value = turn[field]; if (value === undefined) throw new Error("Conversation turn text not found.");
+    const value = field === "result" && turn.publicTranscript
+      ? [...turn.publicTranscript.filter(entry => entry.kind === "message").map(entry => entry.text), ...(turn.publicTranscript.some(entry => entry.kind === "message" && entry.text === turn.result) ? [] : [turn.result])].join("\n\n")
+      : turn[field]; if (value === undefined) throw new Error("Conversation turn text not found.");
     const text = value.slice(offset, offset + TURN_TEXT_CHARS); const nextOffset = offset + text.length;
     return { transcriptRevision: revision, field, offset, nextOffset: nextOffset < value.length ? nextOffset : null, totalChars: value.length, text };
   }
@@ -389,15 +405,16 @@ export class RemoteDomain {
   }
   private async accept(projectId: string, sessionId: string, deviceId: string, key: string, payload: unknown, prompt: string, intent?: OperationIntent) {
     return this.serial(sessionId, async () => {
+      const retired = retiredOperation({ prompt, intent });
+      if (retired) throw new Error(retired);
       const session = await this.session(projectId, sessionId);
       const busy = this.pendingLaunch.has(sessionId) || this.active.has(sessionId) || this.bridge?.busy(sessionId);
       if (busy && (session.queuedPrompts?.length ?? 0) >= 20) throw new Error("Conversation queue is full (20 prompts).");
       const accepted = await this.once(deviceId, key, payload); if (!accepted) return { accepted: true, duplicate: true, sessionId };
       const item = operation(prompt, session.id, session.activeTask?.id);
-      const command = /^\/(verify|execute|run-plan|btw|adopt)(?:\s+([\s\S]*))?$/.exec(prompt.trim());
-      item.intent = intent ?? (command?.[1] === "verify" ? "verify_plan" : command?.[1] === "execute" || command?.[1] === "run-plan" ? "execute_plan" : command?.[1] === "btw" ? "aside" : command?.[1] === "adopt" ? "adopt_side" : undefined);
+      const command = /^\/(verify|execute|run-plan|btw)(?:\s+([\s\S]*))?$/.exec(prompt.trim());
+      item.intent = intent ?? (command?.[1] === "verify" ? "verify_plan" : command?.[1] === "execute" || command?.[1] === "run-plan" ? "execute_plan" : command?.[1] === "btw" ? "aside" : undefined);
       item.role = item.intent === "verify_plan" ? "verifier" : item.intent === "aside" ? "aside" : "main";
-      if (item.intent === "adopt_side") item.sourceSideId = command?.[2]?.trim();
       if (busy) {
         if (this.bridge) { if (!await this.bridge.queue(session, item)) throw new Error("Conversation queue is full (20 prompts)."); }
         else await this.queue(session, item);
@@ -407,6 +424,7 @@ export class RemoteDomain {
     });
   }
   private launch(source: PaceSession, item: QueuedOperation, queued = false) {
+    if (retiredOperation(item)) return;
     this.pendingLaunch.add(source.id);
     this.launchErrors.delete(source.id);
     this.sessions.set(source.id, source);
@@ -462,7 +480,7 @@ export class RemoteDomain {
       if (!latest || latest.deferredTurn || latest.turns.at(-1)?.failed || latest.attempts?.some(item => ["running", "awaiting_user"].includes(item.status))) return;
       Object.assign(session, latest); this.emit(session);
       const value = latest.queuedPrompts?.[0];
-      if (value !== undefined) this.launch(session, operation(value, session.id, session.activeTask?.id), true);
+      if (value !== undefined && !retiredOperation(value)) this.launch(session, operation(value, session.id, session.activeTask?.id), true);
     });
   }
   private async once(device: string, key: string, payload: unknown) {

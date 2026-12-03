@@ -169,16 +169,17 @@ it("routing.set applies intent to latest storage and publishes the saved snapsho
   expect(displayed.controlDecisions).toHaveLength(1);
 });
 
-it("queued adoption preserves its source through restart and records only that finding", async () => {
+it("queued adoption remains inspectable and removable across repeated restart drains", async () => {
   const env = await fixture(); env.session.kind = "normal";
   env.session.sideAnswers = [{ id: "selected", taskId: "plan-task", attemptId: "side-attempt", snapshotAt: "snapshot", question: "Explain", result: "Verified fact", route: config.defaultRoute }];
   const item = { ...operation("/adopt selected", env.session.id, "plan-task"), intent: "adopt_side" as const, sourceSideId: "selected" };
   env.session.queuedPrompts = [item]; await env.store.saveChanges(env.session);
-  await env.create().resumeQueues();
-  await vi.waitFor(async () => expect((await env.store.load(env.root, env.session.id))?.queuedPrompts).toEqual([]));
-  expect(env.calls[0]?.[0]).toContain("Source side answer: selected");
+  const domain = env.create();
+  await domain.resumeQueues(); await domain.resumeQueues(); await domain.resumeQueues();
   const saved = (await env.store.load(env.root, env.session.id))!;
-  expect(saved.turns[0]?.operation).toEqual(item); expect(saved.sideAnswers?.[0]?.adopted).toBe(true);
+  expect(saved.queuedPrompts).toEqual([item]); expect(saved.turns).toHaveLength(0); expect(env.calls).toHaveLength(0);
+  await env.request(domain, 'queue.remove', { index: 0 });
+  expect((await env.store.load(env.root, env.session.id))?.queuedPrompts).toEqual([]);
 });
 
 it("restart acknowledges an executed operation without launching a second implementation session", async () => {

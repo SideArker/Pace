@@ -1,3 +1,4 @@
+import { publicSnapshot, unfinalizedPublic } from "../core/public-transcript.js";
 import { createHash } from "node:crypto";
 import type { Session } from "../shared/types.js";
 import type { ActivityEntry, ActivityPage, ActivityTextPage, Route, SessionSummary, Workflow } from "./protocol.js";
@@ -5,7 +6,7 @@ import type { ActivityEntry, ActivityPage, ActivityTextPage, Route, SessionSumma
 const DETAIL_CHARS = 2000;
 const ARTIFACT = /^(?:artifacts|\.pace\/artifacts)\/[^/\\]+\.md$/;
 type TurnRevision = { prompt: string; displayPrompt?: string; result: string; metadata: string; digest: string };
-const transcriptCache = new WeakMap<Session, { turns: TurnRevision[]; revision: string }>();
+const transcriptCache = new WeakMap<Session, { turns: TurnRevision[]; revision: string; extra: string }>();
 
 export function wireRoute(route: Session["route"]): Route {
   const efforts = ["minimal", "low", "medium", "high", "xhigh", "ultra", "persistent"];
@@ -15,9 +16,10 @@ export function wireRoute(route: Session["route"]): Route {
 /** Hash only the public transcript, so progress notifications do not invalidate text pages. */
 export function transcriptRevision(session: Session): string {
   const previous = transcriptCache.get(session);
-  let changed = previous?.turns.length !== session.turns.length;
+  const extra = JSON.stringify({ entries: unfinalizedPublic(session), sideAnswers: session.sideAnswers });
+  let changed = previous?.turns.length !== session.turns.length || previous.extra !== extra;
   const turns = session.turns.map((turn, index): TurnRevision => {
-    const metadata = JSON.stringify({ at: turn.at, fileEdits: turn.fileEdits, artifacts: turn.artifacts, failed: turn.failed, cancelled: turn.cancelled, route: turn.route, durationMs: turn.durationMs, usage: turn.usage });
+    const metadata = JSON.stringify({ publicTranscript: turn.publicTranscript, activities: turn.publicTranscript ? undefined : turn.activities, questions: turn.publicTranscript ? undefined : turn.questions, systemMessages: turn.publicTranscript ? undefined : turn.systemMessages, at: turn.at, fileEdits: turn.fileEdits, artifacts: turn.artifacts, failed: turn.failed, cancelled: turn.cancelled, route: turn.route, durationMs: turn.durationMs, usage: turn.usage });
     const cached = previous?.turns[index];
     if (cached && cached.prompt === turn.prompt && cached.displayPrompt === turn.displayPrompt && cached.result === turn.result && cached.metadata === metadata) return cached;
     changed = true;
@@ -32,8 +34,9 @@ export function transcriptRevision(session: Session): string {
   if (!changed && previous) return previous.revision;
   const hash = createHash("sha256");
   for (const turn of turns) hash.update(turn.digest);
+  hash.update(extra);
   const revision = hash.digest("hex");
-  transcriptCache.set(session, { turns, revision });
+  transcriptCache.set(session, { turns, revision, extra });
   return revision;
 }
 
@@ -54,10 +57,15 @@ type ActivitySource = { id: string; at: string; read: () => ActivityEntry };
 
 /** Keep references until paging; large historical outputs are never copied into list/snapshot payloads. */
 function activitySources(session: Session, live: ActivityEntry[] = []): ActivitySource[] {
+  session = publicSnapshot(session, session);
   const sources: ActivitySource[] = [];
   const add = (id: string, at: string, read: () => Omit<ActivityEntry, "id" | "at">) => sources.push({ id, at, read: () => ({ id, at, ...read() }) });
   const attempts = new Set((session.attempts ?? []).map(item => item.id));
+  const activeTurns = new Set(session.turns.map(turn => turn.at));
+  const addEntry = (entry: import("../shared/types.js").PublicEntry) => add(`public:${entry.id}`, entry.at, () => ({ kind: entry.kind === 'message' || entry.kind === 'question' ? 'answer' : 'activity', title: entry.kind === 'message' ? 'Agent response' : entry.text.split('\n')[0] || entry.kind,
+    text: entry.activity?.detail ?? entry.text, role: entry.role, attemptId: entry.attemptId, status: entry.streaming ? 'running' : 'completed' }));
   for (const attempt of session.attempts ?? []) {
+    if (attempt.publicInactive || attempt.publicTurnAt || attempt.publicTranscript) continue;
     const context = { attemptId: attempt.id, role: attempt.role, route: wireRoute(attempt.route) };
     add(`attempt:${attempt.id}`, attempt.startedAt, () => ({ ...context, kind: "attempt", title: `${attempt.role} · ${attempt.stage}`, status: attempt.status, text: attempt.error ?? attempt.result ?? attempt.handoff }));
     attempt.observations.forEach((observation, index) => {
@@ -68,7 +76,9 @@ function activitySources(session: Session, live: ActivityEntry[] = []): Activity
       }));
     });
   }
+  for (const entry of unfinalizedPublic(session)) addEntry(entry);
   session.turns.forEach((turn, turnIndex) => {
+    if (turn.publicTranscript) { turn.publicTranscript.forEach(addEntry); return; }
     if (Array.isArray(turn.questions)) turn.questions.forEach((question, index) => {
       if (question && typeof question.question === "string" && typeof question.answer === "string") add(`turn:${turnIndex}:question:${index}`, turn.at, () => ({ kind: "answer", title: question.question, text: question.answer, status: "answered" }));
     });
