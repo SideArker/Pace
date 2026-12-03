@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { PaceStore, newSession, undoConversationTurn } from "../src/core/sessions.js";
 import { taskAccounting, TransitionSaveError } from "../src/core/task-execution.js";
-import { adoptedSidePrompt, operation, preparePlanExecution, saveRoutingSelection } from "../src/core/operations.js";
+import { retiredOperation, operation, preparePlanExecution, saveRoutingSelection } from "../src/core/operations.js";
 import { DEFAULT_ROUTING_PROMPTS } from "../src/core/routing/routing-prompts.js";
 import type { Config, Session } from "../src/shared/types.js";
 import type { CodexRunner } from "../src/integrations/codex-types.js";
@@ -241,7 +241,7 @@ it("isolates verifier tasks, thread, route, count, context, checkpoint and task 
   expect(env.session.verifier?.threadTurnCount).toBe(2); expect(env.session.verifier?.tasks?.[0]?.text).toBe("side task");
 });
 
-it("persists side result without taking over lead; explicit adoption carries source and does not forward every result", async () => {
+it("persists isolated side results and rejects retired adoption without invoking a model", async () => {
   const env = await setup(); await env.orchestrator.turn("Implement", env.session, config, () => {});
   const main = structuredClone(env.session.activeTask); const lead = env.session.threadId;
   const side = await env.orchestrator.aside("Explain known fact", env.session, config, () => {});
@@ -249,8 +249,9 @@ it("persists side result without taking over lead; explicit adoption carries sou
   const loaded = (await env.store.load(env.root, env.session.id))!;
   const id = loaded.sideAnswers![0]!.id;
   const transfer = { ...operation("Use finding", loaded.id, loaded.activeTask?.id), intent: "adopt_side" as const, sourceSideId: id };
-  await env.orchestrator.turn("Use finding", loaded, config, () => {}, undefined, true, "adopt_side", undefined, transfer);
-  expect(env.calls.at(-1)?.[0]).toContain(`Source side answer: ${id}`); expect(loaded.sideAnswers?.[0]?.adopted).toBe(true);
+  const calls = env.calls.length;
+  await expect(env.orchestrator.turn("Use finding", loaded, config, () => {}, undefined, true, "adopt_side", undefined, transfer)).rejects.toThrow("retired");
+  expect(env.calls).toHaveLength(calls); expect(loaded.sideAnswers?.[0]?.adopted).toBeUndefined();
 });
 
 it("loads custom profiles in manually delegated scout workflow without Luna", async () => {
@@ -315,10 +316,11 @@ it("legacy command-looking queue strings remain plain prompts when drained", asy
   expect(env.calls[0]?.[6]).toBe("main");
 });
 
-it("side result refreshes the calling snapshot for immediate explicit adoption", async () => {
+it("side result refreshes the calling snapshot while adoption stays retired", async () => {
   const env = await setup(); await env.orchestrator.turn("Implement", env.session, config, () => {});
   await env.orchestrator.aside("Explain", env.session, config, () => {});
-  expect(adoptedSidePrompt(env.session, env.session.sideAnswers![0]!.id)).toContain("Source side answer:");
+  expect(env.session.sideAnswers![0]!.result).toBeTruthy();
+  expect(retiredOperation("/adopt " + env.session.sideAnswers![0]!.id)).toContain("retired");
 });
 
 it("explicit manual workflow changes are recorded and take effect on the existing task", async () => {

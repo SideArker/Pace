@@ -5,7 +5,7 @@ import type { CodexRunner, Progress } from "../integrations/codex.js";
 import { Orchestrator, VexUnavailableError } from "../core/orchestrator.js";
 import { artifactLabel } from "../core/system/artifacts.js";
 import { PaceStore, SessionConflictError } from "../core/sessions.js";
-import { preparePlanExecution } from "../core/operations.js";
+import { preparePlanExecution, retiredOperation } from "../core/operations.js";
 import { durableRunner, TransitionSaveError } from "../core/task-execution.js";
 import { PromptQueue } from "../core/prompt-queue.js";
 import { checkpointDue, createCheckpointIfDue } from "../core/checkpoint.js";
@@ -29,7 +29,7 @@ type TurnJob = {
   steeredPrompts?: string[];
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
-type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController };
+type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
 type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming">) => void;
 type Status = (sessionId: string, value: string) => void;
 
@@ -39,7 +39,7 @@ export function createTurnRunner({
   turnSequence, activeSessionId, jobs, promptQueue, titleAborts, pendingApprovals, pendingQuestions, unreadCompletions,
   sessionLines,
   runner, orchestrator, store, rememberSession, onTurnStart, setRunningIds, addFor, activityFor, recordThoughtUsage, resetThoughtUsage, getTurnActivities, setStatusFor,
-  finishTurnActivities = () => {},
+  finishTurnActivities = () => {}, restoreTranscript,
   showApproval, showQuestion, dismissQuestion, setSession, setVexState, refreshUsage, setQueueVersion, setProcesses, setLiveUsage, getConfig,
   readLimits = readUsageLimits,
 }: {
@@ -64,6 +64,7 @@ export function createTurnRunner({
   resetThoughtUsage: (sessionId: string) => void;
   getTurnActivities: (sessionId: string, turnId: number) => TurnActivity[];
   finishTurnActivities?: (sessionId: string, turnId: number) => void;
+  restoreTranscript?: (session: Session, options?: { initialize?: boolean }) => void;
   setStatusFor: Status;
   showApproval: (request: Extract<Progress, { kind: "approval" }>, sessionId?: string, owner?: AbortController) => void;
   showQuestion: (request: Extract<Progress, { kind: "question" }>, sessionId?: string, owner?: AbortController) => void;
@@ -78,6 +79,8 @@ export function createTurnRunner({
   readLimits?: () => Promise<UsageLimits | undefined>;
 }) {
   const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation): Promise<boolean> => {
+    const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
+    if (retired) { addFor(turnSession.id, "error", retired); return false; }
     const steering = turnSession.steeringRecords?.find(record => record.id === queuedOperation?.id);
     if (steering) {
       addFor(turnSession.id, "error", `Queued operation is recorded as ${steering.state} steering. Review its delivery before explicitly submitting a new message.`);
@@ -95,7 +98,7 @@ export function createTurnRunner({
       const success = execution.completed || await runTurn(execution.prompt, execution.session, turnConfig, intent, displayPrompt, automaticRetry, queuedOperation);
       if (success && queuedOperation) promptQueue.current.acknowledge(turnSession.id, queuedOperation.id);
       const next = success ? promptQueue.current.peekOperation(turnSession.id) : undefined;
-      if (next) void runTurn(next.text, turnSession, getConfig(), next.intent, undefined, false, next);
+      if (next && !retiredOperation(next)) void runTurn(next.text, turnSession, getConfig(), next.intent, undefined, false, next);
       return success;
       } catch (error) { addFor(turnSession.id, "error", String(error)); return false; }
       finally { if (jobs.current.get(turnSession.id)?.controller === owner) jobs.current.delete(turnSession.id); setRunningIds([...jobs.current.keys()]); }
@@ -105,19 +108,23 @@ export function createTurnRunner({
     let failedForRetry = false;
     let recoveredSession: Session | undefined;
     let activeRoute: Route = turnSession.route;
-    let emittedMessages = 0;
+    const completedMessages = new Set<string>();
     const streamingMessages = new Map<string, string>();
     const controller = new AbortController();
     const turnId = ++turnSequence.current;
     const sessionId = turnSession.id;
     const previousTurn = turnSession.turns.at(-1);
+    // Queue/Remote work can start before this conversation has ever been opened.
+    // Seed its display from saved history before appending the new turn.
+    restoreTranscript?.(turnSession, { initialize: true });
     resetThoughtUsage(sessionId);
     onTurnStart(sessionId);
     rememberSession(turnSession);
     jobs.current.set(sessionId, { session: turnSession, controller, prompt: text, automaticRetry, operationId: queuedOperation?.id, turnKey: randomUUID(),
       persistSteering: () => store.saveChanges(turnSession, () => activeSessionId.current === sessionId) });
     setRunningIds([...jobs.current.keys()]);
-    if (!turnSession.turns.length && turnSession.executionSource) addFor(sessionId, "plan", turnSession.executionSource.plan);
+    if (!turnSession.turns.length && turnSession.executionSource && !sessionLines.current.get(sessionId)?.some(line => line.role === "plan" && line.text === turnSession.executionSource!.plan))
+      addFor(sessionId, "plan", turnSession.executionSource.plan);
     if (intent === "execute_plan" && turnSession.executionSource) displayPrompt ??= "Executing saved plan in a fresh agent session.";
     addFor(sessionId, displayPrompt ? "system" : "you", displayPrompt ?? text);
     setStatusFor(sessionId, "Starting…");
@@ -192,12 +199,12 @@ export function createTurnRunner({
           if (progress.kind === "error") addFor(sessionId, "error", progress.text);
           if (progress.kind === "message") {
             setStatusFor(sessionId, progress.completed === false ? "Responding…" : "Finishing response…");
-            const sourceId = progress.id ? `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id}` : undefined;
+            const sourceId = `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id ?? "response"}`;
             if (progress.completed === false) {
-              if (sourceId) streamingMessages.set(sourceId, progress.text);
+              if (sourceId) { streamingMessages.set(sourceId, progress.text); addFor(sessionId, "codex", progress.text, { sourceId, streaming: true }); }
             } else if (progress.text.trim()) {
               addFor(sessionId, "codex", progress.text, sourceId ? { sourceId, streaming: false } : undefined);
-              emittedMessages++;
+              completedMessages.add(progress.text);
               if (sourceId) streamingMessages.delete(sourceId);
             }
           }
@@ -221,8 +228,10 @@ export function createTurnRunner({
         await store.saveChanges(turnSession, () => activeSessionId.current === sessionId);
       }
       if (activeSessionId.current === sessionId) setSession({ ...outcome.session });
-      if (emittedMessages === 0 && outcome.result.trim()) {
-        addFor(sessionId, "codex", outcome.result);
+      if (!completedMessages.has(outcome.result) && outcome.result.trim()) {
+        const partial = [...streamingMessages].find(([, text]) => text === outcome.result)?.[0];
+        addFor(sessionId, "codex", outcome.result, partial ? { sourceId: partial, streaming: false } : undefined);
+        if (partial) streamingMessages.delete(partial);
       }
       if (intent === "verify_plan") {
         const old = sessionLines.current.get(sessionId) ?? [];
@@ -246,6 +255,7 @@ export function createTurnRunner({
       addFor(sessionId, "divider", "");
       if (!turnSession.deferredTurn && outcome.role !== "aside" && outcome.role !== "verifier" && intent !== "verify_plan" && intent !== "continue_verify" && intent !== "aside" && outcome.session.id === sessionId && checkpointDue(turnSession)) {
         try {
+          await store.withExecution(turnSession, async () => {
           const checkpoint = await createCheckpointIfDue(turnSession, durableRunner(runner, store, turnSession, "status", "checkpoint", () => activeSessionId.current === sessionId), progress => {
             if (progress.kind === "status") setStatusFor(sessionId, progress.text);
             if (progress.kind === "approval") showApproval(progress, sessionId, controller);
@@ -258,6 +268,7 @@ export function createTurnRunner({
           if (activeSessionId.current === sessionId) setSession({ ...turnSession });
           if (checkpoint) addFor(sessionId, "meta", "Context checkpoint saved. The next turn starts a fresh thread.");
           else addFor(sessionId, "meta", "Context checkpoint could not be validated; the existing thread remains available.");
+          });
         } catch (error) {
           if (error instanceof SessionConflictError || error instanceof TransitionSaveError && error.cause instanceof SessionConflictError) throw error;
           if (error instanceof TransitionSaveError) succeeded = false;
@@ -308,10 +319,12 @@ export function createTurnRunner({
       } else if (error instanceof SessionConflictError || error instanceof TransitionSaveError && error.cause instanceof SessionConflictError) {
         titleAborts.current.get(sessionId)?.abort();
         try {
-          const recovery = await store.recoverConflict(turnSession);
+          const recovery = await store.recoverConflict(turnSession, error instanceof SessionConflictError ? error : error.cause as SessionConflictError);
           recoveredSession = recovery.session;
+          streamingMessages.clear();
+          restoreTranscript?.(recoveredSession);
           if (activeSessionId.current === sessionId) setSession({ ...recoveredSession });
-          addFor(sessionId, "meta", `Conversation refreshed after a conflicting save. Send your next prompt to continue; no restart is needed. The interrupted turn was not rerun. Unsaved state retained at ${recovery.snapshotPath}`);
+          addFor(sessionId, "meta", `Unresolved save conflict (${error instanceof SessionConflictError ? error.field : (error.cause as SessionConflictError).field}; base revision ${turnSession.revision ?? 0}, latest ${recoveredSession.revision ?? 0}). Conversation refreshed; review the rejected changes at ${recovery.snapshotPath}. The agent invocation was not rerun.`);
           setStatusFor(sessionId, "Ready after conversation recovery");
         } catch (recoveryError) {
           addFor(sessionId, "error", `Could not recover conversation: ${String(recoveryError)}`);
@@ -349,7 +362,7 @@ export function createTurnRunner({
       }
       if (!recoveredSession && lastTurn && lastTurn !== previousTurn) {
         const activities = getTurnActivities(sessionId, turnId);
-        if (activities.length) lastTurn.activities = activities;
+        if (activities.length && !lastTurn.publicTranscript) lastTurn.activities = activities;
       }
       setLiveUsage(old => {
         const updated = { ...old };
@@ -373,7 +386,7 @@ export function createTurnRunner({
       }
       if (succeeded && queuedOperation) promptQueue.current.acknowledge(sessionId, queuedOperation.id);
       const next = !succeeded || deferredForRetry || failedForRetry || turnSession.deferredTurn ? undefined : promptQueue.current.peekOperation(sessionId);
-      if (next !== undefined) {
+      if (next !== undefined && !retiredOperation(next)) {
         setQueueVersion(value => value + 1);
         void runTurn(next.text, turnSession, getConfig(), next.intent, undefined, false, next);
       }

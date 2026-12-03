@@ -1,3 +1,4 @@
+import { retiredOperation } from "../../core/operations.js";
 import { createTurnRunner } from "../turn-runner.js";
 import { createShellRunner } from "../shell-runner.js";
 import { compactSession } from "../../core/task-execution.js";
@@ -26,7 +27,7 @@ export function createExecutionActions({ state, transcript, queue, interactions,
   const runTurn = createTurnRunner({
     turnSequence, activeSessionId, jobs, promptQueue, titleAborts, pendingApprovals, pendingQuestions, unreadCompletions, sessionLines,
     runner, orchestrator, store, rememberSession, onTurnStart: sessionId => thisPaceIds.current.add(sessionId), setRunningIds, addFor, activityFor,
-    recordThoughtUsage, finishTurnActivities, resetThoughtUsage: (sessionId: string) => lastReasoningTokens.current.delete(sessionId),
+    recordThoughtUsage, finishTurnActivities, restoreTranscript: transcript.renderSessionTurns, resetThoughtUsage: (sessionId: string) => lastReasoningTokens.current.delete(sessionId),
     getTurnActivities: (sessionId: string, turnId: number) => (sessionLines.current.get(sessionId) ?? [])
       .filter(line => line.sourceId?.startsWith(`turn-${turnId}-`) && line.activity?.completed)
       .slice(-200)
@@ -90,7 +91,7 @@ export function createExecutionActions({ state, transcript, queue, interactions,
         if (activeSessionId.current !== sessionId) unreadCompletions.current.add(sessionId);
         setRunningIds([...jobs.current.keys()]);
         const next = completed ? promptQueue.current.peekOperation(sessionId) : undefined;
-        if (next !== undefined) {
+        if (next !== undefined && !retiredOperation(next)) {
           setQueueVersion(value => value + 1);
           void runTurn(next.text, target, config, next.intent, undefined, false, next);
         }

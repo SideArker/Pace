@@ -40,11 +40,13 @@ async function fixture() {
   const orchestrator = new Orchestrator(store, runner, vex);
   const queue = new PromptQueue(); const sessions: Session[] = []; const statuses: string[] = []; const lines: { role: string; text: string }[] = [];
   const jobs = { current: new Map() }; const selected = { current: source.id };
+  const restored = vi.fn();
   const runTurn = createTurnRunner({
+    restoreTranscript: restored,
     turnSequence: { current: 0 }, activeSessionId: selected, jobs, promptQueue: { current: queue }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() }, pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() }, sessionLines: { current: new Map() },
     runner, orchestrator, store, rememberSession: session => sessions.push(session), onTurnStart: () => {}, setRunningIds: () => {}, addFor: (_id, role, text) => lines.push({ role, text }), activityFor: () => {}, recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: (_id, value) => { statuses.push(value); }, showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, setQueueVersion: () => {}, setProcesses: () => {}, setLiveUsage: () => {}, getConfig: () => config,
   });
-  return { store, root, source, config, runner, calls, orchestrator, queue, sessions, statuses, lines, runTurn, jobs };
+  return { store, root, source, config, runner, calls, orchestrator, queue, sessions, statuses, lines, runTurn, jobs, restored };
 }
 
 it("UI completes overlapping history saves without an error and accepts the next prompt", async () => {
@@ -93,13 +95,16 @@ it("UI preserves a truly conflicting snapshot and continues from disk without re
   expect(env.jobs.current.size).toBe(0);
   expect(env.queue.peekOperation(env.source.id)).toEqual(queued);
   expect(env.lines.filter(line => line.role === "error")).toEqual([]);
-  expect(env.lines.some(line => line.text.includes("no restart is needed"))).toBe(true);
+  expect(env.lines.some(line => line.text.includes("Unresolved save conflict") && line.text.includes("base revision") && line.text.includes("latest"))).toBe(true);
   const recovered = env.sessions.at(-1)!;
+  expect(env.restored).toHaveBeenCalledWith(recovered);
   expect(recovered.turns[0]?.result).toBe("Saved elsewhere");
   const recoveryDir = join(env.store.conversationDir(env.root, env.source.id), "recovery");
   const snapshots = await readdir(recoveryDir);
   expect(snapshots).toHaveLength(1);
   const snapshot = JSON.parse(await readFile(join(recoveryDir, snapshots[0]!), "utf8"));
+  expect(snapshot.recoveryDiagnostics).toMatchObject({ field: expect.stringContaining("turns"), baseRevision: expect.any(Number), latestRevision: expect.any(Number) });
+  expect(snapshot.recoveryDiagnostics.latestRevision).toBeGreaterThan(snapshot.recoveryDiagnostics.baseRevision);
   expect(snapshot.turns[0].result).toBe("Local divergent edit");
   expect(snapshot.turns.at(-1).result).toBe("Result");
   env.queue.clear(env.source.id);
