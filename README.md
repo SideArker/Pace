@@ -32,26 +32,19 @@ Browse changed files and inspect diffs, then accept, reject, undo, or comment fr
 - A Git project
 - Codex authentication, provided by `codex login` or a supported Codex CLI environment credential
 
-Pace does not read or store Codex credentials. Start `pace` in a project directory; the first launch guides you through setup. Use `pace --help` for CLI options, `pace doctor` to check the local setup, and `pace --setup` to reopen the setup wizard.
+Pace does not read or store Codex credentials. Start Pace in a project directory; the first launch guides you through setup.
 
-## Use Pace
+## How Pace works
 
-Pace opens a new conversation. Use the conversation picker to resume saved work, or run `pace sessions` to list conversations. Type `/` in the composer to see available chat commands. Common commands include:
+Pace combines a terminal interface, a workflow orchestrator, and a coding agent runtime. It saves conversations and task state locally so work can resume, while the agent reads and changes files in the selected project.
 
-| Command | Purpose |
-| --- | --- |
-| `/models` | Choose available Codex models and reasoning levels |
-| `/manual` | Set model and effort for workflow stages |
-| `/auto` | Enable optional Vex routing |
-| `/workflow` | Select a workflow |
-| `/artifacts` | Browse files saved with the conversation |
-| `/execute` | Run a saved plan or artifact in a fresh conversation |
-| `/tasks` | Show the current plan steps |
-| `/approval` | Set the approval mode for new turns |
-| `/clear` | Start a new conversation |
-| `/exit` | Quit Pace |
+The current release uses the Codex App Server as its only coding agent runtime. Pace starts it as a child process and communicates through its JSON-RPC interface over standard input and output. The App Server runs agent turns and reports messages, tool activity, file changes, questions, approvals, and usage for Pace to display and persist.
 
-Vex routing is optional; manual model selection works without it. See [task workflows](docs/task-workflows.md) for planning, routing, execution, recovery, and usage details.
+The orchestrator owns the work around those turns: it prepares prompts, tracks task state, saves conversations and artifacts, and coordinates planning and execution stages. Optional Vex integration recommends model and effort routes; it does not replace the runtime that carries out coding turns. The terminal interface and local session store handle interaction and persistence.
+
+Pace does not include a Claude runtime today. The runner interface gives a possible integration point for a Claude adapter, but the current runner, protocol handling, and turn events are Codex specific. Supporting Claude would require implementing and validating that adapter; Claude is not a configured or working backend in the current release.
+
+For more on planning and workflow behavior, see [task workflows](docs/task-workflows.md).
 
 ## Development
 
@@ -66,5 +59,6 @@ Use `npm run dev` to run from the checkout. `npm run release:check` runs the bui
 ## Documentation
 
 - [VS Code plan reader](extensions/vscode/README.md)
+- [Architecture and runtime](docs/architecture.md)
 - [Benchmark](benchmark/README.md)
 - [Test evidence](docs/testing.md)
