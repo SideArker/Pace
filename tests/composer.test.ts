@@ -21,6 +21,12 @@ it("keeps ./clear as ordinary input while recognizing the supported command alia
   expect(normalizeNewCommand("./clear now")).toBe("./clear now");
   expect(normalizeNewCommand("/.new")).toBe("/new");
   expect(normalizeNewCommand("./approval")).toBe("/approval");
+  expect(normalizeNewCommand("./rules")).toBe("./rules");
+  expect(normalizeNewCommand("/.rules")).toBe("/.rules");
+  expect(normalizeNewCommand("./memory")).toBe("./memory");
+  expect(normalizeNewCommand("/.memory")).toBe("/.memory");
+  expect(normalizeNewCommand("./ruleset")).toBe("./ruleset");
+  expect(isRegisteredCommand("/rules")).toBe(true);
   expect(commands.filter(command => command.includes("clear"))).toEqual(["/clear"]);
   expect(commands).not.toContain("/resume");
   expect(commands).not.toContain("/usage");

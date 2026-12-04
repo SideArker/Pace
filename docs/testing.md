@@ -25,6 +25,8 @@ Select one path per run. Codex uses the configured default model (`PACE_LIVE_MOD
 
 The Vex path requires an explicitly configured provider, makes one bounded decision with a 45-second timeout, and checks its contract and membership in the supplied choices. Usage/billing are unknown because its contract does not expose them. No subjective routing-quality assertion is made.
 
+`npx tsx scripts/rules-smoke.ts` checks real instruction loading with a disposable Codex profile and project. Its two bounded model calls verify global guidance plus project override precedence, then an edit saved by the Rules service on a fresh thread. See [Rules and memory](rules.md). Mounted Rules/Memory navigation and editor tests remain deterministic and do not call a model.
+
 ## Terminal evidence
 
 Keyboard, Markdown/Unicode rendering, viewport, and cross-process ownership regressions run with the full CLI suite on Linux and macOS. Synthetic streams verify the application contract; they do not validate physical keyboard or ConPTY behavior.

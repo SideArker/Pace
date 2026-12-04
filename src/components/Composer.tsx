@@ -43,9 +43,10 @@ type Props = {
   onDeleteQueued?: () => boolean;
   width?: number;
   maxRows?: number;
+  multiline?: boolean;
 };
 
-export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4 }: Props) {
+export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4, multiline = false }: Props) {
   const theme = useTheme();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
@@ -66,7 +67,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
       process.stdout?.off?.("resize", onResize);
     };
   }, [width, stdout]);
-  const [cursor, setCursor] = useState(0);
+  const [cursor, setCursor] = useState(multiline ? value.length : 0);
   const [pastedBlocks, setPastedBlocks] = useState<PastedBlock[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>();
   const [savedDraft, setSavedDraft] = useState("");
@@ -119,6 +120,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
     }
     if (key.meta && input.toLowerCase() === "a") { onAutoLaunchToggle?.(); return; }
     if (isSteerShortcut(input, key)) {
+      if (multiline) return;
       if (value.trim()) {
         onSubmit(value, { steer: true });
         setCursor(0);
@@ -144,8 +146,9 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
       setHistoryIndex(next === history.length ? undefined : next);
       return;
     }
-    if (key.tab) { if (completion && completionStart !== undefined) { onComplete(); setCursor(completionStart + completion.length); } return; }
+    if (key.tab) { if (multiline) insert('  '); else if (completion && completionStart !== undefined) { onComplete(); setCursor(completionStart + completion.length); } return; }
     if (key.return) {
+      if (multiline) { insert('\n'); return; }
       if (completion && completionStart === 0 && value.trim() !== completion.trimEnd() && (value.startsWith("/") || value.startsWith("@"))) {
         onComplete();
         setCursor(completion.length);

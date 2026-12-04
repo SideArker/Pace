@@ -37,6 +37,7 @@ export function useAppState() {
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const [historyChanging, setHistoryChanging] = useState(false);
   const historyBusy = useRef(false);
   const [transcriptRevision, setTranscriptRevision] = useState(0);
@@ -97,7 +98,7 @@ export function useAppState() {
     setSideBusy, draft, setDraft, history, setHistory,
     outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
-    memoryOpen, setMemoryOpen, remoteOpen, setRemoteOpen,
+    memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen, remoteOpen, setRemoteOpen,
     setTranscriptRevision, showHeader, setShowHeader, selection, setSelection,
     tick, setTick, shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,

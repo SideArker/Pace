@@ -57,6 +57,7 @@ Use `npm run dev` to run from the checkout. `npm run release:check` runs the bui
 
 ## Documentation
 
+- [Rules and memory](docs/rules.md)
 - [VS Code plan reader](extensions/vscode/README.md)
 - [Architecture and runtime](docs/architecture.md)
 - [Benchmark](benchmark/README.md)

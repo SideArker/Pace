@@ -23,6 +23,7 @@ import { Orchestrator } from "../src/core/orchestrator.js";
 import * as memoryConfig from '../src/core/memory/config.js';
 import * as globalMemory from '../src/core/memory/global.js';
 import { memorySetupService } from '../src/core/memory/setup.js';
+import { rulesService } from '../src/core/rules.js';
 
 vi.mock("../src/benchmark/preferences.js",()=>({loadPreferences:async()=>undefined,savePreferences:async()=>{},baselineChoices:async()=>[]}));
 
@@ -134,6 +135,64 @@ it("saves feedback with or without an optional comment", async () => {
   await ui.submit("/feedback The answer missed the requested constraint");
   await vi.waitFor(() => expect(ui.saveFeedback).toHaveBeenLastCalledWith(expect.anything(), "The answer missed the requested constraint"));
   await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Feedback saved locally: /tmp/pace/feedback/inbox/feedback.json"));
+});
+
+it('opens /rules and switches Rules → Memory → Rules without submitting an agent prompt', async () => {
+  const ui = await mount();
+  vi.spyOn(rulesService, 'load').mockResolvedValue([{ path: '/project/AGENTS.md', scope: 'Project', content: 'Keep rules' }]);
+  const saveRules = vi.spyOn(rulesService, 'save');
+  vi.spyOn(memorySetupService, 'load').mockResolvedValue({ state: 'unconfigured' });
+  vi.spyOn(memorySetupService, 'loadGlobal').mockResolvedValue({});
+  const turn = vi.spyOn(Orchestrator.prototype, 'turn');
+  await ui.submit('/rules');
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Project · AGENTS.md'));
+  ui.stdout.writes.length = 0;
+  ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush();
+  ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Set up project memory'));
+  for (let index = 0; index < 3; index++) { ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush(); }
+  ui.stdout.writes.length = 0; ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Project · AGENTS.md'));
+  expect(turn).not.toHaveBeenCalled(); expect(saveRules).not.toHaveBeenCalled();
+  ui.stdin.write('\x1b');
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Ask Pace or type /'));
+});
+
+it('rejects Rules arguments locally instead of running or queueing an agent', async () => {
+  const ui = await mount(); const turn = vi.spyOn(Orchestrator.prototype, 'turn');
+  await ui.submit('/rules unexpected');
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Type /rules without arguments.'));
+  expect(turn).not.toHaveBeenCalled();
+});
+
+it('opens Rules during a main job without queueing the command or cancelling work', async () => {
+  const ui = await mount(); let complete: (() => void) | undefined; let activeSignal: AbortSignal | undefined;
+  vi.spyOn(rulesService, 'load').mockResolvedValue([{ path: '/project/AGENTS.md', scope: 'Project', content: 'Keep rules' }]);
+  const turn = vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, _progress, signal) => {
+    activeSignal = signal;
+    return await new Promise(resolve => { complete = () => resolve({ session, result: 'Finished active work', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] }); });
+  });
+  try {
+    await ui.submit('Keep this job running'); await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
+    await ui.submit('/rules'); await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Project · AGENTS.md'));
+    expect(turn).toHaveBeenCalledOnce(); expect(activeSignal?.aborted).toBe(false);
+    expect(ui.stdout.writes.join('')).not.toContain('Queued prompt');
+  } finally { complete?.(); await ui.instance.waitUntilRenderFlush(); }
+});
+
+it('creates a fresh conversation from Rules without editing the existing conversation', async () => {
+  const ui = await mount(); await ui.submit('/new');
+  await vi.waitFor(() => expect(ui.save).toHaveBeenCalled());
+  const previous = ui.save.mock.calls.at(-1)![0]; ui.save.mockClear();
+  vi.spyOn(rulesService, 'load').mockResolvedValue([{ path: '/project/AGENTS.md', scope: 'Project', content: 'Keep rules' }]);
+  const turn = vi.spyOn(Orchestrator.prototype, 'turn');
+  await ui.submit('/rules'); await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Project · AGENTS.md'));
+  for (let index = 0; index < 2; index++) { ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush(); }
+  ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+  await vi.waitFor(() => expect(ui.save.mock.calls.some(([session]) => session.id !== previous.id)).toBe(true));
+  expect(ui.save.mock.calls.find(([session]) => session.id !== previous.id)![0].turns).toEqual([]);
+  expect(previous.turns).toEqual([]); expect(turn).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Ask Pace or type /'));
 });
 
 it("clears and remounts terminal history only when terminal dimensions change", async () => {

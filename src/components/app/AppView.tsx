@@ -14,6 +14,7 @@ import { BenchmarkManager } from "../BenchmarkManager.js";
 import { McpManager } from "../McpManager.js";
 import { RemoteManager } from '../RemoteManager.js';
 import { MemoryManager } from '../MemoryManager.js';
+import { RulesManager } from '../RulesManager.js';
 import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu } from "../Menus.js";
 import { readClipboardText, saveClipboardImage } from "../pasted-images.js";
 import { QuestionPanel } from "../QuestionPanel.js";
@@ -110,7 +111,13 @@ export function AppView({ model }: { model: AppController }) {
     onClose={() => { setMcpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
   if (model.memoryOpen && session) return <MemoryManager key={session.projectPath} project={session.projectPath} baseDir={store.baseDir} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
+    onRules={() => { model.setMemoryOpen(false); model.setRulesOpen(true); }}
     onClose={() => { model.setMemoryOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
+
+  if (model.rulesOpen && session) return <RulesManager key={session.projectPath} project={session.projectPath} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
+    onMemory={() => { model.setRulesOpen(false); model.setMemoryOpen(true); }}
+    onNewConversation={async () => { await submit('/new'); model.setRulesOpen(false); }}
+    onClose={() => { model.setRulesOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
   return (
     // Ink clears the terminal on every update when the live frame exceeds the viewport.

@@ -12,8 +12,8 @@ import { memorySetupService, type MemorySetupService } from '../core/memory/setu
 import { GLOBAL_MEMORY_BYTES, type GlobalMemory } from '../core/memory/global.js';
 
 type Screen = 'loading' | 'intro' | 'installation' | 'location' | 'path' | 'review' | 'panel' | 'global' | 'preferences';
-export function MemoryManager({ project, baseDir, width, height, onClose, service = memorySetupService }: {
-  project: string; baseDir: string; width: number; height: number; onClose: () => void; service?: MemorySetupService;
+export function MemoryManager({ project, baseDir, width, height, onClose, onRules, service = memorySetupService }: {
+  project: string; baseDir: string; width: number; height: number; onClose: () => void; onRules?: () => void; service?: MemorySetupService;
 }) {
   const theme = useTheme();
   const [state, setState] = useState<MemoryState>({ state: 'unconfigured' });
@@ -55,12 +55,13 @@ export function MemoryManager({ project, baseDir, width, height, onClose, servic
     });
     return () => { mounted.current = false; operation.current?.abort(); };
   }, [project, baseDir, service]);
-  const choices = screen === 'intro' ? ['Set up project memory', 'Global preferences', 'Cancel']
+  const baseChoices = screen === 'intro' ? ['Set up project memory', 'Global preferences', 'Cancel']
     : screen === 'installation' ? ['Use isolated Basic Memory installation (uv)', 'Check installation again', 'Cancel']
     : screen === 'location' ? ['Create a new memory directory', 'Use an existing notes directory', 'Cancel']
     : screen === 'review' ? ['Configure and check connection', 'Back', 'Cancel']
     : screen === 'panel' ? [state.config?.enabled ? 'Disable memory' : 'Enable memory', 'Repair / check existing connection', 'Reconfigure memory', 'Global preferences', 'Close']
     : screen === 'global' ? [global?.enabled ? 'Disable global memory' : 'Enable global memory', 'Edit global preferences', 'Back'] : [];
+  const choices = onRules && ['intro', 'panel', 'global'].includes(screen) ? [...baseChoices, 'Open Rules · AGENTS.md'] : baseChoices;
   const saveGlobal = (content: string, enabled: boolean) => perform('Saving global preferences…', async () => {
     const config = await service.saveGlobal({ content, enabled }, baseDir, global?.revision ?? null);
     if (mounted.current) { setGlobal(config); setGlobalError(''); go('global'); setMessage('Saved for the next agent launch across all repos. Existing project notes are preserved.'); }
@@ -76,6 +77,7 @@ export function MemoryManager({ project, baseDir, width, height, onClose, servic
     if (busy || !choices.length) return;
     if (key.upArrow || key.downArrow || key.tab) { setIndex(value => (value + (key.upArrow || key.shift ? -1 : 1) + choices.length) % choices.length); return; }
     if (!key.return) return;
+    if (onRules && choices[index] === 'Open Rules · AGENTS.md') { onRules(); return; }
     if (screen === 'intro') {
       if (index === 2) onClose();
       else if (index === 1) { returnScreen.current = 'intro'; go('global'); }
@@ -124,6 +126,7 @@ export function MemoryManager({ project, baseDir, width, height, onClose, servic
     {error ? <Text color={theme.error}>{error}</Text> : null}{message ? <Text>{message}</Text> : null}
     </>} footer={<>↑/↓ select · Enter choose · Esc {busy ? 'cancel operation' : 'close'}</>}>
     <Text bold color={theme.accent}>{screen === 'global' || screen === 'preferences' ? 'Global memory · user preferences' : `Project memory · ${screen === 'panel' ? state.state : 'setup'}`}</Text>
+    {onRules && ['intro', 'panel', 'global'].includes(screen) ? <Text>For explicit global/project instructions, open Rules. Memory keeps your preferences and recalled findings separately.</Text> : null}
     {screen === 'global' || screen === 'preferences' ? <><Text>Shared across repos · {global?.enabled ? 'enabled' : 'disabled'} · no backend installation required.</Text><Text>Only you edit this short preference card. Agents cannot promote repo findings into global memory. Permissions remain controlled by Pace.</Text><Text>Preferences ({GLOBAL_MEMORY_BYTES} UTF-8 bytes maximum): {global?.content || '(empty)'}</Text>{globalError ? <Text color={theme.error}>{globalError}</Text> : null}</> : null}
     {screen === 'preferences' ? <><Text>Enter saves; Esc preserves the previous card. Empty text clears preferences.</Text><TextInput defaultValue={global?.content ?? ''} onSubmit={content => { void saveGlobal(content.trim(), global?.enabled ?? true); }} /></> : null}
     {screen === 'intro' ? <><Text>Optional local Basic Memory for this project. Pace controls project scope, agent roles and provenance.</Text><Text>Notes remain yours. Cancel and disable preserve them. Current code and user instructions take precedence over historical memory.</Text>{state.state === 'configuring' ? <Text color={theme.warning}>Previous setup is incomplete; it is not an empty ready database.</Text> : null}</> : null}

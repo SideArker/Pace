@@ -1,5 +1,7 @@
 # Optional memory
 
+For explicit global/project instructions, use [`/rules`](rules.md). Memory's setup, project panel and Global preferences screen link to Rules, and Rules links back to Memory. Switching panels leaves preferences and notes unchanged; global preferences are not automatically copied to `AGENTS.md`.
+
 `/memory` is available in checkout and npm installations. It opens setup for an unconfigured project, a normal panel for an empty ready database, and connection repair for an unavailable database. Both setup and the panel offer **Global preferences**. Disabling project memory preserves notes and starts no project memory process in subsequent agent runs. Global preferences can remain enabled independently. Settings are frozen for each agent invocation; a revision change resets main/verifier threads for the next invocation, preserving conversation history.
 
 The composer displays **Memory Enabled** beneath the chat parameters whenever either project memory or global preferences are enabled. An unavailable configuration/connection adds a warning; the label describes the enabled setting, not proof of successful recall. It refreshes when changing repos, closing `/memory`, starting/finishing work and periodically for changes made by another Pace process.
@@ -47,12 +49,4 @@ Undo and source removal invalidate reads through the persisted source, including
 
 `pace-events.jsonl` records operation timing, bytes, hits, failures and verified provider configuration. Billing is `null` when unavailable. A local embedding provider does not imply zero CPU, indexing time or cost. Cold backend startup can exceed the 20-second production deadline under load; the agent then continues with a visible degraded state. Setup uses a separate 60-second connection/tool deadline.
 
-## Backend contract checked on 2026-10-27
-
-Official versioned sources: [runtime and license](https://raw.githubusercontent.com/basicmachines-co/basic-memory/v0.24.1/pyproject.toml), [configuration](https://raw.githubusercontent.com/basicmachines-co/basic-memory/v0.24.1/src/basic_memory/config.py), [search](https://raw.githubusercontent.com/basicmachines-co/basic-memory/v0.24.1/src/basic_memory/mcp/tools/search.py), [graph](https://raw.githubusercontent.com/basicmachines-co/basic-memory/v0.24.1/src/basic_memory/mcp/tools/build_context.py), [write](https://raw.githubusercontent.com/basicmachines-co/basic-memory/v0.24.1/src/basic_memory/mcp/tools/write_note.py), [read](https://raw.githubusercontent.com/basicmachines-co/basic-memory/v0.24.1/src/basic_memory/mcp/tools/read_note.py).
-
-Live Linux verification used Python 3.12.15, Basic Memory 0.24.1, SQLite, FastEmbed `bge-small-en-v1.5`, reranking disabled, isolated `BASIC_MEMORY_CONFIG_DIR`, explicit project routing and `BASIC_MEMORY_FORCE_LOCAL`. `project index`, MCP initialization, constrained project listing and confirmed write/read/delete worked. FastMCP JSON structured responses wrap payloads in `result`; the adapter unwraps them. Project listing rejects a project argument. A private default project remains required by backend initialization even with constrained routing; Pace never changes the user's global default.
-
-Pace freezes and imports its own validated record/source envelope by confirmed backend writes, preserving relationships and provenance. This is not a promise of compatibility with arbitrary Basic Memory database backups. Local indexing and watcher startup were exercised; cloud sync, Windows and macOS execution were not verified. They are not prerequisites for the Linux pilot. Benchmark dataset preparation and economic evidence are tracked separately in [memory verification](memory-verification.md).
-
-To create a separate dataset and distribute it through GitHub or Supabase Storage, follow [Creating and publishing memory datasets](memory-datasets.md). Supabase stores distribution artifacts in that workflow; it does not replace the local Basic Memory backend.
+To create and distribute a separate memory dataset through GitHub or Supabase Storage, follow [Creating and publishing memory datasets](memory-datasets.md). Supabase stores distribution artifacts in that workflow; it does not replace the local Basic Memory backend.
