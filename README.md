@@ -3,7 +3,6 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/@sidearker/pace"><img src="https://img.shields.io/npm/v/@sidearker/pace?style=flat-square&amp;logo=npm&amp;logoColor=white&amp;color=f87171" alt="npm version" /></a>
   <a href="https://github.com/SideArker/Pace/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SideArker/Pace/ci.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=tests" alt="CLI and extension tests" /></a>
-  <a href="https://github.com/SideArker/Pace/actions/workflows/windows-smoke.yml"><img src="https://img.shields.io/github/actions/workflow/status/SideArker/Pace/windows-smoke.yml?branch=main&amp;style=flat-square&amp;label=Windows" alt="Windows PowerShell smoke tests" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/node/v/@sidearker/pace?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white&amp;label=Node.js" alt="Required Node.js version" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399?style=flat-square" alt="MIT license" /></a>
 </p>

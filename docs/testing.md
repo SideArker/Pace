@@ -10,7 +10,7 @@
 
 The [CI workflow](../.github/workflows/ci.yml) runs `npm run release:check` (build, benchmark type check, and the full CLI test suite) on Linux with Node.js 22 and 24, and on macOS with Node.js 22. Linux jobs install Bubblewrap for the memory isolation tests; those Linux-only tests are skipped on macOS. Each job also checks CLI startup and the missing-prompt exit status. These checks use mocks, local stubs, and local process probes, without live model credentials.
 
-A separate CI job builds and tests the VS Code extension and packages its VSIX. The extension release workflow repeats its tests before packaging and publishing. Windows keeps its PowerShell CLI smoke checks and selected keyboard, rendering, and storage regressions, plus the benchmark type check; it does not run the full CLI suite.
+A separate CI job builds and tests the VS Code extension and packages its VSIX. The extension release workflow repeats its tests before packaging and publishing. Automated CLI coverage currently targets Linux (Node.js 22 and 24) and macOS (Node.js 22); no Windows CI job is configured.
 
 ## Opt-in live inference
 
@@ -27,6 +27,6 @@ The Vex path requires an explicitly configured provider, makes one bounded decis
 
 ## Terminal evidence
 
-Windows PowerShell CI explicitly runs keyboard, Markdown/Unicode rendering, viewport and cross-process ownership regressions after build, alongside the existing CLI checks. Synthetic streams verify the application contract; they do not validate physical keyboard/ConPTY behavior.
+Keyboard, Markdown/Unicode rendering, viewport, and cross-process ownership regressions run with the full CLI suite on Linux and macOS. Synthetic streams verify the application contract; they do not validate physical keyboard or ConPTY behavior.
 
 Manual terminal checks should cover Ctrl+J and modified Enter, Ctrl+Left/Right question navigation, Shift+Tab conversation switching, approval priority, Ctrl+O inline entry expansion with the composer and dock still available, native terminal scrollback, resize, and narrow Unicode tables. Use 40×10, 80×24 and 120×40. Record platform, terminal, gesture and observed behavior separately from automated test results. A Linux PTY exercise is real TTY input/render evidence, but is not physical Windows/macOS terminal evidence.
