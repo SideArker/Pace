@@ -32,8 +32,16 @@ export function fileChangeProgress(item: JsonRecord, completed: boolean, project
     title: `${item.status === "failed" ? "Failed to edit" : "Edited"} ${title}`,
     detail: changes.map(change => {
       const path = typeof change.path === "string" ? displayPath(change.path) : "";
-      const diff = typeof change.diff === "string" ? change.diff.trimEnd() : "";
-      return changes.length === 1 ? diff || `${String(change.kind)} ${path}` : `${path}\n${diff || String(change.kind)}`;
+      const kind = isRecord(change.kind) ? change.kind.type : change.kind;
+      let diff = typeof change.diff === "string" ? change.diff : "";
+      // App Server sends whole file contents, rather than a patch, for add/delete.
+      if (diff && (kind === "add" || kind === "delete")) {
+        const lines = diff.replace(/\r\n/g, "\n").split("\n");
+        if (lines.at(-1) === "") lines.pop();
+        diff = [kind === "add" ? `@@ -0,0 +1,${lines.length} @@` : `@@ -1,${lines.length} +0,0 @@`,
+          ...lines.map(line => `${kind === "add" ? "+" : "-"}${line}`)].join("\n");
+      }
+      return changes.length === 1 ? diff || `${String(kind)} ${path}` : `${path}\n${diff || String(kind)}`;
     }).join("\n\n"),
     completed,
     outcome: item.status === "failed" ? "failure" : "success",

@@ -6,6 +6,7 @@ import { Box, Text } from "ink";
 import { stripVTControlCharacters } from "node:util";
 import { MarkdownText } from "./TranscriptMarkdown.js";
 import { summarizeCommand } from "./shell-runner.js";
+import { parseDiffRows } from "./diff-rows.js";
 export { Header } from "./Header.js";
 export { letterGradients } from "./Header.js";
 
@@ -90,9 +91,12 @@ function activityTitle(line: Line, width: number, full = false): string {
 
 function DiffDetail({ detail, livePreview }: { detail: string; livePreview: boolean }) {
   const theme = useTheme();
-  const lines = (livePreview ? detail.slice(-12000) : detail).split("\n");
-  return <Box flexDirection="column">{(livePreview ? lines.slice(-2) : lines).map((line, index) => (
-    <Text key={index} color={line.startsWith("+") && !line.startsWith("+++") ? theme.success : line.startsWith("-") && !line.startsWith("---") ? theme.error : theme.muted} wrap={livePreview ? "truncate" : "wrap"}>{line || " "}</Text>
+  const rows = parseDiffRows(detail);
+  // Older saved activities may contain bare +/- lines without hunk headers.
+  const bare = !rows.some(row => row.kind === "hunk");
+  return <Box flexDirection="column">{(livePreview ? rows.slice(-2) : rows).map((row, index) => (
+    <Text key={index} color={row.kind === "addition" || (bare && row.text.startsWith("+") && !row.text.startsWith("+++")) ? theme.success
+      : row.kind === "deletion" || (bare && row.text.startsWith("-") && !row.text.startsWith("---")) ? theme.error : theme.muted} wrap={livePreview ? "truncate" : "wrap"}>{row.text || " "}</Text>
   ))}</Box>;
 }
 

@@ -6,26 +6,10 @@ import type { PaceStore } from "../core/sessions.js";
 import type { Session } from "../shared/types.js";
 import { useTheme } from "../shared/colors.js";
 import { Composer } from "./Composer.js";
+import { parseDiffRows, type DiffRow } from "./diff-rows.js";
+export { parseDiffRows } from "./diff-rows.js";
 
 type Decision = "accepted" | "rejected";
-type DiffRow = { text: string; oldLine?: number; newLine?: number; kind: "addition" | "deletion" | "context" | "hunk" | "meta" };
-
-export function parseDiffRows(patch: string): DiffRow[] {
-  let oldLine = 0, newLine = 0, inHunk = false;
-  return patch.split("\n").map(text => {
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
-    if (hunk) {
-      oldLine = Number(hunk[1]); newLine = Number(hunk[2]); inHunk = true;
-      return { text, kind: "hunk" };
-    }
-    if (inHunk) {
-      if (text.startsWith("+")) return { text, newLine: newLine++, kind: "addition" };
-      if (text.startsWith("-")) return { text, oldLine: oldLine++, kind: "deletion" };
-      if (text.startsWith(" ")) return { text, oldLine: oldLine++, newLine: newLine++, kind: "context" };
-    }
-    return { text, kind: "meta" };
-  });
-}
 
 function status(edit: ConversationFileEdit) {
   return edit.previousPath ? "Moved" : !edit.before ? "Created" : !edit.after ? "Deleted" : "Modified";
