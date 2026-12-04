@@ -83,7 +83,15 @@ export function reapplyChanges(base: unknown, desired: unknown, latest: unknown,
   if (isRecord(base) && isRecord(desired) && isRecord(latest)) {
     const result = { ...latest };
     const keys = new Set([...Object.keys(base), ...Object.keys(desired)]);
+    // Finalizing a turn moves its transcript from the attempt onto the turn.
+    // A delayed progress checkpoint from an older snapshot must not conflict
+    // with, or restore, the transcript that has already been transferred.
+    const transcriptTransferred = field.startsWith("attempts.") &&
+      field.split(".").length === 2 && typeof latest.publicTurnAt === "string" &&
+      latest.publicTranscript === undefined && latest.publicTurnAt !== base.publicTurnAt &&
+      desired.publicTurnAt === base.publicTurnAt;
     for (const key of keys) {
+      if (key === "publicTranscript" && transcriptTransferred) continue;
       const value = reapplyChanges(base[key], desired[key], latest[key], field ? `${field}.${key}` : key);
       if (value === undefined) delete result[key];
       else result[key] = value;

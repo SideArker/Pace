@@ -6,6 +6,7 @@ import { newSession, PaceStore, SessionConflictError } from "../src/core/session
 import type { SideAnswer, StageAttempt } from "../src/shared/types.js";
 import { requiredSave } from "../src/core/task-execution.js";
 import { reapplyChanges } from "../src/core/sessions-revisions.js";
+import { transferPublic } from "../src/core/public-transcript.js";
 
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -83,6 +84,45 @@ it("merges independent changes to different fields of the same attempt", async (
   expect((await store.load(session.projectPath, session.id))?.attempts?.[0]).toMatchObject({
     threadId: "thread-one", result: "Completed",
   });
+});
+
+it("keeps finalized transcript transfers when a stale progress snapshot saves", async () => {
+  const { root, store, session } = await setup();
+  const entry = { id: "message", at: "2026-10-22T10:00:00.000Z", role: "main" as const, kind: "message" as const, text: "Progress" };
+  session.attempts = [{ ...attempt("one"), status: "running", publicTranscript: [entry] }];
+  await store.saveChanges(session);
+  const firstStore = new PaceStore(root), secondStore = new PaceStore(root);
+  const stale = (await firstStore.load(session.projectPath, session.id))!;
+  const finalized = (await secondStore.load(session.projectPath, session.id))!;
+  stale.attempts![0]!.publicTranscript!.push({ id: "activity", at: "2026-10-22T10:00:01.000Z", role: "main", kind: "activity", text: "Checking" });
+  const completed = finalized.attempts![0]!;
+  completed.status = "completed";
+  const turn = { prompt: "Task", result: "Done", at: "2026-10-22T10:01:00.000Z" };
+  finalized.turns.push(turn);
+  transferPublic(finalized, [completed], turn);
+
+  await secondStore.saveChanges(finalized);
+  await firstStore.saveChanges(stale);
+
+  const saved = (await store.load(session.projectPath, session.id))!;
+  expect(saved.attempts?.[0]).toMatchObject({ status: "completed", publicTurnAt: turn.at });
+  expect(saved.attempts?.[0]?.publicTranscript).toBeUndefined();
+  expect(saved.turns.at(-1)?.publicTranscript?.map(entry => entry.id)).toEqual(["message"]);
+});
+
+it("still rejects divergent edits to an unfinalized public transcript", async () => {
+  const { store, session } = await setup();
+  session.attempts = [{ ...attempt("one"), publicTranscript: [
+    { id: "message", at: "2026-10-22T10:00:00.000Z", role: "main", kind: "message", text: "Original" },
+  ] }];
+  await store.saveChanges(session);
+  const first = (await store.load(session.projectPath, session.id))!;
+  const second = (await store.load(session.projectPath, session.id))!;
+  first.attempts![0]!.publicTranscript![0]!.text = "First edit";
+  second.attempts![0]!.publicTranscript![0]!.text = "Second edit";
+
+  await store.saveChanges(first);
+  await expect(store.saveChanges(second)).rejects.toThrow("attempts.one.publicTranscript");
 });
 
 it("tracks spread snapshots by their revision and preserves unseen latest fields", async () => {
