@@ -6,6 +6,12 @@
 
 `tests/session-ownership.test.ts` uses real Node processes and IPC barriers before transactions. It checks revision serialization, foreign active attempts, conflicting admission, dead owners, surviving registered child processes and queue mutations. Linux additionally checks process start identity. Other platforms preserve a live or unverifiable PID rather than guessing that its lease expired; unsupported start identity does not disable serialization or dead-owner tests.
 
+## Continuous integration
+
+The [CI workflow](../.github/workflows/ci.yml) runs `npm run release:check` (build, benchmark type check, and the full CLI test suite) on Linux with Node.js 22 and 24, and on macOS with Node.js 22. Linux jobs install Bubblewrap for the memory isolation tests; those Linux-only tests are skipped on macOS. Each job also checks CLI startup and the missing-prompt exit status. These checks use mocks, local stubs, and local process probes, without live model credentials.
+
+A separate CI job builds and tests the VS Code extension and packages its VSIX. The extension release workflow repeats its tests before packaging and publishing. Windows keeps its PowerShell CLI smoke checks and selected keyboard, rendering, and storage regressions, plus the benchmark type check; it does not run the full CLI suite.
+
 ## Opt-in live inference
 
 Live calls are excluded from `npm test` and release gates:

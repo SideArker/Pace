@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli:
+    name: CLI / ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 permits the unprivileged namespaces used by the isolation tests.
+          - os: ubuntu-22.04
+            node: '22'
+          - os: ubuntu-22.04
+            node: '24'
+          - os: macos-latest
+            node: '22'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Install Linux isolation dependency
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap
+      - name: Install dependencies
+        run: npm ci --include=dev
+      - name: Build, check benchmark types, and run all CLI tests
+        run: npm run release:check
+      - name: Check CLI entrypoint and missing-prompt exit status
+        shell: bash
+        run: |
+          node dist/entrypoints/cli.js --version
+          node dist/entrypoints/cli.js --help
+          node dist/entrypoints/cli.js sessions
+          if node dist/entrypoints/cli.js exec; then
+            echo 'pace exec unexpectedly succeeded without a prompt' >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+
+  extension:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: extensions/vscode
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+      - name: Install dependencies
+        run: npm ci --include=dev
+      - name: Build and test extension
+        run: npm test
+      - name: Check VSIX packaging
+        run: npm run package

@@ -5,23 +5,35 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   powershell:
     runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
-      - name: Install and build
-        shell: pwsh
-        run: |
-          npm ci
-          npm run build
-          npm link
+      - name: Install dependencies and build
+        run: npm ci --include=dev
+      - name: Link CLI
+        run: npm link
+      - name: Check benchmark types
+        run: npm run benchmark:check
       - name: Check CLI entrypoint and script error status
-        shell: pwsh
         run: |
           pace --help
           if ($LASTEXITCODE -ne 0) { throw "pace --help failed: $LASTEXITCODE" }
@@ -30,8 +42,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           pace exec
           if ($LASTEXITCODE -ne 2) { throw "pace exec expected exit 2, got $LASTEXITCODE" }
+          # The expected failure must not become the PowerShell step's exit status.
+          exit 0
       - name: Deterministic keyboard, rendering and cross-process storage regressions
-        shell: pwsh
         run: |
           npm test -- tests/question-panel.test.tsx tests/question-interactions.test.tsx tests/app-input.test.tsx tests/render.test.ts tests/markdown-tables.test.tsx tests/app-composition.test.tsx tests/session-revisions.test.ts tests/session-ownership.test.ts tests/history-retention.test.ts tests/foreground-viewport.test.tsx tests/native-scroll.test.tsx tests/streaming-transcript.test.ts tests/transcript-cache.test.ts
           if ($LASTEXITCODE -ne 0) { throw "Windows keyboard/render/locking regressions failed: $LASTEXITCODE" }
