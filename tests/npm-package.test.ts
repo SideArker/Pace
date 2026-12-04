@@ -25,11 +25,11 @@ it("ships the runnable CLI, bundled resources and licenses without local data", 
   expect(paths).toEqual(expect.arrayContaining([
     "dist/entrypoints/cli.js", "dist/shared/version.js", "bin/vex.js", "bin/jev.js",
     "package.json", "routing-prompts.default.json", "versions.json", "README.md", "CHANGELOG.md", "LICENSE",
-    "docs/releasing.md", "skills/UPSTREAM.md", "skills/LICENSE.mattpocock",
+    "skills/UPSTREAM.md", "skills/LICENSE.mattpocock",
     ...["grill-me", "tdd", "diagnosing-bugs", "code-review", "prototype", "pace-planning", "unslop"].map(name => `skills/${name}/SKILL.md`),
     "skills/unslop/scripts/snapshot.mjs", "skills/unslop/references/visuals.md",
   ]));
-  expect(paths.filter(path => !/^(?:dist\/|bin\/|skills\/|docs\/releasing\.md$|package\.json$|routing-prompts\.default\.json$|versions\.json$|README\.md$|CHANGELOG\.md$|LICENSE$)/.test(path))).toEqual([]);
+  expect(paths.filter(path => !/^(?:dist\/|bin\/|skills\/|package\.json$|routing-prompts\.default\.json$|versions\.json$|README\.md$|CHANGELOG\.md$|LICENSE$)/.test(path))).toEqual([]);
   expect(paths.filter(path => {
     if (!path.startsWith("dist/") || !path.endsWith(".js")) return false;
     const source = path.replace(/^dist\//, "src/").slice(0, -3);

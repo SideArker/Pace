@@ -21,7 +21,6 @@
     "routing-prompts.default.json",
     "versions.json",
     "CHANGELOG.md",
-    "docs/releasing.md",
     "skills/"
   ],
   "description": "Independent terminal coding client powered by Codex App Server, with optional Vex model routing and a VS Code plan reader.",

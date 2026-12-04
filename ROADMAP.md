@@ -1,1 +1,0 @@
-Automatic btw command handling

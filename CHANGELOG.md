@@ -28,7 +28,7 @@ Changes since the npm release 1.0.1 (`215b030`).
 - Builds remove stale compiled files before packaging, including retired SDK modules.
 - Updated MCP SDK to 1.32.2, Vex to 0.1.2, `ws` to 8.23.1, and patched vulnerable transitive dependencies within their supported ranges.
 - Removed unused React DevTools dependencies and their Electron distribution from production installs.
-- Publishing also checks production dependencies for high/critical npm advisories. The remaining Vex/Zod advisory is tracked in the [release checklist](docs/releasing.md#open-dependency-blocker).
+- Publishing runs the release checks and a production dependency audit.
 
 ### Requirements and upgrade notes
 
