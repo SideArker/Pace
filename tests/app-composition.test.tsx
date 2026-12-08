@@ -246,7 +246,10 @@ for (const command of ["/new", "/plan", "/execute"]) {
     }));
     let freshWrites = 0;
     ui.save.mockImplementation(async target => {
-      if (target.id === source.id) return;
+      if (target.id === source.id) {
+        if (fail && command === "/plan") throw new Error("disk full");
+        return;
+      }
       freshWrites++;
       // /execute first persists the prepared execution, then activates it.
       if (fail && (command !== "/execute" || freshWrites > 1)) throw new Error("disk full");
@@ -264,11 +267,19 @@ for (const command of ["/new", "/plan", "/execute"]) {
       await ui.submit("/tasks");
       await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Codex has not published a plan"));
     } else {
-      await vi.waitFor(() => expect(ui.onClear).toHaveBeenCalledOnce());
-      const fresh = ui.save.mock.calls.find(([session]) => session.id !== source.id)![0];
-      expect(fresh.turns).toEqual([]);
-      expect(fresh.kind).toBe(command === "/new" ? undefined : command === "/plan" ? "planning" : "normal");
+      if (command === "/plan") {
+        await vi.waitFor(() => expect(ui.save.mock.calls.some(([session]) => session.id === source.id && session.kind === "planning")).toBe(true));
+        const switched = ui.save.mock.calls.findLast(([session]) => session.id === source.id && session.kind === "planning")![0];
+        expect(switched.turns).toMatchObject([{ prompt: "Plan request", result: "Saved plan" }]);
+        expect(ui.onClear).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(ui.onClear).toHaveBeenCalledOnce());
+        const fresh = ui.save.mock.calls.find(([session]) => session.id !== source.id)![0];
+        expect(fresh.turns).toEqual([]);
+        expect(fresh.kind).toBe(command === "/new" ? undefined : "normal");
+      }
       if (command === "/execute") {
+        const fresh = ui.save.mock.calls.find(([session]) => session.id !== source.id)![0];
         await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
         expect(turn.mock.calls[0]?.[0]).toContain(source.plan);
         expect(turn.mock.calls[0]?.[1].id).toBe(fresh.id);

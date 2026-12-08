@@ -64,6 +64,49 @@ describe("Planning helpers and theme", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("switches an existing conversation into planning mode without losing its history", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pace-planning-enable-"));
+    try {
+      const store = new PaceStore(root);
+      const project = join(root, "project");
+      const session = newSession(project, "auto");
+      session.title = "Existing conversation";
+      session.threadId = "workspace-thread";
+      session.threadTurnCount = 3;
+      session.turns.push({ prompt: "Original request", result: "Previous answer", at: "2026-11-01" });
+      session.activeTask = { originalRequest: "Original request", instructions: [], workflow: {
+        version: 1, generation: 1, shape: "single", stage: "final", status: "completed",
+        mainRoute: { model: "gpt-6-sol", effort: "high" }, mainThreadId: "workspace-thread",
+        source: "vex",
+      } };
+      let updated: Session | undefined;
+      const actions = createPlanningActions({
+        session, config: {} as Config, store, project,
+        thisPaceIds: { current: new Set<string>() }, switchingSession: { current: false },
+        activeSessionId: { current: session.id }, sessionDrafts: { current: new Map<string, string>() },
+        sessionLines: { current: new Map() }, runTurnRef: { current: undefined }, jobs: { current: new Map() },
+        promptQueue: { current: {} as never }, stopSideQuestion: vi.fn(), onClear: vi.fn(),
+        rememberSession: vi.fn(), showFreshSession: vi.fn(), add: vi.fn(),
+        setSession: value => { updated = typeof value === "function" ? value(session) : value; },
+        setLines: vi.fn(), setQueueVersion: vi.fn(),
+      });
+
+      await actions.startOrTogglePlanning();
+
+      expect(updated).toMatchObject({
+        id: session.id, kind: "planning", threadId: undefined, threadTurnCount: undefined,
+        title: "Existing conversation", turns: [{ prompt: "Original request", result: "Previous answer" }],
+      });
+      expect(updated?.activeTask?.workflow).toMatchObject({ generation: 2, shape: "plan", stage: "plan", status: "pending" });
+      expect(updated?.activeTask?.workflow?.mainRoute).toBeUndefined();
+      expect(updated?.activeTask?.workflow?.mainThreadId).toBeUndefined();
+      const saved = await store.load(project, session.id);
+      expect(saved?.kind).toBe("planning");
+      expect(saved?.threadId).toBeUndefined();
+      expect(saved?.turns).toMatchObject([{ prompt: "Original request" }]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("formats planning prompt with artifact scope and existing plan", () => {
     const prompt = planningPrompt("Add user authentication", "/project", "/artifacts/plan.md", "# Existing plan", "custom guidance");
     expect(prompt).toContain("Add user authentication");

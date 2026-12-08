@@ -75,10 +75,26 @@ export function createPlanningActions({
       return;
     }
 
-    if (!session.turns.length && !session.title) {
+    if (!promptText || (!session.turns.length && !session.title)) {
       const updated: Session = {
         ...session,
         kind: "planning",
+        threadId: undefined,
+        threadTurnCount: undefined,
+        autoLaunchThreadId: undefined,
+        activeTask: session.activeTask?.workflow ? {
+          ...session.activeTask,
+          workflow: {
+            ...session.activeTask.workflow,
+            generation: session.activeTask.workflow.generation + 1,
+            shape: "plan",
+            stage: "plan",
+            status: "pending",
+            mainRoute: undefined,
+            mainThreadId: undefined,
+            scoutHandoff: undefined,
+          },
+        } : session.activeTask,
         ...(loadedPlan ? { plan: loadedPlan, title: planTitle } : {}),
       };
       try {
