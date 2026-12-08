@@ -9,7 +9,7 @@ async function openPlanLink(plan: vscode.Uri, href: string): Promise<void> {
     return;
   }
   if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//")) return;
-  const match = /^([^#?]+)(?:#L(\d+))?$/.exec(decodeURIComponent(href));
+  const match = /^([^#?]+)(?:#L(\d+)(?:-L(\d+))?)?$/.exec(decodeURIComponent(href));
   if (!match) return;
   const legacyMarker = `${path.sep}.pace${path.sep}artifacts${path.sep}`;
   const position = plan.fsPath.lastIndexOf(legacyMarker);
@@ -34,9 +34,11 @@ async function openPlanLink(plan: vscode.Uri, href: string): Promise<void> {
   const document = await vscode.workspace.openTextDocument(uri);
   const editor = await vscode.window.showTextDocument(document, { preview: true, viewColumn: vscode.ViewColumn.Beside });
   if (match[2]) {
-    const line = Math.max(0, Number(match[2]) - 1);
-    editor.selection = new vscode.Selection(line, 0, line, 0);
-    editor.revealRange(new vscode.Range(line, 0, line, 0), vscode.TextEditorRevealType.InCenter);
+    const startLine = Math.max(0, Number(match[2]) - 1);
+    const endLine = match[3] ? Math.max(startLine, Number(match[3]) - 1) : startLine;
+    const endChar = endLine > startLine ? document.lineAt(Math.min(endLine, Math.max(0, document.lineCount - 1))).text.length : 0;
+    editor.selection = new vscode.Selection(startLine, 0, endLine, endChar);
+    editor.revealRange(new vscode.Range(startLine, 0, endLine, endChar), vscode.TextEditorRevealType.InCenter);
   }
 }
 

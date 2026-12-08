@@ -2,8 +2,23 @@ import * as crypto from "node:crypto";
 import * as vscode from "vscode";
 import MarkdownIt from "markdown-it";
 
+type MarkdownToken = ReturnType<MarkdownIt["parse"]>[number];
+
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
+}
+
+function headingText(inlineToken?: MarkdownToken): string {
+  if (!inlineToken) return "Section";
+  if (inlineToken.children?.length) {
+    const text = inlineToken.children
+      .filter(child => child.type === "text" || child.type === "code_inline")
+      .map(child => child.content)
+      .join("")
+      .trim();
+    if (text) return text;
+  }
+  return inlineToken.content.trim() || "Section";
 }
 
 function renderPlan(source: string): { body: string; contents: string } {
@@ -14,21 +29,39 @@ function renderPlan(source: string): { body: string; contents: string } {
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index]!;
     if (token.type !== "heading_open") continue;
-    const label = tokens[index + 1]?.content ?? "Section";
+    const label = headingText(tokens[index + 1]);
     const base = label.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "section";
     let id = base;
     let suffix = 2;
     while (used.has(id)) id = `${base}-${suffix++}`;
     used.add(id);
     token.attrSet("id", id);
-    headings.push({ id, label, level: Number(token.tag.slice(1)) });
+    const level = Number(token.tag.slice(1));
+    if (level <= 3) headings.push({ id, label, level });
   }
   let body = md.renderer.render(tokens, md.options, {});
-  const labels: Record<string, string> = { "USER REVIEW": "User Review", INFO: "Info", WARNING: "Warning", DECISION: "Decision" };
-  body = body.replace(/<blockquote>\s*<p>\[!(USER REVIEW|INFO|WARNING|DECISION)\](?:\s*<br\s*\/?>)?\s*/gi, (_whole, raw: string) => {
-    const key = raw.toUpperCase();
-    const kind = key === "USER REVIEW" ? "review" : key.toLowerCase();
-    return `<blockquote class="callout callout-${kind}"><p><span class="callout-label">${labels[key]}</span>`;
+  const callouts: Record<string, { label: string; kind: string }> = {
+    "USER REVIEW": { label: "User Review", kind: "review" },
+    IMPORTANT: { label: "Important", kind: "important" },
+    NOTE: { label: "Note", kind: "info" },
+    INFO: { label: "Info", kind: "info" },
+    TIP: { label: "Tip", kind: "tip" },
+    WARNING: { label: "Warning", kind: "warning" },
+    CAUTION: { label: "Caution", kind: "caution" },
+    DECISION: { label: "Decision", kind: "decision" },
+  };
+  body = body.replace(/<blockquote>\s*<p>\[!(USER REVIEW|IMPORTANT|NOTE|INFO|TIP|WARNING|CAUTION|DECISION)\](?:\s*<br\s*\/?>)?\s*/gi, (_whole, raw: string) => {
+    const entry = callouts[raw.toUpperCase()]!;
+    return `<blockquote class="callout callout-${entry.kind}"><p><span class="callout-label">${entry.label}</span>`;
+  });
+  body = body.replace(/<(h[34])([^>]*)>\s*\[(NEW|MODIFY|DELETE)\]\s*/gi, (_whole, tag: string, attrs: string, action: string) => {
+    const key = action.toLowerCase();
+    return `<${tag}${attrs} class="file-change-heading"><span class="change-badge badge-${key}">${action.toUpperCase()}</span> `;
+  });
+  body = body.replace(/<li>(\s*<p>)?\[([ xX])\]\s+/g, (_whole, paragraph: string | undefined, mark: string) => {
+    const checked = mark.toLowerCase() === "x";
+    const checkbox = `<input class="task-checkbox" type="checkbox" disabled${checked ? " checked" : ""}>`;
+    return `<li class="task-item${checked ? " task-done" : ""}">${paragraph ?? ""}${checkbox}`;
   });
   const contents = headings.map(item => `<a class="${item.level > 2 ? "minor" : ""}" href="#${escapeHtml(item.id)}">${escapeHtml(item.label)}</a>`).join("\n");
   return { body, contents };
@@ -43,7 +76,19 @@ const vscode = acquireVsCodeApi();
 const main = document.querySelector('main');
 const state = vscode.getState() || {};
 const comments = state.comments && typeof state.comments === 'object' ? state.comments : {};
-const category = text => ({ 'USER REVIEW': 'review', INFO: 'info', WARNING: 'warning', DECISION: 'decision' })[text.trim().toUpperCase()] || '';
+const category = text => ({
+  'USER REVIEW': 'review',
+  'USER REVIEW REQUIRED': 'review',
+  'IMPORTANT': 'important',
+  'INFO': 'info',
+  'NOTE': 'info',
+  'TIP': 'tip',
+  'WARNING': 'warning',
+  'CAUTION': 'caution',
+  'RISK': 'caution',
+  'RISKS': 'caution',
+  'DECISION': 'decision'
+})[text.trim().toUpperCase()] || '';
 for (const heading of [...main.querySelectorAll('h2')]) {
   if (heading.parentElement !== main) continue;
   const section = document.createElement('section');
@@ -61,15 +106,21 @@ for (const heading of [...main.querySelectorAll('h2')]) {
     link?.classList.add('toc-' + kind);
   }
 }
+for (const code of main.querySelectorAll('pre > code[class*="language-"]')) {
+  const lang = [...code.classList].find(name => name.startsWith('language-'))?.slice('language-'.length);
+  if (lang && code.parentElement) code.parentElement.dataset.lang = lang;
+}
 const supportedExtensions = new Set('ts tsx js jsx mjs cjs json md mdx yml yaml toml css scss html htm py sh bash go rs java kt swift c h cpp hpp cs php rb sql xml svg lock env txt'.split(' '));
 function fileReference(value) {
-  const match = /^(?:\.\.?\/)?(?:[A-Za-z0-9_.@-]+\/)*([A-Za-z0-9_.@-]+)(?:#L(\d+))?$/.exec(value.trim());
+  const trimmed = value.trim();
+  const match = /^(?:\.\.?\/)?(?:[A-Za-z0-9_.@-]+\/)*([A-Za-z0-9_.@-]+)(?:#L(\d+)(?:-L(\d+))?)?$/.exec(trimmed);
   if (!match) return undefined;
-  const path = value.trim().replace(/#L\d+$/, '');
+  const path = trimmed.replace(/#L\d+(?:-L\d+)?$/, '');
   const name = path.split('/').pop();
   const extension = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
   if (!supportedExtensions.has(extension) && !/^(Dockerfile|Makefile|Justfile)$/i.test(name)) return undefined;
-  return { path, name, href: path + (match[1] && /#L\d+$/.test(value.trim()) ? '#L' + match[2] : '') };
+  const range = match[2] ? '#L' + match[2] + (match[3] ? '-L' + match[3] : '') : '';
+  return { path, name, href: path + range };
 }
 function makeFileIcon(name) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -118,9 +169,9 @@ for (const code of main.querySelectorAll('code')) {
   const reference = fileReference(code.textContent || '');
   if (reference) code.replaceWith(fileLink(reference));
 }
-const mentionPattern = /(^|[^A-Za-z0-9_./-])((?:\.\.?\/)?(?:[A-Za-z0-9_.@-]+\/)*[A-Za-z0-9_.@-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|md|mdx|yml|yaml|toml|css|scss|html|htm|py|sh|bash|go|rs|java|kt|swift|c|h|cpp|hpp|cs|php|rb|sql|xml|svg|lock|env|txt)(?:#L\d+)?)(?=$|[\s.,;:!?)\]}])/gi;
+const mentionPattern = /(^|[^A-Za-z0-9_./-])((?:\.\.?\/)?(?:[A-Za-z0-9_.@-]+\/)*[A-Za-z0-9_.@-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|md|mdx|yml|yaml|toml|css|scss|html|htm|py|sh|bash|go|rs|java|kt|swift|c|h|cpp|hpp|cs|php|rb|sql|xml|svg|lock|env|txt)(?:#L\d+(?:-L\d+)?)?)(?=$|[\s.,;:!?)\]}])/gi;
 const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT, {
-  acceptNode: node => node.parentElement?.closest('a, code, pre, button') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+  acceptNode: node => node.parentElement?.closest('a, code, pre, button, .change-badge') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
 });
 const textNodes = [];
 while (walker.nextNode()) textNodes.push(walker.currentNode);

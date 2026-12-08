@@ -2,7 +2,7 @@
   "name": "pace-plan-reader",
   "displayName": "Pace",
   "description": "Read Pace implementation plans and artifacts in VS Code.",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "publisher": "pace-local",
   "private": true,
   "repository": {
