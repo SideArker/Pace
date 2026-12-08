@@ -21,7 +21,7 @@ import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 
-export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, exit, onClear, saveTheme }: {
+export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme }: {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
@@ -31,6 +31,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   planning: ReturnType<typeof createPlanningActions>;
   auxiliary: ReturnType<typeof createAuxiliaryActions>;
   execution: ReturnType<typeof createExecutionActions>;
+  openPlanReader: (path?: string) => void;
   exit: () => void;
   onClear: () => void;
   saveTheme: (scheme: ColorScheme) => Promise<void>;
@@ -116,7 +117,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setQueueVersion(value => value + 1); setDraft("");
       add("info", `Queued operation ${position}: ${text}`); return;
     }
-    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|links|compact|context|artifacts|models|mcp|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text)) {
+    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|links|compact|context|artifacts|models|mcp|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
       if (isRegisteredCommand(text, registeredCommands) && !skillCommand(text, enabledSkills(skills, config))) {
         add("info", "This conversation is working. Use /new or the conversation picker to switch conversations.");
         return;
@@ -150,6 +151,10 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (command === "/plan") {
+        if (parts.length === 1 && /^(?:view|read)$/i.test(parts[0]!)) {
+          openPlanReader();
+          return;
+        }
         const promptText = parts.join(" ").trim();
         await startOrTogglePlanning(promptText || undefined);
         return;
@@ -179,7 +184,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (infoCommands.includes(command)) {
-        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setKnownModels, add });
+        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setKnownModels, openPlanReader, add });
         return;
       }
       if (command === "/auto" || command === "/workflow" || command === "/manual") {

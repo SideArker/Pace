@@ -22,17 +22,18 @@ type InfoOptions = {
   installedVersion: string;
   setMcpOpen: Dispatch<SetStateAction<boolean>>;
   setKnownModels: Dispatch<SetStateAction<string[]>>;
+  openPlanReader?: (path?: string) => void;
   add: (role: Line["role"], text: string) => void;
 };
 
 export async function showCommandInfo(command: string, parts: string[], {
-  session, store, installedVersion, setMcpOpen, setKnownModels, add,
+  session, store, installedVersion, setMcpOpen, setKnownModels, openPlanReader, add,
 }: InfoOptions) {
   if (command === "/help") {
     add('info', '/memory opens optional project memory setup, settings, or connection repair. Changes apply to the next agent launch.');
     add(
       "info",
-      `/plan [prompt] · /execute [artifact-id|file] [prompt] · /theme [${COLOR_SCHEMES.join("|")}] · /verify [file] [prompt] · /models · /mcp [list] · /auto · /manual [model] [effort] · /workflow [name|auto] · /approval [full-access|request-approval|limited] · /remote · /tasks · /new · /convo · /compact · /context · /retry · /cancelretry · /btw <q> · /artifacts [open <id>|folder] · /skills [folder|default|off|enable <name>|disable <name>] · /<skill> [request] · /stats · /clear · /exit · Esc cancels automatic retry; Esc twice/Ctrl+C cancels other turns · ← file review · Alt+P/Ctrl+P plan · Alt+E/Ctrl+E execute · ! Bash · /links [number] lists/opens Markdown links · /debug [turn] inspects local prompts · Ctrl+O toggle plan, scout, command, diff, and reasoning details · Shift/Ctrl/Alt+Enter or Ctrl+J newline · ↑/↓ history`,
+      `/plan [view|prompt|file] · /execute [artifact-id|file] [prompt] · /theme [${COLOR_SCHEMES.join("|")}] · /verify [file] [prompt] · /models · /mcp [list] · /auto · /manual [model] [effort] · /workflow [name|auto] · /approval [full-access|request-approval|limited] · /remote · /tasks · /new · /convo · /compact · /context · /retry · /cancelretry · /btw <q> · /artifacts [view <id>|open <id>|folder] · /skills [folder|default|off|enable <name>|disable <name>] · /<skill> [request] · /stats · /clear · /exit · Esc cancels automatic retry; Esc twice/Ctrl+C cancels other turns · ← file review · Alt+P/Ctrl+P plan · Alt+R/Ctrl+R plan reader · Alt+E/Ctrl+E execute · ! Bash · /links [number] lists/opens Markdown links · /debug [turn] inspects local prompts · Ctrl+O toggle plan, scout, command, diff, and reasoning details · Shift/Ctrl/Alt+Enter or Ctrl+J newline · ↑/↓ history`,
     );
     if (isDebugBuild) add("info", "/benchmark opens Benchmark Center (debug only). Preview and results make no model calls; Start requires idle jobs and queues.");
     add("info", "With multiple open conversations, press Down from the input to focus the picker. Use arrows and Enter to switch; Esc returns to input. Ctrl+C cancels the selected turn. /exit quits.");
@@ -102,11 +103,14 @@ export async function showCommandInfo(command: string, parts: string[], {
           await mkdir(directory, { recursive: true });
           await openLink(directory);
           add("info", `Opened artifacts folder: ${directory}`);
+        } else if (parts.length === 2 && parts[0] === "view" && openPlanReader) {
+          const path = await resolveArtifactId(store, session, parts[1]!);
+          openPlanReader(path);
         } else if (parts.length === 2 && parts[0] === "open") {
           const path = await resolveArtifactId(store, session, parts[1]!);
           await openLink(path);
           add("info", `Opened artifact: ${path}`);
-        } else add("error", "Use /artifacts, /artifacts open <id>, or /artifacts folder.");
+        } else add("error", "Use /artifacts, /artifacts view <id>, /artifacts open <id>, or /artifacts folder.");
         return;
       }
       const files = await artifactSnapshot(artifactDirectory(store, session));
@@ -117,7 +121,7 @@ export async function showCommandInfo(command: string, parts: string[], {
           ? [
               ...[...files.keys()].sort().map(name => `[${artifactId(session.id, name)}] ${artifactPath(store, session, `artifacts/${name}`)}`),
               ...[...legacy.keys()].sort().map(name => `[legacy] ${artifactPath(store, session, `.pace/artifacts/${name}`)}`),
-              "Use /execute <id> to run, /artifacts open <id> to open, /artifacts folder to browse.",
+              "Use /execute <id> to run, /artifacts view <id> to read in Pace, /artifacts open <id> to open externally, /artifacts folder to browse.",
             ].join("\n")
           : "No Markdown artifacts for this conversation yet.",
       );

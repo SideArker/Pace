@@ -1,6 +1,7 @@
 import { foregroundPanel } from "../foreground-panel.js";
 import { useApp } from "ink";
 import type { ColorScheme } from "../../shared/colors.js";
+import { artifactPath } from "../../core/system/artifacts.js";
 import { useAppState } from "./useAppState.js";
 import { useTerminalDimensions } from "./useTerminalDimensions.js";
 import { useWorkingTip } from "./useWorkingTip.js";
@@ -60,11 +61,31 @@ export function useAppController(onClear: () => void) {
     rememberSession: conversations.rememberSession,
     add: transcript.add,
   });
+  const openPlanReader = (explicitPath?: string) => {
+    const active = state.sessionRef.current;
+    if (!active) return;
+    if (explicitPath) {
+      state.setPlanReaderTarget({ path: explicitPath });
+      onClear();
+      return;
+    }
+    if (active.planArtifact) {
+      state.setPlanReaderTarget({ path: artifactPath(store, active, active.planArtifact), fallback: active.plan });
+      onClear();
+      return;
+    }
+    if (active.plan) {
+      state.setPlanReaderTarget({ fallback: active.plan });
+      onClear();
+      return;
+    }
+    transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one, or /artifacts view <id>.");
+  };
   const foreground = foregroundPanel({ ...state, ...routing, token: completion.token });
   state.inputForeground.current = foreground;
   const keyboard = useAppKeyboard({
     foreground,
-    state, transcript, queue, conversations, routing, sessions, planning, onClear,
+    state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear,
   });
   const execution = createExecutionActions({
     state, transcript, queue, interactions,
@@ -81,7 +102,7 @@ export function useAppController(onClear: () => void) {
     add: transcript.add,
   });
   const { submit, submitReviewComment } = createSubmit({
-    state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, exit, onClear, saveTheme,
+    state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme,
   });
   useDeferredTurns({
     state, transcript, queue,
@@ -91,7 +112,8 @@ export function useAppController(onClear: () => void) {
 
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
-    ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment, onClear, saveTheme,
+    ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
+    openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear, saveTheme,
   };
 }
 

@@ -10,7 +10,7 @@ import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 import type { useConversations } from "./useConversations.js";
 
-export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, onClear, foreground }: {
+export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground }: {
   foreground: ReturnType<typeof import("../foreground-panel.js").foregroundPanel>;
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
@@ -19,6 +19,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   routing: ReturnType<typeof useModelRouting>;
   sessions: ReturnType<typeof useSessionActions>;
   planning: ReturnType<typeof createPlanningActions>;
+  openPlanReader: (path?: string) => void;
   onClear: () => void;
 }) {
   const { pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
@@ -74,8 +75,9 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     },
     onTogglePlan: () => { void startOrTogglePlanning(); },
     onExecutePlan: () => { void handleExecutePlan(); },
+    onOpenPlanReader: () => { openPlanReader(); },
     onApplyVerification: applyVerification,
-    diffOpen, modalOpen: mcpOpen || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
+    diffOpen, modalOpen: mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
     if (!queued.length || modelMenu || convoMenu || queueMenu || approvalMenu || manualMenu) return false;

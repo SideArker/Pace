@@ -9,6 +9,8 @@ import { BottomPanel } from "../BottomPanel.js";
 import { Composer } from "../Composer.js";
 import { ComposerFrame } from "../ComposerFrame.js";
 import { FileDiffPanel } from "../FileDiffPanel.js";
+import { PlanReaderPanel } from "../PlanReaderPanel.js";
+import { openLink } from "../../core/system/links.js";
 import { HeaderLogo, HeaderStatus } from "../Header.js";
 import { BenchmarkManager } from "../BenchmarkManager.js";
 import { McpManager } from "../McpManager.js";
@@ -106,6 +108,19 @@ export function AppView({ model }: { model: AppController }) {
     onBusyChange={value => { model.historyBusy.current = value; model.setHistoryChanging(value); }}
     isActive={() => [...model.jobs.current.values()].some(job => job.session.projectPath === session.projectPath) || !!model.sideAbort.current || !!shellJobs}
     onComment={model.submitReviewComment} />;
+
+  if (model.planReaderTarget && session) return <PlanReaderPanel
+    filePath={model.planReaderTarget.path}
+    fallbackContent={model.planReaderTarget.fallback}
+    sessionKind={session.kind}
+    active={busy}
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    onClose={() => { model.setPlanReaderTarget(undefined); onClear(); setTranscriptRevision(value => value + 1); }}
+    onComment={model.submitReviewComment}
+    onExecute={() => { void model.handleExecutePlan(model.planReaderTarget?.path); }}
+    onVerify={() => { void model.handleVerifyPlan(model.planReaderTarget?.path); }}
+    onOpenExternal={openLink} />;
 
   if (mcpOpen && session) return <McpManager key={session.projectPath} project={session.projectPath} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
     onClose={() => { setMcpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;

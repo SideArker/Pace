@@ -32,6 +32,7 @@ export function useAppState() {
   const [history, setHistory] = useState<string[]>([]);
   const [outputsExpanded, setOutputsExpanded] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
+  const [planReaderTarget, setPlanReaderTarget] = useState<{ path?: string; fallback?: string }>();
   const [themeOpen, setThemeOpen] = useState(false);
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
@@ -96,7 +97,7 @@ export function useAppState() {
     setPickerIndex, pickerSearch, setPickerSearch, lines, setLines,
     status, setStatus, runningIds, setRunningIds, sideBusy,
     setSideBusy, draft, setDraft, history, setHistory,
-    outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, themeOpen, setThemeOpen, mcpOpen,
+    outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
     memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen, remoteOpen, setRemoteOpen,
     setTranscriptRevision, showHeader, setShowHeader, selection, setSelection,

@@ -40,8 +40,8 @@ export const isRegisteredCommand = (input: string, skillNames: readonly string[]
 };
 export const commandArguments: Record<string, string> = {
   "/theme": `[${COLOR_SCHEMES.join("|")}]`,
-  "/artifacts": "[open <id>|folder]",
-  "/plan": "[prompt|file]",
+  "/artifacts": "[view <id>|open <id>|folder]",
+  "/plan": "[view|prompt|file]",
   "/execute": "[id|file] [prompt]",
   "/verify": "[file] [prompt]",
   "/manual": "[model] [effort]",
@@ -59,7 +59,7 @@ export const skillArguments = (skillName: string): string => {
 };
 export const commandDescriptions: Record<string, string> = {
   "/theme": "Preview themes with a diff and conversation, then save",
-  "/plan": "Start/toggle planning or load plan file (e.g. /plan plan.md)",
+  "/plan": "Start/toggle planning, view saved plan (/plan view), or load plan file",
   "/execute": "Execute a conversation artifact ID or plan file in a fresh session",
   "/verify": "Verify plan and propose changes (e.g. /verify [file] [focus prompt])",
   "/models": "Choose model and reasoning effort",

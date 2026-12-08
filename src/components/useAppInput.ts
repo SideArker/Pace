@@ -77,6 +77,7 @@ export function useAppInput(options: {
   onQueueSteer?: (sessionId: string, index: number) => void;
   onTogglePlan?: () => void;
   onExecutePlan?: () => void;
+  onOpenPlanReader?: () => void;
   onApplyVerification?: () => void;
   diffOpen?: boolean;
   modalOpen?: boolean;
@@ -94,7 +95,7 @@ export function useAppInput(options: {
     setResumeMenu, resumeChoices, missingProjectPaths, add, convoMenu,
     setConvoMenu, session, store, setSession, renderSessionTurns, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, promptQueue, setQueueVersion,
-    onTogglePlan, onExecutePlan, onApplyVerification, diffOpen, pickerSearch, setPickerSearch,
+    onTogglePlan, onExecutePlan, onOpenPlanReader, onApplyVerification, diffOpen, pickerSearch, setPickerSearch,
   } = options;
   const lastEscape = useRef<{ sessionId: string; at: number } | undefined>(undefined);
   const escapeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -396,6 +397,10 @@ export function useAppInput(options: {
     }
     if ((key.ctrl && (input === "e" || input === "\x05")) || (key.meta && (input === "e" || input === "E"))) {
       onExecutePlan?.();
+      return;
+    }
+    if ((key.ctrl && (input === "r" || input === "\x12")) || (key.meta && (input === "r" || input === "R"))) {
+      onOpenPlanReader?.();
       return;
     }
   });
