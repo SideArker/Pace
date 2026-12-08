@@ -123,7 +123,7 @@ describe("Planning helpers and theme", () => {
     const file = join(root, "planning-instructions.md");
     try {
       expect(await loadPlanningInstructions(file)).toContain("fresh agent");
-      expect(await readFile(file, "utf8")).toContain("Implementation steps");
+      expect(await readFile(file, "utf8")).toContain("Proposed Changes");
       await writeFile(file, "My custom instructions\n");
       expect(await loadPlanningInstructions(file)).toBe("My custom instructions");
     } finally { await rm(root, { recursive: true, force: true }); }
