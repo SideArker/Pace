@@ -187,8 +187,9 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setKnownModels, openPlanReader, add });
         return;
       }
-      if (command === "/auto" || command === "/workflow" || command === "/manual") {
+      if (command === "/sharing" || command === "/auto" || command === "/workflow" || command === "/manual") {
         await configureRouting(command, parts, {
+          store, setSession: state.setSession,
           config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add
         });
         return;

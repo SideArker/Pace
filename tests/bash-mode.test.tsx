@@ -52,6 +52,7 @@ async function mount(dimensions?: { columns: number; rows: number }) {
   vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
   vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({ agent, status: "ready", detail: "", login: `${agent} login`, models: [], modes: [], capabilities: {} }));
   vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
+  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([{ agent: "codex", limits: {} }]);
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
   const stdout = Object.assign(new Terminal(), dimensions);
@@ -89,13 +90,13 @@ it.skipIf(process.platform === "win32")("remembers cd for ls, shows the cwd, and
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("directory-content-marker"));
     await ui.submit("!");
     vi.spyOn(PaceStore.prototype, "saveConfig").mockResolvedValue();
-    await ui.submit("/approval limited");
+    await ui.submit("/approval bash limited");
     await ui.submit("! ls");
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Approval required"));
     expect(ui.stdout.writes.join("")).toContain(`in ${child}`);
     ui.stdin.write("n");
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Declined."));
-    await ui.submit("/approval request-approval");
+    await ui.submit("/approval bash request-approval");
     await ui.submit("/new");
     await vi.waitFor(() => expect(ui.onClear).toHaveBeenCalledOnce());
     ui.stdout.writes.length = 0;

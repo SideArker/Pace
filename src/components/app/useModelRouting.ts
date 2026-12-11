@@ -59,7 +59,7 @@ export function useModelRouting({
   const allModels = (() => {
     const catalog: AvailableModel[] = [
       ...availableModels,
-      ...knownModels.map(model => ({ agent: "codex", backend: "app-server", model,
+      ...knownModels.map(model => ({ agent: "codex", backend: "acp", model,
         efforts: [...(currentVersionManifest().models?.[model]?.efforts ?? EFFORTS)],
         defaultEffort: currentVersionManifest().models?.[model]?.efforts[0] ?? "medium" })),
     ];
@@ -89,12 +89,11 @@ export function useModelRouting({
     void refreshVersionManifest(fetch, undefined, forceManifest).then(manifest => {
       if (request === modelCatalogRequest.current) setKnownModels(Object.keys(manifest.models ?? {}));
     });
-    void Promise.allSettled([readAvailableModels(), inspectAcp("codex"), inspectAcp("agy")])
+    void Promise.allSettled([inspectAcp("codex"), inspectAcp("agy")])
       .then((results) => {
         if (request !== modelCatalogRequest.current) return;
-        const [native, codexAcp, agyAcp] = results;
+        const [codexAcp, agyAcp] = results;
         const models = [
-          ...(native.status === "fulfilled" ? native.value : []),
           ...(codexAcp.status === "fulfilled" ? codexAcp.value.models : []),
           ...(agyAcp.status === "fulfilled" ? agyAcp.value.models : []),
         ];
@@ -257,7 +256,7 @@ export function useModelRouting({
     m.efforts.length ? m.efforts.map((e) => ({ agent: m.agent, backend: m.backend, model: m.model, effort: e })) : [{ agent: m.agent, backend: m.backend, model: m.model }],
   );
   const availableWorkflows = workflowChoices.filter(choice =>
-    !["scout", "scout_plan"].includes(choice.shape) || enabledModels.some(model => model.efforts.length > 0));
+    !["scout", "scout_plan"].includes(choice.shape) || enabledModels.length > 0);
   const manualStage = manualWizard.shape ? workflowStages(manualWizard.shape)[manualWizard.stageIndex] : undefined;
   const manualOptions = manualWizard.step === "workflow"
     ? ["Delegate choice to Vex", ...availableWorkflows.map(choice => choice.label)]

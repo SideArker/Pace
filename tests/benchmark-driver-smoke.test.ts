@@ -6,7 +6,7 @@ import { preflight } from '../src/benchmark/preflight.js';
 import { worker } from '../src/benchmark/worker.js';
 import { configureControl } from '../src/benchmark/control.js';
 import { readEvents, account } from '../src/benchmark/service.js';
-import { AppServerRunner } from '../src/integrations/app-server-runner.js';
+import { AcpRunner } from '../src/integrations/acp-runner.js';
 import { parseFreshSuite } from '../src/benchmark/drivers/fresh-completion.js';
 import { inventory } from '../src/benchmark/storage.js';
 import type { RunManifest } from '../src/benchmark/types.js';
@@ -20,7 +20,7 @@ const report = JSON.stringify({ summary: 'Inspected module and tests', findings:
 it('runs matched stages through the shared worker preserving prompts, threads, fixture resets and accounting', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pace-fresh-smoke-')); roots.push(root);
   const calls: Parameters<AgentRunner['run']>[] = []; let nextThread = 0;
-  vi.spyOn(AppServerRunner.prototype, 'run').mockImplementation(async (...args) => {
+  vi.spyOn(AcpRunner.prototype, 'run').mockImplementation(async (...args) => {
     calls.push(args);
     const [prompt, cwd, route, thread, progress] = args, threadId = thread ?? `thread-${++nextThread}`;
     await progress({ kind: 'prompt', threadId, input: [{ type: 'text', text: prompt }] });
@@ -52,7 +52,7 @@ it('runs matched stages through the shared worker preserving prompts, threads, f
 it('enforces configured limits before inference and records failed shared setup', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pace-fresh-limits-')); roots.push(root);
   const preview = await preflight({ category: 'fresh-completion', profile: 'quick', maxTurns: 1, maxUsd: 0.01 });
-  const run = vi.spyOn(AppServerRunner.prototype, 'run').mockRejectedValue(new Error('intentional transport failure'));
+  const run = vi.spyOn(AcpRunner.prototype, 'run').mockRejectedValue(new Error('intentional transport failure'));
   await expect(worker({ manifest: { id: 'test', preview } as RunManifest, out: join(root, 'segment-1'), events: join(root, 'events.jsonl'), completed: [], calls: 0, knownUsd: 0 })).rejects.toThrow('call limit');
   expect(run).toHaveBeenCalledTimes(1);
   const pair = JSON.parse(await readFile(join(root, 'segment-1/csv-copy/1/pair.json'), 'utf8'));
@@ -62,5 +62,5 @@ it('enforces configured limits before inference and records failed shared setup'
 
 it('rejects unsafe fixture paths and invalid suite shapes', () => {
   expect(() => parseFreshSuite({ version: 1, cases: [] })).toThrow();
-  expect(() => parseFreshSuite({ version: 1, scout: { agent: "codex", backend: "app-server", model: 'm', effort: 'low' }, completion: { agent: "codex", backend: "app-server", model: 'm', effort: 'low' }, cases: [{ id: 'x', prompt: 'x', history: 'x', verification: 'x', rubric: 'x', files: { '../outside': 'bad' } }, { id: 'y' }] })).toThrow();
+  expect(() => parseFreshSuite({ version: 1, scout: { agent: "codex", backend: "acp", model: 'm', effort: 'low' }, completion: { agent: "codex", backend: "acp", model: 'm', effort: 'low' }, cases: [{ id: 'x', prompt: 'x', history: 'x', verification: 'x', rubric: 'x', files: { '../outside': 'bad' } }, { id: 'y' }] })).toThrow();
 });

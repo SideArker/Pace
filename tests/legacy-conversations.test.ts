@@ -45,7 +45,7 @@ it("opens older conversations for normal native continuation, saves and reloads 
   expect(listed).toHaveLength(1); expect(listed[0]).toMatchObject({ id: old.id, metadataOnly: true });
   expect(await stat(join(store.sessionDir(project), `${old.id}.json`)).catch(() => undefined)).toBeUndefined();
   const loaded = (await store.load(project, old.id))!;
-  expect(loaded).toMatchObject({ schemaVersion: 2, id: old.id, legacySourceId: old.id, agentSession: { agent: "codex", backend: "app-server", id: old.threadId }, route: { agent: "codex", backend: "app-server", ...old.route } });
+  expect(loaded).toMatchObject({ schemaVersion: 2, id: old.id, legacySourceId: old.id, agentSession: { agent: "codex", backend: "acp", id: old.threadId }, route: { agent: "codex", backend: "acp", ...old.route } });
   expect(loaded.metadataOnly).toBeUndefined(); expect(loaded.turns).toEqual(old.turns);
   const choose = vi.fn(() => { throw new Error("must not route a concrete manual choice"); });
   const run = vi.fn(async (_prompt, _project, _route, threadId, output) => {
@@ -136,7 +136,7 @@ it("preserves all role routes, settings, author identity and the old model-only 
     contextByThread: { [old.threadId]: { tokens: 10, windowTokens: 100, model: old.route.model } } };
   const upgraded = parseLegacySession(raw, project)!;
   expect(upgraded).toBeDefined();
-  expect(upgraded.route).toMatchObject({ selection: "vex", settings: route.settings, agent: "codex", backend: "app-server" });
+  expect(upgraded.route).toMatchObject({ selection: "vex", settings: route.settings, agent: "codex", backend: "acp" });
   expect(upgraded.manualWorkflow?.routes.scout).toMatchObject({ selection: "vex" });
   expect(upgraded.verifier?.agentSession?.id).toBe("verifier-thread");
   expect(upgraded.activeTask?.workflow?.mainAgentSession?.id).toBe(old.threadId);

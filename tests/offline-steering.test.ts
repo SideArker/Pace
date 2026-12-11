@@ -26,7 +26,7 @@ const suite = JSON.parse(await readFile(new URL("./fixtures/steering-recovery.js
 for (const item of suite.cases) it(`${item.id}: delivered steering survives restart, stays out of Vex and reaches only fresh Codex replay`, async () => {
   const root = await mkdtemp(join(tmpdir(), "pace-offline-steering-")); roots.push(root);
   const store = new PaceStore(root), session = newSession(root, "auto");
-  const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium"] }], skillFolder: null };
+  const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium"] }], skillFolder: null };
   session.route = config.defaultRoute;
   session.activeTask = { id: "task", originalRequest: item.goal, criteria: [{ id: "order", text: item.criterion, required: true }], constraints: ["Preserve public API"], instructions: [], workflow: { version: 1, generation: 1, shape: "single", stage: "final", mainRoute: session.route, source: "vex" } };
   session.turns = Array.from({ length: item.historyTurns }, (_, i) => ({ prompt: `${i}: ${item.goal} `.repeat(100), result: "Existing evidence and unfinished work. ".repeat(item.historyRepeat), at: new Date(1_000_000 + i).toISOString() }));

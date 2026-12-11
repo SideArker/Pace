@@ -1,11 +1,9 @@
 import type { AgentRunner, CompactionResult, Execution, Progress, RunnerMode } from "../core/agent.js";
-import { AppServerRunner } from "./app-server-runner.js";
 import { AcpRunner } from "./acp-runner.js";
 import type { ApprovalMode, Route } from "../shared/types.js";
 
 /** Dispatches a concrete route to its native harness. It never falls back to another agent. */
 export class AgentRuntime implements AgentRunner {
-  private readonly codex = new AppServerRunner();
   private readonly acp = new Map<string, AcpRunner>();
 
   resumeReference(ref: import("../shared/types.js").AgentSessionRef, route: Route) {
@@ -14,7 +12,6 @@ export class AgentRuntime implements AgentRunner {
   }
 
   private forRoute(route: Route): AgentRunner {
-    if (route.agent === "codex" && route.backend === "app-server") return this.codex;
     if ((route.agent === "codex" || route.agent === "agy") && route.backend === "acp") {
       const key = route.agent;
       let runner = this.acp.get(key);

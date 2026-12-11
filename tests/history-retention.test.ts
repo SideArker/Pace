@@ -17,8 +17,8 @@ afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'pace-history-retained-')); roots.push(root);
   const project = join(root, 'project'); await mkdir(project); const store = new PaceStore(join(root, 'store'));
-  const session = newSession(project, 'manual'); session.route = { agent: "codex", backend: "app-server", model: 'gpt-6.1-sol', effort: 'medium' };
-  const config: Config = { schemaVersion: 2, routingMode: 'manual', defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: session.route.model!, efforts: ['medium'] }], skillFolder: null };
+  const session = newSession(project, 'manual'); session.route = { agent: "codex", backend: "acp", model: 'gpt-6.1-sol', effort: 'medium' };
+  const config: Config = { schemaVersion: 2, routingMode: 'manual', defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: session.route.model!, efforts: ['medium'] }], skillFolder: null };
   return { root, project, store, session, config };
 }
 it('retains 25 turns, file snapshots and canonical messages through reload and 25 undo/redo operations', async () => {
@@ -96,7 +96,7 @@ it('persists an interrupted attempt transcript through the existing progress sav
     expect(transcriptRevision(env.session)).not.toBe(savedRevision);
     return { completed: true, result: 'Recover this updated partial' };
   } };
-  await durableRunner(runner, env.store, env.session, 'main', 'final', false).run('work', env.project, { agent: "codex", backend: "app-server" }, undefined, () => {});
+  await durableRunner(runner, env.store, env.session, 'main', 'final', false).run('work', env.project, { agent: "codex", backend: "acp" }, undefined, () => {});
   const loaded = (await env.store.load(env.project, env.session.id))!;
   expect(linesFromSession(loaded, 1, p => p).lines.map(line => line.text)).toContain('Recover this updated partial');
   const publicBefore = transcriptRevision(loaded); loaded.attempts![0].observations.push({ kind: 'activity', text: 'private bookkeeping' });

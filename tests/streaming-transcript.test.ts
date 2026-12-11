@@ -26,8 +26,8 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "pace-streaming-ui-")); roots.push(root);
   const store = new PaceStore(join(root, "storage")); const session = newSession(root, "manual");
-  session.title = "Streaming"; session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
-  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }], skillFolder: null };
+  session.title = "Streaming"; session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", efforts: ["high"] }], skillFolder: null };
   const activeSessionId = { current: session.id }; const sessionLines = { current: new Map<string, Line[]>() };
   const jobs = { current: new Map<string, TurnJob>() };
   let visible: Line[] = [];

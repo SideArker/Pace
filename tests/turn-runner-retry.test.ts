@@ -17,8 +17,8 @@ it("saves a usage-limited request, holds queued prompts, and resumes safely", as
   dir = await mkdtemp(join(tmpdir(), "pace-retry-"));
   const session = newSession("/example/project", "manual");
   session.title = "CSV export";
-  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
-  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }] };
+  session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", efforts: ["high"] }] };
   const queue = new PromptQueue();
   queue.add(session.id, "Follow-up request");
   const calls: string[] = [];
@@ -58,10 +58,10 @@ it("retries a failed turn after reload without losing its thread, history, or fi
   dir = await mkdtemp(join(tmpdir(), "pace-retry-"));
   const session = newSession(dir, "manual");
   session.title = "Feature";
-  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
+  session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
   session.threadId = "thread-1";
   session.turns.push({ prompt: "Earlier request", result: "Earlier result", at: new Date().toISOString() });
-  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }] };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", efforts: ["high"] }] };
   const calls: { prompt: string; threadId: string | undefined }[] = [];
   const queue = new PromptQueue();
   queue.add(session.id, "Queued follow-up");
@@ -121,9 +121,9 @@ it("retries a failed turn after reload without losing its thread, history, or fi
 it("restores completed conversation when a connection fails before a thread starts", async () => {
   dir = await mkdtemp(join(tmpdir(), "pace-retry-"));
   const session = newSession(dir, "manual");
-  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
+  session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
   session.turns.push({ prompt: "Earlier request", result: "Earlier result", at: new Date().toISOString() });
-  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }] };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", efforts: ["high"] }] };
   const calls: string[] = [];
   const runner: AgentRunner = { async run(prompt, _project, _route, threadId) {
     expect(threadId).toBeUndefined();
@@ -145,8 +145,8 @@ it("restores completed conversation when a connection fails before a thread star
 it("adds intermediate and final agent messages to the transcript in chronological order", async () => {
   dir = await mkdtemp(join(tmpdir(), "pace-turn-messages-"));
   const session = newSession(dir, "manual");
-  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
-  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }] };
+  session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", efforts: ["high"] }] };
   const runner: AgentRunner = { async run(_prompt, _project, _route, _threadId, onProgress) {
     await onProgress({ kind: "message", text: "Checking directory first." });
     await onProgress({ kind: "activity", id: "cmd-1", category: "command", title: "Ran: ls", completed: true });

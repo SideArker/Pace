@@ -28,9 +28,9 @@ it('preserves a no-effort manual AGY route through execute, verify, revise and a
   await orchestrator.aside('Explain the result', source, config, () => {});
   expect(run).toHaveBeenCalledTimes(4); expect(vex.decide).not.toHaveBeenCalled(); expect(vex.verify).not.toHaveBeenCalled();
 });
-it('keeps global auto native Codex-only, regardless of enabled catalogs and unknown pricing', () => {
-  const native = { agent: 'codex', backend: 'app-server', model: 'unpriced', efforts: [] };
-  expect(automaticModels([native, { ...native, backend: 'acp' }, { ...native, agent: 'agy', backend: 'acp' }])).toEqual([native]);
+it('offers enabled native ACP agents independently of pricing', () => {
+  const native = { agent: 'codex', backend: 'acp', model: 'unpriced', efforts: [] };
+  expect(automaticModels([native, { ...native, agent: 'agy' }, { ...native, agent: 'other' }, { ...native, enabled: false }])).toEqual([native, { ...native, agent: 'agy' }]);
 });
 
 it('lets the runtime explicitly resume a Codex native reference through ACP without aliasing another agent', async () => {
@@ -54,7 +54,8 @@ it('switches an imported legacy Codex conversation with an active workflow to Co
     activeTask: { id: 'task-1', originalRequest: 'Initial work', instructions: [], workflow: { version: 1, generation: 1, shape: 'single', stage: 'final', source: 'user', mainRoute: { model: 'gpt-6.1-sol', effort: 'high' }, mainThreadId: 'native-codex-thread' } },
   }));
   let session = (await store.load(project, sessionId))!;
-  expect(session.activeTask?.workflow?.mainAgentSession).toEqual({ agent: 'codex', backend: 'app-server', id: 'native-codex-thread' });
+  session.allowCrossProviderContext = true; await store.saveChanges(session);
+  expect(session.activeTask?.workflow?.mainAgentSession).toEqual({ agent: 'codex', backend: 'acp', id: 'native-codex-thread' });
   const codexAcp = { agent: 'codex', backend: 'acp', model: 'gpt-6.1-sol', effort: 'low', settings: { modeId: 'workspace-write' } };
   session = await saveRoutingSelection(store, session, codexAcp, false);
   const seenThreads: (string | undefined)[] = [];

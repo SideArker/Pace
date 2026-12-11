@@ -228,7 +228,7 @@ export class PaceStore {
     };
     try {
       const saved = JSON.parse(await readFile(cache, "utf8"));
-      if (isRecord(saved) && saved.version === 2 && saved.source === source) {
+      if (isRecord(saved) && saved.version === 3 && saved.source === source) {
         const metadata = parse(saved.record);
         if (metadata) return metadata;
       }
@@ -236,13 +236,13 @@ export class PaceStore {
     const raw = JSON.parse(await readFile(path, "utf8"));
     const full = isRecord(raw) && typeof raw.projectPath === "string" ? parseSession(raw, normalizeProject(raw.projectPath)) : undefined;
     const metadata = full ? parse(full) : undefined;
-    if (metadata) await atomicJson(cache, { version: 2, source, record: metadata }).catch(() => {});
+    if (metadata) await atomicJson(cache, { version: 3, source, record: metadata }).catch(() => {});
     return metadata;
   }
   private async cacheMetadata(session: Session): Promise<void> {
     const info = await stat(this.key(session));
     await atomicJson(join(this.sessionDir(session.projectPath), "metadata", `${session.id}.json`), {
-      version: 2, source: JSON.stringify([info.size, info.mtimeMs, info.ctimeMs, info.ino]),
+      version: 3, source: JSON.stringify([info.size, info.mtimeMs, info.ctimeMs, info.ino]),
       record: conversationMetadata(session),
     });
   }

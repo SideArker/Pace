@@ -61,6 +61,7 @@ async function mount(dimensions?: { columns: number; rows: number }, saved: Sess
   vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
   vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({ agent, status: "ready", detail: "", login: `${agent} login`, models: [], modes: [], capabilities: {} }));
   vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
+  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([{ agent: "codex", limits: {} }]);
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
   const stdout = Object.assign(new Terminal(), dimensions);
@@ -202,7 +203,7 @@ for (const menu of [false, true]) it(`selects manual routing through ${menu ? "t
     }
     const session = ui.save.mock.calls[0]![0];
     expect(await isolated.load(session.projectPath, session.id)).toMatchObject({ routingMode: "manual", turns: [],
-      ...(menu ? { manualWorkflow: { shape: "single", routes: { final: { agent: "codex", backend: "app-server", model: "gpt-6.2-sol", effort: "high" } } } } : { route: { agent: "codex", backend: "app-server", model: "gpt-6.2-sol", effort: "high" } }),
+      ...(menu ? { manualWorkflow: { shape: "single", routes: { final: { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "high" } } } } : { route: { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "high" } }),
     });
     expect(turn).not.toHaveBeenCalled();
   } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true }); }

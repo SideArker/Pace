@@ -16,7 +16,7 @@ function conversation() {
   const session = newSession("/example/project", "manual");
   const output = "execution output ".repeat(50_000);
   session.turns = [{ prompt: "Find this older conversation", result: output, at: "2026-01-01" }];
-  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "start", result: output, observations: [{ kind: "answer", text: output }] }];
+  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "acp" }, startedAt: "start", result: output, observations: [{ kind: "answer", text: output }] }];
   session.executionSource = { sessionId: session.id, plan: output };
   return session;
 }

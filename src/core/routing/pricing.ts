@@ -16,7 +16,7 @@ export type PriceSnapshot = {
 };
 export type VersionManifest = {
   schemaVersion: 1;
-  pace: { latest: string; releaseUrl: string };
+  pace: { latest: string; releaseUrl: string; channels?: { stable: string; legacy?: string; dev?: string } };
   models?: Record<string, { efforts: Effort[]; defaultEffort: Effort }>;
   pricing: PriceSnapshot;
 };
@@ -37,6 +37,12 @@ export function parseVersionManifest(value: unknown): VersionManifest {
   if (typeof pace.latest !== "string" || !/^\d+\.\d+\.\d+$/.test(pace.latest) ||
       typeof pace.releaseUrl !== "string" || !pace.releaseUrl.startsWith("https://github.com/SideArker/Pace/releases") )
     throw new Error("Invalid Pace versions manifest metadata");
+  if (pace.channels !== undefined) {
+    if (!isRecord(pace.channels) || pace.channels.stable !== pace.latest ||
+        pace.channels.legacy !== undefined && (typeof pace.channels.legacy !== "string" || !/^\d+\.\d+\.\d+$/.test(pace.channels.legacy)) ||
+        pace.channels.dev !== undefined && (typeof pace.channels.dev !== "string" || !/^\d+\.\d+\.\d+-[0-9A-Za-z.-]+$/.test(pace.channels.dev)))
+      throw new Error("Invalid Pace release channels");
+  }
   const rates: Record<string, Rates> = {};
   for (const [model, entry] of Object.entries(isRecord(pricing.rates) ? pricing.rates : {})) {
     if (!/^[a-zA-Z0-9._-]+$/.test(model) || !isRecord(entry) ||
@@ -61,7 +67,7 @@ export function parseVersionManifest(value: unknown): VersionManifest {
   }
   return Object.freeze({
     schemaVersion: 1,
-    pace: Object.freeze({ latest: pace.latest, releaseUrl: pace.releaseUrl }),
+    pace: Object.freeze({ latest: pace.latest, releaseUrl: pace.releaseUrl, ...(pace.channels ? { channels: Object.freeze({ ...pace.channels }) as VersionManifest["pace"]["channels"] } : {}) }),
     models: Object.freeze(models),
     pricing: Object.freeze({
       checkedAt: typeof pricing.checkedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(pricing.checkedAt) ? pricing.checkedAt : "unknown",
@@ -77,12 +83,21 @@ export function currentVersionManifest(): VersionManifest { return manifest; }
 export function currentManifestSource(): "bundled" | "github" | "cache" { return manifestSource; }
 
 export function newerPaceVersion(installed: string, latest: string): boolean {
-  const parse = (version: string) => /^\d+\.\d+\.\d+$/.test(version) ? version.split(".").map(Number) : undefined;
-  const left = parse(installed);
-  const right = parse(latest);
-  if (!left || !right) return false;
-  for (let index = 0; index < 3; index++) {
-    if (right[index]! !== left[index]!) return right[index]! > left[index]!;
+  const parse = (value: string) => /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value);
+  const left = parse(installed), right = parse(latest);
+  if (!left || !right || !left[4] && right[4]) return false;
+  for (let index = 1; index <= 3; index++) {
+    if (Number(right[index]) !== Number(left[index])) return Number(right[index]) > Number(left[index]);
+  }
+  if (!right[4]) return !!left[4];
+  if (!left[4]) return false;
+  const a = left[4].split("."), b = right[4].split(".");
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    if (b[index] === undefined) return false;
+    if (a[index] === undefined) return true;
+    if (a[index] === b[index]) continue;
+    const an = /^\d+$/.test(a[index]!), bn = /^\d+$/.test(b[index]!);
+    return an && bn ? Number(b[index]) > Number(a[index]) : an !== bn ? an : b[index]! > a[index]!;
   }
   return false;
 }

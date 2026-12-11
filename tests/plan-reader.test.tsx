@@ -207,6 +207,7 @@ describe("PlanReaderPanel", () => {
     vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
     vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({ agent, status: "ready", detail: "", login: `${agent} login`, models: [], modes: [], capabilities: {} }));
     vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
+  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([{ agent: "codex", limits: {} }]);
     vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
     vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
 

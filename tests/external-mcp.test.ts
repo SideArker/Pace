@@ -5,7 +5,8 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AppServer, isRecord } from '../src/integrations/app-server-process.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { executeMcpCommand, listMcpServers, readMcpServers } from '../src/integrations/codex-cli.js';
 
 const execute = promisify(execFile);
@@ -84,19 +85,14 @@ it('cancels a real native OAuth operation without giving it ownership of termina
   }
 }, 15_000);
 
-it('discovers an external server through Pace’s real Codex App Server connection', async () => {
+it('discovers tools using the MCP configuration owned by the ACP Codex harness', async () => {
   const pace = await fixture();
-  await writeFile(join(directory, 'config.toml'), `[mcp_servers.vex]\nenabled = false\ncommand = ${JSON.stringify(process.execPath)}\n`);
   await pace('add', 'local-test', '--env', 'PACE_MCP_TEST_VALUE=test-value', '--', process.execPath, resolve('tests/fixtures/external-mcp.mjs'));
-  const server = new AppServer(() => {}, () => {});
+  const configured = (await readMcpServers(process.cwd())).find(server => server.name === 'local-test')!;
+  expect(configured.transport.type).toBe('stdio');
+  const client = new Client({ name: 'pace-test', version: '1' });
   try {
-    await server.request('initialize', { clientInfo: { name: 'pace-test', version: '1.0.0' } });
-    server.notify('initialized', {});
-    const status = await server.request('mcpServerStatus/list', {});
-    expect(status).toMatchObject({ data: expect.arrayContaining([expect.objectContaining({ name: 'local-test', tools: expect.any(Object) })]) });
-    const external = isRecord(status) && Array.isArray(status.data) ? status.data.find(item => item.name === 'local-test') : undefined;
-    expect(JSON.stringify(external?.tools)).toContain('pace_echo');
-  } finally {
-    server.kill();
-  }
+    await client.connect(new StdioClientTransport({ command: configured.transport.command!, args: configured.transport.args, stderr: 'ignore' }));
+    expect((await client.listTools()).tools.map(tool => tool.name)).toContain('pace_echo');
+  } finally { await client.close(); }
 }, 30_000);

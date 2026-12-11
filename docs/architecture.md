@@ -10,7 +10,7 @@ Pace is a terminal coding client that coordinates complete coding agents. The co
 - `PaceStore` saves configuration, conversation history, task state and artifacts locally, organized by project and conversation.
 - Vex recommends model/settings routes and workflows. The selected agent executes the task; Vex does not replace the harness with a raw model API call.
 
-`AgentRuntime` dispatches concrete routes to their native harness without cross-agent failover. Codex App Server over JSON-RPC stdio remains the default backend, the Stage 2 automatic routing pool, and the native benchmark transport. Codex ACP (`@agentclientprotocol/codex-acp`) and AGY ACP (`agy acp --stdio --process-per-session`) are manually selectable product runtimes across the TUI, `pace exec` and the remote host.
+`AgentRuntime` dispatches concrete routes to native ACP harnesses without cross-agent failover. Codex ACP (`@agentclientprotocol/codex-acp`) is the default; AGY ACP (`agy acp --stdio --process-per-session`) is also available. Pace has no direct App Server transport, including model discovery, quota, benchmark inference or smoke scripts. Native harness dependencies remain owned by their adapters.
 
 ```mermaid
 flowchart TD
@@ -18,7 +18,6 @@ flowchart TD
   Core --> Store["Pace conversations, tasks and artifacts"]
   Core --> Vex["Vex: workflow and route selection"]
   Core --> Runner["AgentRuntime / AgentRunner"]
-  Runner --> Native["Codex App Server: default & auto pool"]
   Runner --> ACP["ACP runtime"]
   ACP --> Codex["codex-acp harness"]
   ACP --> AGY["agy acp harness"]
@@ -40,7 +39,7 @@ Each agent uses its official login and keeps its own tools, MCP configuration an
 
 The ACP integration presents the options and native mode/profile IDs offered by the selected agent through `/models` (**Functions**) and `/approval <modeId>`. Different agents' modes are not assumed to provide equivalent filesystem or network isolation. Native approval requests and questions are distinct interactions, and ACP permission responses return exact agent `optionId` selections or cancellation without expanding binary approvals. Project memory (`pace_memory`) is exposed per attempt over authenticated loopback HTTP MCP while preserving `MemoryAccess` role scopes. Pace's own Bash permissions (`/approval bash ...`) remain separate from the coding agent's settings.
 
-Optional features such as quota, memory, compaction and detailed usage depend on the adapter. Missing information is reported as unavailable; incomplete usage stays incomplete. An optional feature failure should not make the conversation unusable. A failed agent turn remains a turn error, without silently switching providers or changing security modes.
+The Usage panel checks installed Codex and AGY integrations independently every minute and after turns. Codex limits come from the pinned ACP adapter’s local `/status` command (no inference); AGY limits come from `agy usage --json`, including every model group. Missing quota is reported per agent; failed refreshes retain the last reading. `/agents` checks native CLI installation/version and login without changing credentials. Optional features such as quota, memory, compaction and detailed usage depend on the adapter. Missing information is reported as unavailable; incomplete usage stays incomplete. An optional feature failure should not make the conversation unusable. A failed agent turn remains a turn error, without silently switching providers or changing security modes.
 
 ## Persistence and older conversations
 
@@ -59,7 +58,13 @@ The old configuration is kept but not imported; the new configuration starts wit
 
 ## Routing and runtime boundaries
 
-`AgentRuntime` selects a full agent harness and its native settings. During Stage 2, global automatic routing (`auto`, auto `/execute`, scout/planning delegation, verification and `/btw` auto selection) remains restricted to native Codex, while an explicit manual route (including no-effort routes using native defaults) is preserved across `/execute`, verify/revise and `/btw` without contacting Vex. Imported older Codex conversations can also bridge their saved native thread ID to Codex ACP when manually switched. Automatic cross-provider routing requires Stage 3 Vex pool expansion and resolved account/ToS terms for cross-provider context transfer. There is no automatic failover between providers.
+Vex selects among up to 64 enabled model/effort combinations across both ACP harnesses. Route descriptions and catalogs identify agent/backend/model, native defaults, supported settings and known capabilities. Unknown price or optional quota/compaction does not disqualify an ordinary route. Explicit manual routes retain their settings through `/execute`, verify/revise and `/btw` without calling Vex.
+
+Conversations default to same-provider automatic routing. `/sharing on` explicitly allows public context across enabled providers after the user reviews the account/workspace terms and data scope; `/sharing off` blocks future unsynchronized transfers. The scope includes public task/history/steering/results, approved artifact references and enabled memory, and is copied into derived `/execute` sessions. New independent conversations start without the opt-in. The configured Vex receiver already receives bounded routing/control/assessment evidence in auto mode. Native tools retain their own filesystem access; this opt-in is not isolation. Pace no longer appends a raw session JSON path to agent prompts.
+
+Executable v2 Codex routes and active native references migrate from `app-server` to `acp`; completed attempts retain historical authorship. Imported older conversation sources remain unchanged. The native Codex ID can be resumed through ACP; a failed resume is surfaced without rerouting or dropping history. Metadata cache v3 rebuilds old projections. There is no automatic failover between providers.
+
+Development uses the verified local Vex via explicit `VEX_SERVER_PATH`. The installed 0.1.3 package retains its old 12-option limit; the client checks the selected MCP schema and rejects oversized requests with build guidance. A release must separately verify dependency/lockfile and installation without the override.
 
 Pricing is an optional API list-price estimate for Codex models with a stated source and check date, separate from token usage, subscription billing and quota. Missing or unknown pricing does not block model discovery, manual selection or automatic routing, and Vex prompts (`routing-prompts.v2.json`) do not optimize dollar cost or load legacy v1 cost-minimizing overrides.
 

@@ -2,7 +2,7 @@ import { Box } from "ink";
 import { ConversationPicker, type ConversationChoice } from "./ConversationMenus.js";
 import { QueuedMessages } from "./QueuedMessages.js";
 import { UsageBar } from "./UsageBar.js";
-import type { UsageLimits } from "../integrations/usage.js";
+import type { AgentUsage, UsageLimits } from "../integrations/usage.js";
 
 export type BottomPanelProps = {
   width: number;
@@ -18,6 +18,7 @@ export type BottomPanelProps = {
   showConversations?: boolean;
   pendingInteraction?: boolean;
   queuedPrompts?: readonly string[];
+  usageProviders?: AgentUsage[];
   usageLimits?: UsageLimits;
   usageError?: string;
 };
@@ -32,6 +33,7 @@ export function BottomPanel({
   showConversations,
   pendingInteraction = false,
   queuedPrompts = [],
+  usageProviders,
   usageLimits,
   usageError,
 }: BottomPanelProps) {
@@ -76,6 +78,7 @@ export function BottomPanel({
         return (
           <UsageBar
             key="usage"
+            providers={usageProviders}
             limits={usageLimits}
             error={usageError}
             width={panelWidth}

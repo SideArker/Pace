@@ -1,7 +1,3 @@
-import { isRecord } from "../shared/config.js";
-import { PACE_VERSION } from "../shared/version.js";
-import type { Effort } from "../shared/types.js";
-import { AppServer, type AppServerConnection } from "./app-server-process.js";
 import { reserveAcpWorker, spawnAcp, stopAcp, type AcpProcessFactory } from "./acp-process.js";
 import { configValues } from "./acp-runner.js";
 import type { AgentCapabilities } from "../core/agent.js";
@@ -24,31 +20,7 @@ export function modelFromKey(key: string): import("../shared/types.js").Route | 
 }
 
 export const modelLabel = (model: Pick<ModelOption, "agent" | "backend" | "model">) =>
-  `${model.agent}/${model.model}${model.backend === "app-server" ? " · native" : " · ACP"}`;
-
-export function parseModelPage(value: unknown): { models: AvailableModel[]; nextCursor: string | null } {
-  if (!isRecord(value) || !Array.isArray(value.data) ||
-      !(value.nextCursor === null || typeof value.nextCursor === "string"))
-    throw new Error("Invalid Codex model catalog response");
-  const models: AvailableModel[] = [];
-  for (const entry of value.data) {
-    if (!isRecord(entry) || typeof entry.model !== "string" ||
-        !/^[a-zA-Z0-9._-]+$/.test(entry.model) ||
-        typeof entry.hidden !== "boolean" ||
-        !Array.isArray(entry.supportedReasoningEfforts))
-      throw new Error("Invalid Codex model catalog entry");
-    if (entry.hidden) continue;
-    const efforts = [...new Set(entry.supportedReasoningEfforts.flatMap((option: unknown) => {
-      if (!isRecord(option) || typeof option.reasoningEffort !== "string" || !option.reasoningEffort) return [];
-      return [option.reasoningEffort as Effort];
-    }))];
-    const defaultEffort = typeof entry.defaultReasoningEffort === "string" && entry.defaultReasoningEffort
-      ? entry.defaultReasoningEffort as Effort : efforts[0];
-    if (defaultEffort && !efforts.includes(defaultEffort)) efforts.push(defaultEffort);
-    models.push({ agent: "codex", backend: "app-server", model: entry.model, efforts, defaultEffort });
-  }
-  return { models, nextCursor: value.nextCursor };
-}
+  `${model.agent}/${model.model} · ACP`;
 
 export type AcpCatalogProcessFactory = AcpProcessFactory;
 export type AgentSetup = {
@@ -95,6 +67,7 @@ export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd()
     const capabilities = structuredClone(new AcpRunner(agentName).capabilities!);
     if (!init.agentCapabilities?.loadSession) capabilities.resume = { status: "unavailable" };
     if (!init.agentCapabilities?.promptCapabilities?.image) capabilities.images = { status: "unavailable" };
+    for (const model of models) model.capabilities = structuredClone(capabilities);
     return { agent: agentName, status: "ready", detail: "Native session and catalog available; model access is verified on use", login: agentName === "codex" ? "codex login" : "agy login", models,
       modes: session.modes?.availableModes.map(item => ({ id: item.id, name: item.name, ...(item.description ? { description: item.description } : {}) })) ?? [], capabilities };
   } finally {
@@ -115,30 +88,7 @@ export async function readAgentSetup(cwd = process.cwd()): Promise<AgentSetup[]>
   }));
 }
 
-export async function readAvailableModels(
-  createServer: () => AppServerConnection = () => new AppServer(() => {}, () => {}),
-): Promise<AvailableModel[]> {
-  const server = createServer();
-  const timeout = setTimeout(() => server.kill(), 10_000);
-  try {
-    await server.request("initialize", {
-      clientInfo: { name: "pace", title: "Pace", version: PACE_VERSION },
-      capabilities: null,
-    });
-    server.notify("initialized", {});
-    const models = new Map<string, AvailableModel>();
-    const cursors = new Set<string>();
-    let cursor: string | null = null;
-    do {
-      const page = parseModelPage(await server.request("model/list", { cursor, includeHidden: false }));
-      for (const model of page.models) models.set(model.model, model);
-      cursor = page.nextCursor;
-      if (cursor && cursors.has(cursor)) throw new Error("Codex model catalog repeated a page cursor");
-      if (cursor) cursors.add(cursor);
-    } while (cursor);
-    return [...models.values()];
-  } finally {
-    clearTimeout(timeout);
-    server.kill();
-  }
+/** Codex discovery uses the same ACP catalog as execution. */
+export async function readAvailableModels(): Promise<AvailableModel[]> {
+  return readAcpModels("codex");
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — ACP migration (next major line)
+
+- Usage now reads installed Codex ACP and AGY quota independently; `/agents` checks installation, versions and native login status.
+- Use Codex ACP by default and remove Pace's direct App Server transport, including benchmark/discovery/quota paths.
+- Support up to 64 native routing choices with a Stage 3 Vex build; preserve manual routes and native settings.
+- Migrate executable v2 Codex routes while keeping historical authorship and imported source files unchanged.
+- Add explicit conversation context-sharing control and keep public handoff separate from raw saved sessions.
+- Separate Dev update checks from Stable; release tags and publication remain a separate task.
+
 ## 1.1.0
 
 Changes since the npm release 1.0.1 (`215b030`).

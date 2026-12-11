@@ -14,7 +14,7 @@ export type McpServerConfig = {
 };
 
 export function codexCommand(): string {
-  const require = createRequire(import.meta.url);
+  const require = createRequire(createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp"));
   // Avoid Node's cached realpath when dependencies are reinstalled while Pace is running.
   for (const directory of require.resolve.paths("@openai/codex") ?? []) {
     const launcher = join(directory, "@openai", "codex", "bin", "codex.js");

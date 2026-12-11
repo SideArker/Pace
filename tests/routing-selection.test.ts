@@ -60,13 +60,13 @@ it("changes only the route on the latest workflow and auto mode preserves its pr
   const latest = await store.update(session, current => {
     current.activeTask!.workflow = { ...current.activeTask!.workflow!, generation: 3, shape: "scout", status: "completed", scoutHandoff: "Verified findings", mainThreadId: "lead" };
     current.manualWorkflow = scout;
-    current.attempts = [{ id: "attempt", taskId: "task", generation: 3, role: "main", stage: "final", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations: [] }];
-    current.sideAnswers = [{ id: "side", attemptId: "side-attempt", question: "Fact?", snapshotAt: "now", result: "Answer", route: { agent: "codex", backend: "app-server" } }];
+    current.attempts = [{ id: "attempt", taskId: "task", generation: 3, role: "main", stage: "final", status: "completed", route: { agent: "codex", backend: "acp" }, startedAt: "now", observations: [] }];
+    current.sideAnswers = [{ id: "side", attemptId: "side-attempt", question: "Fact?", snapshotAt: "now", result: "Answer", route: { agent: "codex", backend: "acp" } }];
     current.turns = [{ prompt: "Implement", result: "Done", at: "now" }];
     current.queuedPrompts = ["Continue"];
   });
-  const selected = await saveRoutingSelection(store, session, { agent: "codex", backend: "app-server", model: "lead-model", effort: "high" }, false);
-  expect(selected.activeTask?.workflow).toEqual({ ...latest.activeTask!.workflow, mainRoute: { agent: "codex", backend: "app-server", model: "lead-model", effort: "high" }, source: "user" });
+  const selected = await saveRoutingSelection(store, session, { agent: "codex", backend: "acp", model: "lead-model", effort: "high" }, false);
+  expect(selected.activeTask?.workflow).toEqual({ ...latest.activeTask!.workflow, mainRoute: { agent: "codex", backend: "acp", model: "lead-model", effort: "high" }, source: "user" });
   expect(selected.manualWorkflow).toBeUndefined();
   expect(selected.controlDecisions).toHaveLength(1);
   const automatic = await saveRoutingSelection(store, session, "auto", false);
@@ -84,7 +84,7 @@ for (const [role, stage] of [["main", "final"], ["scout", "scout"], ["verifier",
     const release = registerActiveAttempt(session, "running");
     try {
       const running = await store.update(session, latest => {
-        latest.attempts = [{ id: "running", taskId: "task", generation: 1, role, stage, status: "running", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations: [] }];
+        latest.attempts = [{ id: "running", taskId: "task", generation: 1, role, stage, status: "running", route: { agent: "codex", backend: "acp" }, startedAt: "now", observations: [] }];
       });
       const caller = structuredClone(session);
       await expect(saveRoutingSelection(store, session, scout)).rejects.toThrow("Wait for the current turn");
@@ -100,7 +100,7 @@ for (const [role, stage] of [["main", "final"], ["scout", "scout"], ["verifier",
 it("permits workflow choices while an independent title attempt is running", async () => {
   const { store, session } = await setup();
   await store.update(session, latest => {
-    latest.attempts = [{ id: "title", taskId: "task", generation: 1, role: "status", stage: "title", status: "running", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations: [] }];
+    latest.attempts = [{ id: "title", taskId: "task", generation: 1, role: "status", stage: "title", status: "running", route: { agent: "codex", backend: "acp" }, startedAt: "now", observations: [] }];
   });
   const selected = await saveRoutingSelection(store, session, scout);
   expect(selected.attempts?.[0]?.status).toBe("running");

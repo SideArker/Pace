@@ -29,7 +29,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
   const { promptQueue } = queue;
   useEffect(() => {
     let active = true;
-    void latestNpmVersion().then(latest => {
+    void latestNpmVersion(fetch, installedVersion.includes("-") ? "dev" : "latest").then(latest => {
       if (active && latest && newerPaceVersion(installedVersion, latest))
         add("meta", `Pace ${latest} is available on npm. Run npm install -g @sidearker/pace to update.`);
     });
@@ -69,7 +69,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
       void vex.close();
     };
   }, []);
-  const { usageLimits, usageError, usageWarning, refreshUsage } = useUsage(state.session?.route.agent);
+  const { usageProviders, usageWarning, refreshUsage } = useUsage(state.session?.projectPath);
   useEffect(() => {
     if (typeof performance === "undefined") return;
     const clear = () => {
@@ -128,5 +128,5 @@ export function useAppLifecycle({ state, transcript, queue }: {
     };
   }, []);
 
-  return { usageLimits, usageError, usageWarning, refreshUsage };
+  return { usageProviders, usageWarning, refreshUsage };
 }

@@ -84,3 +84,13 @@ Ctrl+Left/Right cycles through questions without confirming defaults; Enter conf
 Memory configuration is resolved once for the workflow before prompt assembly. Fresh sessions initialize quietly; verified changes reset existing thread references once, before continuation instructions are chosen. Runner invocations receive the same resolved configuration recorded by memoryRevision. Unavailable reads retain the last verified revision and use degraded reporting.
 
 See [test evidence](testing.md) for deterministic, contract, live and platform boundaries.
+
+## ACP routing and context sharing
+
+Codex runs through ACP by default. Model/effort decisions support up to 64 candidates with a Stage 3 Vex build. `/sharing` displays the public-data scope; `/sharing on` enables cross-provider context in the current conversation and `/sharing off` blocks future transfers. `/execute` inherits that setting; independent conversations do not. Remote uses the same stored policy; clients without a sharing control must use the TUI to change it. Headless `pace exec` exits with status 2 when a transfer requires this decision.
+
+Review accounts/ToS before enabling sharing. Public handoff includes goal, constraints, results, steering and artifact references, with bounded excerpts. The raw Pace session JSON is not supplied as an escape hatch. Enabled memory and files readable by native tools remain additional data sources. ACP permissions, workflow roles and Pace Bash approvals are separate; use `/approval <native-mode-id>` for the selected agent and `/approval bash <mode>` for Bash.
+
+## Installed agents and quota
+
+Use `/agents` to check Codex and AGY installation, native versions and login status. Missing or unconfirmed login includes native login guidance; the command does not install software or start OAuth. The Usage panel displays all installed integrations independently, including AGY model-group quotas. Codex uses the pinned ACP `/status` command and AGY uses `agy usage --json`; neither requests model inference. Quota errors do not prevent conversation and do not trigger provider failover. Codex status does not provide an unambiguous reset timestamp, so Pace leaves it unavailable.

@@ -11,7 +11,7 @@ import { PaceStore, newSession } from '../src/core/sessions.js';
 import * as dataset from '../src/benchmark/memory-dataset.js';
 import { writeFixture } from '../src/benchmark/memory-prepare.js';
 import { runMemoryBenchmark } from '../src/benchmark/drivers/memory.js';
-import { checkMemoryIsolation, isolatedCommand, isolatedAppServer } from '../src/benchmark/isolation.js';
+import { checkMemoryIsolation, isolatedCommand, isolatedAcp } from '../src/benchmark/isolation.js';
 import { preflight } from '../src/benchmark/preflight.js';
 import { hash, inventory } from '../src/benchmark/storage.js';
 import { familyComparisons, memorySummary } from '../src/benchmark/results.js';
@@ -48,7 +48,7 @@ it('freezes and imports sources into a fresh namespace, preserving relations and
   const sourcePath = join(root, 'source'), targetPath = join(root, 'target'); await mkdir(sourcePath); await mkdir(targetPath);
   const sourceConfig = await candidateMemory(sourcePath, join(root, 'source-notes'), '/mock/basic-memory', join(root, 'source-store'));
   const store = new PaceStore(join(root, 'source-store')), session = newSession(sourcePath, 'manual'), attemptId = randomUUID();
-  session.attempts = [{ id: attemptId, taskId: 'history', generation: 1, role: 'main', stage: 'final', status: 'completed', route: { agent: "codex", backend: "app-server" }, observations: [], startedAt: '2026-01-01T00:00:00.000Z' }]; await store.save(session);
+  session.attempts = [{ id: attemptId, taskId: 'history', generation: 1, role: 'main', stage: 'final', status: 'completed', route: { agent: "codex", backend: "acp" }, observations: [], startedAt: '2026-01-01T00:00:00.000Z' }]; await store.save(session);
   const scope = { config: sourceConfig, baseDir: store.baseDir, sessionId: session.id, taskId: 'history', attemptId, role: 'main' as const, startedAt: session.attempts[0]!.startedAt, branch: 'main' };
   const access = new MemoryAccess(scope);
   const first = await access.remember({ key: 'first', type: 'observation', content: 'Earlier fictional module observation' }); await finishMemoryAttempt(scope, true);
@@ -87,8 +87,8 @@ it.skipIf(process.platform !== 'linux')('blocks host, Git and network leakage an
   const workspace = join(root, 'probe'); await writeFixture(workspace, files); const secret = join(root, 'outside-secret'); await writeFile(secret, 'grader answers');
   const probe = await isolatedCommand(workspace, process.execPath, ['--input-type=module', '-e', `import{existsSync}from'node:fs';if(existsSync(${JSON.stringify(secret)}))throw Error('host leak');if(existsSync(${JSON.stringify(repo)}))throw Error('Git/seed leak');console.log('isolated')`]); expect(probe.stdout).toContain('isolated');
   const authHome = join(root, 'auth'); await mkdir(authHome); await writeFile(join(authHome, 'auth.json'), '{}'); vi.stubEnv('CODEX_HOME', authHome);
-  // Runs real command/exec probes (no model): host, auth, symlink, network denial and workspace writes.
-  const launch = await isolatedAppServer(workspace, join(root, 'agent-probe')); expect(launch.cwd).toBe(workspace);
+  // Runs real native sandbox CLI probes (no model): host, auth, symlink, network denial and workspace writes.
+  const launch = await isolatedAcp(workspace, join(root, 'agent-probe')); expect(launch.factory).toBeTypeOf('function'); await launch.close();
   const modes: boolean[] = [], usage = { input_tokens: 100, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 };
   const fake: AgentRunner = { run: vi.fn(async (prompt, cwd, route, _thread, progress, _signal, _mode, _folders, _approval, _artifacts, memory) => {
     modes.push(!!memory?.scope); await progress({ kind: 'prompt', threadId: randomUUID(), input: [{ type: 'text', text: prompt }] });

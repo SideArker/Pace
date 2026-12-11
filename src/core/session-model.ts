@@ -25,7 +25,7 @@ export function newSession(
     createdAt: now,
     updatedAt: now,
     routingMode: mode,
-    route: { agent: "codex", backend: "app-server" },
+    route: { agent: "codex", backend: "acp" },
     activeSkills: [],
     ...(autoLaunchSkills ? { autoLaunchSkills: [...autoLaunchSkills] } : {}),
     skillOptions: {},

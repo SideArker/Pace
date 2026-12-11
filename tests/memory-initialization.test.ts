@@ -12,8 +12,8 @@ const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 it('silently initializes fresh sessions, resets existing threads before prompt assembly once, and gives the runner the resolved config', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pace-memory-init-')); roots.push(root); const project = join(root, 'project'); await mkdir(project);
-  const store = new PaceStore(join(root, 'store')); const session = newSession(project, 'manual'); session.route = { agent: "codex", backend: "app-server", model: 'gpt-6.1-sol', effort: 'medium' };
-  const config: Config = { schemaVersion: 2, routingMode: 'manual', defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: session.route.model!, efforts: ['medium'] }], skillFolder: null };
+  const store = new PaceStore(join(root, 'store')); const session = newSession(project, 'manual'); session.route = { agent: "codex", backend: "acp", model: 'gpt-6.1-sol', effort: 'medium' };
+  const config: Config = { schemaVersion: 2, routingMode: 'manual', defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: session.route.model!, efforts: ['medium'] }], skillFolder: null };
   const first: globalMemory.GlobalMemory = { version: 1, revision: 'first', enabled: true, content: 'brief responses' };
   let current = first; const globals = vi.spyOn(globalMemory, 'loadGlobalMemory').mockImplementation(async () => ({ config: current }));
   vi.spyOn(localMemory, 'loadMemory').mockResolvedValue({ state: 'unconfigured' });
@@ -25,7 +25,7 @@ it('silently initializes fresh sessions, resets existing threads before prompt a
   expect(messages.some(text => text.includes('settings changed'))).toBe(false); expect(globals).toHaveBeenCalledTimes(1);
   expect(session.memoryRevision).toBe('unconfigured:first'); expect(calls[0][10]?.global).toEqual(first);
   current = { ...first, revision: 'second', enabled: false };
-  session.verifierThreadId = 'verify'; session.verifier = { route: { agent: "codex", backend: "app-server" }, threadId: 'verify', threadTurnCount: 3 };
+  session.verifierThreadId = 'verify'; session.verifier = { route: { agent: "codex", backend: "acp" }, threadId: 'verify', threadTurnCount: 3 };
   await orchestrator.turn('followup', session, config, output);
   expect(calls[1][3]).toBeUndefined(); expect(calls[1][0]).toContain('Retained conversation');
   expect(calls[1][0]).not.toContain('Continue work in this thread');

@@ -15,7 +15,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
-const models = [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium" as const] }];
+const models = [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium" as const] }];
 async function fixture(aside: boolean, verifierTurn = false, scout = false) {
   const root = await mkdtemp(join(tmpdir(), "pace-decisions-")); roots.push(root);
   const store = new PaceStore(root);
@@ -58,7 +58,7 @@ for (const aside of [false, true]) {
     if ("routing" in result) {
       expect(result.routing[0]).not.toHaveProperty("choiceLabel");
       expect(env.session.sideAnswers?.[0]?.snapshotAt).toBe(audit[0]!.at);
-    } else expect(env.routing[0]?.choiceLabel).toBe("gpt-6.1-sol at medium reasoning");
+    } else expect(env.routing[0]?.choiceLabel).toBe("codex/acp/gpt-6.1-sol at medium reasoning");
   });
 
   it(`${label}: records unavailable after two provider failures without starting Codex`, async () => {

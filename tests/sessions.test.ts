@@ -61,7 +61,7 @@ it('reloads a manual planning and verification workflow', async () => {
   const store = new PaceStore(dir);
   const session = newSession('/example/project', 'manual');
   session.manualWorkflow = { shape: 'plan_verify', routes: {
-    plan: { agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'high' }, final: { agent: "codex", backend: "app-server", model: 'gpt-6-sol'  },
+    plan: { agent: "codex", backend: "acp", model: 'gpt-6-luna', effort: 'high' }, final: { agent: "codex", backend: "acp", model: 'gpt-6-sol'  },
   } };
   await store.save(session);
   expect((await store.latest('/example/project'))?.manualWorkflow).toEqual(session.manualWorkflow);
@@ -87,7 +87,7 @@ it('starts fresh defaults when only a legacy automatic config exists', async () 
   const store = new PaceStore(dir);
   await writeFile(join(dir, 'config.json'), JSON.stringify({ models: [], defaultRoute: {}, routingMode: 'auto' }));
   const config = await store.loadConfig();
-  expect(config.defaultRoute).toEqual({ agent: "codex", backend: "app-server", model: 'gpt-6.2-sol', effort: 'high' });
+  expect(config.defaultRoute).toEqual({ agent: "codex", backend: "acp", model: 'gpt-6.2-sol', effort: 'high' });
   expect(config.models.map(model => model.model)).toEqual(['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']);
 });
 
@@ -95,7 +95,7 @@ it('preserves temporarily unavailable models and native defaults without catalog
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const store = new PaceStore(dir);
   const config = { ...await store.loadConfig(), models: [
-    { agent: 'codex', backend: 'app-server', model: 'gpt-5.6-sol', efforts: ['high'] },
+    { agent: 'codex', backend: 'acp', model: 'gpt-5.6-sol', efforts: ['high'] },
     { agent: 'example', backend: 'acp', model: 'shared-model', efforts: [], enabled: false },
   ], defaultRoute: { agent: 'example', backend: 'acp', model: 'unavailable-model' } };
   await store.saveConfig(config);

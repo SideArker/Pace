@@ -20,7 +20,7 @@ vi.mock("../src/core/routing/pricing.js", async original => {
 });
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
-const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium", "high"] }] };
+const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium", "high"] }] };
 const usage = { input_tokens: 100, cached_input_tokens: 20, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 };
 const report = JSON.stringify({ summary: "Located code; implementation remains", findings: [], checks: [], risks: [], nextSteps: ["Implement"] });
 
@@ -28,7 +28,7 @@ it("bounds the model-facing aside snapshot while retaining recent evidence and t
   const session = newSession(process.cwd(), "auto");
   session.activeTask = { id: "task", originalRequest: "Inspect the feature", instructions: [], latestOutcome: "Still investigating" };
   const observations = Array.from({ length: 434 }, (_, index) => ({ kind: "activity" as const, text: `${index}: ${"x".repeat(2_600)}` }));
-  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations, result: "Main attempt complete" }];
+  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "acp" }, startedAt: "now", observations, result: "Main attempt complete" }];
   const fullLength = JSON.stringify(session.attempts[0]!.observations).length;
 
   const prompt = buildAsidePrompt("Summarize the work so far", session, "Answer the side question", "now");
@@ -43,7 +43,7 @@ it("bounds the model-facing aside snapshot while retaining recent evidence and t
 it("finds relevant saved command output outside the recent observation window", () => {
   const session = newSession(process.cwd(), "auto");
   session.activeTask = { id: "task", originalRequest: "Implement checkout", instructions: [] };
-  session.attempts = [{ id: "old", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations: [
+  session.attempts = [{ id: "old", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "acp" }, startedAt: "now", observations: [
     { kind: "activity", text: "command: npm run build\nCheckout validator failed on duplicate SKU" },
     ...Array.from({ length: 12 }, (_, index) => ({ kind: "activity" as const, text: `Unrelated output ${index}` })),
   ] }];
@@ -520,12 +520,12 @@ for (const action of ["continue", "reroute", "replan"]) it(`regression: ${action
 it("regression: explicit manual lead survives restart without consulting routing choices", async () => {
   const env = await setup();
   env.session.routingMode = "manual";
-  env.session.manualWorkflow = { shape: "single", routes: { final: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "high" } } };
+  env.session.manualWorkflow = { shape: "single", routes: { final: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" } } };
   const manual = { ...config, routingMode: "manual" as const };
   await env.orchestrator.turn("Work", env.session, manual, () => {});
   const loaded = (await new PaceStore(env.store.baseDir).load(env.root, env.session.id))!;
   await env.orchestrator.turn("Continue", loaded, manual, () => {});
-  expect(env.calls.map(call => call[2])).toEqual(Array(2).fill({ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "high" }));
+  expect(env.calls.map(call => call[2])).toEqual(Array(2).fill({ agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" }));
   expect(env.requests).toEqual([]);
 });
 

@@ -1,3 +1,4 @@
+import { contextModels } from "./context-transfer.js";
 import { automaticModels } from "../shared/config.js";
 import { effectiveAgentRoute } from "./agent-context.js";
 import { contextKey } from "./context.js";
@@ -147,7 +148,7 @@ export class Orchestrator {
     if ("outcome" in preparedSkills) return preparedSkills.outcome;
     const { skills, routingTurns } = preparedSkills;
     let { request } = preparedSkills;
-    const enabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
+    const enabled = session.routingMode === "auto" ? automaticModels(contextModels(session, config.models)) : config.models.filter(model => model.enabled !== false);
     const savedTask = retainedTask(session);
     // Legacy data supplies evidence, never a guessed workflow or completed scout.
     if (!session.activeTask && savedTask) session.activeTask = savedTask;
@@ -187,12 +188,13 @@ export class Orchestrator {
         vexAvailable = false;
       }
       const options = decisionRequest.options;
-      const preferredRoute = `${config.defaultRoute.model} at ${config.defaultRoute.effort} reasoning`;
+      const label = (route: Route) => route.effort === undefined
+        ? `${route.agent}/${route.backend}/${route.model} with native defaults`
+        : `${route.agent}/${route.backend}/${route.model} at ${route.effort} reasoning`;
+      const fallbackRoutes = [config.defaultRoute, session.route].filter(route => route.agent === session.route.agent && route.backend === session.route.backend);
       const choice = objective === "task control" ? (priorTask ? "continue" : "replace")
         : objective === "workflow" ? (session.kind === "planning" ? "plan" : "single")
-        : options.find(option => option.description === preferredRoute)?.id
-          ?? options.find(option => option.description === `${session.route.model} at ${session.route.effort} reasoning`)?.id
-          ?? options[0]?.id;
+        : fallbackRoutes.map(route => options.find(option => option.description === label(route))?.id).find(Boolean);
       if (!choice || !options.some(option => option.id === choice))
         throw new Error(`Vex could not decide ${objective}, and no configured fallback is available.`);
       usedFallback = true;
@@ -284,8 +286,8 @@ export class Orchestrator {
             throw new Error("A manual workflow route is no longer enabled. Reopen /manual.");
         }
         if (delegated) {
-          if (Object.values(manualWorkflow.routes).includes("vex") && automaticModels(enabled).reduce((count, model) => count + Math.max(1, model.efforts.length), 0) > 12)
-            throw new Error("Vex routing supports at most 12 model and effort pairs. Narrow /models.");
+          if (Object.values(manualWorkflow.routes).includes("vex") && automaticModels(enabled).reduce((count, model) => count + Math.max(1, model.efforts.length), 0) > 64)
+            throw new Error("Vex routing supports at most 64 model and effort pairs. Narrow /models.");
         }
       }
       if (auto) {
@@ -293,9 +295,9 @@ export class Orchestrator {
           (count, model) => count + Math.max(1, model.efforts.length),
           0,
         );
-        if (choices > 12)
+        if (choices > 64)
           throw new Error(
-            "Auto routing supports at most 12 model and effort pairs. Narrow /models.",
+            "Auto routing supports at most 64 model and effort pairs. Narrow /models.",
           );
         if (!verifierTurn && intent !== "revise_plan" && (priorTask || session.turns.length) && intent !== "execute_plan") {
           control = (await chooseWithFallback(controlRequest(request, session, prompts), "task control")).choice;
@@ -403,7 +405,7 @@ export class Orchestrator {
         else {
           const eligible = selected && selected !== "vex" ? enabled : automaticModels(enabled);
           const candidates = session.kind === "planning" || verifierTurn ? eligible
-            : eligible.map(model => model.model === "gpt-6-luna" ? { ...model, efforts: model.efforts.filter(effort => effort !== "low") } : model).filter(model => model.efforts.length);
+            : eligible.map(model => model.model === "gpt-6-luna" ? { ...model, efforts: model.efforts.filter(effort => effort !== "low") } : model).filter(model => model.model !== "gpt-6-luna" || model.efforts.length > 0);
           const available = selected && selected !== "vex" && selected.model
             ? candidates.filter(model => model.agent === selected.agent && model.backend === selected.backend && model.model === selected.model) : candidates;
           if (!available.length) throw new Error("No eligible completion route is enabled. Choose another model or raise Luna above low in /models.");
@@ -418,7 +420,7 @@ export class Orchestrator {
           );
           if (selected && selected !== "vex" && selected.settings) route = { ...route, settings: selected.settings };
           if (!usedFallback && (auto || (selected && (selected === "vex" || selected.selection === "vex")))) {
-            systemMessage(`Vex routed to ${route.model ?? "Codex default"} at ${route.effort ?? "default"} reasoning`);
+            systemMessage(`Vex routed to ${route.agent}/${route.backend}/${route.model ?? "Codex default"} at ${route.effort ?? "default"} reasoning`);
           }
         }
       if (auto && !preserveRoute) note = usedFallback ? "Vex unavailable; configured default route" : `Vex chose ${shape} workflow`;

@@ -1,44 +1,39 @@
-import { useEffect, useRef, useState } from "react";
-import { readUsageLimits, usageWarnings, type UsageLimits, type UsageWarningLevels } from "../../integrations/usage.js";
+import { useEffect, useRef, useState } from 'react';
+import { readInstalledUsage, usageWarnings, type UsageWarningLevels, type AgentUsage } from '../../integrations/usage.js';
 
-export function useUsage(agent = "codex") {
-  const unavailable = useRef(false);
-  const [usageLimits, setUsageLimits] = useState<UsageLimits>();
-  const [usageError, setUsageError] = useState<string>();
+export function useUsage(project = process.cwd()) {
+  const [usageProviders, setUsageProviders] = useState<AgentUsage[]>();
   const [usageWarning, setUsageWarning] = useState<string>();
-  const usageRequestPending = useRef(false);
-  const usageWarningLevels = useRef<UsageWarningLevels>({});
-  const usageMounted = useRef(false);
-  const refreshUsage = () => {
-    if (agent !== "codex" || unavailable.current || usageRequestPending.current) return;
-    usageRequestPending.current = true;
-    void readUsageLimits()
-      .then(limits => {
-        if (!usageMounted.current) return;
-        if (!limits) { unavailable.current = true; setUsageError("Quota unavailable"); return; }
-        setUsageLimits(limits);
-        setUsageError(undefined);
-        const warnings = usageWarnings(limits, usageWarningLevels.current);
-        usageWarningLevels.current = warnings.levels;
-        if (warnings.messages.length > 0) {
-          setUsageWarning(warnings.messages[0]);
-        } else if (!warnings.levels["5h"] && !warnings.levels["7d"]) {
-          setUsageWarning(undefined);
-        }
-      })
-      .catch(() => { if (usageMounted.current) { unavailable.current = true; setUsageError("Quota unavailable"); } })
-      .finally(() => { usageRequestPending.current = false; });
-  };
+  const warningLevels = useRef<Record<string, UsageWarningLevels>>({});
+  const pending = useRef(false);
+  const refresh = useRef<() => void>(() => {});
   useEffect(() => {
-    usageMounted.current = true; unavailable.current = false;
-    setUsageLimits(undefined); setUsageWarning(undefined);
-    setUsageError(agent === "codex" ? undefined : `${agent} quota unconfirmed; use ${agent} usage`);
-    refreshUsage();
-    const timer = setInterval(refreshUsage, 30_000);
-    return () => {
-      usageMounted.current = false;
-      clearInterval(timer);
+    let active = true;
+    pending.current = false;
+    setUsageProviders(undefined);
+    const load = () => {
+      if (pending.current) return;
+      pending.current = true;
+      void readInstalledUsage(project).then(readings => {
+        if (active) {
+          setUsageProviders(previous => readings.map(reading => reading.error ? { ...reading, limits: previous?.find(item => item.agent === reading.agent)?.limits } : reading));
+          const messages = readings.flatMap(reading => {
+            if (!reading.limits) return [];
+            const warnings = usageWarnings(reading.limits, warningLevels.current[reading.agent] ?? {}, reading.agent === 'codex' ? 'Codex' : 'AGY');
+            warningLevels.current[reading.agent] = warnings.levels;
+            return warnings.messages;
+          });
+          if (messages.length) setUsageWarning(messages[0]);
+          else if (Object.values(warningLevels.current).every(level => !level["5h"] && !level["7d"])) setUsageWarning(undefined);
+        }
+      }).catch(() => {
+        if (active) setUsageProviders([{ agent: 'codex', error: 'Usage unavailable; check /agents' }]);
+      }).finally(() => { if (active) pending.current = false; });
     };
-  }, [agent]);
-  return { usageLimits, usageError, usageWarning, refreshUsage };
+    refresh.current = load;
+    load();
+    const timer = setInterval(load, 60_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [project]);
+  return { usageProviders, usageWarning, refreshUsage: () => refresh.current() };
 }

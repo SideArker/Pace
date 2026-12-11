@@ -1,3 +1,4 @@
+import { contextModels } from "./context-transfer.js";
 import { automaticModels, validRoute } from "../shared/config.js";
 import { randomUUID } from "node:crypto";
 import type { Config, Session } from "../shared/types.js";
@@ -82,7 +83,7 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
   const session = structuredClone(source);
   const snapshotAt = new Date().toISOString();
   const prompts = loadRoutingPrompts(orchestrator.store.baseDir);
-  const enabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
+  const enabled = session.routingMode === "auto" ? automaticModels(contextModels(session, config.models)) : config.models.filter(model => model.enabled !== false);
   if (!enabled.length) throw new Error("No allowed route is available for a side answer.");
   const request = stageRequest(question, session.turns, enabled, prompts.side.objective, undefined, enabled, prompts, { activeTask: session.activeTask, previousRoute: session.route, hasCodexThread: !!session.threadId });
   const started = performance.now();
@@ -106,9 +107,10 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
       await requiredSave(orchestrator.store, source, activate);
       throw new Error(`Vex could not choose a side route after two attempts: ${String(selected.failure)}`);
     }
-    route = validRoute(config.defaultRoute, enabled)
-      ? config.defaultRoute : validRoute(session.route, enabled)
-        ? session.route : { agent: enabled[0]!.agent, backend: enabled[0]!.backend, model: enabled[0]!.model, effort: enabled[0]!.efforts[0]! };
+    const fallback = [config.defaultRoute, session.route].find(route =>
+      route.agent === session.route.agent && route.backend === session.route.backend && validRoute(route, enabled));
+    if (!fallback) throw new Error("Vex could not choose a side route, and no same-provider configured route is available.");
+    route = fallback;
     session.controlDecisions.push({ id: randomUUID(), source: "policy", contextAction: "continue", choice: `${route.model}:${route.effort}`, confidence: 0, probabilities: {}, requests: 0, durationMs: 0, objective: prompts.side.objective, role: "aside", stage: "aside", taskId: session.activeTask?.id, at: snapshotAt });
     progress({ kind: "system", text: `Vex unavailable for side answer; using ${route.model} at ${route.effort} reasoning.` });
     await requiredSave(orchestrator.store, session, activate);

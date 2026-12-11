@@ -1,10 +1,14 @@
 {
   "version": 1,
   "scout": {
+    "agent": "codex",
+    "backend": "acp",
     "model": "gpt-6-luna",
     "effort": "low"
   },
   "completion": {
+    "agent": "codex",
+    "backend": "acp",
     "model": "gpt-6.1-sol",
     "effort": "medium"
   },

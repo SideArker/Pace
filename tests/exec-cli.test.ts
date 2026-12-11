@@ -4,7 +4,7 @@ import { PaceStore } from '../src/core/sessions.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { VexRouter } from '../src/core/vex/client.js';
 import { DEFAULT_CONFIG } from '../src/shared/config.js';
-import { AppServerRunner } from '../src/integrations/codex.js';
+import { AcpRunner } from '../src/integrations/acp-runner.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -25,7 +25,7 @@ it('returns usage status for an empty script prompt', async () => {
 
 it.each(['/trust /tmp/extra', '/adopt old-side-id'])('rejects retired CLI ingress %s before persistence or inference', async prompt => {
   const { stdout, stderr } = stubServices();
-  const run = vi.spyOn(AppServerRunner.prototype, 'run').mockRejectedValue(new Error('Unexpected inference'));
+  const run = vi.spyOn(AcpRunner.prototype, 'run').mockRejectedValue(new Error('Unexpected inference'));
   const save = vi.spyOn(PaceStore.prototype, 'saveChanges').mockRejectedValue(new Error('Unexpected persistence'));
   expect(await execTurn(prompt)).toBe(1);
   expect(stderr.mock.calls.flat().join('\n')).toContain('Unsupported command:');

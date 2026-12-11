@@ -43,3 +43,20 @@ it('refreshes prices from GitHub and uses cached data when offline', async () =>
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it('keeps Dev updates separate from Stable and orders prerelease identifiers', () => {
+  expect(newerPaceVersion('1.1.0', '2.0.0-dev.1')).toBe(false);
+  expect(newerPaceVersion('2.0.0-dev.1', '2.0.0-dev.2')).toBe(true);
+  expect(newerPaceVersion('2.0.0-dev.9', '2.0.0-dev.10')).toBe(true);
+  expect(newerPaceVersion('2.0.0-dev.2', '2.0.0')).toBe(true);
+  expect(newerPaceVersion('2.0.0-dev.2', '1.1.0')).toBe(false);
+  expect(newerPaceVersion('2.0.0+build.1', '2.0.0+build.2')).toBe(false);
+});
+
+it('validates independent release channels without promoting Dev into latest', () => {
+  const base = currentVersionManifest();
+  const manifest = parseVersionManifest({ ...base, pace: { ...base.pace, channels: { stable: base.pace.latest, legacy: '1.1.0', dev: '2.0.0-dev.1' } } });
+  expect(manifest.pace.channels?.dev).toBe('2.0.0-dev.1');
+  expect(() => parseVersionManifest({ ...base, pace: { ...base.pace, latest: '2.0.0-dev.1' } })).toThrow();
+  expect(() => parseVersionManifest({ ...base, pace: { ...base.pace, channels: { stable: '2.0.0-dev.1' } } })).toThrow('release channels');
+});

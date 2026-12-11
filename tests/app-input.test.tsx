@@ -44,7 +44,7 @@ function fixture(overrides: Partial<Options> = {}) {
     pendingApprovals: { current: new Map() }, activeSessionId: { current: session.id },
     jobs: { current: new Map() }, sideAbort: { current: undefined },
     outputsExpanded: false, modelMenu: undefined, approvalMenu: false, manualMenu: false,
-    manualRoutes: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" }, { agent: "codex", backend: "app-server", model: "gpt-6-luna", effort: "low" }],
+    manualRoutes: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" }, { agent: "codex", backend: "acp", model: "gpt-6-luna", effort: "low" }],
     menuModels: ["first", "second", "third"], menuEfforts: ["medium", "ultra"], menuIndex: 0,
     resumeMenu: false, resumeChoices: [session, second], missingProjectPaths: [],
     convoMenu: false, session, store: { saveChanges: vi.fn(async () => {}), withIdleSession: async (source: unknown, work: (value: unknown) => unknown) => work(structuredClone(source)) },
@@ -477,7 +477,7 @@ describe("application keyboard input", () => {
     const { options, events } = fixture({ manualMenu: true, menuIndex: 0 });
     const ui = await mount(options);
     await ui.key("", { return: true });
-    expect(events.selectManualRoute).toHaveBeenCalledWith({ agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" });
+    expect(events.selectManualRoute).toHaveBeenCalledWith({ agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" });
   });
 
   it("manual route menu navigates with arrow keys and wraps", async () => {

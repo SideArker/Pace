@@ -13,7 +13,7 @@ export function agentHandoff(session: Session, role: AgentRole, state?: AgentSes
   const excerpt = (text: string | undefined, limit: number) => {
     const publicText = text?.replace(/\[Pace image: ([^\]]+)\]/g, "[Attachment path (not transferred): $1]");
     return publicText && publicText.length > limit
-      ? `${publicText.slice(0, limit)}\n[Excerpt omitted; read the saved Pace conversation and referenced artifacts for full evidence.]` : publicText;
+      ? `${publicText.slice(0, limit)}\n[Excerpt omitted; inspect the referenced public artifacts for fuller evidence.]` : publicText;
   };
   const task = session.activeTask;
   const context = {

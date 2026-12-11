@@ -38,7 +38,7 @@ export async function execTurn(prompt: string, project = process.cwd()): Promise
   } catch (error) {
     if (controller.signal.aborted) console.error("Turn cancelled by user");
     else if (String(error) !== lastProgressError) console.error(String(error));
-    return controller.signal.aborted ? 130 : 1;
+    return controller.signal.aborted ? 130 : /Cross-provider context transfer is disabled/.test(String(error)) ? 2 : 1;
   } finally {
     process.removeListener("SIGINT", cancel);
     await vex.close();

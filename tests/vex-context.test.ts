@@ -8,7 +8,7 @@ function largeSession() {
   session.activeTask = { id: "task", originalRequest: "Implement and test every acceptance criterion", instructions: [] };
   session.attempts = [{
     id: "attempt", taskId: "task", generation: 1, role: "main", stage: "final",
-    status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now", result: "Implementation done; manual check remains",
+    status: "completed", route: { agent: "codex", backend: "acp" }, startedAt: "now", result: "Implementation done; manual check remains",
     observations: [
       { kind: "activity", text: `npm test\n${'"\\\ną'.repeat(90_000)}\nOutcome: failure` },
       { kind: "answer", text: "Implementation done; manual check remains" },
@@ -36,7 +36,7 @@ it("bounds follow-up control requests containing many large attempts, goals and 
   const session = largeSession();
   session.activeTask!.instructions = ["Keep all public APIs"];
   session.attempts = Array.from({ length: 12 }, (_, i) => ({ ...session.attempts![0]!, id: `attempt-${i}` }));
-  session.sideAnswers = Array.from({ length: 20 }, (_, i) => ({ id: `side-${i}`, taskId: "task", attemptId: "attempt", question: "q".repeat(50_000), result: "r".repeat(50_000), snapshotAt: "now", route: { agent: "codex", backend: "app-server" } }));
+  session.sideAnswers = Array.from({ length: 20 }, (_, i) => ({ id: `side-${i}`, taskId: "task", attemptId: "attempt", question: "q".repeat(50_000), result: "r".repeat(50_000), snapshotAt: "now", route: { agent: "codex", backend: "acp" } }));
   const before = JSON.stringify(session);
   const { request } = projectVexRequest(controlRequest("Continue", session));
   expect(Buffer.byteLength(JSON.stringify(request.context))).toBeLessThanOrEqual(24_000);
@@ -53,7 +53,7 @@ it("retains small complete evidence and marks no omissions", () => {
   expect(request.context.projection).toBeUndefined();
 });
 
-const models = [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium" as const] }];
+const models = [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium" as const] }];
 for (const kind of ["workflow", "stage", "side", "control", "assessment"]) it(`budgets the entire ${kind} tool request deterministically without changing saved inputs`, () => {
   const session = largeSession();
   session.activeTask!.criteria = [{ id: "criterion", text: "All checks pass", required: true }];

@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 
 const lookup = vi.hoisted(() => ({ paths: [] as string[] }));
 vi.mock('node:module', () => ({
-  createRequire: () => ({ resolve: Object.assign(() => { throw new Error('stale cached resolution'); }, {
+  createRequire: () => ({ resolve: Object.assign((name: string) => { if (name === '@agentclientprotocol/codex-acp') return '/installed/codex-acp/dist/index.js'; throw new Error('stale cached resolution'); }, {
     paths: () => lookup.paths,
   }) }),
 }));

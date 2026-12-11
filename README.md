@@ -7,7 +7,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399?style=flat-square" alt="MIT license" /></a>
 </p>
 
-Pace is an independent terminal coding client built around the official [Codex App Server](https://developers.openai.com/codex/app-server). It supports saved conversations, planning, and optional model routing through [Vex](https://github.com/SideArker/Vex). Pace is not an OpenAI product.
+Pace is an independent terminal coding client built around the official [Codex ACP](https://github.com/agentclientprotocol/codex-acp). It supports saved conversations, planning, and optional model routing through [Vex](https://github.com/SideArker/Vex). Pace is not an OpenAI product.
 
 ![Pace terminal home with saved conversations, Vex connection status, and Codex account usage](https://raw.githubusercontent.com/SideArker/Pace/main/docs/images/pace-home.png)
 
@@ -37,13 +37,12 @@ Pace does not read or store Codex credentials. Start Pace in a project directory
 
 Pace combines a terminal interface, a workflow orchestrator, and a coding agent runtime. It saves conversations and task state locally so work can resume, while the agent reads and changes files in the selected project.
 
-The current release uses the Codex App Server as its only coding agent runtime. Pace starts it as a child process and communicates through its JSON-RPC interface over standard input and output. The App Server runs agent turns and reports messages, tool activity, file changes, questions, approvals, and usage for Pace to display and persist.
+The migration line uses native Codex and AGY agents over ACP, with Codex ACP as the default. Pace starts the selected harness as a child process and uses its session, interaction and progress protocol over standard input/output. Each harness retains its own login, tools, native permissions and sessions.
 
 The orchestrator owns the work around those turns: it prepares prompts, tracks task state, saves conversations and artifacts, and coordinates planning and execution stages. Optional Vex integration recommends model and effort routes; it does not replace the runtime that carries out coding turns. The terminal interface and local session store handle interaction and persistence.
 
 Pace separates its workflow and conversation history from the agent runtime through
-an `AgentRunner` contract. Codex App Server is the working backend today; ACP is the
-target transport for Codex and AGY, each using its own login, tools, sessions and
+an `AgentRunner` contract. ACP is the transport for Codex and AGY, each using its own login, tools, sessions and
 native security modes. See [the architecture](docs/architecture.md).
 
 Config and conversations use schema 2 under `~/.pace/v2/`. Conversations from earlier
@@ -71,3 +70,15 @@ Use `npm run dev` to run from the checkout. `npm run release:check` runs the bui
 - [Architecture and runtime](docs/architecture.md)
 - [Benchmark](benchmark/README.md)
 - [Test evidence](docs/testing.md)
+
+## ACP migration and release channels
+
+Codex ACP is the default and AGY ACP is the second native runtime. Pace no longer ships or launches its own App Server transport, including discovery, quota, benchmarks and smoke scripts. Historical backend identities remain readable; executable Codex routes migrate to ACP. Existing v2 preferences are retained; the legacy v1 config remains unsupported.
+
+Vex Stage 3 supports up to 64 model/effort choices. During development build `../Vex` and explicitly set `VEX_SERVER_PATH=/home/SideArker/Projects/Vex/dist/index.js`. The installed Vex 0.1.3 package still has the old limit; readiness for distribution without this override requires a separately verified Vex dependency and installation test.
+
+Cross-provider public context is off for each conversation until `/sharing on`. Review account/workspace terms and data permissions first; `/sharing off` revokes future transfers in that conversation. This includes public results, instructions, steering, enabled memory and referenced artifacts. Native tools retain their own filesystem permissions; this setting is not a sandbox. `/execute` copies the source conversation setting. Automatic routing already sends bounded evidence to the configured Vex provider. Explicit manual routes do not call Vex. Pace does not offer cross-provider failover.
+
+The next incompatible release belongs to the next major line. Release policy targets `legacy` at the final old-line version, `dev` at a prerelease, and `stable` plus `latest` at the same tested stable version. The bundled manifest currently retains 1.1.0 as the stable/legacy baseline; no new Dev release is declared. These are release-policy targets, not evidence that registry tags have been changed. After a separate release task verifies the actual tags, installation uses `npm install -g @sidearker/pace@legacy`, `@stable`, or `@dev`. Do not promote incomplete migration work to `latest`; do not unpublish older versions. Publishing, tag changes and deprecation are separate authorized release operations.
+
+Use `/agents` to check installed Codex/AGY versions and native login status. The Usage panel displays native account quotas for all installed agents; quota failures are reported independently.

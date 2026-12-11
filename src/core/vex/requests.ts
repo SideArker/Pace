@@ -78,6 +78,7 @@ function taskContext(
     recentConversation: recentConversation(turns),
     ...(state ? { conversationState: compactState(state) } : {}),
     availableModels: models.map((model) => ({
+      agent: model.agent, backend: model.backend, settings: model.settings, runtimeCapabilities: model.capabilities ?? "unknown",
       id: model.model,
       capability:
         prompts.modelCapabilities[model.model] ??
@@ -100,7 +101,7 @@ export function shapeRequest(
   const configuredChoices = Object.entries(prompts.workflow.choices).map(
     ([id, description]) => ({ id, description }),
   );
-  const options = models.some(model => model.enabled !== false && model.efforts.length) ? configuredChoices : configuredChoices.filter(choice => !["scout", "scout_plan"].includes(choice.id));
+  const options = models.some(model => model.enabled !== false) ? configuredChoices : configuredChoices.filter(choice => !["scout", "scout_plan"].includes(choice.id));
   return {
     question: prompts.workflow.question,
     context: taskContext(prompt, turns, models, prompts, state),

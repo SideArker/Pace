@@ -44,7 +44,7 @@ export function AppView({ model }: { model: AppController }) {
     registeredCommands, matches, selection, commandArgsWithSkills, token, selectedAutoSkill,
     changeAutoLaunch, focusPicker, focusQueueMenu, handleQueueDelete,
     commandDescriptionsWithSkills, skillCommands, pickerChoices, missingProjectPaths, activeSessionId,
-    pickerIndex, pickerSearch, showConversationsTab, sortedSessions, usageLimits, usageError,
+    pickerIndex, pickerSearch, showConversationsTab, sortedSessions, usageProviders,
   } = model;
   const staticState = staticHistory.current;
   if (session?.id && staticState.sessionId && session.id !== staticState.sessionId) {
@@ -232,8 +232,7 @@ export function AppView({ model }: { model: AppController }) {
         }}
         showConversations={showConversationsTab || sortedSessions.length > 1 || pickerFocused}
         queuedPrompts={queued}
-        usageLimits={usageLimits}
-        usageError={usageError}
+        usageProviders={usageProviders}
       /> : null}
     </Box>
   );

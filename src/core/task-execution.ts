@@ -1,6 +1,7 @@
+import { assertContextTransfer } from "./context-transfer.js";
 import { contextKey } from "./context.js";
 import { effectiveAgentRoute, prepareAgentSession, rememberAgentSession } from "./agent-context.js";
-import { sameAgent } from "../shared/config.js";
+import { sameAgent, migrateCodexRoute } from "../shared/config.js";
 import { recordPublicProgress, publicText, publicFailure, finishPublic } from "./public-transcript.js";
 import { taskCriteria } from "./task-assessment.js";
 import { randomUUID } from "node:crypto";
@@ -41,7 +42,9 @@ export function durableRunner(
 ): AgentRunner {
   return { async run(...args) {
     const [, , selectedRoute, requestedId, output, signal] = args;
-    const route = effectiveAgentRoute(session, role, selectedRoute);
+    const route = effectiveAgentRoute(session, role, migrateCodexRoute(selectedRoute));
+    const consent = await store.load(session.projectPath, session.id);
+    if (role !== "status") assertContextTransfer({ ...session, allowCrossProviderContext: consent ? consent.allowCrossProviderContext : session.allowCrossProviderContext }, route, role);
     args[2] = route;
     if (runner.identity && !sameAgent(runner.identity, route)) throw new Error("Selected route belongs to another agent/backend");
     if (route.selection === "vex") throw new Error("Resolve delegated settings before starting an attempt");
@@ -53,9 +56,7 @@ export function durableRunner(
     const prepared = role === "status" ? { threadId: requestedId, handoff: "" } : prepareAgentSession(session, role, route, requestedId);
     const threadId = prepared.threadId;
     args[3] = threadId;
-    const evidence = `Full public evidence and artifact paths: ${store.sessionDir(session.projectPath)}/${session.id}.json`;
-    if (prepared.handoff) args[0] = `${prepared.handoff}${evidence}\n\n${args[0]}`;
-    else if (!threadId && session.turns.length) args[0] += `\n\n${evidence}`;
+    if (prepared.handoff) args[0] = `${prepared.handoff}${args[0]}`;
     if (role === "main") {
       session.route = structuredClone(route);
       session.threadId = threadId;

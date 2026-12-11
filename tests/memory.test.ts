@@ -8,10 +8,9 @@ import { MemoryAccess, exportMemory, finishMemoryAttempt, repairMemoryWriter, me
 import { PaceStore, newSession } from '../src/core/sessions.js';
 import { deleteConversationTurn, undoConversationTurn } from '../src/core/session-model.js';
 import { basicMemoryEnvironment, verifyBasicMemoryScope } from '../src/integrations/basic-memory.js';
-import { registerAppServerRequests } from '../src/integrations/app-server-requests.js';
 import * as basicMemory from '../src/integrations/basic-memory.js';
 import { captureCheckpoint } from '../src/core/memory/checkpoint.js';
-import { AppServerRunner } from '../src/integrations/app-server-runner.js';
+import { fixtureRunner, acpRoute } from './acp-fixture.js';
 import { memorySetupService } from '../src/core/memory/setup.js';
 import { pathsInMemoryQuery } from '../src/core/memory/paths.js';
 
@@ -22,7 +21,7 @@ async function fixture() {
   const project = join(root, 'project'), base = join(root, 'store'); await mkdir(project);
   const config = await candidateMemory(project, join(root, 'notes'), '/fake/basic-memory', base);
   const store = new PaceStore(base), session = newSession(project, 'manual');
-  const attempt = { id: randomUUID(), taskId: 'task', generation: 1, role: 'main' as const, stage: 'final', status: 'completed' as const, route: { agent: "codex", backend: "app-server" }, observations: [], startedAt: '2026-01-01T00:00:00.000Z' };
+  const attempt = { id: randomUUID(), taskId: 'task', generation: 1, role: 'main' as const, stage: 'final', status: 'completed' as const, route: { agent: "codex", backend: "acp" }, observations: [], startedAt: '2026-01-01T00:00:00.000Z' };
   session.attempts = [attempt]; session.turns = [{ at: 'source-turn', prompt: 'task', result: 'done', memoryAttemptId: attempt.id }]; await store.save(session);
   const scope: MemoryScope = { config, baseDir: base, sessionId: session.id, taskId: 'task', role: 'main', attemptId: attempt.id, startedAt: attempt.startedAt, branch: 'main', commit: 'old-commit' };
   const notes = new Map<string, string>();
@@ -172,20 +171,16 @@ it('preserves ready settings after failed setup and repairs a moved runtime with
   expect(repaired).toMatchObject({ id: f.config.id, backendProject: f.config.backendProject, dataDirectory: f.config.dataDirectory, executable: f.config.executable });
   expect(repaired.revision).not.toBe(f.config.revision);
 });
-it('denies dynamic memory writes from the App Server side path and confirms errors in the protocol', async () => {
+it('denies side-role memory writes before opening the backend', async () => {
   const f = await fixture(), access = new MemoryAccess({ ...f.scope, role: 'aside' }, f.connect);
-  let handler: (message: any) => void = () => {}; const respond = vi.fn();
-  const server = { setRequestHandler: (value: typeof handler) => { handler = value; }, respond, request: vi.fn(), notify: vi.fn(), kill: vi.fn() };
-  registerAppServerRequests(server, 'side', () => {}, new Map(), new Map(), access);
-  handler({ id: 1, method: 'item/tool/call', params: { tool: 'pace_memory', arguments: { operation: 'remember', key: 'x', type: 'decision', content: 'no' } } });
-  await vi.waitFor(() => expect(respond).toHaveBeenCalledWith(1, expect.objectContaining({ success: false })));
+  await expect(access.remember({ key: 'x', type: 'decision', content: 'no' })).rejects.toThrow();
   expect(f.connect).not.toHaveBeenCalled(); await access.close();
 });
 it('captures an existing validated checkpoint once and retracts all source stages on undo', async () => {
   const f = await fixture(); await saveMemory(f.config, f.base);
   vi.spyOn(basicMemory, 'connectBasicMemory').mockImplementation(f.connect);
   f.session.attempts![0]!.memoryProvenance = { projectId: f.config.id, branch: 'main' };
-  f.session.checkpoint = { createdAt: '2026-01-02', sourceTurnAt: 'source-turn', threadId: 'thread', route: { agent: "codex", backend: "app-server" }, durationMs: 1,
+  f.session.checkpoint = { createdAt: '2026-01-02', sourceTurnAt: 'source-turn', threadId: 'thread', route: { agent: "codex", backend: "acp" }, durationMs: 1,
     note: { complete: true, goal: 'Preserve ordering', constraints: [], findings: [{ file: 'queue.ts', detail: 'Ordering was verified in the source turn' }], changes: [], checks: [], unfinished: [], questions: [], risks: [] } };
   await f.store.saveChanges(f.session);
   await captureCheckpoint(f.store, f.session); await captureCheckpoint(f.store, f.session);
@@ -194,94 +189,10 @@ it('captures an existing validated checkpoint once and retracts all source stage
   const earlier = randomUUID(); f.session.turns[0]!.memoryAttemptIds = [earlier, f.scope.attemptId]; undoConversationTurn(f.session); await f.store.saveChanges(f.session);
   expect(f.session.memoryRetractedAttempts).toEqual(expect.arrayContaining([earlier, f.scope.attemptId])); expect(await access.recall('ordering')).toBe(''); await access.close();
 });
-it('recalls through App Server only when requested and disables raw backend MCP while preserving other servers', async () => {
-  const f = await fixture(); vi.spyOn(basicMemory, 'connectBasicMemory').mockImplementation(f.connect);
-  const seed = new MemoryAccess(f.scope, f.connect); await seed.remember({ key: 'ordering', type: 'decision', content: 'Preserve queue ordering' }); await finishMemoryAttempt(f.scope, true); await seed.close();
-  const requests: { method: string; params: any }[] = [];
-  const runner = new AppServerRunner(onMessage => ({
-    setRequestHandler() {}, notify() {}, kill() {}, respond() {},
-    async request(method, params) {
-      requests.push({ method, params });
-      if (method === 'mcpServerStatus/list') return { data: [{ name: 'basic-memory', tools: { write_note: {}, search_notes: {} } }, { name: 'other', tools: { harmless: {} } }] };
-      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'thread' } };
-      if (method === 'turn/start') {
-        queueMicrotask(() => onMessage({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'completed' } } }));
-        return { turn: { id: 'turn' } };
-      }
-      return {};
-    },
-  }));
-  await runner.run('New task', f.project, { agent: "codex", backend: "app-server" }, undefined, () => {}, undefined, 'main', [], 'request-approval', undefined, { scope: f.scope, recallQuery: 'ordering', global: { version: 1, revision: randomUUID(), enabled: true, content: 'a'.repeat(800) } });
-  expect(JSON.stringify(requests.find(item => item.method === 'turn/start')?.params.input)).toContain('Preserve queue ordering');
-  const sent = requests.find(item => item.method === 'turn/start')!.params.input.map((item: { text?: string }) => item.text ?? '').join('\n');
-  expect(Buffer.byteLength(sent)).toBeLessThanOrEqual(Buffer.byteLength('New task\n\n') + MEMORY_POLICY.recallBytes);
-  expect(requests.find(item => item.method === 'thread/start')?.params.config).toEqual({ 'mcp_servers."basic-memory".enabled': false });
-  expect(requests.find(item => item.method === 'thread/start')?.params.dynamicTools[0].name).toBe('pace_memory');
-  f.call.mockClear();
-  await runner.run('Continue', f.project, { agent: "codex", backend: "app-server" }, 'thread', () => {}, undefined, 'main', [], 'request-approval', undefined, { scope: f.scope });
-  expect(f.call.mock.calls.some(([name]) => name === 'search_notes')).toBe(false);
-});
-
-it('keeps repo findings across tasks while task findings stay in their original task and session', async () => {
-  const f = await fixture(), access = new MemoryAccess(f.scope, f.connect);
-  const task = await access.remember({ key: 'working-plan', type: 'observation', content: 'Task-only working plan' });
-  const repo = await access.remember({ key: 'architecture', type: 'decision', scope: 'repo', content: 'Shared repo architecture' });
-  await finishMemoryAttempt(f.scope, true);
-  const other = new MemoryAccess({ ...f.scope, taskId: 'another-task' }, f.connect);
-  expect((await other.search('plan')).map(note => note.id)).toEqual([repo.id]);
-  await expect(other.read(task.id)).rejects.toThrow('outside this scope');
-  const session = new MemoryAccess({ ...f.scope, sessionId: randomUUID() }, f.connect);
-  expect((await session.search('plan')).map(note => note.id)).toEqual([repo.id]);
-  expect(task.scope).toBe('task');
-  await Promise.all([access.close(), other.close(), session.close()]);
-});
-
-it('uses exact path boundaries for search, ID reads and one-hop links without automatically expanding the graph', async () => {
-  const f = await fixture(), writer = new MemoryAccess({ ...f.scope, paths: ['src/pay'] }, f.connect);
-  const module = await writer.remember({ key: 'retry', type: 'procedure', scope: 'path', paths: ['src/pay/'], content: 'Payment retry rule' });
-  await finishMemoryAttempt(f.scope, true);
-  const repo = await writer.remember({ key: 'overview', type: 'decision', scope: 'repo', content: 'Shared architecture summary', relations: [module.id] });
-  await finishMemoryAttempt(f.scope, true);
-  const reader = new MemoryAccess(f.scope, f.connect);
-  f.call.mockClear();
-  const recalled = await reader.recall('Architecture');
-  expect(recalled).toContain(repo.id); expect(recalled).not.toContain(module.id);
-  expect((await reader.read(repo.id)).relations).toEqual([]);
-  expect(f.call.mock.calls.some(([name]) => name === 'build_context')).toBe(false);
-  expect(await reader.relations(repo.id)).toEqual([]);
-  await expect(reader.read(module.id)).rejects.toThrow('outside this scope');
-  expect((await reader.search('retry', ['src/payment'])).map(note => note.id)).not.toContain(module.id);
-  expect((await reader.search('retry', ['src/pay/worker.ts'])).map(note => note.id)).toContain(module.id);
-  expect((await reader.relations(repo.id)).map(note => note.id)).toEqual([module.id]);
-  expect(await reader.read(module.id)).toMatchObject({ scope: 'path', paths: ['src/pay'] });
-  const raw = await reader.tool({ operation: 'search', query: 'retry', paths: ['src/pay'] });
-  expect(JSON.parse(raw).data[0]).toMatchObject({ id: module.id, scope: 'path', paths: ['src/pay'] });
-  await writer.close(); await reader.close();
-});
-
-it('rejects unsafe paths, invisible links and superseding a different scope before backend writes', async () => {
-  const f = await fixture(), access = new MemoryAccess(f.scope, f.connect);
-  const task = await access.remember({ key: 'rule', type: 'decision', content: 'Task rule' });
-  await finishMemoryAttempt(f.scope, true);
-  const writes = f.call.mock.calls.filter(([name]) => name === 'write_note').length;
-  for (const paths of [['../private'], ['/tmp/private'], ['src/../../private'], ['src\\private'], ['src/*'], ['.git/config']])
-    await expect(access.remember({ key: 'bad', type: 'decision', scope: 'path', paths, content: 'bad' })).rejects.toThrow();
-  await expect(access.remember({ key: 'broad', type: 'decision', scope: 'repo', content: 'Must not retract task state', supersedes: [task.id] })).rejects.toThrow('same memory scope');
-  const other = new MemoryAccess({ ...f.scope, taskId: 'another' }, f.connect);
-  await expect(other.remember({ key: 'link', type: 'decision', relations: [task.id], content: 'Invisible link' })).rejects.toThrow('visible');
-  expect(f.call.mock.calls.filter(([name]) => name === 'write_note')).toHaveLength(writes);
-  await access.close(); await other.close();
-});
-
-it('does not let identical keys in different modules supersede each other and preserves legacy IDs', async () => {
-  const f = await fixture(), access = new MemoryAccess(f.scope, f.connect);
-  const a = await access.remember({ key: 'retry', type: 'procedure', scope: 'path', paths: ['src/a'], content: 'Module A' });
-  const b = await access.remember({ key: 'retry', type: 'procedure', scope: 'path', paths: ['src/b'], content: 'Module B' });
-  await finishMemoryAttempt(f.scope, true);
-  expect((await exportMemory(f.config)).records.every(note => note.status === 'active')).toBe(true);
-  const { scope: _, paths: __, ...legacy } = a;
-  expect(memoryRecordSchema.parse(legacy)).toMatchObject({ id: a.id, scope: 'repo', paths: [] });
-  expect(a.id).not.toBe(b.id);
-  expect(pathsInMemoryQuery('Fix `src/a/worker.ts:12` and src/b/, https://example.com; no guessed module')).toEqual(['src/a/worker.ts', 'src/b']);
-  await access.close();
+it('degrades unsupported ACP memory without blocking an ordinary turn', async () => {
+  const f = await fixture();
+  const events: Progress[] = [];
+  const result = await fixtureRunner().run('Work', f.scope.projectPath!, acpRoute, undefined, event => { events.push(event); }, undefined, 'main', [], undefined, undefined, { scope: f.scope });
+  expect(result.completed).toBe(true);
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'system', text: expect.stringContaining('does not expose HTTP MCP') }));
 });

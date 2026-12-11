@@ -32,7 +32,7 @@ it('ignores legacy trusted folders and passes skill names plus only the artifact
   const skillFolder = join(dir, 'skills');
   await mkdir(join(skillFolder, 'review'), { recursive: true });
   await writeFile(join(skillFolder, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review code changes.\n---\nInstructions');
-  const config = parseConfig({ ...DEFAULT_CONFIG, models: [{ agent: "codex", backend: "app-server", model: 'gpt-6-sol', efforts: ['medium'] }], defaultRoute: { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'medium' }, trustedFolders: [trusted], skillFolder });
+  const config = parseConfig({ ...DEFAULT_CONFIG, models: [{ agent: "codex", backend: "acp", model: 'gpt-6-sol', efforts: ['medium'] }], defaultRoute: { agent: "codex", backend: "acp", model: 'gpt-6-sol', effort: 'medium' }, trustedFolders: [trusted], skillFolder });
   let received = '';
   let folders: string[] = [];
   const runner: AgentRunner = { async run(prompt, _project, _route, _thread, _progress, _signal, _mode, trustedFolders) {
@@ -190,7 +190,7 @@ it('selects multiple ON-LAUNCH skills and applies them once per new main thread'
   await orchestrator.turn('Third request', resumed, config, () => {});
   expect(calls[2]?.prompt).not.toContain('ON-LAUNCH skills');
   resumed.checkpoint = { createdAt: new Date().toISOString(), sourceTurnAt: resumed.turns.at(-1)!.at,
-    threadId: 'thread-1', route: { agent: "codex", backend: "app-server" }, durationMs: 1,
+    threadId: 'thread-1', route: { agent: "codex", backend: "acp" }, durationMs: 1,
     note: { complete: true, goal: 'Continue work', constraints: [], findings: [], changes: [], checks: [], unfinished: [], questions: [], risks: [] } };
   await orchestrator.turn('After checkpoint', resumed, config, () => {});
   expect(calls[3]?.threadId).toBeUndefined();

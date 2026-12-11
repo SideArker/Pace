@@ -64,6 +64,7 @@ export type PendingInteraction = {
 };
 export type Turn = { prompt: string; displayPrompt?: string; result: string; at: string; fileEdits?: string; artifacts?: string[]; failed?: boolean; cancelled?: boolean; route?: Route; durationMs?: number; usage?: Record<string, number> };
 export type Session = {
+  allowCrossProviderContext?: boolean;
   id: string; title?: string; pinned?: boolean; archived?: boolean; kind?: 'normal' | 'planning'; plan?: string; planArtifact?: string;
   projectPath: string; routingMode: 'auto' | 'manual'; route: Route; updatedAt: string;
   turns: Turn[]; queuedPrompts?: string[]; tasks?: { id: string; text: string; completed: boolean; source: string }[];

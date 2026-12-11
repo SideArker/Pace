@@ -12,6 +12,7 @@ export type NativeSettings = { options?: Record<string, string>; modeId?: string
 export type AgentSessionRef = AgentIdentity & { id: string };
 export type AgentSessionState = { ref: AgentSessionRef; settings?: NativeSettings; syncedThrough?: string; syncedAttempts?: string[] };
 export type ModelOption = AgentIdentity & {
+  capabilities?: import("../core/agent.js").AgentCapabilities;
   settings?: Record<string, { id: string; values: string[]; default?: string }>;
   model: string;
   efforts: Effort[];
@@ -230,6 +231,8 @@ export type FileReviewRecord = {
   restoredPaths: string[];
 };
 export type Session = {
+  /** Explicit conversation opt-in for public context across enabled providers. */
+  allowCrossProviderContext?: boolean;
   schemaVersion: 2;
   legacySourceId?: string;
   agentSessions?: Partial<Record<AgentRole, AgentSessionState[]>>;

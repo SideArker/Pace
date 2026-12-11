@@ -1,3 +1,4 @@
+import { inspectAgentInstallation } from "../../integrations/agent-login.js";
 import { mkdir } from "node:fs/promises";
 import { COLOR_SCHEMES } from "../../shared/colors.js";
 import { markdownLinks, openLink } from "../../core/system/links.js";
@@ -14,7 +15,7 @@ import { contextPercent, measuredContext } from "../../core/context.js";
 import { currentManifestSource, newerPaceVersion, refreshVersionManifest } from "../../core/routing/pricing.js";
 import type { Line } from "../Transcript.js";
 
-export const infoCommands = ["/help", "/links", "/debug", "/tasks", "/mcp", "/context", "/version", "/artifacts", "/stats"];
+export const infoCommands = ["/agents", "/help", "/links", "/debug", "/tasks", "/mcp", "/context", "/version", "/artifacts", "/stats"];
 
 type InfoOptions = {
   session: Session;
@@ -29,11 +30,17 @@ type InfoOptions = {
 export async function showCommandInfo(command: string, parts: string[], {
   session, store, installedVersion, setMcpOpen, setKnownModels, openPlanReader, add,
 }: InfoOptions) {
+  if (command === "/agents") {
+    if (parts.length) { add('error', 'Use /agents without arguments.'); return; }
+    const agents = await Promise.all((['codex', 'agy'] as const).map(agent => inspectAgentInstallation(agent, session.projectPath)));
+    add('info', agents.map(item => `${item.agent}: ${item.installed ? `installed (${item.version ?? 'version unavailable'}) · ${item.loginStatus === 'logged-in' ? 'Logged in' : 'Login unconfirmed'}` : 'Unavailable; install or repair the native CLI'}\n${item.agent === 'codex' ? 'Codex ACP is bundled with Pace; native login: codex login' : 'Native CLI: agy; login: agy login'}`).join('\n\n') + '\nCatalog availability does not prove model access or remaining quota.');
+    return;
+  }
   if (command === "/help") {
     add('info', '/memory opens optional project memory setup, settings, or connection repair. Changes apply to the next agent launch.');
     add(
       "info",
-      `/plan [view|prompt|file] · /execute [artifact-id|file] [prompt] · /theme [${COLOR_SCHEMES.join("|")}] · /verify [file] [prompt] · /models · /mcp [list] · /auto · /manual [model] [effort] · /workflow [name|auto] · /approval [full-access|request-approval|limited] · /remote · /tasks · /new · /convo · /compact · /context · /retry · /cancelretry · /btw <q> · /artifacts [view <id>|open <id>|folder] · /skills [folder|default|off|enable <name>|disable <name>] · /<skill> [request] · /stats · /clear · /exit · Esc cancels automatic retry; Esc twice/Ctrl+C cancels other turns · ← file review · Alt+P/Ctrl+P plan · Alt+R/Ctrl+R plan reader · Alt+E/Ctrl+E execute · ! Bash · /links [number] lists/opens Markdown links · /debug [turn] inspects local prompts · Ctrl+O toggle plan, scout, command, diff, and reasoning details · Shift/Ctrl/Alt+Enter or Ctrl+J newline · ↑/↓ history`,
+      `/plan [view|prompt|file] · /execute [artifact-id|file] [prompt] · /theme [${COLOR_SCHEMES.join("|")}] · /verify [file] [prompt] · /models · /agents · /mcp [list] · /auto · /manual [model] [effort] · /workflow [name|auto] · /approval [full-access|request-approval|limited] · /remote · /tasks · /new · /convo · /compact · /context · /retry · /cancelretry · /btw <q> · /artifacts [view <id>|open <id>|folder] · /skills [folder|default|off|enable <name>|disable <name>] · /<skill> [request] · /stats · /clear · /exit · Esc cancels automatic retry; Esc twice/Ctrl+C cancels other turns · ← file review · Alt+P/Ctrl+P plan · Alt+R/Ctrl+R plan reader · Alt+E/Ctrl+E execute · ! Bash · /links [number] lists/opens Markdown links · /debug [turn] inspects local prompts · Ctrl+O toggle plan, scout, command, diff, and reasoning details · Shift/Ctrl/Alt+Enter or Ctrl+J newline · ↑/↓ history`,
     );
     if (isDebugBuild) add("info", "/benchmark opens Benchmark Center (debug only). Preview and results make no model calls; Start requires idle jobs and queues.");
     add("info", "With multiple open conversations, press Down from the input to focus the picker. Use arrows and Enter to switch; Esc returns to input. Ctrl+C cancels the selected turn. /exit quits.");

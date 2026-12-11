@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "pace": {
     "latest": "1.1.0",
+    "channels": { "stable": "1.1.0", "legacy": "1.1.0" },
     "releaseUrl": "https://github.com/SideArker/Pace/releases"
   },
   "models": {

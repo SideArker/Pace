@@ -61,7 +61,7 @@ export async function runPlanningStage({
   if (!routeOverride || routeOverride === "vex" || routeOverride.selection === "vex") {
     onProgress({
       kind: "system",
-      text: `Vex routed to ${sideRoute.model ?? "Codex default"} at ${sideRoute.effort ?? "default"} reasoning`,
+      text: `Vex routed to ${sideRoute.agent}/${sideRoute.backend}/${sideRoute.model ?? "Codex default"} at ${sideRoute.effort ?? "default"} reasoning`,
     });
   }
   onProgress({

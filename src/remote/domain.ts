@@ -260,10 +260,10 @@ export class RemoteDomain {
         return this.routing(request.params.projectId, session.id, "manual", { ...session.route, settings: { ...session.route.settings, modeId: request.params.modeId } });
       }
       case "models.list": {
-        this.models ??= Promise.all([readAvailableModels().catch(() => []), readAgentSetup()]).then(([native, agents]) => [...native, ...agents.flatMap(agent => agent.models)]);
+        this.models ??= readAgentSetup().then(agents => agents.flatMap(agent => agent.models));
         return this.models;
       }
-      case "usage.get": return request.params.agent === "codex" ? readUsageLimits() : { agent: "agy", status: "unknown", detail: "Use agy usage for native account quota" };
+      case "usage.get": return readUsageLimits(request.params.agent);
       case "skills.list": {
         const config = await this.store.loadConfig(); return enabledSkills(await configuredSkills(config), config).map(({ name, description }) => ({ name, description }));
       }
@@ -291,7 +291,7 @@ export class RemoteDomain {
   }
   private toDto(s: PaceSession, turnOffset = 0): RemoteSession {
     const title = sessionTitle(s, this.active.get(s.id)?.prompt);
-    return { id: s.id, ...(title ? { title } : {}), ...(s.kind ? { kind: s.kind } : {}), ...(turnOffset === 0 && s.plan ? { plan: s.plan.slice(0, MAX_FILE) } : {}), ...(s.planArtifact ? { planArtifact: s.planArtifact } : {}), projectPath: s.projectPath, routingMode: s.routingMode, route: this.wireRoute(s.route), updatedAt: s.updatedAt,
+    return { id: s.id, ...(title ? { title } : {}), ...(s.kind ? { kind: s.kind } : {}), ...(turnOffset === 0 && s.plan ? { plan: s.plan.slice(0, MAX_FILE) } : {}), ...(s.planArtifact ? { planArtifact: s.planArtifact } : {}), projectPath: s.projectPath, allowCrossProviderContext: s.allowCrossProviderContext, routingMode: s.routingMode, route: this.wireRoute(s.route), updatedAt: s.updatedAt,
       turns: s.turns.slice(turnOffset, turnOffset + 1).map(t => ({ prompt: "", ...(t.displayPrompt !== undefined ? { displayPrompt: "" } : {}), result: "", at: t.at, ...(t.fileEdits ? { fileEdits: t.fileEdits } : {}), ...(t.artifacts ? { artifacts: t.artifacts.filter(p => /^(?:artifacts|\.pace\/artifacts)\/[^/\\]+\.md$/.test(p)) } : {}), ...(t.failed ? { failed: true } : {}), ...(t.cancelled ? { cancelled: true } : {}), ...(t.route ? { route: this.wireRoute(t.route) } : {}), ...(t.durationMs ? { durationMs: t.durationMs } : {}), ...(t.usage ? { usage: { input_tokens: t.usage.input_tokens, output_tokens: t.usage.output_tokens } } : {}) })),
       ...(s.queuedPrompts?.length ? { queuedPrompts: s.queuedPrompts.map(item => typeof item === "string" ? item : item.text), queuedOperations: s.queuedPrompts.map(item => operation(item, s.id, s.activeTask?.id)) } : {}),
       ...(turnOffset === 0 && s.sideAnswers?.length ? { sideAnswers: s.sideAnswers.slice(-5).map(item => ({ id: item.id, taskId: item.taskId, attemptId: item.attemptId, snapshotAt: item.snapshotAt, error: item.error?.slice(0, 2000), adopted: item.adopted, question: item.question.slice(0, 2000), result: item.result?.slice(0, 2000), route: this.wireRoute(item.route) })) } : {}),

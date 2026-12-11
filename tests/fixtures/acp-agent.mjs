@@ -3,6 +3,8 @@ const scenario = process.argv[2];
 let promptId;
 let sessionId = process.argv[3] || 'native-session';
 let mcpServers = [];
+let selectedMode;
+const modes = { currentModeId: 'native', availableModes: ['native', 'read-only', 'workspace-write', 'agent-full-access', 'permission-profile:user-profile', 'permission-profile:benchmark-profile'].map(id => ({ id, name: id })) };
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const reply = (id, result) => send({ id, result });
 const update = update => send({ method: 'session/update', params: { sessionId, update } });
@@ -35,7 +37,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     });
   } else if (request.method === 'session/new') {
     mcpServers = request.params.mcpServers ?? [];
-    reply(request.id, { sessionId, configOptions: options, modes: { currentModeId: 'native', availableModes: [{ id: 'native', name: 'Native', description: 'Native mode' }] } });
+    reply(request.id, { sessionId, configOptions: options, modes });
   }
   else if (request.method === 'session/load') {
     sessionId = request.params.sessionId;
@@ -43,12 +45,29 @@ createInterface({ input: process.stdin }).on('line', line => {
     update({ sessionUpdate: 'plan', entries: [{ content: 'Old task', status: 'completed', priority: 'medium' }] });
     update({ sessionUpdate: 'usage_update', used: 999, size: 1000 });
     if (scenario === 'load-cancel') return;
-    reply(request.id, { configOptions: options });
+    reply(request.id, { configOptions: options, modes });
   } else if (request.method === 'session/set_config_option') reply(request.id, { configOptions: options });
-  else if (request.method === 'session/set_mode') reply(request.id, {});
+  else if (request.method === 'session/set_mode') { selectedMode = request.params.modeId; reply(request.id, {}); }
   else if (request.method === '_session/steering') reply(request.id, { outcome: request.params._meta?.steering?.idleBehavior === 'promptRequired' ? 'promptRequired' : 'startedNewTurn' });
   else if (request.method === 'session/cancel') reply(promptId, { stopReason: 'cancelled' });
   else if (request.method === 'session/prompt') {
+    if (scenario === 'echo') {
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: JSON.stringify({ prompt: request.params.prompt, mode: selectedMode, mcp: mcpServers.map(server => server.name) }) } });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
+    if (scenario === 'progress' || scenario === 'progress-exit') {
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PRIVATE_REASONING' } });
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'first', content: { type: 'text', text: 'First ' } });
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'first', content: { type: 'text', text: 'answer' } });
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'second', content: { type: 'text', text: 'Second answer' } });
+      update({ sessionUpdate: 'plan', entries: [{ content: 'Inspect fixture', status: 'completed', priority: 'medium' }] });
+      update({ sessionUpdate: 'plan', entries: [] });
+      update({ sessionUpdate: 'tool_call', toolCallId: 'command', title: 'Run check', kind: 'execute', status: 'in_progress' });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'command', status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'check failed' } }] });
+      update({ sessionUpdate: 'usage_update', used: 33, size: 1000 });
+      if (scenario === 'progress-exit') { setTimeout(() => process.exit(9), 20); return; }
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
     if (scenario === 'agy-steer') {
       if (promptId === undefined) { promptId = request.id; update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started' } }); return; }
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' steered' } });
@@ -78,7 +97,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       });
       return;
     }
-    if (request.params.prompt[0]?.text === '/compact') update({ sessionUpdate: 'compaction_update', compactionId: 'compact-1', status: 'completed' });
+    if (scenario !== 'no-compact' && request.params.prompt[0]?.text === '/compact') update({ sessionUpdate: 'compaction_update', compactionId: 'compact-1', status: 'completed' });
     update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: 'Fresh ' } });
     update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: scenario === 'images' ? JSON.stringify(request.params.prompt.map(item => item.type)) : 'answer' } });
     update({ sessionUpdate: 'usage_update', used: 33, size: 1000 });

@@ -1,3 +1,4 @@
+import { migrateCodexRoute } from "../shared/config.js";
 import { isPromptTrace } from "./prompt-trace.js";
 import { isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
@@ -341,7 +342,8 @@ function agentFields(value: Record<string, unknown>): boolean {
 
 export function parseSession(value: unknown, project: string): Session | undefined {
   if (
-    !isRecord(value) || value.schemaVersion !== 2 || !isRoute(value.route) || !agentFields(value) ||
+    !isRecord(value) || value.schemaVersion !== 2 ||
+    (value.allowCrossProviderContext !== undefined && typeof value.allowCrossProviderContext !== "boolean") || !isRoute(value.route) || !agentFields(value) ||
     typeof value.id !== "string" ||
     !/^[0-9a-f-]{36}$/.test(value.id) ||
     (value.title !== undefined && (typeof value.title !== "string" || value.title.length > 120)) ||
@@ -404,7 +406,33 @@ export function parseSession(value: unknown, project: string): Session | undefin
     || (value.manualWorkflow !== undefined && !isManualWorkflow(value.manualWorkflow))
   )
     return undefined;
-  return { ...value, ...(value.accountingIncomplete === undefined && value.attempts === undefined && value.turns.length ? { accountingIncomplete: true } : {}), ...(value.queuedPrompts === undefined ? {} : { queuedPrompts: queuedOperations(value.queuedPrompts, value.id, value.steeringRecords) }) } as Session;
+  const session = { ...value, ...(value.accountingIncomplete === undefined && value.attempts === undefined && value.turns.length ? { accountingIncomplete: true } : {}), ...(value.queuedPrompts === undefined ? {} : { queuedPrompts: queuedOperations(value.queuedPrompts, value.id, value.steeringRecords) }) } as Session;
+  session.route = migrateCodexRoute(session.route);
+  if (session.planRoute) session.planRoute = migrateCodexRoute(session.planRoute);
+  if (session.verifier) session.verifier = { ...session.verifier, route: migrateCodexRoute(session.verifier.route) };
+  if (session.activeTask?.workflow?.mainRoute) session.activeTask = { ...session.activeTask, workflow: { ...session.activeTask.workflow, mainRoute: migrateCodexRoute(session.activeTask.workflow.mainRoute) } };
+  if (session.manualWorkflow) session.manualWorkflow = { ...session.manualWorkflow, routes: Object.fromEntries(Object.entries(session.manualWorkflow.routes).map(([role, route]) => [role, route === "vex" ? route : migrateCodexRoute(route!)])) };
+  // Active native references migrate; historical attempts retain their original author.
+  if (session.agentSession) session.agentSession = migrateCodexRoute(session.agentSession);
+  if (session.verifier?.agentSession) session.verifier = { ...session.verifier, agentSession: migrateCodexRoute(session.verifier.agentSession) };
+  if (session.activeTask?.workflow?.mainAgentSession) session.activeTask = { ...session.activeTask, workflow: { ...session.activeTask.workflow, mainAgentSession: migrateCodexRoute(session.activeTask.workflow.mainAgentSession) } };
+  if (session.agentSessions) {
+    session.agentSessions = structuredClone(session.agentSessions);
+    for (const states of Object.values(session.agentSessions)) {
+      const old = states?.find(state => state.ref.agent === "codex" && state.ref.backend === "app-server");
+      if (old && !states!.some(state => state.ref.agent === "codex" && state.ref.backend === "acp")) states!.push({ ...old, ref: migrateCodexRoute(old.ref) });
+    }
+  }
+  if (session.contextByThread) {
+    session.contextByThread = { ...session.contextByThread };
+    for (const [key, context] of Object.entries(session.contextByThread)) {
+      try {
+        const [agent, backend, id] = JSON.parse(key);
+        if (agent === "codex" && backend === "app-server") session.contextByThread[JSON.stringify([agent, "acp", id])] ??= context;
+      } catch { /* Older opaque keys remain historical data. */ }
+    }
+  }
+  return session;
 }
 
 export function parseSessionSummary(value: unknown, project: string): Session | undefined {

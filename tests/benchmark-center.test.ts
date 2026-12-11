@@ -9,19 +9,19 @@ import { account, readEvents, startRun, resumeRun } from '../src/benchmark/servi
 import { acquireLock, atomicJson, hash, inventory } from '../src/benchmark/storage.js';
 import { configureControl, beginTrial, finishTrial, modelCall } from '../src/benchmark/control.js';
 import { VexRouter } from '../src/core/vex/client.js';
-import { AppServerRunner } from '../src/integrations/app-server-runner.js';
+import { AcpRunner } from '../src/integrations/acp-runner.js';
 const roots:string[]=[];
 async function temporary(){const root=await mkdtemp(join(tmpdir(),'pace-center-test-'));roots.push(root);return root;}
 afterEach(async()=>{configureControl(undefined);vi.restoreAllMocks();await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
 it('imports every migrated driver without inference, exit, or file writes',async()=>{
  const vex=vi.spyOn(VexRouter.prototype,'choose').mockRejectedValue(new Error('unexpected inference'));
- const codex=vi.spyOn(AppServerRunner.prototype,'run').mockRejectedValue(new Error('unexpected inference'));
+ const codex=vi.spyOn(AcpRunner.prototype,'run').mockRejectedValue(new Error('unexpected inference'));
  const exit=vi.spyOn(process,'exit');
  await import('../src/benchmark/drivers/fresh-completion.js');
  expect(vex).not.toHaveBeenCalled();expect(codex).not.toHaveBeenCalled();expect(exit).not.toHaveBeenCalled();
 });
 it('lists each family and builds the same profile configuration for CLI and UI without models',async()=>{
- const vex=vi.spyOn(VexRouter.prototype,'choose');const codex=vi.spyOn(AppServerRunner.prototype,'run');
+ const vex=vi.spyOn(VexRouter.prototype,'choose');const codex=vi.spyOn(AcpRunner.prototype,'run');
  for(const category of ['fresh-completion']){
   const parsed=parseBenchmarkArgs(['run',category,'--profile','quick']);
   const cli=await preflight({category:parsed.positional[1]!,profile:parsed.values['--profile']!,offline:false,controlled:false});
@@ -42,8 +42,8 @@ it('journals failed, missing-usage and interrupted calls separately from complet
  configureControl({signal:controller.signal,events,completed:new Set(['already-done']),maxTurns:8,calls:0,knownUsd:0});
  expect(beginTrial('already-done')).toBe(false);expect(beginTrial('fresh')).toBe(true);
  const usage={input_tokens:100,cached_input_tokens:10,cache_write_input_tokens:0,output_tokens:5,reasoning_output_tokens:0};
- await modelCall('codex',{ agent: "codex", backend: "app-server", model:'gpt-6.1-sol' },async()=>({usage}));
- await expect(modelCall('codex',{ agent: "codex", backend: "app-server", model:'gpt-6.1-sol' },async()=>{throw Object.assign(new Error('transport'),{usage});})).rejects.toThrow();
+ await modelCall('codex',{ agent: "codex", backend: "acp", model:'gpt-6.1-sol' },async()=>({usage}));
+ await expect(modelCall('codex',{ agent: "codex", backend: "acp", model:'gpt-6.1-sol' },async()=>{throw Object.assign(new Error('transport'),{usage});})).rejects.toThrow();
  await modelCall('codex',{},async()=>({usage:undefined}));finishTrial(true);
  const rows=await readEvents(root),totals=account(rows);
  expect(totals.codex.attempts).toBe(3);expect(totals.codex.failures).toBe(1);expect(totals.codex.knownSubtotalUsd).toBeGreaterThan(0);expect(totals.codex.totalEstimatedUsd).toBeNull();expect(totals.completedTrials).toEqual([]);
@@ -66,7 +66,7 @@ it('enforces the advertised per-call timeout and refuses a reported fallback rou
  const root=await temporary(),abort=new AbortController();configureControl({signal:abort.signal,events:join(root,'events.jsonl'),completed:new Set(),maxTurns:4,timeoutMs:20,calls:0,knownUsd:0});
  const {combinedSignal}=await import('../src/benchmark/control.js');const signal=combinedSignal()!;
  await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));expect(signal.aborted).toBe(true);
- await expect(modelCall('codex',{ agent: "codex", backend: "app-server", model:'expected' },async()=>({route:{ agent: "codex", backend: "app-server", model:'fallback' },usage:undefined}))).rejects.toThrow('mismatch');
+ await expect(modelCall('codex',{ agent: "codex", backend: "acp", model:'expected' },async()=>({route:{ agent: "codex", backend: "acp", model:'fallback' },usage:undefined}))).rejects.toThrow('mismatch');
  expect(account(await readEvents(root)).codex.failures).toBe(1);
 });
 it('serializes competing stale-lock recoveries and refuses a changed preview before allocating a run',async()=>{
@@ -80,9 +80,9 @@ it('serializes competing stale-lock recoveries and refuses a changed preview bef
 it('retains the threshold-crossing call and keeps partially missing usage unknown',async()=>{
  const root=await temporary(),events=join(root,'events.jsonl'),signal=new AbortController().signal;
  configureControl({signal,events,completed:new Set(),maxTurns:3,maxUsd:0.00001,calls:0,knownUsd:0});
- await modelCall('codex',{ agent: "codex", backend: "app-server", model:'gpt-6.1-sol' },async()=>({usage:{input_tokens:1000,cached_input_tokens:0,cache_write_input_tokens:0,output_tokens:10,reasoning_output_tokens:0}}));
+ await modelCall('codex',{ agent: "codex", backend: "acp", model:'gpt-6.1-sol' },async()=>({usage:{input_tokens:1000,cached_input_tokens:0,cache_write_input_tokens:0,output_tokens:10,reasoning_output_tokens:0}}));
  await expect(modelCall('codex',{},async()=>({usage:undefined}))).rejects.toThrow('threshold');expect(account(await readEvents(root)).allAttempts).toBe(1);
  configureControl({signal,events,completed:new Set(),maxTurns:3,calls:0,knownUsd:0});
- await modelCall('codex',{ agent: "codex", backend: "app-server", model:'gpt-6.1-sol' },async()=>({usage:{input_tokens:100,output_tokens:10} as any}));
+ await modelCall('codex',{ agent: "codex", backend: "acp", model:'gpt-6.1-sol' },async()=>({usage:{input_tokens:100,output_tokens:10} as any}));
  expect(account(await readEvents(root)).codex.totalEstimatedUsd).toBeNull();
 });

@@ -1,17 +1,19 @@
+import { validateDecision } from "../src/core/routing/router.js";
 import { strict as assert } from 'node:assert';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { PaceStore, newSession } from '../src/core/sessions.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { AppServerRunner } from '../src/integrations/app-server-runner.js';
-import { AppServer } from '../src/integrations/app-server-process.js';
+import { AcpRunner } from '../src/integrations/acp-runner.js';
 import { VexRouter } from '../src/core/vex/client.js';
-import { isolatedAppServer } from '../src/benchmark/isolation.js';
+import { isolatedAcp } from '../src/benchmark/isolation.js';
 import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
 import type { Progress } from "../src/core/agent.js";
 
-if (process.argv.includes("--acp")) {
+if (process.argv.includes("--routing")) {
+  await import("./routing-live-smoke.js");
+} else if (process.argv.includes("--acp")) {
   await import("./acp-live-smoke.js");
 } else {
 // Deliberately separate from Vitest/default tests and release gates. No model output is stubbed.
@@ -20,6 +22,7 @@ const report: Record<string, unknown> = { suite: 'opt-in live inference', status
 const cases = report.cases as Record<string, unknown>[];
 let root: string | undefined;
 let router: VexRouter | undefined;
+let closeProfile: (() => Promise<void>) | undefined;
 const suite = new AbortController(); const timer = setTimeout(() => suite.abort(new Error('Live suite timeout (180 seconds)')), 180_000);
 const stop = () => suite.abort(new Error('Live smoke interrupted'));
 process.once('SIGINT', stop); process.once('SIGTERM', stop);
@@ -28,22 +31,24 @@ try {
   if (selected[0] === '--vex') {
     router = new VexRouter();
     const request = { question: 'Choose one fixture route', context: { task: 'A bounded live protocol smoke' }, constraints: 'Choose only from supplied choices.', decisionType: 'routing' as const, options: [{ id: 'inspect', description: 'Inspect the fixture' }, { id: 'test', description: 'Test the fixture' }] };
-    const decision = await Promise.race([router.choose(request), new Promise<never>((_, reject) => { const timeout = setTimeout(() => reject(new Error('Live Vex timeout (45 seconds)')), 45_000); timeout.unref(); })]);
+    const rawDecision = await Promise.race([router.choose(request), new Promise<never>((_, reject) => { const timeout = setTimeout(() => reject(new Error('Live Vex timeout (45 seconds)')), 45_000); timeout.unref(); })]);
+    const decision = validateDecision(rawDecision, request.options);
     assert(request.options.some(choice => choice.id === decision.choice));
     cases.push({ case: 'vex-decision', choice: decision.choice, contractVersion: decision.contractVersion, usage: 'unknown', cost: 'unknown', status: 'passed' });
   } else {
     const raw = await readFile(join(homedir(), '.pace', 'v2', 'config.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return JSON.stringify(DEFAULT_CONFIG); throw error; });
     const configured = parseConfig(JSON.parse(raw));
-    const route = process.env.PACE_LIVE_MODEL ? { agent: "codex", backend: "app-server", model: process.env.PACE_LIVE_MODEL, effort: process.env.PACE_LIVE_EFFORT ?? configured.defaultRoute.effort ?? 'medium' as const } : configured.defaultRoute;
-    if (!route.model) throw new Error('No live Codex model is configured');
+    const selectedRoute = process.env.PACE_LIVE_MODEL ? { agent: "codex", backend: "acp", model: process.env.PACE_LIVE_MODEL, effort: process.env.PACE_LIVE_EFFORT ?? configured.defaultRoute.effort ?? 'medium' as const } : configured.defaultRoute;
+    const route = { ...selectedRoute, settings: { ...selectedRoute.settings, modeId: 'permission-profile:pace-memory' } };
+    if (!route.model || route.agent !== 'codex' || route.backend !== 'acp') throw new Error('Select an available Codex ACP model with PACE_LIVE_MODEL');
     root = await mkdtemp(join(tmpdir(), 'pace-live-smoke-'));
     const project = join(root, 'fixture'); await mkdir(project); await writeFile(join(project, 'value.txt'), 'before\n');
     // Existing isolation path copies only auth into a disposable profile and verifies denied host access.
-    const launch = await isolatedAppServer(project, root);
+    const launch = await isolatedAcp(project, root); closeProfile = launch.close;
     const store = new PaceStore(join(root, 'store'));
     let session = newSession(project, 'manual'); session.route = route; session.title = 'Disposable live smoke';
     const config = { ...configured, routingMode: 'manual' as const, approvalMode: 'request-approval' as const, defaultRoute: route, models: [{ agent: route.agent, backend: route.backend, model: route.model, efforts: [route.effort ?? 'medium' as const] }], skillFolder: null, autoLaunchSkills: [] };
-    const runner = new AppServerRunner((message, exit) => new AppServer(message, exit, false, launch), undefined, false, 'pace-memory');
+    const runner = new AcpRunner('codex', launch.factory);
     const orchestrator = new Orchestrator(store, runner);
     let questions = 0;
     const output = (event: Progress) => {
@@ -65,7 +70,7 @@ try {
     session = (await restarted.load(project, session.id))!;
     assert(session, 'New-format session did not reload');
     assert.deepEqual((await restarted.listSummaries(project))[0]?.route, route);
-    assert.equal(session.agentSession?.backend, 'app-server');
+    assert.equal(session.agentSession?.backend, 'acp');
     await invoke('real-thread-followup', 'Use a filesystem tool to read value.txt, verify the previous change, then replace it with exactly followup followed by a newline. Only touch that fixture file. Keep the final response under 20 words.');
     assert.equal(session.threadId, thread); assert.equal(await readFile(join(project, 'value.txt'), 'utf8'), 'followup\n');
     const cancel = new AbortController(); let requestedCancel = false;
@@ -93,6 +98,7 @@ try {
 } finally {
   clearTimeout(timer); process.off('SIGINT', stop); process.off('SIGTERM', stop);
   await router?.close();
+  await closeProfile?.();
   if (root) await rm(root, { recursive: true, force: true });
   console.log(JSON.stringify(report, null, 2));
 }

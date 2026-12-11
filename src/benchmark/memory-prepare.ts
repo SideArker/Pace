@@ -3,9 +3,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { assertDebug, hash, repositoryRoot, atomicJson } from './storage.js';
 import { memoryInputs } from './memory-dataset.js';
-import { isolatedAppServer, isolatedCommand } from './isolation.js';
-import { AppServer } from '../integrations/app-server-process.js';
-import { AppServerRunner } from './transports.js';
+import { isolatedAcp, isolatedCommand } from './isolation.js';
+import { CodexBenchmarkRunner } from './transports.js';
 import { runMemoryAgent } from './memory-agent.js';
 import { memorySetupService } from '../core/memory/setup.js';
 import { freezeMemory } from '../core/memory/snapshot.js';
@@ -38,11 +37,11 @@ export async function prepareMemoryDataset(executable: string, signal?: AbortSig
     const calls = [];
     for (let i = 0; i < suite.preparation.length; i++) {
       signal?.throwIfAborted();
-      const launch = await isolatedAppServer(workspace, join(root, `agent-${i}`));
-      const runner = new AppServerRunner((message, exit) => new AppServer(message, exit, false, launch), undefined, false, 'pace-memory-history');
+      const launch = await isolatedAcp(workspace, join(root, `agent-${i}`));
+      const runner = new CodexBenchmarkRunner(launch.factory, 'pace-memory-history', launch.close);
       const callStart = performance.now();
-      const result = await runMemoryAgent({ prompt: suite.preparation[i]!, workspace, baseDir: base, route: { agent: "codex", backend: "app-server", ...suite.route }, runner, memory: true, signal });
-      const call = redactTrace({ prompt: suite.preparation[i], ...result.execution, durationMs: Math.round(performance.now() - callStart), costUsd: costForUsage({ agent: "codex", backend: "app-server", ...suite.route }, result.execution.usage) ?? null });
+      const result = await runMemoryAgent({ prompt: suite.preparation[i]!, workspace, baseDir: base, route: { agent: "codex", backend: "acp", ...suite.route }, runner, memory: true, signal });
+      const call = redactTrace({ prompt: suite.preparation[i], ...result.execution, durationMs: Math.round(performance.now() - callStart), costUsd: costForUsage({ agent: "codex", backend: "acp", ...suite.route }, result.execution.usage) ?? null });
       calls.push(call); await atomicJson(join(repository, 'history', `${i + 1}.json`), call);
       const changes = (await fixture.git('status', '--porcelain')).trim();
       if (changes) {

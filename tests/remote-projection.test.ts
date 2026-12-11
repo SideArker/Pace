@@ -12,7 +12,7 @@ import { activityPage, activityText, sessionSummary, transcriptRevision, wireRou
 import { parseRequest, type ActivityPage, type ActivityTextPage, type Method, type Request, type SessionSummary, type Snapshot, type TurnTextPage } from "../src/remote/protocol.js";
 
 const at = "2026-10-29T12:00:00.000Z";
-const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium"] }], skillFolder: null };
+const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium"] }], skillFolder: null };
 function attempt(overrides: Partial<StageAttempt> = {}): StageAttempt {
   return { id: "attempt-1", taskId: "task-1", generation: 1, stage: "final", role: "main", status: "completed", route: config.defaultRoute, startedAt: at, observations: [], ...overrides };
 }
@@ -247,7 +247,7 @@ it("mirrors live tools beyond four chat rows and reports running versus waiting 
   const run: Orchestrator["turn"] = async (_prompt, current, _config, callback) => {
     progress = callback;
     await hold;
-    return { session: current, result: "Done", note: "", route: { agent: "codex", backend: "app-server" }, durationMs: 1, artifacts: [], stages: [], routing: [] };
+    return { session: current, result: "Done", note: "", route: { agent: "codex", backend: "acp" }, durationMs: 1, artifacts: [], stages: [], routing: [] };
   };
   const { request, orchestrator, value } = await fixture(run);
   const running = orchestrator.turn("Build", value, config, () => {});
@@ -273,7 +273,7 @@ it("retains approval/question resolutions and expiry after restart without journ
   const hold = new Promise<void>(resolve => { release = resolve; });
   const run: Orchestrator["turn"] = async (_prompt, current, _config, callback) => {
     progress = callback; await hold;
-    return { session: current, result: "Done", note: "", route: { agent: "codex", backend: "app-server" }, durationMs: 1, artifacts: [], stages: [], routing: [] };
+    return { session: current, result: "Done", note: "", route: { agent: "codex", backend: "acp" }, durationMs: 1, artifacts: [], stages: [], routing: [] };
   };
   const { domain, store, value, request, orchestrator } = await fixture(run);
   const running = orchestrator.turn("Build", value, config, event => { local = event; });
@@ -319,7 +319,7 @@ it("stops journaling after host shutdown while the terminal-owned turn continues
   const hold = new Promise<void>(resolve => { release = resolve; });
   const run: Orchestrator["turn"] = async (_prompt, current, _config, callback) => {
     progress = callback; await hold;
-    return { session: current, result: "Done", note: "", route: { agent: "codex", backend: "app-server" }, durationMs: 1, artifacts: [], stages: [], routing: [] };
+    return { session: current, result: "Done", note: "", route: { agent: "codex", backend: "acp" }, durationMs: 1, artifacts: [], stages: [], routing: [] };
   };
   const { domain, store, value, orchestrator } = await fixture(run);
   const visible = vi.fn();

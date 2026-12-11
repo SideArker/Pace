@@ -9,7 +9,6 @@ import { Orchestrator } from '../src/core/orchestrator.js';
 import { PaceStore, newSession } from '../src/core/sessions.js';
 import { saveRoutingSelection } from '../src/core/operations.js';
 import { compactSession } from '../src/core/task-execution.js';
-import { AppServerRunner } from '../src/integrations/app-server-runner.js';
 import { projectKey } from '../src/core/session-model.js';
 import { DEFAULT_CONFIG, isRecord } from '../src/shared/config.js';
 import type { Progress } from '../src/core/agent.js';
@@ -58,7 +57,7 @@ const route = {
   effort: process.env.PACE_LIVE_EFFORT ?? 'low',
   settings: { modeId: modeOverride ?? (name === 'codex' ? 'workspace-write' : 'accept-edits') },
 };
-const config = { ...structuredClone(DEFAULT_CONFIG), routingMode: 'manual' as const, defaultRoute: route, models: [{ ...route, efforts: [route.effort] }], skillFolder: null, autoLaunchSkills: [] };
+const config = { ...structuredClone(DEFAULT_CONFIG), routingMode: 'manual' as const, defaultRoute: route, models: [{ agent: route.agent, backend: route.backend, model: route.model, efforts: [route.effort] }], skillFolder: null, autoLaunchSkills: [] };
 const cases: Record<string, unknown>[] = [];
 let session = newSession(project, 'manual'); session.route = route;
 let store = new PaceStore(join(root, 'store'));
@@ -84,12 +83,14 @@ let status = 'passed'; let reason: string | undefined;
 try {
   if (process.argv.includes('--imported')) {
     assert.equal(name, 'codex');
-    const nativeRoute = { ...route, backend: 'app-server', settings: undefined };
+    const nativeRoute = route;
     const sourceStore = new PaceStore(join(root, 'source-store'));
     const source = newSession(project, 'manual'); source.route = nativeRoute;
-    const nativeConfig = { ...config, defaultRoute: nativeRoute, models: [{ ...nativeRoute, efforts: [route.effort] }] };
-    await new Orchestrator(sourceStore, new AppServerRunner()).turn('Remember synthetic native marker NATIVE_IMPORT_42. Reply acknowledged. Do not use tools or subagents.', source, nativeConfig, output, AbortSignal.timeout(90_000), false);
-    const legacy = structuredClone(source) as Record<string, unknown>;
+    const nativeConfig = { ...config, defaultRoute: nativeRoute, models: [{ agent: nativeRoute.agent, backend: nativeRoute.backend, model: nativeRoute.model, efforts: [route.effort] }] };
+    await new Orchestrator(sourceStore, new AgentRuntime()).turn('Remember synthetic native marker NATIVE_IMPORT_42. Reply acknowledged. Do not use tools or subagents.', source, nativeConfig, output, AbortSignal.timeout(90_000), false);
+    // Seed a real native Codex session through ACP, then encode the historical
+    // Pace format. Continuation never launches the removed transport.
+    const legacy = JSON.parse(JSON.stringify(source).replaceAll('"backend":"acp"', '"backend":"app-server"')) as Record<string, unknown>;
     delete legacy.schemaVersion; delete legacy.legacySourceId; delete legacy.agentSession; delete legacy.agentSessions;
     if (isRecord(legacy.activeTask) && isRecord(legacy.activeTask.workflow)) delete legacy.activeTask.workflow.mainAgentSession;
     for (const key of ['turns', 'attempts']) if (Array.isArray(legacy[key])) for (const item of legacy[key] as Record<string, unknown>[]) delete item.agentSession;

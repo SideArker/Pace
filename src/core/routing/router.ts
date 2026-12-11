@@ -54,10 +54,12 @@ export function validateDecision(
   return value as RoutingDecision;
 }
 export function routeChoices(models: ModelOption[]): RoutingChoice[] {
+  const count = models.reduce((sum, model) => sum + Math.max(1, model.efforts.length), 0);
+  if (count > 64) throw new Error("Vex routing supports at most 64 model and effort pairs. Narrow /models.");
   return models.flatMap((model, index) =>
     (model.efforts.length ? model.efforts : [undefined]).map((effort) => ({
       id: effort === undefined ? String(index) : `${index}:${effort}`,
-      description: effort === undefined ? `${model.model} with native defaults` : `${model.model} at ${effort} reasoning`,
+      description: effort === undefined ? `${model.agent}/${model.backend}/${model.model} with native defaults` : `${model.agent}/${model.backend}/${model.model} at ${effort} reasoning`,
     })),
   );
 }

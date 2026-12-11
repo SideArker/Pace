@@ -1,3 +1,4 @@
+import { fixtureRunner, acpRoute } from './acp-fixture.js';
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,14 +15,15 @@ const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 async function setup() {
   const root = await mkdtemp(join(tmpdir(), "pace-agent-format-")); roots.push(root);
-  return { root, store: new PaceStore(root), session: newSession(root, "manual") };
+  const session = newSession(root, "manual"); session.allowCrossProviderContext = true;
+  return { root, store: new PaceStore(root), session };
 }
-const a: Route = { agent: "codex", backend: "app-server", model: "shared", settings: { modeId: "native-mode-A", profileId: "profile-A" } };
+const a: Route = { agent: "codex", backend: "acp", model: "shared", settings: { modeId: "native-mode-A", profileId: "profile-A" } };
 const b: Route = { agent: "example", backend: "acp", model: "shared", settings: { modeId: "native-mode-B", options: { custom: "deep" } } };
 
 it("keeps schema validation strict while importing old conversations without modifying their source namespace", async () => {
   const { root, store, session } = await setup();
-  const legacy = { ...session } as Record<string, unknown>; delete legacy.schemaVersion;
+  const legacy = { ...session, route: { agent: "codex", backend: "app-server" } } as Record<string, unknown>; delete legacy.schemaVersion;
   const oldConfig = '{"models":[],"defaultRoute":{},"routingMode":"auto"}';
   const oldDir = join(root, "sessions", store.sessionDir(root).split("/").at(-1)!);
   await mkdir(oldDir, { recursive: true });
@@ -73,7 +75,7 @@ it("round-trips every role, settings and explicit delegation through stale warm 
   const metadata = (await new PaceStore(root).listSummaries(root))[0]!;
   for (const key of ["route", "planRoute", "manualWorkflow", "agentSessions"] as const) expect(metadata[key]).toEqual(session[key]);
   expect(metadata.verifier?.route).toEqual(b);
-  expect(JSON.parse(await readFile(cachePath, "utf8")).version).toBe(2);
+  expect(JSON.parse(await readFile(cachePath, "utf8")).version).toBe(3);
   store.releaseSession(session);
   expect(await new PaceStore(root).load(root, session.id)).toEqual(session);
   await expect(store.update(session, latest => Object.assign(latest, metadata))).rejects.toThrow("metadata");
@@ -134,7 +136,7 @@ it("keeps partial accounting after a crash and ignores late progress", async () 
 
 it("a concrete model without effort never contacts Vex", async () => {
   const { root, store, session } = await setup();
-  const route = { agent: "codex", backend: "app-server", model: "gpt-6.2-sol" };
+  const route = { agent: "codex", backend: "acp", model: "gpt-6.2-sol" };
   session.route = route;
   const choose = vi.fn(() => { throw new Error("must not route"); });
   const run = vi.fn(async () => ({ completed: true, result: "Done" }));
@@ -180,27 +182,10 @@ it("bounds transfer context and keeps context measurements separate for collidin
   expect(measuredContext(session)?.tokens).toBe(70);
 });
 
-it.each([undefined, "benchmark-profile"])("passes native profile IDs while keeping a fixed isolation profile (%s)", async fixedProfile => {
-  const { AppServerRunner } = await import('../src/integrations/app-server-runner.js');
-  const { root } = await setup();
-  const requests: { method: string; params: Record<string, unknown> }[] = [];
-  const runner = new AppServerRunner(emit => ({
-    setRequestHandler() {}, notify() {}, respond() {}, kill() {},
-    async request(method, params) {
-      requests.push({ method, params: params as Record<string, unknown> });
-      if (method === "thread/start") return { thread: { id: "native-profile-session" } };
-      if (method === "turn/start") {
-        emit({ method: "turn/completed", params: { threadId: "native-profile-session", turn: { id: "turn-profile", status: "completed" } } });
-        return { turn: { id: "turn-profile" } };
-      }
-      return {};
-    },
-  }), undefined, false, fixedProfile);
-  const result = await runner.run("Work", root, { ...a, settings: { profileId: "user-profile" } }, undefined, () => {}, undefined, "main", [], "request-approval", undefined, { disabled: true });
-  expect(requests.find(item => item.method === "thread/start")?.params.permissions).toBe(fixedProfile ?? "user-profile");
-  expect(requests.find(item => item.method === "turn/start")?.params.permissions).toBe(fixedProfile ?? "user-profile");
-  expect(requests.find(item => item.method === "turn/start")?.params.sandboxPolicy).toBeUndefined();
-  expect(result.agentSession).toEqual({ agent: a.agent, backend: a.backend, id: "native-profile-session" });
+it('preserves native profile identity through ACP without aliasing security modes', async () => {
+  const result = await fixtureRunner('echo').run('Work', process.cwd(), { ...acpRoute, settings: { profileId: 'user-profile' } }, undefined, () => {});
+  expect(JSON.parse(result.result).mode).toBe('permission-profile:user-profile');
+  await expect(fixtureRunner('echo').run('Work', process.cwd(), { ...acpRoute, settings: { profileId: 'missing-profile' } }, undefined, () => {})).rejects.toThrow('ACP mode is unavailable');
 });
 
 it("does not compact or checkpoint another harness's native session after a route selection", async () => {

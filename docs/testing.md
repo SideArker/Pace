@@ -26,9 +26,9 @@ npm run test:live -- --acp --agent=codex --features
 npm run test:live -- --acp --agent=agy --features
 ```
 
-Select one path per run. Native `--codex` uses the configured default model (`PACE_LIVE_MODEL` and `PACE_LIVE_EFFORT` can explicitly override the route), production `AppServerRunner`/`PaceStore`/`Orchestrator` and manual routing. It makes at most three invocations: a tool-written fixture plus a real question, a follow-up on the returned thread after reloading the v2 session with a new store, and cancellation of an active command. It also checks metadata identity and undo/save/reload without additional inference. The existing Linux isolation helper verifies the filesystem sandbox and uses disposable fixture, profile and storage directories.
+Select one path per run. `--codex` now uses production `AcpRunner` with an isolated Codex profile and the configured Codex ACP model (`PACE_LIVE_MODEL` and `PACE_LIVE_EFFORT` may override it). It checks a tool-written fixture and question, reload/resume, cancellation, metadata and undo. Profiles live in disposable owner-only directories beneath `~/.pace/benchmark-profiles/`, because native helper aliases cannot be created beneath `/tmp`; profiles are removed on completion or setup failure. Deterministic native sandbox CLI probes check denied host/auth/symlink reads, denied network, workspace writes and read-only history before inference. No App Server is launched.
 
-The `--acp` paths exercise production `Orchestrator`/`PaceStore`/`AgentRuntime`/`AcpRunner` against the pinned `codex-acp` adapter or local `agy acp` binary (`--mode=<modeId>` can override the native mode). The default `--acp` run verifies a project file write and structured question, session reload and native resume without duplicate replay, and cancellation of an active command verified past its original deadline. `--imported` creates a v1 Codex App Server conversation, imports it on demand into v2, switches the route to Codex ACP, and verifies native thread continuation with unchanged source bytes. `--features` verifies PNG image input, mid-turn steering (`_session/steering` on Codex; concurrent prompt with incomplete accounting on AGY), and on Codex ACP native `/compact` lifecycle completion followed by marker recall. Missing authentication, quota or model access is unavailable evidence, not a pass.
+The `--acp` paths exercise production `Orchestrator`/`PaceStore`/`AgentRuntime`/`AcpRunner` against the pinned `codex-acp` adapter or local `agy acp` binary (`--mode=<modeId>` can override the native mode). The default `--acp` run verifies a project file write and structured question, session reload and native resume without duplicate replay, and cancellation of an active command verified past its original deadline. `--imported` seeds a native Codex session through ACP, encodes the synthetic saved history in the legacy format, imports it on demand into v2, and verifies continuation through ACP with unchanged source bytes. It does not launch the removed backend. `--features` verifies PNG image input, mid-turn steering (`_session/steering` on Codex; concurrent prompt with incomplete accounting on AGY), and on Codex ACP native `/compact` lifecycle completion followed by marker recall. Missing authentication, quota or model access is unavailable evidence, not a pass.
 
 The Vex path requires an explicitly configured provider, makes one bounded decision with a 45-second timeout, and checks its contract and membership in the supplied choices. Usage/billing are unknown because its contract does not expose them. No subjective routing-quality assertion is made.
 
@@ -42,14 +42,14 @@ Manual terminal checks should cover Ctrl+J and modified Enter, Ctrl+Left/Right q
 
 ## Agent contract, ACP runtime and persistence
 
-Codex App Server remains the default backend and automatic routing pool in Stage 2; Codex ACP and AGY ACP are manually selectable. Native App Server tests do not establish ACP parity.
+Codex ACP is the default backend; AGY ACP is available manually and, after conversation context-sharing opt-in, to automatic routing. App Server remains only a historical backend label in compatibility data.
 For runner, ACP protocol/replay/ownership, remote host v2, persistence, older-conversation compatibility and workflow changes, run:
 
 ```bash
 npm run build
 npm run benchmark:check
 npm test -- tests/sessions.test.ts tests/session-revisions.test.ts tests/workflow-session.test.ts tests/durable-workflow.test.ts tests/conversation-metadata.test.ts tests/legacy-conversations.test.ts
-npm test -- tests/router.test.ts tests/routing-selection.test.ts tests/execution.test.ts tests/app-server-progress.test.ts tests/app-server-steering.test.ts tests/compact.test.ts tests/usage-attribution.test.ts tests/models.test.ts tests/agent-format.test.ts
+npm test -- tests/router.test.ts tests/routing-selection.test.ts tests/execution.test.ts tests/acp-progress.test.ts tests/acp-runner.test.ts tests/compact.test.ts tests/usage-attribution.test.ts tests/models.test.ts tests/agent-format.test.ts
 npm test -- tests/acp-runner.test.ts tests/acp-routing.test.ts tests/pace-memory-mcp.test.ts tests/functions-menu.test.tsx tests/exec-cli.test.ts tests/planning.test.ts tests/checkpoint.test.ts tests/compaction-accounting.test.ts tests/question-interactions.test.tsx tests/global-memory.test.ts tests/remote-domain.test.ts tests/remote-host.test.ts tests/remote-projection.test.ts tests/session-ownership.test.ts tests/routing-prompts.test.ts tests/manifest.test.ts
 ```
 
@@ -59,3 +59,32 @@ role attribution. Older-conversation tests check normal continuation, saved rout
 native resume, artifact/file-history access, unchanged source files and repeated
 loads without duplicate import. Synthetic harness tests do not prove real
 cross-provider authentication, tools, native modes or ACP behavior.
+
+## Stage 3 routing and removal gate
+
+```bash
+cd /home/SideArker/Projects/Vex
+npm run build
+npm run check
+npm test
+npm pack --dry-run
+cd /home/SideArker/Projects/Pace
+export VEX_SERVER_PATH=/home/SideArker/Projects/Vex/dist/index.js
+npm run build
+npm run benchmark:check
+npm run test:live:check
+npm test
+rg -n 'AppServerRunner|CodexRunner|CodexRunError|app-server-|app-server' src scripts tests
+```
+
+The final search permits historical labels, migration fixtures and assertions rejecting the removed backend. An executable caller is a failed cleanup gate. Vex's ordinary bounded decisions remain at 2–12 options; routing accepts 1–64. `tests/stage3-routing.test.ts` covers executable v2 migration versus historical authorship, colliding identities, all 64 choices, raw session-path omission and revocation before inference. `tests/vex-contract.test.ts` exercises 2/13/24/64 choices through the actual selected MCP process with a loopback provider stub. This is contract evidence, not live inference or routing-quality evidence.
+
+New opt-in live routing path:
+
+```bash
+VEX_SERVER_PATH=/home/SideArker/Projects/Vex/dist/index.js npm run test:live -- --routing --allow-synthetic-transfer
+```
+
+Review account/workspace terms, enabled native tools and quota before invoking it. `PACE_LIVE_MODEL`/`PACE_LIVE_EFFORT` select Codex; `AGY_LIVE_MODEL`/`AGY_LIVE_EFFORT` select AGY. No unavailable model is silently substituted. The suite uses a disposable store/project, no Pace memory, at most 12 native runtime calls and 30 Vex decisions, a six-minute suite deadline and 90-second turn deadlines. It checks each agent through auto routing, a common-pool Vex choice without prescribing a winner, delegated AGY scout → Codex implementation → AGY verifier, and main-role A → B → A context/native-ID continuity after reload. Its synthetic opt-in does not modify user conversation consent. Unknown quota/account access and unavailable providers remain missing evidence, not pass. Codex ACP/AGY own native configuration still applies; this test is not a universal OS sandbox for AGY.
+
+Distribution without `VEX_SERVER_PATH` requires a separately verified new Vex package/dependency and installation test. The local development gate does not publish to npm or prove registry tags. Release policy preserves Stable/`latest`, isolates Dev, and keeps Legacy installation available; publication and deprecation are separate tasks.

@@ -1,13 +1,13 @@
-import { spawn } from "node:child_process";
-import { PACE_VERSION } from "../shared/version.js";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-
-export type UsageWindow = { usedPercent: number; windowDurationMins: number | null; resetsAt?: number };
-export type UsageLimits = { primary?: UsageWindow; secondary?: UsageWindow };
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { readCodexStatus } from './agent-status.js';
+import { inspectAgentInstallation } from './agent-login.js';
+import type { AcpAgent } from './acp-process.js';
+export type UsageWindow = { label?: string; usedPercent: number; windowDurationMins: number | null; resetsAt?: number };
+export type UsageLimits = { primary?: UsageWindow; secondary?: UsageWindow; windows?: UsageWindow[] };
 export type UsageWarningLevels = Partial<Record<"5h" | "7d", 50 | 25 | 10>>;
 
-export function usageWarnings(limits: UsageLimits, previous: UsageWarningLevels): {
+export function usageWarnings(limits: UsageLimits, previous: UsageWarningLevels, agent = "Codex"): {
   levels: UsageWarningLevels;
   messages: string[];
 } {
@@ -19,7 +19,7 @@ export function usageWarnings(limits: UsageLimits, previous: UsageWarningLevels)
     const remaining = 100 - window.usedPercent;
     const threshold = ([10, 25, 50] as const).find(value => remaining < value);
     if (threshold && (!previous[label] || threshold < previous[label])) {
-      messages.push(`Codex ${label} usage warning: ${remaining.toFixed(1)}% remaining (below ${threshold}%).`);
+      messages.push(`${agent} ${label} usage warning: ${remaining.toFixed(1)}% remaining (below ${threshold}%).`);
     }
     if (threshold) levels[label] = threshold;
     else delete levels[label];
@@ -51,52 +51,49 @@ export function parseUsageLimits(value: unknown): UsageLimits | undefined {
   return primary || secondary ? { primary, secondary } : undefined;
 }
 
-export async function readUsageLimits(): Promise<UsageLimits | undefined> {
-  try {
-    const require = createRequire(import.meta.url);
-    const packagePath = require.resolve("@openai/codex/package.json");
-    const codexPath = join(dirname(packagePath), "bin", "codex.js");
-    return await new Promise(resolve => {
-      const child = spawn(process.execPath, [codexPath, "app-server", "--stdio"], {
-        windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
-      });
-      let finished = false;
-      const finish = (limits?: UsageLimits) => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timeout);
-        child.kill();
-        resolve(limits);
-      };
-      const timeout = setTimeout(() => finish(), 8000);
-      let buffer = "";
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => {
-        buffer += chunk;
-        if (buffer.length > 1_000_000) return finish();
-        let newline: number;
-        while ((newline = buffer.indexOf("\n")) >= 0) {
-          const line = buffer.slice(0, newline).trim();
-          buffer = buffer.slice(newline + 1);
-          if (!line) continue;
-          let message: { id?: number; result?: unknown; error?: unknown };
-          try { message = JSON.parse(line); } catch { continue; }
-          if (message.id === 1 && !message.error) {
-            child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
-            child.stdin.write(JSON.stringify({ id: 2, method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } }) + "\n");
-          }
-          if (message.id === 1 && message.error) finish();
-          if (message.id === 2) finish(message.error ? undefined : parseUsageLimits(message.result));
-        }
-      });
-      child.on("error", () => finish());
-      child.on("close", () => finish());
-      child.stdin.on("error", () => finish());
-      child.stdin.write(JSON.stringify({ id: 1, method: "initialize", params: {
-        clientInfo: { name: "pace", title: "Pace", version: PACE_VERSION }, capabilities: null,
-      } }) + "\n");
-    });
-  } catch {
-    return undefined;
+
+export function parseCodexStatus(text: string): UsageLimits | undefined {
+  const windows: UsageWindow[] = [];
+  for (const match of text.matchAll(/\*\*([^*]+):\*\*\s*(\d+(?:\.\d+)?)% left/g)) {
+    const label = match[1]!;
+    const count = /([\d.]+)([mhd]) limit/i.exec(label);
+    const minutes = /weekly/i.test(label) ? 10080 : count ? Number(count[1]) * ({ m: 1, h: 60, d: 1440 }[count[2]!.toLowerCase()] ?? 1) : null;
+    const left = Number(match[2]);
+    if (left <= 100) windows.push({ label, usedPercent: 100 - left, windowDurationMins: minutes });
   }
+  return windows.length ? { primary: windows[0], secondary: windows[1], windows } : undefined;
+}
+export function parseAgyUsage(value: unknown): UsageLimits | undefined {
+  const groups = (value as { command?: { data?: { groups?: unknown } } })?.command?.data?.groups;
+  if (!Array.isArray(groups)) return;
+  const windows: UsageWindow[] = [];
+  for (const group of groups) {
+    if (!group || typeof group.name !== 'string' || !Array.isArray(group.buckets)) continue;
+    for (const bucket of group.buckets) {
+      const fraction = bucket?.remaining_fraction;
+      if (typeof fraction !== 'number' || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) continue;
+      const reset = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) / 1000 : NaN;
+      windows.push({ label: `${group.name} · ${bucket.window === 'weekly' ? '7d' : bucket.window === '5h' ? '5h' : 'Limit'}`, usedPercent: (1 - fraction) * 100,
+        windowDurationMins: bucket.window === 'weekly' ? 10080 : bucket.window === '5h' ? 300 : null,
+        ...(Number.isFinite(reset) ? { resetsAt: reset } : {}) });
+    }
+  }
+  return windows.length ? { primary: windows[0], secondary: windows[1], windows } : undefined;
+}
+export async function readUsageLimits(agent: AcpAgent = 'codex', project = process.cwd()): Promise<UsageLimits | undefined> {
+  if (agent === 'codex') return parseCodexStatus(await readCodexStatus(project));
+  const result = await promisify(execFile)('agy', ['usage', '--json'], { cwd: project, timeout: 15_000, maxBuffer: 256 * 1024 });
+  return parseAgyUsage(JSON.parse(result.stdout));
+}
+export type AgentUsage = { agent: AcpAgent; limits?: UsageLimits; error?: string };
+export async function readInstalledUsage(project = process.cwd()): Promise<AgentUsage[]> {
+  const readings = await Promise.all((['codex', 'agy'] as const).map(async agent => {
+    const installation = await inspectAgentInstallation(agent, project, false);
+    if (!installation.installed) return undefined;
+    try {
+      const limits = await readUsageLimits(agent, project);
+      return { agent, limits, ...(!limits ? { error: 'Account limits unavailable' } : {}) };
+    } catch { return { agent, error: 'Account limits unavailable; check /agents' }; }
+  }));
+  return readings.filter((item): item is NonNullable<typeof item> => !!item);
 }

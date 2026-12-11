@@ -23,7 +23,7 @@ afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "pace-ui-workflow-")); roots.push(root);
   const store = new PaceStore(join(root, "storage")); const source = newSession(root, "manual", "planning");
-  const config: Config = { schemaVersion: 2, routingMode: "manual", models: [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium"] }], defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, skillFolder: null };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", models: [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium"] }], defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "medium" }, skillFolder: null };
   source.route = config.defaultRoute; source.plan = "# Full current plan\nImplement all requirements."; source.title = "Plan";
   source.activeTask = { id: "task", originalRequest: "Plan full feature", instructions: [], assessment: "partial", workflow: { version: 1, generation: 1, shape: "plan", stage: "plan", mainRoute: config.defaultRoute, mainThreadId: "main-thread", source: "user" } };
   source.threadId = "main-thread"; source.threadTurnCount = 16;

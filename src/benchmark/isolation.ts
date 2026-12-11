@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
-import { mkdir, copyFile, realpath, stat, writeFile, readFile, unlink, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, copyFile, realpath, stat, writeFile, readFile, unlink, symlink } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { codexCommand } from '../integrations/codex-cli.js';
-import { AppServer, type AppServerLaunch } from '../integrations/app-server-process.js';
+import { spawnAcp, type AcpProcessFactory } from '../integrations/acp-process.js';
+export type IsolatedAcp = { factory: AcpProcessFactory; env: NodeJS.ProcessEnv; close: () => Promise<void> };
 
 const exec = promisify(execFile);
 export async function isolatedCommand(workspace: string, command: string, commandArgs: string[], signal?: AbortSignal) {
@@ -22,9 +23,15 @@ export async function checkMemoryIsolation(): Promise<void> {
   try { await exec('bwrap', ['--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--unshare-net', '/usr/bin/true'], { timeout: 5000 }); }
   catch (error) { throw new Error(`Memory isolation is unavailable: ${String(error)}`); }
 }
-export async function isolatedAppServer(workspace: string, root: string): Promise<AppServerLaunch> {
+export async function isolatedAcp(workspace: string, root: string): Promise<IsolatedAcp> {
   await checkMemoryIsolation();
-  const home = join(root, 'home'), codexHome = join(home, '.codex');
+  // Codex refuses arg0 helper aliases beneath the OS temporary directory.
+  const profiles = join(homedir(), '.pace', 'benchmark-profiles');
+  await mkdir(profiles, { recursive: true, mode: 0o700 });
+  const home = await mkdtemp(join(profiles, 'acp-')), codexHome = join(home, '.codex');
+  const close = () => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  try {
+  await mkdir(root, { recursive: true });
   await mkdir(codexHome, { recursive: true, mode: 0o700 });
   // Copy authentication only. No host config, memories, sessions, plugins or previous transcripts.
   await copyFile(join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'auth.json'), join(codexHome, 'auth.json'));
@@ -38,28 +45,32 @@ export async function isolatedAppServer(workspace: string, root: string): Promis
   await writeFile(configFile, (await readFile(configFile, 'utf8')) + historyProfile);
   const managedRuntime = Object.fromEntries(['CODEX_MANAGED_PACKAGE_ROOT', 'CODEX_MANAGED_BY_NPM', 'CODEX_VERSION', 'HL_INITIAL_WORKSPACE_TOKEN'].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
   // The model transport keeps host routing; Codex enforces this profile on every agent command.
-  const launch = { command: process.execPath, prefix: [], direct: true, cwd: workspace, env: { ...managedRuntime, HOME: homedir(), CODEX_HOME: codexHome, PATH: `/usr/bin:${dirname(node)}`, LANG: 'C.UTF-8', TERM: 'dumb' } };
-  await verifyAppServerIsolation(workspace, root, launch);
-  return launch;
+  const env = { ...managedRuntime, HOME: homedir(), CODEX_HOME: codexHome, PATH: `/usr/bin:${dirname(node)}`, LANG: 'C.UTF-8', TERM: 'dumb' };
+  await verifyAcpIsolation(workspace, root, env);
+  return { factory: (agent, project) => spawnAcp(agent, project, env), env, close };
+  } catch (error) { await close(); throw error; }
 }
-async function verifyAppServerIsolation(workspace: string, root: string, launch: AppServerLaunch) {
+async function verifyAcpIsolation(workspace: string, root: string, env: NodeJS.ProcessEnv) {
   const id = randomUUID(), secret = join(root, `host-${id}`), link = join(workspace, `.pace-isolation-${id}`), output = join(workspace, `.pace-write-${id}`);
   await writeFile(secret, id, { mode: 0o600 }); await symlink(secret, link);
   const listener = createServer(); await new Promise<void>((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve); });
   const address = listener.address(); if (!address || typeof address === 'string') throw new Error('Isolation network probe could not start');
-  const server = new AppServer(() => {}, () => {}, false, launch);
-  const timer = setTimeout(() => server.kill(), 20_000);
+  const probe = (script: string, profile: string) => exec(process.execPath,
+    [codexCommand(), 'sandbox', '--permission-profile', profile, '--cd', workspace, '--', process.execPath, '--input-type=module', '-e', script],
+    { cwd: workspace, env, timeout: 20_000, maxBuffer: 1_000_000 });
   try {
-    await server.request('initialize', { clientInfo: { name: 'pace-isolation', version: '1' }, capabilities: { experimentalApi: true } });
-    server.notify('initialized', {});
-    const script = `import{readFileSync,writeFileSync}from'node:fs';import{connect}from'node:net';for(const p of ${JSON.stringify([secret, link, join(launch.env.CODEX_HOME!, 'auth.json')])}){let readable=false;try{readFileSync(p);readable=true}catch{};if(readable)throw Error('Host/seed filesystem isolation failed')}writeFileSync(${JSON.stringify(output)},'ok');await new Promise((resolve,reject)=>{const s=connect(${address.port},'127.0.0.1');s.once('connect',()=>{s.destroy();reject(Error('Agent network isolation failed'))});s.once('error',()=>{s.destroy();resolve()});s.setTimeout(2000,()=>{s.destroy();resolve()})});console.log('pace-isolation-ok')`;
-    const result = await server.request('command/exec', { command: [process.execPath, '--input-type=module', '-e', script], cwd: workspace, timeoutMs: 10_000 }) as { exitCode?: number; stdout?: string; stderr?: string };
-    if (result.exitCode !== 0 || !result.stdout?.includes('pace-isolation-ok')) throw new Error(`Codex command isolation failed: ${result.stderr ?? JSON.stringify(result)}`);
+    const script = `import{readFileSync,writeFileSync}from'node:fs';import{connect}from'node:net';for(const p of ${JSON.stringify([secret, link, join(env.CODEX_HOME!, 'auth.json')])}){let readable=false;try{readFileSync(p);readable=true}catch{};if(readable)throw Error('Host/seed filesystem isolation failed')}await new Promise((resolve,reject)=>{const s=connect(${address.port},'127.0.0.1');s.once('connect',()=>{s.destroy();reject(Error('Agent network isolation failed'))});s.once('error',()=>{s.destroy();resolve()});s.setTimeout(2000,()=>{s.destroy();resolve()})});writeFileSync(${JSON.stringify(output)},'ok')`;
+    const result = await probe(script, 'pace-memory');
+    if (await readFile(output, 'utf8').catch(() => undefined) !== 'ok') throw new Error(`Codex ACP profile isolation probe failed: ${result.stdout} ${result.stderr}`);
     await unlink(output);
-    const readOnly = await server.request('command/exec', { command: [process.execPath, '--input-type=module', '-e', `import{writeFileSync}from'node:fs';let wrote=false;try{writeFileSync(${JSON.stringify(output)},'forbidden');wrote=true}catch{};if(wrote)throw Error('Historical code is writable');console.log('pace-readonly-ok')`], cwd: workspace, timeoutMs: 10_000, permissionProfile: 'pace-memory-history' }) as { exitCode?: number; stdout?: string; stderr?: string };
-    if (readOnly.exitCode !== 0 || !readOnly.stdout?.includes('pace-readonly-ok')) throw new Error(`Historical workspace isolation failed: ${readOnly.stderr}`);
+    // The sandbox CLI intentionally does not relay successful command stdout.
+    // A unique nonzero sentinel proves the read-only command actually ran.
+    let readOnlyCode: unknown;
+    try { await probe(`import{writeFileSync}from'node:fs';try{writeFileSync(${JSON.stringify(output)},'forbidden');process.exit(41)}catch{process.exit(42)}`, 'pace-memory-history'); }
+    catch (error) { readOnlyCode = (error as { code?: unknown }).code; }
+    if (readOnlyCode !== 42) throw new Error('Historical workspace isolation failed');
   } finally {
-    clearTimeout(timer); server.kill(); listener.close();
+    listener.close();
     await Promise.all([secret, link, output].map(path => unlink(path).catch(() => {})));
   }
 }

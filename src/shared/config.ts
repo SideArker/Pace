@@ -17,31 +17,31 @@ export const DEFAULT_CONFIG: Config = {
   schemaVersion: 2,
   models: [
     {
-      agent: "codex", backend: "app-server",
+      agent: "codex", backend: "acp",
       model: "gpt-6-luna",
       efforts: ["low", "medium", "high"],
       defaultEffort: "low",
     },
     {
-      agent: "codex", backend: "app-server",
+      agent: "codex", backend: "acp",
       model: "gpt-6.2-sol",
       efforts: ["medium", "high", "xhigh", "ultra"],
       defaultEffort: "high",
     },
     {
-      agent: "codex", backend: "app-server",
+      agent: "codex", backend: "acp",
       model: "gpt-6.1-terra",
       efforts: ["medium", "high"],
       defaultEffort: "medium",
     },
     {
-      agent: "codex", backend: "app-server",
+      agent: "codex", backend: "acp",
       model: "gpt-6.2-astra",
       efforts: ["high", "xhigh", "ultra"],
       defaultEffort: "high",
     },
   ],
-  defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.2-sol", effort: "high" },
+  defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "high" },
   routingMode: "auto",
   approvalMode: "request-approval",
   colorScheme: "christmas",
@@ -64,6 +64,10 @@ export function isRoute(value: unknown): value is Route {
     (value.effort === undefined || typeof value.effort === "string" && !!value.effort) &&
     (value.selection === undefined || value.selection === "vex" && value.effort === undefined) &&
     (value.settings === undefined || isNativeSettings(value.settings));
+}
+/** Compatibility applies to executable routes, never historical attempt authorship. */
+export function migrateCodexRoute<T extends import("./types.js").AgentIdentity>(route: T): T {
+  return route.agent === "codex" && route.backend === "app-server" ? { ...route, backend: "acp" } : route;
 }
 export function sameAgent(a: import("./types.js").AgentIdentity, b: import("./types.js").AgentIdentity): boolean {
   return a.agent === b.agent && a.backend === b.backend;
@@ -91,6 +95,9 @@ export function parseConfig(value: unknown): Config {
     if (item.settings !== undefined && (!isRecord(item.settings) || !Object.values(item.settings).every(setting =>
       isRecord(setting) && typeof setting.id === "string" && Array.isArray(setting.values) && setting.values.every(value => typeof value === "string") &&
       (setting.default === undefined || setting.values.includes(setting.default as string))))) throw new Error("Invalid model settings catalog");
+    if (item.capabilities !== undefined && (!isRecord(item.capabilities) || !Object.values(item.capabilities).every(capability =>
+      isRecord(capability) && ["available", "partial", "unknown", "unavailable"].includes(String(capability.status)) &&
+      (capability.detail === undefined || typeof capability.detail === "string")))) throw new Error("Invalid runtime capabilities");
     if (
       item.defaultEffort !== undefined &&
       !item.efforts.includes(item.defaultEffort)
@@ -104,6 +111,7 @@ export function parseConfig(value: unknown): Config {
     return {
       agent: item.agent, backend: item.backend,
       settings: item.settings as ModelOption["settings"],
+      ...(item.capabilities ? { capabilities: item.capabilities as ModelOption["capabilities"] } : {}),
       model: item.model,
       efforts: [...new Set(item.efforts)] as Effort[],
       defaultEffort: item.defaultEffort as Effort | undefined,
@@ -140,8 +148,11 @@ export function parseConfig(value: unknown): Config {
     schemaVersion: 2,
     colorScheme: (value.colorScheme ?? "christmas") as Config["colorScheme"],
     seasonalThemeApplied: value.seasonalThemeApplied as string | undefined,
-    models,
-    defaultRoute,
+    models: [...new Map([...models.filter(item => item.backend === "app-server"), ...models.filter(item => item.backend !== "app-server")].map(item => {
+      const migrated = migrateCodexRoute(item);
+      return [JSON.stringify([migrated.agent, migrated.backend, migrated.model]), migrated];
+    })).values()],
+    defaultRoute: migrateCodexRoute(defaultRoute),
     routingMode: value.routingMode,
     approvalMode: (value.approvalMode ?? "request-approval") as Config["approvalMode"],
     skillFolder: value.skillFolder as string | null | undefined,
@@ -150,7 +161,7 @@ export function parseConfig(value: unknown): Config {
   };
 }
 
-/** Stage 2 keeps global automatic routing on the existing Codex transport. */
+/** Only supported native ACP harnesses participate in automatic routing. */
 export function automaticModels(models: ModelOption[]): ModelOption[] {
-  return models.filter(model => model.enabled !== false && model.agent === "codex" && model.backend === "app-server");
+  return models.filter(model => model.enabled !== false && ["codex", "agy"].includes(model.agent) && model.backend === "acp");
 }

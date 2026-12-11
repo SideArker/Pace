@@ -20,9 +20,10 @@ it('connects to the installed Vex MCP server', async () => {
   }
 }, 20_000);
 
-it('routes through the installed Vex process using a local provider stub', async () => {
+it.each([2, 13, 24, 64])('routes %i choices through the selected Vex MCP process using a local provider stub', async count => {
   const root = await mkdtemp(join(tmpdir(), 'pace-vex-contract-'));
   const requests: unknown[] = [];
+  const options = Array.from({ length: count }, (_, i) => ({ id: i === 0 ? 'first' : i === 1 ? 'second' : `extra-${i}`, description: `Fixture route ${i}` }));
   const provider = createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8');
@@ -32,7 +33,7 @@ it('routes through the installed Vex process using a local provider stub', async
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ answers: { decision: {
         type: 'choice', choice: 'first', confidence: 0.6,
-        probabilities: { first: 0.49, second: 0.5, __jev_abstain__: 0.01 },
+        probabilities: { ...Object.fromEntries(options.map(option => [option.id, 0])), first: 0.49, second: 0.5, __jev_abstain__: 0.01 },
       } } }));
     });
   });
@@ -45,13 +46,13 @@ it('routes through the installed Vex process using a local provider stub', async
   try {
     await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
     const result = await router.choose({ question: 'Choose a route', context: { task: 'local integration check' },
-      options: [{ id: 'first', description: 'First route' }, { id: 'second', description: 'Second route' }],
+      options,
       constraints: 'Choose the highest probability.', decisionType: 'routing' });
     expect(result).toMatchObject({ contractVersion: '1', choice: 'second', abstained: false,
       probabilities: { first: 0.49, second: 0.5 } });
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ questions: { decision: { type: 'choice', criteria: {
-      first: 'First route', second: 'Second route',
+      ...Object.fromEntries(options.map(option => [option.id, option.description])),
     } } } });
   } finally {
     await router.close();

@@ -25,7 +25,7 @@
     "CHANGELOG.md",
     "skills/"
   ],
-  "description": "Independent terminal coding client powered by Codex App Server, with optional Vex model routing and a VS Code plan reader.",
+  "description": "Terminal coding client for native Codex and AGY agents over ACP, with Vex routing and a VS Code plan reader.",
   "bin": {
     "pace": "dist/entrypoints/cli.js",
     "vex": "bin/vex.js",
@@ -44,7 +44,8 @@
     "prepare": "npm run build",
     "release:check": "npm run build && npm run benchmark:check && npm test",
     "prepublishOnly": "npm run release:check && npm audit --omit=dev --audit-level=high",
-    "test:live": "tsx scripts/live-smoke.ts"
+    "test:live": "tsx scripts/live-smoke.ts",
+    "test:live:check": "tsc -p scripts/tsconfig.json"
   },
   "repository": {
     "type": "git",

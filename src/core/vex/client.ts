@@ -45,6 +45,7 @@ export function vexServerPath(): string | undefined {
 
 export class VexRouter {
   private client?: Client;
+  private maxChoices = 12;
   private connecting?: Promise<void>;
   constructor(
     readonly serverPath = vexServerPath(),
@@ -129,6 +130,9 @@ export class VexRouter {
         }
         if (!tools.tools.some((tool) => tool.name === "vex_choose"))
           throw new VexDiagnosticError("tool validation", "Vex MCP does not offer vex_choose");
+        const schema = tools.tools.find(tool => tool.name === "vex_choose")?.inputSchema;
+        const options = schema?.properties?.options as { maxItems?: number } | undefined;
+        this.maxChoices = options?.maxItems ?? 12;
         this.client = client;
       } catch (error) {
         await transport.close().catch(() => {});
@@ -143,6 +147,7 @@ export class VexRouter {
   async choose(request: VexRequest): Promise<unknown> {
     const projected = projectVexRequest(request);
     await this.start();
+    if (request.options.length > this.maxChoices) throw new Error(`Selected Vex MCP supports at most ${this.maxChoices} choices. Build the Stage 3 Vex and set VEX_SERVER_PATH to its dist/index.js.`);
     const result = await this.client!.callTool(
       { name: "vex_choose", arguments: projected.request },
       undefined,

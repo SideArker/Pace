@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
-import { AppServerRunner, type AgentRunner, type Progress } from '../transports.js';
+import { CodexBenchmarkRunner, type AgentRunner, type Progress } from '../transports.js';
 import { assertDebug, atomicJson, hash } from '../storage.js';
 import { beginTrial, finishTrial, checkControl } from '../control.js';
 import { handoffPrompt, structuredHandoff } from '../../core/orchestrator-helpers.js';
@@ -28,10 +28,16 @@ export function parseFreshSuite(value: unknown): FreshSuite {
       !isRecord(task.files) || !Object.keys(task.files).length || Object.entries(task.files).some(([path, content]) => isAbsolute(path) || /(^|[\/\\])(?:\.\.|\.git)(?:[\/\\]|$)/.test(path) || path.includes('\\') || typeof content !== 'string')) throw new Error('Invalid matched completion task');
     ids.add(task.id);
   }
-  return value as unknown as FreshSuite;
+  const nativeRoute = (route: unknown): Route => {
+    const selected = route as Route;
+    if (selected.agent !== undefined && selected.agent !== "codex" || selected.backend !== undefined && !["app-server", "acp"].includes(selected.backend))
+      throw new Error("Matched completion benchmarks require Codex ACP");
+    return { ...selected, agent: "codex", backend: "acp" };
+  };
+  return { ...value, scout: nativeRoute(value.scout), completion: nativeRoute(value.completion) } as unknown as FreshSuite;
 }
 
-export async function runFreshCompletion({ suite, repeats, out, signal, runner = new AppServerRunner(undefined, undefined, false), prompts = DEFAULT_ROUTING_PROMPTS }: {
+export async function runFreshCompletion({ suite, repeats, out, signal, runner = new CodexBenchmarkRunner(), prompts = DEFAULT_ROUTING_PROMPTS }: {
   suite: FreshSuite; repeats: number; out: string; signal?: AbortSignal; runner?: AgentRunner; prompts?: RoutingPrompts;
 }): Promise<void> {
   assertDebug();

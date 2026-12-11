@@ -9,7 +9,7 @@ function fixture() {
   session.activeTask = { id: "task", originalRequest: "Implement the feature", instructions: [], criteria: [
     { id: "api", text: "Preserve API", required: true }, { id: "tests", text: "Pass checks", required: true },
   ] };
-  const attempt: StageAttempt = { id: "attempt", taskId: "task", role: "main", generation: 1, stage: "final", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now",
+  const attempt: StageAttempt = { id: "attempt", taskId: "task", role: "main", generation: 1, stage: "final", status: "completed", route: { agent: "codex", backend: "acp" }, startedAt: "now",
     taskCriteria: structuredClone(session.activeTask.criteria), observations: [
       { kind: "answer", text: "All tests passed (agent declaration)" },
       { kind: "activity", text: "command: npm test\nAssertions passed\nOutcome: success" },

@@ -165,7 +165,7 @@ it('explains unknown account windows, stale data and unavailable price estimates
   expect(output).toContain('last reading');
   expect(limits).toEqual(original);
   const usage = { input_tokens: 1234, output_tokens: 45, cached_input_tokens: 0, cache_write_input_tokens: 0, reasoning_output_tokens: 0 };
-  const text = formatLiveUsage(usage, { agent: "codex", backend: "app-server", model: 'unpriced-model'  });
+  const text = formatLiveUsage(usage, { agent: "codex", backend: "acp", model: 'unpriced-model'  });
   expect(text).toContain('1.2k input tokens · 45 output tokens');
   expect(text).toContain('API estimate unavailable');
   expect(text).not.toContain('$0');
