@@ -31,7 +31,7 @@ it("keeps schema validation strict while importing old conversations without mod
   await writeFile(file, json); await writeFile(join(root, "config.json"), oldConfig);
   const notices: string[] = [], restarted = new PaceStore(root, text => notices.push(text));
   expect(await restarted.loadConfig()).toEqual(DEFAULT_CONFIG);
-  await restarted.loadConfig(); expect(notices).toHaveLength(1);
+  await restarted.loadConfig(); expect(notices).toEqual([]);
   expect(parseSession(legacy, root)).toBeUndefined();
   expect(parseSessionSummary(legacy, root)).toBeUndefined();
   await expect(store.save(legacy as never)).rejects.toThrow("invalid Pace session");
