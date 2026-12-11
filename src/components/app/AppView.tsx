@@ -80,6 +80,9 @@ export function AppView({ model }: { model: AppController }) {
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
   const hasVisibleActivity = liveLines.some(line => line.activity && !line.activity.completed);
 
+  const fullScreen = terminalTooSmall(terminalColumns, terminalRows) || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
+    !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
+  const screen = (() => {
   if (terminalTooSmall(terminalColumns, terminalRows)) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
   </Box>;
@@ -138,13 +141,6 @@ export function AppView({ model }: { model: AppController }) {
   return (
     // Ink clears the terminal on every update when the live frame exceeds the viewport.
     <Box flexDirection="column" paddingX={1} width={terminalColumns} maxHeight={Math.max(1, terminalRows - 1)} overflowY="hidden">
-      <Static key={staticKey} items={staticItems} style={{ width: contentWidth }}>
-        {(item, index) => item.kind === "logo"
-          ? <HeaderLogo key="logo" width={contentWidth} />
-          : item.kind === "status"
-            ? <HeaderStatus key="status" project={session?.projectPath ?? project} vexState={vexState} sessionKind={session?.kind} width={contentWidth} />
-            : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} />}
-      </Static>
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
         {passive && liveLines.length ? <Text dimColor>Live update · Ctrl+O {outputsExpanded ? "collapse" : "expand"} details</Text> : null}
@@ -236,4 +232,19 @@ export function AppView({ model }: { model: AppController }) {
       /> : null}
     </Box>
   );
+  })();
+  // Ink can retain a freed descendant Static node when an entire screen is removed.
+  // Keep history mounted at a stable root position across manager transitions.
+  return <>
+    <Box width={terminalColumns} paddingX={1}>
+      <Static key={staticKey} items={fullScreen ? [] : staticItems} style={{ width: contentWidth }}>
+        {(item, index) => item.kind === "logo"
+          ? <HeaderLogo key="logo" width={contentWidth} />
+          : item.kind === "status"
+            ? <HeaderStatus key="status" project={session?.projectPath ?? project} vexState={vexState} sessionKind={session?.kind} width={contentWidth} />
+            : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} />}
+      </Static>
+    </Box>
+    {screen}
+  </>;
 }
