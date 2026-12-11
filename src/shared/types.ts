@@ -40,6 +40,12 @@ export type ContextMeasurement = {
   windowTokens: number;
   model?: string;
 };
+export type UsageDisplayMode = "smart" | "pinned" | "off";
+export type UsageDisplayConfig = {
+  mode: UsageDisplayMode;
+  pinned?: string[];
+  maxBars?: number;
+};
 export type Config = {
   schemaVersion: 2;
   colorScheme?: import("./colors.js").ColorScheme;
@@ -51,6 +57,7 @@ export type Config = {
   skillFolder?: string | null;
   disabledSkills?: string[];
   autoLaunchSkills?: string[];
+  usageDisplay?: UsageDisplayConfig;
 };
 export type PublicEntry = {
   id: string; at: string; attemptId?: string; role: AgentRole;

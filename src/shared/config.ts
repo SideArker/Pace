@@ -1,5 +1,5 @@
 import { COLOR_SCHEMES, type ColorScheme } from "./colors.js";
-import type { Config, Effort, ModelOption, Route } from "./types.js";
+import type { Config, Effort, ModelOption, Route, UsageDisplayConfig, UsageDisplayMode } from "./types.js";
 export const EFFORTS: readonly Effort[] = [
   "minimal",
   "low",
@@ -144,6 +144,24 @@ export function parseConfig(value: unknown): Config {
     throw new Error(`colorScheme must be ${COLOR_SCHEMES.join(", ")}`);
   if (value.seasonalThemeApplied !== undefined && typeof value.seasonalThemeApplied !== "string")
     throw new Error("seasonalThemeApplied must be a string");
+  let usageDisplay: UsageDisplayConfig | undefined;
+  if (value.usageDisplay !== undefined) {
+    if (!isRecord(value.usageDisplay)) throw new Error("usageDisplay must be an object");
+    const mode = value.usageDisplay.mode;
+    if (mode !== "smart" && mode !== "pinned" && mode !== "off")
+      throw new Error("usageDisplay.mode must be smart, pinned, or off");
+    const pinned = value.usageDisplay.pinned;
+    if (pinned !== undefined && (!Array.isArray(pinned) || pinned.length > 24 || !pinned.every(item => typeof item === "string" && item.length > 0)))
+      throw new Error("usageDisplay.pinned must be a list of usage bar keys");
+    const maxBars = value.usageDisplay.maxBars;
+    if (maxBars !== undefined && (typeof maxBars !== "number" || !Number.isInteger(maxBars) || maxBars < 1 || maxBars > 12))
+      throw new Error("usageDisplay.maxBars must be an integer between 1 and 12");
+    usageDisplay = {
+      mode: mode as UsageDisplayMode,
+      ...(pinned ? { pinned: [...new Set(pinned as string[])] } : {}),
+      ...(maxBars !== undefined ? { maxBars } : {}),
+    };
+  }
   return {
     schemaVersion: 2,
     colorScheme: (value.colorScheme ?? "christmas") as Config["colorScheme"],
@@ -158,6 +176,7 @@ export function parseConfig(value: unknown): Config {
     skillFolder: value.skillFolder as string | null | undefined,
     disabledSkills: value.disabledSkills as string[] | undefined,
     autoLaunchSkills: value.autoLaunchSkills as string[] | undefined,
+    ...(usageDisplay ? { usageDisplay } : {}),
   };
 }
 
