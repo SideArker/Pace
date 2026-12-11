@@ -1,5 +1,7 @@
 {
   "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.13.0",
+    "@agentclientprotocol/sdk": "2.12.1",
     "@inkjs/ui": "^2.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@openai/codex": "0.160.0",
