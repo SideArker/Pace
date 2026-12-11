@@ -62,6 +62,7 @@ export async function showCommandInfo(command: string, parts: string[], {
     return;
   }
   if (command === "/mcp") {
+    if (session.route.agent !== "codex") { add("info", "AGY owns its MCP configuration. Use agy mcp in a terminal; changes apply to the next turn."); return; }
     if (!parts.length) { setMcpOpen(true); return; }
     if (parts.length && (parts.length !== 1 || parts[0] !== "list")) {
       add("error", "Use /mcp to open the interactive manager, or /mcp list to print configured servers.");
@@ -91,7 +92,7 @@ export async function showCommandInfo(command: string, parts: string[], {
   }
   if (command === "/version") {
     const manifest = await refreshVersionManifest(fetch, undefined, true);
-    setKnownModels(Object.keys(manifest.pricing.rates));
+    setKnownModels(Object.keys(manifest.models ?? {}));
     add("info", `Pace ${installedVersion}; ${currentManifestSource()} catalog reports ${manifest.pace.latest}${newerPaceVersion(installedVersion, manifest.pace.latest) ? ` · ${manifest.pace.releaseUrl}` : ""}. Prices checked ${manifest.pricing.checkedAt}.`);
     return;
   }
@@ -137,6 +138,7 @@ export async function showCommandInfo(command: string, parts: string[], {
     const controls = session.controlDecisions ?? [];
     if (!attempts.length && !session.turns.length && !compactions.length && !generations.length && !controls.length) { add("info", "No recorded attempts or context actions yet."); return; }
     const accounting = taskAccounting(session);
+    add("info", "USD amounts are optional API list price estimates, not subscription billing or remaining quota.");
     const total = (key: "input_tokens" | "cached_input_tokens" | "cache_write_input_tokens" | "output_tokens") => attempts.reduce((sum, attempt) => sum + ((attempt.knownUsage ?? attempt.usage)?.[key] ?? 0), 0);
     add("info", `Codex attempt ledger: ${accounting.attempts} attempts · ${attempts.filter(attempt => attempt.status === "failed").length} failed · ${attempts.filter(attempt => attempt.status === "cancelled").length} cancelled · ${(accounting.durationMs / 1000).toFixed(1)}s. Known subtotal ~$${accounting.knownSubtotalUsd.toFixed(4)}; full attempt cost ${accounting.complete ? `~$${accounting.totalUsd!.toFixed(4)}` : "unknown (incomplete usage or pricing)"}.`);
     add("info", `Attributed usage: ${total("input_tokens")} input (${total("cached_input_tokens")} cached, ${total("cache_write_input_tokens")} cache write), ${total("output_tokens")} output. Estimates use the recorded source routes and Pace API price catalog; they do not measure Codex subscription allowance. Native compaction and checkpoint attempts are included in this ledger and detailed separately.`);

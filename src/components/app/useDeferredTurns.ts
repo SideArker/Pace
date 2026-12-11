@@ -47,7 +47,7 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
           const saved = full.deferredTurn;
           if (retiredOperation(saved)) return;
           if (Date.parse(saved.retryAt) > Date.now()) return;
-          if (saved.reason === "network" && !await networkReachable()) {
+          if (saved.reason === "network" && !await networkReachable(full.route.agent)) {
             if (!active || target.deferredTurn !== pending || jobs.current.has(target.id)) return;
             saved.retryAt = transientRetryAt("network", saved.attempt).toISOString();
             rememberSession(full);

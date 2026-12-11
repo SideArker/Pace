@@ -1,3 +1,4 @@
+import { SteeringNotInjectedError } from "../core/agent.js";
 import { randomUUID } from "node:crypto";
 import type { PromptQueue } from "../core/prompt-queue.js";
 import { validateOperationTarget } from "../core/operations.js";
@@ -54,10 +55,11 @@ export async function steerQueuedPrompt(
       current().deliveredAt = new Date().toISOString();
       await persist();
     } catch (error) {
-      current().state = "unknown";
+      current().state = error instanceof SteeringNotInjectedError ? "pending" : "unknown";
       current().deliveredAt = undefined;
       current().error = String(error);
       await persist().catch(() => {}); // The write-ahead unknown record is durable.
+      if (error instanceof SteeringNotInjectedError) throw error;
       throw new Error(`Steering delivery is unknown: ${String(error)}. Review the saved record before submitting a new message.`, { cause: error });
     }
     queue.acknowledge(sessionId, item.id);

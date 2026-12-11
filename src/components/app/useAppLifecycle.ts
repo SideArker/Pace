@@ -69,7 +69,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
       void vex.close();
     };
   }, []);
-  const { usageLimits, usageError, usageWarning, refreshUsage } = useUsage();
+  const { usageLimits, usageError, usageWarning, refreshUsage } = useUsage(state.session?.route.agent);
   useEffect(() => {
     if (typeof performance === "undefined") return;
     const clear = () => {

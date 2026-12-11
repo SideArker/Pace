@@ -11,7 +11,7 @@ export function ApprovalPanel({ approval }: { approval: Extract<Progress, { kind
       <Text>{displayCommand(approval.command)}</Text>
       {approval.cwd ? <Text dimColor>in {approval.cwd}</Text> : null}
       {approval.reason ? <Text dimColor>{approval.reason}</Text> : null}
-      <Text color={theme.warning}>Y approve once · N decline · Esc twice to cancel turn</Text>
+      {approval.options ? <>{approval.options.map((option, index) => <Text key={option.optionId}>{index + 1} {option.name} · {option.kind}</Text>)}<Text color={theme.warning}>Choose a numbered option · N cancel request · Esc twice cancel turn</Text></> : <Text color={theme.warning}>Y approve once · N decline · Esc twice to cancel turn</Text>}
     </Box>
   );
 }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { readUsageLimits, usageWarnings, type UsageLimits, type UsageWarningLevels } from "../../integrations/usage.js";
 
-export function useUsage() {
+export function useUsage(agent = "codex") {
+  const unavailable = useRef(false);
   const [usageLimits, setUsageLimits] = useState<UsageLimits>();
   const [usageError, setUsageError] = useState<string>();
   const [usageWarning, setUsageWarning] = useState<string>();
@@ -9,12 +10,12 @@ export function useUsage() {
   const usageWarningLevels = useRef<UsageWarningLevels>({});
   const usageMounted = useRef(false);
   const refreshUsage = () => {
-    if (usageRequestPending.current) return;
+    if (agent !== "codex" || unavailable.current || usageRequestPending.current) return;
     usageRequestPending.current = true;
     void readUsageLimits()
       .then(limits => {
         if (!usageMounted.current) return;
-        if (!limits) { setUsageError("Usage unavailable"); return; }
+        if (!limits) { unavailable.current = true; setUsageError("Quota unavailable"); return; }
         setUsageLimits(limits);
         setUsageError(undefined);
         const warnings = usageWarnings(limits, usageWarningLevels.current);
@@ -25,17 +26,19 @@ export function useUsage() {
           setUsageWarning(undefined);
         }
       })
-      .catch(() => { if (usageMounted.current) setUsageError("Usage unavailable"); })
+      .catch(() => { if (usageMounted.current) { unavailable.current = true; setUsageError("Quota unavailable"); } })
       .finally(() => { usageRequestPending.current = false; });
   };
   useEffect(() => {
-    usageMounted.current = true;
+    usageMounted.current = true; unavailable.current = false;
+    setUsageLimits(undefined); setUsageWarning(undefined);
+    setUsageError(agent === "codex" ? undefined : `${agent} quota unconfirmed; use ${agent} usage`);
     refreshUsage();
     const timer = setInterval(refreshUsage, 30_000);
     return () => {
       usageMounted.current = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [agent]);
   return { usageLimits, usageError, usageWarning, refreshUsage };
 }

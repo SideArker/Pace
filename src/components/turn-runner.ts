@@ -300,7 +300,7 @@ export function createTurnRunner({
         const reason = retryReason;
         const attempt = (turnSession.deferredTurn?.prompt === text ? turnSession.deferredTurn.attempt : 0) + 1;
         const retryAt = reason === "usage"
-          ? usageRetryAt(error, await readLimits().catch(() => undefined))
+          ? usageRetryAt(error, turnSession.route.agent === "codex" ? await readLimits().catch(() => undefined) : undefined)
           : transientRetryAt(reason, attempt);
         turnSession.deferredTurn = { prompt: text, retryAt: retryAt.toISOString(), attempt, reason, intent, displayPrompt, ...(queuedOperation ? { operation: queuedOperation } : {}) };
         try {

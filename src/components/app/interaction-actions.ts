@@ -47,8 +47,10 @@ export function createInteractionActions({ state, transcript }: InteractionActio
         setPendingRevision(value => value + 1);
         if (activeSessionId.current === sessionId) setApproval(undefined);
         request.respond(decision);
-        addFor(sessionId, "info", decision === "accept" ? "Approved once." : "Declined.");
-        setStatusFor(sessionId, decision === "accept" ? "Resuming" : "Stopped command");
+        const option = typeof decision === "object" && decision.outcome === "selected" ? request.options?.find(item => item.optionId === decision.optionId) : undefined;
+        const allowed = decision === "accept" || !!option?.kind.startsWith("allow_");
+        addFor(sessionId, "info", option ? option.name : allowed ? "Approved once." : "Declined.");
+        setStatusFor(sessionId, allowed ? "Resuming" : "Stopped command");
       },
     };
     pendingApprovals.current.set(sessionId, pending);
@@ -77,7 +79,7 @@ export function createInteractionActions({ state, transcript }: InteractionActio
         if (activeSessionId.current === sessionId) setQuestion(undefined);
         if (Object.keys(answers).length) {
           questionAnsweredAt.current.set(sessionId, Date.now());
-          setStatusFor(sessionId, "Answer submitted · waiting for Codex");
+          setStatusFor(sessionId, "Answer submitted · waiting for agent");
         } else setStatusFor(sessionId, "Question skipped");
         request.respond(answers);
         for (const item of request.questions) {
