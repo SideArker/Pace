@@ -176,7 +176,7 @@ it('selects multiple ON-LAUNCH skills and applies them once per new main thread'
   } };
   const orchestrator = new Orchestrator(store, runner, singleVex('0:medium'));
   await orchestrator.turn('First request', session, config, () => {});
-  expect(calls[0]?.prompt).toMatch(/^ON-LAUNCH skills for this new Codex thread: /);
+  expect(calls[0]?.prompt).toMatch(/^ON-LAUNCH skills for this new agent session: /);
   expect(calls[0]?.prompt).toContain(`review (${join(dir, 'review', 'SKILL.md')})`);
   expect(calls[0]?.prompt).toContain(`format (${join(dir, 'format', 'SKILL.md')})`);
   expect(calls[0]?.prompt.indexOf('First request')).toBeGreaterThan(calls[0]!.prompt.indexOf('ON-LAUNCH skills'));
@@ -194,7 +194,7 @@ it('selects multiple ON-LAUNCH skills and applies them once per new main thread'
     note: { complete: true, goal: 'Continue work', constraints: [], findings: [], changes: [], checks: [], unfinished: [], questions: [], risks: [] } };
   await orchestrator.turn('After checkpoint', resumed, config, () => {});
   expect(calls[3]?.threadId).toBeUndefined();
-  expect(calls[3]?.prompt).toMatch(/^ON-LAUNCH skills for this new Codex thread: /);
+  expect(calls[3]?.prompt).toMatch(/^ON-LAUNCH skills for this new agent session: /);
   expect(calls[3]?.prompt).toContain(`test (${join(dir, 'test', 'SKILL.md')})`);
   expect(resumed.autoLaunchThreadId).toBe('thread-2');
   await orchestrator.turn('Again', resumed, config, () => {});
@@ -225,7 +225,7 @@ it('loads saved ON-LAUNCH defaults into new conversations without changing exist
     return { threadId: 'new-thread', result: 'done', completed: true };
   } };
   await new Orchestrator(store, runner, singleVex('0:medium')).turn('Start', fresh, await store.loadConfig(), () => {});
-  expect(prompts[0]).toMatch(/^ON-LAUNCH skills for this new Codex thread: review /);
+  expect(prompts[0]).toMatch(/^ON-LAUNCH skills for this new agent session: review /);
 });
 
 it('keeps ON-LAUNCH pending before thread start and records a thread returned without progress', async () => {

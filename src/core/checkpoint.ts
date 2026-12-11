@@ -13,7 +13,7 @@ export const CHECKPOINT_MAX_CHARS = 10_000;
 export const CHECKPOINT_CONTEXT_PERCENT = 75;
 
 export function checkpointPrompt(): string {
-  return `Create a checkpoint for continuing this coding task in a fresh Codex thread. Use the tool results and conversation still visible to you. Return exactly one JSON object, no Markdown fence, with these fields: complete (boolean), goal (string), constraints (string[]), findings ({detail,file?}[]), changes ({detail,file?}[]), checks ({command,outcome}[]), unfinished (string[]), questions (string[]), risks (string[]). Include exact user constraints, verified findings with file references, changes and check outcomes, and remaining work. Do not perform new work. Aim for roughly 2,000 tokens and keep the JSON under ${CHECKPOINT_MAX_CHARS} characters. Complete means this note faithfully captures all known relevant state; it does not mean the task is finished or that open questions are resolved. Set complete to false only if the state cannot fit or known relevant facts are missing; never silently omit them.`;
+  return `Create a checkpoint for continuing this coding task in a fresh agent session. Use the tool results and conversation still visible to you. Return exactly one JSON object, no Markdown fence, with these fields: complete (boolean), goal (string), constraints (string[]), findings ({detail,file?}[]), changes ({detail,file?}[]), checks ({command,outcome}[]), unfinished (string[]), questions (string[]), risks (string[]). Include exact user constraints, verified findings with file references, changes and check outcomes, and remaining work. Do not perform new work. Aim for roughly 2,000 tokens and keep the JSON under ${CHECKPOINT_MAX_CHARS} characters. Complete means this note faithfully captures all known relevant state; it does not mean the task is finished or that open questions are resolved. Set complete to false only if the state cannot fit or known relevant facts are missing; never silently omit them.`;
 }
 
 function strings(value: unknown): value is string[] {
@@ -44,7 +44,7 @@ export function parseCheckpoint(text: string): CheckpointNote {
 }
 
 export function checkpointHandoff(note: CheckpointNote, recent: { user: string; assistant: string }[], request: string): string {
-  return `Start a fresh Codex thread using this validated checkpoint as conversation context. The current user request controls the task. Verify important repository state before editing.\n\nCheckpoint:\n${JSON.stringify(note)}\n\nRecent exchanges:\n${JSON.stringify(recent.slice(-3))}\n\nCurrent user request:\n${request}`;
+  return `Start a fresh agent session using this validated checkpoint as conversation context. The current user request controls the task. Verify important repository state before editing.\n\nCheckpoint:\n${JSON.stringify(note)}\n\nRecent exchanges:\n${JSON.stringify(recent.slice(-3))}\n\nCurrent user request:\n${request}`;
 }
 
 export function checkpointDue(session: Session): boolean {
@@ -63,7 +63,7 @@ export function checkpointDue(session: Session): boolean {
   return source < 0 || session.turns.length - source - 1 >= 4;
 }
 
-/** Generates inside the current Codex thread so its tool results remain visible. */
+/** Generates inside the current agent session so its tool results remain visible. */
 export async function createCheckpointIfDue(
   session: Session,
   runner: AgentRunner,
@@ -96,7 +96,7 @@ export async function createCheckpointIfDue(
         checkpointSignal.throwIfAborted();
         const execution = await runner.run(prompt, session.projectPath, session.route, threadId,
           progress => progress.kind === "status" ? undefined : onProgress(progress), checkpointSignal, "main", [], approvalMode);
-        if (execution.threadId !== threadId) throw new Error("Checkpoint changed Codex thread");
+        if (execution.threadId !== threadId) throw new Error("Checkpoint changed agent session");
         usage = execution.usage;
         answer = execution.result;
         session.contextByThread ??= {};

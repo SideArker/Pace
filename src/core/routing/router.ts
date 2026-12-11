@@ -55,21 +55,20 @@ export function validateDecision(
 }
 export function routeChoices(models: ModelOption[]): RoutingChoice[] {
   return models.flatMap((model, index) =>
-    model.efforts.map((effort) => ({
-      id: `${index}:${effort}`,
-      description: `${model.model} at ${effort} reasoning`,
+    (model.efforts.length ? model.efforts : [undefined]).map((effort) => ({
+      id: effort === undefined ? String(index) : `${index}:${effort}`,
+      description: effort === undefined ? `${model.model} with native defaults` : `${model.model} at ${effort} reasoning`,
     })),
   );
 }
 export function chosenRoute(choice: string, models: ModelOption[]): Route {
-  const match = /^(\d+):([a-z]+)$/.exec(choice);
+  const match = /^(\d+)(?::(.+))?$/.exec(choice);
   const model = match ? models[Number(match[1])] : undefined;
   const effort = match?.[2];
   if (
     !model ||
-    !effort ||
-    !model.efforts.includes(effort as ModelOption["efforts"][number])
+    (effort === undefined ? model.efforts.length > 0 : !model.efforts.includes(effort))
   )
     throw new Error("Vex selected an unavailable route");
-  return { agent: model.agent, backend: model.backend, model: model.model, effort: effort as Route["effort"] };
+  return { agent: model.agent, backend: model.backend, model: model.model, ...(effort ? { effort } : {}) };
 }

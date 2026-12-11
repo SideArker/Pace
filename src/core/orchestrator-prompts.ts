@@ -34,7 +34,7 @@ export function prepareTurnPrompt({
       ? `${resolvedPrompt}\n\nThis request was interrupted by an error. Inspect current files and prior conversation before editing. Continue only unfinished work. Report completed work, remaining work, and checks.`
       : resolvedPrompt;
   const baseExecutionPrompt = skillPrompt(
-    `${safePrompt}\n\n${prompts.execution.coverageInstruction}\nWhen a consequential user decision is needed during this running turn, use the built-in request_user_input tool so Pace can show its question dialog. Do not ask that decision only in ordinary assistant text. A question that can wait until after the turn may be part of the final response.`,
+    `${safePrompt}\n\n${prompts.execution.coverageInstruction}\nWhen a consequential user decision is needed during this running turn, use your structured user input tool when available so Pace can show its question dialog. If your harness has no such tool, ask concisely in chat. A question that can wait until after the turn may be part of the final response.`,
     skills,
     session.activeSkills,
     session.skillOptions,

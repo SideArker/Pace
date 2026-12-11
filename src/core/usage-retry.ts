@@ -16,7 +16,8 @@ export function transientRetryAt(reason: "network" | "capacity", attempt: number
   return new Date(now.getTime() + delay);
 }
 
-export async function networkReachable(): Promise<boolean> {
+export async function networkReachable(agent = "codex"): Promise<boolean> {
+  if (agent !== "codex") return true; // Retry the native harness; an OpenAI probe says nothing about another provider.
   try {
     await fetch("https://api.openai.com/v1/models", {
       method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000),

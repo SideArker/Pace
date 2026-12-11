@@ -38,7 +38,7 @@ export function updateAutoLaunchSkills(session: Session, name?: string, toggle =
 
 export function autoLaunchPrompt(prompt: string, selected: Skill[]): string {
   if (!selected.length) return prompt;
-  return `ON-LAUNCH skills for this new Codex thread: ${selected.map(skill => `${skill.name} (${skill.path})`).join(", ")}. Read each SKILL.md and follow its instructions for this thread.\n\n${prompt}`;
+  return `ON-LAUNCH skills for this new agent session: ${selected.map(skill => `${skill.name} (${skill.path})`).join(", ")}. Read each SKILL.md and follow its instructions for this thread.\n\n${prompt}`;
 }
 
 export function skillCommand(prompt: string, skills: Skill[]): Skill | undefined {

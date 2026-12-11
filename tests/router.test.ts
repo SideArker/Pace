@@ -108,3 +108,10 @@ it('retains reviewed feedback requests and exact workflow options within the pay
     for (const expected of scenario.acceptable) expect(request.options.map(option => option.id)).toContain(expected);
   }
 });
+
+it('offers native defaults when no effort setting exists', () => {
+  const models = [{ agent: 'agy', backend: 'acp', model: 'orchestrator', efforts: [] }];
+  expect(routeChoices(models)).toEqual([{ id: '0', description: 'orchestrator with native defaults' }]);
+  expect(chosenRoute('0', models)).toEqual({ agent: 'agy', backend: 'acp', model: 'orchestrator' });
+  expect(() => chosenRoute('0:invented', models)).toThrow('unavailable');
+});
