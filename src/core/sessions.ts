@@ -92,14 +92,6 @@ export class PaceStore {
   ) {}
   get dataDir(): string { return join(this.baseDir, "v2"); }
   get configPath(): string { return join(this.dataDir, "config.json"); }
-  private legacyNoticed = false;
-  private async noticeLegacy(): Promise<void> {
-    if (this.legacyNoticed) return;
-    this.legacyNoticed = true;
-    if (await stat(join(this.baseDir, "config.json")).then(() => true).catch(() => false) ||
-        await stat(join(this.baseDir, "sessions")).then(() => true).catch(() => false))
-      this.notice("Pace uses a new config. Saved conversations remain available and are upgraded when opened; original files are kept.");
-  }
   sessionDir(project: string): string {
     return join(this.dataDir, "sessions", projectKey(project));
   }
@@ -124,7 +116,6 @@ export class PaceStore {
     return path;
   }
   async loadConfig(): Promise<Config> {
-    await this.noticeLegacy();
     try { return parseConfig(JSON.parse(await readFile(this.configPath, "utf8"))); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return structuredClone(DEFAULT_CONFIG);

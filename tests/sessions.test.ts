@@ -76,19 +76,42 @@ it('skips corrupted session files', async () => {
 });
 it('does not use the SDK default when an explicit model config is corrupt', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
-  const store = new PaceStore(dir);
+  const notices: string[] = [];
+  const store = new PaceStore(dir, text => notices.push(text));
+  await writeFile(join(dir, 'config.json'), '{"legacy":true}');
   await mkdir(dir, { recursive: true });
   await mkdir(store.dataDir, { recursive: true });
   await writeFile(store.configPath, '{bad');
   await expect(store.loadConfig()).rejects.toThrow();
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toContain('Config unavailable:');
 });
 it('starts fresh defaults when only a legacy automatic config exists', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
-  const store = new PaceStore(dir);
+  const notices: string[] = [];
+  const store = new PaceStore(dir, text => notices.push(text));
   await writeFile(join(dir, 'config.json'), JSON.stringify({ models: [], defaultRoute: {}, routingMode: 'auto' }));
   const config = await store.loadConfig();
   expect(config.defaultRoute).toEqual({ agent: "codex", backend: "acp", model: 'gpt-6.2-sol', effort: 'high' });
   expect(config.models.map(model => model.model)).toEqual(['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']);
+  expect(notices).toEqual([]);
+});
+
+it.each(['config.json', 'sessions'])('does not repeat migration notices on startup while retained legacy %s exists', async legacy => {
+  dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
+  const initial = new PaceStore(dir);
+  const config = await initial.loadConfig();
+  await initial.saveConfig(config);
+  const path = join(dir, legacy);
+  if (legacy === 'sessions') await mkdir(path);
+  else await writeFile(path, '{"legacy":true}');
+  const notices: string[] = [];
+  for (let startup = 0; startup < 2; startup++) {
+    expect(await new PaceStore(dir, text => notices.push(text)).loadConfig()).toEqual(config);
+  }
+  expect(notices).toEqual([]);
+  if (legacy === 'config.json') expect(await readFile(path, 'utf8')).toBe('{"legacy":true}');
+  else expect(await readdir(path)).toEqual([]);
 });
 
 it('preserves temporarily unavailable models and native defaults without catalog migration', async () => {
