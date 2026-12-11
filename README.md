@@ -43,6 +43,12 @@ The orchestrator owns the work around those turns: it prepares prompts, tracks t
 
 Pace does not include a Claude runtime today. The runner interface gives a possible integration point for a Claude adapter, but the current runner, protocol handling, and turn events are Codex specific. Supporting Claude would require implementing and validating that adapter; Claude is not a configured or working backend in the current release.
 
+The agent migration currently keeps Codex App Server as the production backend.
+Config and conversations use schema 2 under `~/.pace/v2/`. Earlier data stays in
+place as Legacy and is not loaded, migrated or executed. See the
+[agent contract and migration map](docs/agent-capabilities.md).
+
+
 For more on planning and workflow behavior, see [task workflows](docs/task-workflows.md).
 
 ## Development

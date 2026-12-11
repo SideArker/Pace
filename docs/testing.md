@@ -21,7 +21,7 @@ npm run test:live -- --codex
 npm run test:live -- --vex
 ```
 
-Select one path per run. Codex uses the configured default model (`PACE_LIVE_MODEL` can explicitly override its name), production AppServerRunner/PaceStore/Orchestrator and manual routing. It makes at most three invocations: a tool-written fixture plus a real question, a follow-up on the returned thread, and cancellation of an active command. Each invocation has a 60-second timeout; the suite has a 180-second timeout. The existing Linux isolation helper verifies the filesystem sandbox and uses disposable fixture, profile and storage directories. It copies authentication only and removes the disposable directories afterward. It never writes the user's Codex/Pace configuration. Missing authentication, isolation or model access is unavailable evidence, not a pass. Output records observed IDs, status and usage; absent accounting stays unknown. It does not assert exact response prose.
+Select one path per run. Codex uses the configured default model (`PACE_LIVE_MODEL` and `PACE_LIVE_EFFORT` can explicitly override the native route), production AppServerRunner/PaceStore/Orchestrator and manual routing. It makes at most three invocations: a tool-written fixture plus a real question, a follow-up on the returned thread after reloading the v2 session with a new store, and cancellation of an active command. It also checks the metadata identity and undo/save/reload without additional inference. Each invocation has a 60-second timeout; the suite has a 180-second timeout. The existing Linux isolation helper verifies the filesystem sandbox and uses disposable fixture, profile and storage directories. It copies authentication only and removes the disposable directories afterward. It never writes the user's Codex/Pace configuration. Missing authentication, isolation or model access is unavailable evidence, not a pass. Output records observed IDs, status and usage; absent accounting stays unknown. It does not assert exact response prose.
 
 The Vex path requires an explicitly configured provider, makes one bounded decision with a 45-second timeout, and checks its contract and membership in the supplied choices. Usage/billing are unknown because its contract does not expose them. No subjective routing-quality assertion is made.
 
@@ -32,3 +32,26 @@ The Vex path requires an explicitly configured provider, makes one bounded decis
 Keyboard, Markdown/Unicode rendering, viewport, and cross-process ownership regressions run with the full CLI suite on Linux and macOS. Synthetic streams verify the application contract; they do not validate physical keyboard or ConPTY behavior.
 
 Manual terminal checks should cover Ctrl+J and modified Enter, Ctrl+Left/Right question navigation, Shift+Tab conversation switching, approval priority, Ctrl+O inline entry expansion with the composer and dock still available, native terminal scrollback, resize, and narrow Unicode tables. Use 40×10, 80×24 and 120×40. Record platform, terminal, gesture and observed behavior separately from automated test results. A Linux PTY exercise is real TTY input/render evidence, but is not physical Windows/macOS terminal evidence.
+
+## Agent migration Stage 1
+
+Config and sessions now use schema 2 beneath `~/.pace/v2/`; legacy data remains
+unchanged outside discovery. See [the data contract and caller map](agent-capabilities.md)
+and [the unimplemented fallback backlog](agent-fallbacks.md). Codex App Server is
+still the only production backend. These native tests do not establish ACP parity.
+
+Stage 1 gates:
+
+```bash
+npm run build
+npm run benchmark:check
+npm test -- tests/sessions.test.ts tests/session-revisions.test.ts tests/workflow-session.test.ts tests/durable-workflow.test.ts tests/conversation-metadata.test.ts
+npm test -- tests/router.test.ts tests/routing-selection.test.ts tests/execution.test.ts tests/app-server-progress.test.ts tests/app-server-steering.test.ts tests/compact.test.ts tests/usage-attribution.test.ts tests/models.test.ts
+npm test -- tests/agent-format.test.ts
+PACE_LIVE_MODEL=gpt-6-sol PACE_LIVE_EFFORT=low npm run test:live -- --codex
+```
+
+`agent-format` covers explicit delegation/native defaults, schema rejection, unchanged
+legacy bytes, colliding model/session IDs, metadata cache version rebuild, unload/reload,
+concurrent session registry writes, role attribution and synthetic A → B → A handoff.
+Mock harnesses do not prove real cross-provider auth, tools, native modes or ACP.
