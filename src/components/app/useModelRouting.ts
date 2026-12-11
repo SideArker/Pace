@@ -4,7 +4,7 @@ import type { PaceStore } from "../../core/sessions.js";
 import { saveRoutingSelection } from "../../core/operations.js";
 import { EFFORTS, sameAgent, withModels } from "../../shared/config.js";
 import { currentVersionManifest, refreshVersionManifest } from "../../core/routing/pricing.js";
-import { modelFromKey, modelKey, modelLabel, inspectAcp, readAvailableModels, type AvailableModel, type AgentSetup } from "../../integrations/models.js";
+import { modelFromKey, modelKey, modelLabel, groupModels, inspectAcp, readAvailableModels, type AvailableModel, type AgentSetup } from "../../integrations/models.js";
 import type { Line } from "../Transcript.js";
 import type { TurnJob } from "../turn-runner.js";
 
@@ -65,7 +65,7 @@ export function useModelRouting({
     ];
     const byKey = new Map(catalog.map(model => [modelKey(model), model]));
     for (const saved of config?.models ?? []) byKey.set(modelKey(saved), { ...byKey.get(modelKey(saved)), ...saved });
-    return [...byKey.values()];
+    return groupModels([...byKey.values()]);
   })();
   const menuModels = allModels.map(modelKey);
   const selectedModel = allModels.find(model => modelKey(model) === menuModel);

@@ -122,7 +122,7 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
           <Text>Routing: {draft.routingMode}</Text>
           <Text>Jev key: {apiKey ? "Ready to save (hidden)" : hasRoutingKey ? "Already configured" : "Skipped"}</Text>
           <Text>Default model: {draft.defaultRoute.model ?? "Codex default"}{draft.defaultRoute.effort ? ` · ${draft.defaultRoute.effort}` : ""}</Text>
-          <Text>Agents manage sign-in: codex login · agy login. ACP modes are selected per conversation in /models Functions.</Text>
+          <Text>Agents manage sign-in: codex login · agy login. Native modes are selected per conversation in /models Functions.</Text>
           <Text>Use /theme, /approval and /models to change preferences later.</Text>
         </>}
     </Box>

@@ -95,7 +95,9 @@ it("renders /models Functions capabilities and applies native ACP modes without 
 
   // Switch active session manually to agy/gemini-4-neon using native defaults
   await submit("/models");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("agy/gemini-4-neon · ACP"));
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("gemini-4-neon"));
+  // Categories begin with Codex; Up wraps to the final Agy model.
+  stdin.write("\x1b[A"); await instance.waitUntilRenderFlush();
   stdout.writes.length = 0;
   stdin.write("f"); await instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Functions · agy"));
@@ -109,6 +111,7 @@ it("renders /models Functions capabilities and applies native ACP modes without 
   stdout.writes.length = 0;
   stdin.write("\x1b");
   await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Agent Models"));
+  stdin.write("\x1b[A"); await instance.waitUntilRenderFlush();
   stdin.write("\r"); await instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Use native defaults"));
   stdin.write("m"); await instance.waitUntilRenderFlush();

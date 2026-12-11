@@ -20,7 +20,13 @@ export function modelFromKey(key: string): import("../shared/types.js").Route | 
 }
 
 export const modelLabel = (model: Pick<ModelOption, "agent" | "backend" | "model">) =>
-  `${model.agent}/${model.model} · ACP`;
+  `${model.agent}/${model.model}`;
+
+/** Keep integration categories contiguous without changing model identity. */
+export function groupModels<T extends Pick<ModelOption, "agent">>(models: T[]): T[] {
+  const rank = (agent: string) => agent === "codex" ? 0 : agent === "agy" ? 1 : 2;
+  return [...models].sort((a, b) => rank(a.agent) - rank(b.agent) || a.agent.localeCompare(b.agent));
+}
 
 export type AcpCatalogProcessFactory = AcpProcessFactory;
 export type AgentSetup = {

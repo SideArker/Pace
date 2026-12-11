@@ -86,9 +86,9 @@ export async function configureRouting(command: string, parts: string[], {
     const query = parts[0]!.toLowerCase();
     const matches = enabled.filter((m) => {
       const lower = m.model.toLowerCase();
-      return `${m.agent}/${m.backend}/${lower}` === query || lower === query || lower.endsWith("-" + query) || lower.includes(query);
+      return `${m.agent}/${lower}` === query || `${m.agent}/${m.backend}/${lower}` === query || lower === query || lower.endsWith("-" + query) || lower.includes(query);
     });
-    if (matches.length > 1) { add("error", `Ambiguous model. Choose ${matches.map(m => `${m.agent}/${m.backend}/${m.model}`).join(", ")}.`); return; }
+    if (matches.length > 1) { add("error", `Ambiguous model. Choose ${matches.map(m => `${m.agent}/${m.model}`).join(", ")}.`); return; }
     const matched = matches[0];
     if (!matched) {
       add(

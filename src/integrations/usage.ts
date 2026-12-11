@@ -3,8 +3,26 @@ import { promisify } from 'node:util';
 import { readCodexStatus } from './agent-status.js';
 import { inspectAgentInstallation } from './agent-login.js';
 import type { AcpAgent } from './acp-process.js';
-export type UsageWindow = { label?: string; usedPercent: number; windowDurationMins: number | null; resetsAt?: number };
+export type UsageWindow = { label?: string; group?: string; usedPercent: number; windowDurationMins: number | null; resetsAt?: number };
+export function usageWindowLabel(window: UsageWindow): string {
+  const minutes = window.windowDurationMins;
+  const duration = minutes === null ? "Unknown window" : minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+  return minutes === null ? duration : `${duration} limit`;
+}
+
 export type UsageLimits = { primary?: UsageWindow; secondary?: UsageWindow; windows?: UsageWindow[] };
+export function usageGroups(limits?: UsageLimits): [string, UsageWindow[]][] {
+  const groups = new Map<string, UsageWindow[]>();
+  const windows = limits?.windows ?? [limits?.primary, limits?.secondary].filter((item): item is UsageWindow => !!item);
+  for (const window of windows) {
+    const group = window.group ?? '';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(window);
+  }
+  return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([group, windows]) =>
+    [group, windows.sort((a, b) => (a.windowDurationMins ?? Infinity) - (b.windowDurationMins ?? Infinity))]);
+}
+
 export type UsageWarningLevels = Partial<Record<"5h" | "7d", 50 | 25 | 10>>;
 
 export function usageWarnings(limits: UsageLimits, previous: UsageWarningLevels, agent = "Codex"): {
@@ -73,7 +91,7 @@ export function parseAgyUsage(value: unknown): UsageLimits | undefined {
       const fraction = bucket?.remaining_fraction;
       if (typeof fraction !== 'number' || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) continue;
       const reset = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) / 1000 : NaN;
-      windows.push({ label: `${group.name} · ${bucket.window === 'weekly' ? '7d' : bucket.window === '5h' ? '5h' : 'Limit'}`, usedPercent: (1 - fraction) * 100,
+      windows.push({ group: /claude/i.test(group.name) ? 'Claude' : /gemini/i.test(group.name) ? undefined : group.name, usedPercent: (1 - fraction) * 100,
         windowDurationMins: bucket.window === 'weekly' ? 10080 : bucket.window === '5h' ? 300 : null,
         ...(Number.isFinite(reset) ? { resetsAt: reset } : {}) });
     }

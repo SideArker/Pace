@@ -3,7 +3,7 @@ import React from "react";
 import { renderToString } from "ink";
 import { formatLiveUsage, formatTurnFooter, formatUsageLimits } from "../src/components/turn-format.js";
 import { UsageBar } from "../src/components/UsageBar.js";
-import { parseUsageLimits, usageWarnings } from "../src/integrations/usage.js";
+import { parseAgyUsage, parseUsageLimits, usageWarnings } from "../src/integrations/usage.js";
 
 it("shows a compact two-line turn footer with the routing source", () => {
   expect(formatTurnFooter(
@@ -26,9 +26,9 @@ it("shows reported account usage percentages and omits missing windows", () => {
     primary: { usedPercent: 37.5, windowDurationMins: 300, resetsAt: 0 },
     secondary: { usedPercent: 12, windowDurationMins: 10080, resetsAt: 0 },
   } });
-  expect(formatUsageLimits(limits)).toBe("Usage: 5h 62.5% left · 7d 88% left");
+  expect(formatUsageLimits(limits)).toBe("Usage: 5h limit 62.5% left · 7d limit 88% left");
   expect(formatUsageLimits(parseUsageLimits({ rateLimits: { primary: null, secondary: { usedPercent: 8, windowDurationMins: 60 } } })))
-    .toBe("Usage: 1h 92% left");
+    .toBe("Usage: 1h limit 92% left");
   expect(formatUsageLimits(parseUsageLimits({ rateLimits: { primary: { usedPercent: "40", windowDurationMins: 300 } } })))
     .toBe("Usage unavailable");
 });
@@ -111,4 +111,12 @@ it("distinguishes loading, missing account windows and provider errors", () => {
   expect(missing).not.toContain("Loading");
   expect(missing).not.toContain("% left");
   expect(render({ error: "Usage unavailable" })).toContain("Usage unavailable");
+});
+
+it("includes every quota group in compact usage with the same standardized limit labels", () => {
+  const limits = parseAgyUsage({ command: { data: { groups: [
+    { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.5 }, { window: '5h', remaining_fraction: 1 }] },
+    { name: 'Claude and GPT models', buckets: [{ window: 'weekly', remaining_fraction: 1 }, { window: '5h', remaining_fraction: 1 }] },
+  ] } } });
+  expect(formatUsageLimits(limits)).toBe('Usage: 5h limit 100% left · 7d limit 50% left · Claude · 5h limit 100% left · Claude · 7d limit 100% left');
 });

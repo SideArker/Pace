@@ -33,7 +33,7 @@ export async function showCommandInfo(command: string, parts: string[], {
   if (command === "/agents") {
     if (parts.length) { add('error', 'Use /agents without arguments.'); return; }
     const agents = await Promise.all((['codex', 'agy'] as const).map(agent => inspectAgentInstallation(agent, session.projectPath)));
-    add('info', agents.map(item => `${item.agent}: ${item.installed ? `installed (${item.version ?? 'version unavailable'}) · ${item.loginStatus === 'logged-in' ? 'Logged in' : 'Login unconfirmed'}` : 'Unavailable; install or repair the native CLI'}\n${item.agent === 'codex' ? 'Codex ACP is bundled with Pace; native login: codex login' : 'Native CLI: agy; login: agy login'}`).join('\n\n') + '\nCatalog availability does not prove model access or remaining quota.');
+    add('info', agents.map(item => `${item.agent}: ${item.installed ? `installed (${item.version ?? 'version unavailable'}) · ${item.loginStatus === 'logged-in' ? 'Logged in' : 'Login unconfirmed'}` : 'Unavailable; install or repair the native CLI'}\n${item.agent === 'codex' ? 'Codex is bundled with Pace; native login: codex login' : 'Native CLI: agy; login: agy login'}`).join('\n\n') + '\nCatalog availability does not prove model access or remaining quota.');
     return;
   }
   if (command === "/help") {

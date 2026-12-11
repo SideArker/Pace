@@ -1,3 +1,4 @@
+import { agentLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
 import type { Config } from "../shared/types.js";
@@ -30,7 +31,7 @@ export function ModelMenu({
   const theme = useTheme();
   if (mode === "functions") return <Box flexDirection="column" borderStyle="round" paddingX={1}>
     <Text bold>Functions · {agentSetup?.agent ?? "Codex native"}</Text>
-    <Text>{agentSetup?.detail ?? "Native Codex App Server. ACP Functions are available after selecting an ACP model."}</Text>
+    <Text>{agentSetup?.detail ?? "Select an agent model to see its native functions."}</Text>
     {Object.entries(agentSetup?.capabilities ?? {}).map(([name, value]) => <Text key={name}>{name}: {value.status}{value.detail ? ` · ${value.detail}` : ""}</Text>)}
     <Text bold>Native modes</Text>
     {nativeModes.map((item, index) => <Text key={item.id} color={index === selectedIndex ? theme.primary : undefined}>{index === selectedIndex ? "❯" : " "} {item.id} · {item.description ?? item.name}</Text>)}
@@ -57,22 +58,26 @@ export function ModelMenu({
             : item === "Use native defaults" ? !!configured && configured.enabled !== false : !!configured?.efforts.includes(item);
         const selected = index === selectedIndex;
         return (
-          <Box key={item} gap={1}>
-            <Text color={selected ? theme.primary : theme.dim} bold={selected}>
-              {selected ? "▶" : " "}
-            </Text>
-            <Text color={enabled ? theme.success : theme.dim} bold={enabled}>
-              {enabled ? "●" : "○"}
-            </Text>
-            <Text color={selected ? undefined : undefined} bold={selected}>
-              {mode === "models" ? (modelRoute?.model ? modelLabel({ agent: modelRoute.agent, backend: modelRoute.backend, model: modelRoute.model }) : item) : item}
-            </Text>
-            {mode === "models" && configured ? (
-              <Text color={theme.dim}>({configured.efforts.length ? configured.efforts.join(", ") : "native defaults"})</Text>
-            ) : null}
-            {mode === "models" && catalogStatus === "ready" && !availableModels.includes(item) ? (
-              <Text color={theme.warning}>(access unverified)</Text>
-            ) : null}
+          <Box key={item} flexDirection="column">
+            {mode === "models" && modelRoute && (offset === 0 || modelFromKey(items[index - 1]!)?.agent !== modelRoute.agent) ?
+              <Text color={theme.secondary} bold>{agentLabel(modelRoute.agent)}</Text> : null}
+            <Box gap={1}>
+              <Text color={selected ? theme.primary : theme.dim} bold={selected}>
+                {selected ? "▶" : " "}
+              </Text>
+              <Text color={enabled ? theme.success : theme.dim} bold={enabled}>
+                {enabled ? "●" : "○"}
+              </Text>
+              <Text color={selected ? undefined : undefined} bold={selected}>
+                {mode === "models" ? (modelRoute?.model ? modelRoute.model : item) : item}
+              </Text>
+              {mode === "models" && configured ? (
+                <Text color={theme.dim}>({configured.efforts.length ? configured.efforts.join(", ") : "native defaults"})</Text>
+              ) : null}
+              {mode === "models" && catalogStatus === "ready" && !availableModels.includes(item) ? (
+                <Text color={theme.warning}>(access unverified)</Text>
+              ) : null}
+            </Box>
           </Box>
         );
       })}

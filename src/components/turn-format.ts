@@ -1,7 +1,7 @@
 import type { Usage } from "../shared/types.js";
 import type { Route } from "../shared/types.js";
 import { costForUsage } from "../core/routing/pricing.js";
-import type { UsageLimits, UsageWindow } from "../integrations/usage.js";
+import { usageGroups, usageWindowLabel, type UsageLimits, type UsageWindow } from "../integrations/usage.js";
 
 const compact = (count: number) =>
   count >= 1000
@@ -10,23 +10,12 @@ const compact = (count: number) =>
 const title = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
 function formatWindow(window: UsageWindow): string {
-  const minutes = window.windowDurationMins;
-  const label =
-    minutes === null
-      ? "Window"
-      : minutes % 1440 === 0
-        ? `${minutes / 1440}d`
-        : minutes % 60 === 0
-          ? `${minutes / 60}h`
-          : `${minutes}m`;
-  return `${label} ${Math.max(0, Math.min(100, 100 - window.usedPercent))}% left`;
+  return `${window.group ? `${window.group} · ` : ''}${usageWindowLabel(window)} ${Math.max(0, Math.min(100, 100 - window.usedPercent))}% left`;
 }
 
 export function formatUsageLimits(limits?: UsageLimits): string {
   if (!limits) return "Usage unavailable";
-  const windows = [limits.primary, limits.secondary].filter(
-    (window): window is UsageWindow => !!window,
-  );
+  const windows = usageGroups(limits).flatMap(([, windows]) => windows);
   return windows.length
     ? `Usage: ${windows.map(formatWindow).join(" · ")}`
     : "Usage unavailable";

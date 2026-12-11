@@ -1,11 +1,7 @@
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
-import type { AgentUsage, UsageLimits, UsageWindow } from "../integrations/usage.js";
-
-function windowLabel(window: UsageWindow): string {
-  const minutes = window.windowDurationMins;
-  return minutes === null ? "Unknown window" : minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
-}
+import { agentLabel } from "../shared/agents.js";
+import { usageGroups, usageWindowLabel, type AgentUsage, type UsageLimits, type UsageWindow } from "../integrations/usage.js";
 
 function resetLabel(seconds?: number): string | undefined {
   if (seconds === undefined || !Number.isFinite(seconds)) return undefined;
@@ -76,10 +72,15 @@ export function UsageBar({
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} width={width} marginTop={marginTop}>
       {(providers ?? [{ agent: 'codex', limits, error }]).map(reading => (
         <Box key={reading.agent} flexDirection="column">
-          <Text color={theme.secondary} bold>◈ {reading.agent === 'codex' ? 'Codex' : 'AGY'} Usage</Text>
+          <Text color={theme.secondary} bold>◈ {agentLabel(reading.agent)} Usage</Text>
           <Text color={theme.muted}>Account limits</Text>
-          {(reading.limits?.windows ?? [reading.limits?.primary, reading.limits?.secondary].filter((item): item is UsageWindow => !!item)).map((window, index) =>
-            <Meter key={index} label={window.label ?? windowLabel(window)} window={window} width={width} showUsed={showUsed} />)}
+          {usageGroups(reading.limits).map(([group, windows]) => (
+            <Box key={group} flexDirection="column" paddingLeft={group ? 2 : 0}>
+              {group ? <Text color={theme.secondary} bold>{agentLabel(reading.agent)} {group} Usage</Text> : null}
+              {windows.map((window, index) =>
+                <Meter key={index} label={usageWindowLabel(window)} window={window} width={width === undefined ? undefined : width - (group ? 2 : 0)} showUsed={showUsed} />)}
+            </Box>
+          ))}
           {reading.error ? <Text color={theme.dim}>{reading.error}{reading.limits ? ' · showing last reading' : ''}</Text> : null}
           {!reading.error && !(reading.limits?.windows?.length || reading.limits?.primary || reading.limits?.secondary) ? <Text color={theme.dim}>{reading.limits ? 'Account limits unavailable' : 'Loading usage…'}</Text> : null}
         </Box>

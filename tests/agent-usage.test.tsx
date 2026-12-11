@@ -17,7 +17,7 @@ it('reads all native AGY quota groups, including reset times, without guessing m
     { name: 'Claude', buckets: [{ window: '5h', remaining_fraction: 0.25 }, { remaining_fraction: -1 }, { remaining_fraction: '1' }] },
   ] } } });
   expect(limits?.windows).toHaveLength(3);
-  expect(limits?.primary).toMatchObject({ label: 'Gemini · 7d', usedPercent: 40, windowDurationMins: 10080, resetsAt: Date.parse('2026-12-15T00:00:00Z') / 1000 });
+  expect(limits?.primary).toMatchObject({ group: undefined, usedPercent: 40, windowDurationMins: 10080, resetsAt: Date.parse('2026-12-15T00:00:00Z') / 1000 });
   expect(parseAgyUsage(null)).toBeUndefined();
 });
 it('parses only quota lines from local Codex ACP status, excluding account identity and context usage', () => {
@@ -39,7 +39,7 @@ it.each([30, 80])('renders separate native quota and unavailable states at %i co
     { agent: 'codex', limits: { primary: { usedPercent: 20, windowDurationMins: 300 } } },
     { agent: 'agy', error: 'Account limits unavailable' },
   ]} />, { columns: width });
-  expect(text).toContain('Codex Usage'); expect(text).toContain('AGY Usage');
+  expect(text).toContain('Codex Usage'); expect(text).toContain('Agy Usage');
   expect(text).toContain('80% left'); expect(text).toContain('Account limits unavailable');
 });
 it('exposes installation, native version and login status through /agents', async () => {
@@ -60,4 +60,24 @@ it('uses only native /status in a disposable ACP session and closes the worker',
   });
   expect(JSON.parse(result).prompt).toEqual([{ type: 'text', text: '/status' }]);
   expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null).toBe(true);
+});
+
+it.each([30, 80])('standardizes native quota names and nests the shared Claude pool at %i columns', width => {
+  const codex = parseCodexStatus('**codex 5h limit:** 74% left\n**codex Weekly limit:** 34% left');
+  const agy = parseAgyUsage({ command: { data: { groups: [
+    { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.58 }, { window: '5h', remaining_fraction: 0.99 }] },
+    { name: 'Claude and GPT models', buckets: [{ window: 'weekly', remaining_fraction: 1 }, { window: '5h', remaining_fraction: 1 }] },
+    { name: 'Future models', buckets: [{ window: 'weekly', remaining_fraction: 0.5 }] },
+  ] } } });
+  const text = renderToString(<UsageBar width={width} providers={[{ agent: 'codex', limits: codex }, { agent: 'agy', limits: agy }]} />, { columns: width });
+  expect(text.match(/\[5h limit\]/g)).toHaveLength(3);
+  expect(text.match(/\[7d limit\]/g)).toHaveLength(4);
+  expect(text).toContain('Agy Claude Usage');
+  expect(text).toContain('Agy Future models Usage');
+  expect(text.indexOf('Agy Usage')).toBeLessThan(text.indexOf('Agy Claude Usage'));
+  expect(text.indexOf('[5h limit]')).toBeLessThan(text.indexOf('[7d limit]'));
+  expect(text).not.toContain('Weekly');
+  expect(text).not.toContain('Gemini Models');
+  expect(text).toContain('58% left');
+  expect(text).toContain('99% left');
 });
