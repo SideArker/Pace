@@ -7,6 +7,7 @@ import { render } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
 import * as appState from "../src/components/app/useAppState.js";
+import * as conversations from "../src/components/app/useConversations.js";
 import { newSession, PaceStore, projectKey } from "../src/core/sessions.js";
 import { parseLegacySession } from "../src/core/legacy-conversations.js";
 import * as runtime from "../src/components/app/runtime.js";
@@ -122,6 +123,48 @@ it("keeps saved histories unloaded, bounds This Pace, and reloads an evicted con
   expect(load.mock.calls.filter(([, id]) => id === evicted.id)).toHaveLength(2);
   expect(state.thisPaceIds.current.has(evicted.id)).toBe(true);
   expect(state.sessionLines.current.get(evicted.id)?.some(line => line.text === "Full history 0")).toBe(true);
+});
+
+it("reorders conversations when opened and persists that recency for saved lists", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pace-conversation-recency-"));
+  const isolated = new PaceStore(root);
+  const saved = ["Older conversation", "Newer conversation"].map((title, index) => ({
+    ...newSession(runtime.project, "manual"), title,
+    createdAt: `2026-01-0${index + 1}T00:00:00.000Z`,
+    updatedAt: `2026-01-0${index + 1}T00:00:00.000Z`,
+    turns: [{ prompt: title, result: `Saved answer ${index}`, at: `2026-01-0${index + 1}T00:00:00.000Z` }],
+  }));
+  await mkdir(isolated.sessionDir(runtime.project), { recursive: true });
+  for (const session of saved)
+    await writeFile(join(isolated.sessionDir(runtime.project), `${session.id}.json`), JSON.stringify(session));
+  let state!: appState.AppState;
+  let model!: ReturnType<typeof conversations.useConversations>;
+  const useAppState = appState.useAppState, useConversations = conversations.useConversations;
+  vi.spyOn(appState, "useAppState").mockImplementation(() => { state = useAppState(); return state; });
+  vi.spyOn(conversations, "useConversations").mockImplementation(state => { model = useConversations(state); return model; });
+  const load = PaceStore.prototype.load, saveChanges = PaceStore.prototype.saveChanges, activate = PaceStore.prototype.activate;
+  const ui = await mount(undefined, saved);
+  vi.spyOn(PaceStore.prototype, "load").mockImplementation((path, id) => load.call(isolated, path, id));
+  vi.spyOn(PaceStore.prototype, "activate").mockImplementation(session => activate.call(isolated, session));
+  ui.save.mockImplementation((session, active) => saveChanges.call(isolated, session, active));
+  try {
+    expect(model.pickerChoices.filter(choice => choice.section === "saved").map(choice => choice.id))
+      .toEqual([saved[1]!.id, saved[0]!.id]);
+    for (const target of [saved[0]!, saved[1]!, saved[0]!]) {
+      const openedAfter = new Date().toISOString();
+      state.setPickerFocused(true); state.setPickerSearch(target.title!); state.setPickerIndex(0);
+      await vi.waitFor(() => expect(state.pickerFocused && state.pickerSearch === target.title).toBe(true));
+      await ui.instance.waitUntilRenderFlush();
+      ui.stdin.write("\r"); await ui.instance.waitUntilRenderFlush();
+      await vi.waitFor(() => { expect(state.session?.id).toBe(target.id); expect(state.switchingSession.current).toBe(false); });
+      expect(model.pickerChoices[0]!.id).toBe(target.id);
+      expect(state.session!.updatedAt >= openedAfter).toBe(true);
+      const summaries = await new PaceStore(root).listSummaries(runtime.project);
+      expect(summaries[0]!.id).toBe(target.id);
+      expect(summaries[0]!.updatedAt).toBe(state.session!.updatedAt);
+      expect((await load.call(isolated, runtime.project, target.id))!.turns).toEqual(target.turns);
+    }
+  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true }); }
 });
 
 it("opens an older saved conversation and sends new work through the normal composer", async () => {

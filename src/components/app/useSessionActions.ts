@@ -47,7 +47,8 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       promptQueue.current.restore(target.id, target.queuedPrompts ?? []);
       sessionRecords.current.set(target.id, target);
       thisPaceIds.current.add(target.id);
-      await store.activate(target);
+      // Opening counts as activity for both live and persisted conversation order.
+      await store.saveChanges(target);
       stopSideQuestion();
       onClear();
       setSession(target);
