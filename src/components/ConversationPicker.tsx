@@ -93,8 +93,9 @@ export function ConversationPicker({
             {visible.map(({ choice, index }, position) => {
               const selected = focused && index === selectedIndex;
               const current = choice.id === activeId;
+              const currentColor = choice.kind === "planning" ? theme.accent : theme.primary;
               const prompt = (choice.title || choice.prompt).replace(/\s+/g, " ").trim();
-              const stateColor = choice.state === "approval" ? theme.warning : choice.state === "question" ? theme.accent : choice.state === "running" ? theme.primary : choice.state === "done" ? theme.secondary : theme.dim;
+              const stateColor = choice.state === "approval" ? theme.warning : choice.state === "question" ? theme.accent : choice.state === "running" ? theme.primary : choice.state === "done" ? theme.secondary : current ? currentColor : theme.dim;
               const stateLabel = choice.state === "approval" ? "approve" : choice.state === "question" ? "answer" : choice.state === "running" ? "running" : choice.state === "done" ? "done" : current ? "current" : "ready";
 
               const sectionTitle = choice.sectionTitle || "Saved conversations";
@@ -111,11 +112,11 @@ export function ConversationPicker({
                     ? <Text color={theme.error}>(missing; use pace reconnect)</Text>
                     : null}
                   <Box gap={1}>
-                    <Box flexShrink={0}><Text color={selected ? (choice.kind === "planning" ? theme.accent : theme.primary) : theme.dim}>{selected ? "▶" : " "}</Text></Box>
-                    <Box flexShrink={0}><Text color={current ? (choice.kind === "planning" ? theme.accent : theme.secondary) : (choice.kind === "planning" ? theme.muted : theme.muted)}>{choice.id.slice(0, 8)}</Text></Box>
+                    <Box flexShrink={0}><Text color={selected || current ? currentColor : theme.dim} bold={selected || current}>{selected ? "▶" : current ? "●" : " "}</Text></Box>
+                    <Box flexShrink={0}><Text color={current ? currentColor : theme.muted} bold={current}>{choice.id.slice(0, 8)}</Text></Box>
                     {choice.kind === "planning" ? <Box flexShrink={0}><Text color={theme.accent} bold>[plan]</Text></Box> : null}
                     <Box flexShrink={0}><Text color={stateColor}>{stateLabel}</Text></Box>
-                    <Text color={selected ? undefined : (choice.kind === "planning" ? theme.muted : theme.muted)} wrap="truncate">{prompt.slice(0, 60) || (choice.kind === "planning" ? "New plan" : "New conversation")}</Text>
+                    <Text color={current ? currentColor : selected ? undefined : theme.muted} bold={current || selected} wrap="truncate">{prompt.slice(0, 60) || (choice.kind === "planning" ? "New plan" : "New conversation")}</Text>
                   </Box>
                 </React.Fragment>
               );

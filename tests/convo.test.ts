@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import React from "react";
 import { renderToString } from "ink";
+import { createRequire } from "node:module";
+import { stripVTControlCharacters } from "node:util";
+import { ColorSchemeContext } from "../src/shared/colors.js";
 import { ConvoMenu, ConversationPicker, ResumeMenu, sortConversations, sectionConversations, resolveRepoTitle } from "../src/components/Menus.js";
 import { newSession, PaceStore, rewindConversation, deleteConversationTurn, undoConversationTurn } from "../src/core/sessions.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -338,5 +341,104 @@ describe("Conversation editing and undo logic", () => {
     }));
     expect(promptSearch).toContain("Fix database query");
     expect(promptSearch).not.toContain("Build new frontend");
+  });
+
+  it("highlights the current conversation in the theme primary color (and accent for planning)", async () => {
+    const chalk = (await import(createRequire(import.meta.resolve("ink")).resolve("chalk"))).default;
+    const oldLevel = chalk.level;
+    chalk.level = 3;
+    try {
+      const choices = [
+        { id: "curr1111-aaaa", prompt: "Current convo", state: "done" as const },
+        { id: "other222-bbbb", prompt: "Other convo", state: "done" as const },
+      ];
+
+      // On christmas theme, primary (#F87171 = 248;113;113) stands out clearly from muted (#E2E8F0 = 226;232;240)
+      const christmasUnfocused = renderToString(
+        React.createElement(
+          ColorSchemeContext,
+          { value: "christmas" },
+          React.createElement(ConversationPicker, {
+            choices,
+            activeId: "curr1111-aaaa",
+            selectedIndex: 0,
+            focused: false,
+            width: 80,
+          }),
+        ),
+        { columns: 80 },
+      );
+      expect(stripVTControlCharacters(christmasUnfocused)).toContain("● curr1111");
+      expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113m●/);
+      expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113mcurr1111/);
+      expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113mCurrent convo/);
+      // Non-current conversation remains in muted color
+      expect(christmasUnfocused).toMatch(/\x1b\[38;2;226;232;240mother222/);
+      expect(christmasUnfocused).toMatch(/\x1b\[38;2;226;232;240mOther convo/);
+
+      // When focused on a different row, current keeps ● + primary while selected gets ▶
+      const focusedOnOther = renderToString(
+        React.createElement(
+          ColorSchemeContext,
+          { value: "default" },
+          React.createElement(ConversationPicker, {
+            choices,
+            activeId: "curr1111-aaaa",
+            selectedIndex: 1,
+            focused: true,
+            width: 80,
+          }),
+        ),
+        { columns: 80 },
+      );
+      const plainFocused = stripVTControlCharacters(focusedOnOther);
+      expect(plainFocused).toContain("● curr1111");
+      expect(plainFocused).toContain("▶ other222");
+      // Default primary is #38BDF8 (56;189;248)
+      expect(focusedOnOther).toMatch(/\x1b\[1m\x1b\[38;2;56;189;248mcurr1111/);
+      expect(focusedOnOther).toMatch(/\x1b\[1m\x1b\[38;2;56;189;248mCurrent convo/);
+
+      // Planning current conversation uses theme accent (#FDE68A = 253;230;138 on christmas)
+      const planningCurrent = renderToString(
+        React.createElement(
+          ColorSchemeContext,
+          { value: "christmas" },
+          React.createElement(ConversationPicker, {
+            choices: [
+              { id: "plan1111-aaaa", kind: "planning" as const, prompt: "Active plan", state: "ready" as const },
+              { id: "other222-bbbb", prompt: "Other convo", state: "done" as const },
+            ],
+            activeId: "plan1111-aaaa",
+            selectedIndex: 0,
+            focused: false,
+            width: 80,
+          }),
+        ),
+        { columns: 80 },
+      );
+      expect(planningCurrent).toMatch(/\x1b\[1m\x1b\[38;2;253;230;138mplan1111/);
+      expect(planningCurrent).toMatch(/\x1b\[38;2;253;230;138mcurrent/);
+      expect(planningCurrent).toMatch(/\x1b\[1m\x1b\[38;2;253;230;138mActive plan/);
+
+      // Mono theme emits no color escape sequences while keeping the ● marker
+      const mono = renderToString(
+        React.createElement(
+          ColorSchemeContext,
+          { value: "mono" },
+          React.createElement(ConversationPicker, {
+            choices,
+            activeId: "curr1111-aaaa",
+            selectedIndex: 0,
+            focused: false,
+            width: 80,
+          }),
+        ),
+        { columns: 80 },
+      );
+      expect(stripVTControlCharacters(mono)).toContain("● curr1111");
+      expect(mono).not.toMatch(/\x1b\[(?:38|48);/);
+    } finally {
+      chalk.level = oldLevel;
+    }
   });
 });
