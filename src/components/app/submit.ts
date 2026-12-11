@@ -1,5 +1,6 @@
 import { COLOR_SCHEMES, type ColorScheme } from "../../shared/colors.js";
-import type { ApprovalMode } from "../../shared/types.js";
+import type { ApprovalMode, UsageDisplayConfig } from "../../shared/types.js";
+import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { retryableTurn } from "../../core/sessions.js";
 import { isDebugBuild } from "../../core/build-mode.js";
 import { retiredOperation, operation } from "../../core/operations.js";
@@ -21,7 +22,7 @@ import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 
-export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme }: {
+export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders }: {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
@@ -35,6 +36,9 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   exit: () => void;
   onClear: () => void;
   saveTheme: (scheme: ColorScheme) => Promise<void>;
+  saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
+  refreshUsage: () => void;
+  usageProviders?: AgentUsage[];
 }) {
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
     setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setBenchmarkOpen,
@@ -117,7 +121,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setQueueVersion(value => value + 1); setDraft("");
       add("info", `Queued operation ${position}: ${text}`); return;
     }
-    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|links|compact|context|artifacts|models|mcp|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
+    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
       if (isRegisteredCommand(text, registeredCommands) && !skillCommand(text, enabledSkills(skills, config))) {
         add("info", "This conversation is working. Use /new or the conversation picker to switch conversations.");
         return;
@@ -203,6 +207,41 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           state.setTranscriptRevision(value => value + 1);
           add("info", `Color scheme: ${scheme}.`);
         } catch (error) { add("error", `Could not save color scheme: ${String(error)}`); }
+        return;
+      }
+      if (command === "/usage") {
+        const arg = parts[0]?.toLowerCase();
+        if (!arg) { state.setUsageOpen(true); onClear(); return; }
+        if (parts.length !== 1 || !["smart", "pinned", "off", "refresh"].includes(arg)) {
+          add("error", "Use /usage [smart|pinned|off|refresh].");
+          return;
+        }
+        if (arg === "refresh") {
+          refreshUsage();
+          add("info", "Refreshing usage quotas…");
+          return;
+        }
+        const current = config.usageDisplay;
+        const maxBars = current?.maxBars ?? DEFAULT_USAGE_MAX_BARS;
+        const pinned = current?.pinned?.length
+          ? current.pinned
+          : arg === "pinned"
+            ? selectUsageBars(usageProviders, {
+                display: { mode: "smart", maxBars },
+                activeRoute: sessionUsageRoute(session),
+              }).bars.map(bar => bar.key)
+            : undefined;
+        const next: UsageDisplayConfig = {
+          mode: arg as UsageDisplayConfig["mode"],
+          ...(pinned?.length ? { pinned } : {}),
+          maxBars,
+        };
+        try {
+          await saveUsageDisplay(next);
+          if (arg === "smart") add("info", `Usage dock: smart (up to ${maxBars} bars, follows active conversation + low quotas).`);
+          else if (arg === "off") add("info", "Usage dock hidden. Run /usage or /usage smart anytime.");
+          else add("info", `Usage dock: pinned (${pinned?.length ?? 0} bar${pinned?.length === 1 ? "" : "s"}). Run /usage to choose bars.`);
+        } catch (error) { add("error", `Could not save usage display: ${String(error)}`); }
         return;
       }
       if (command === "/approval" && session.route.backend === "acp" && parts[0] !== "bash") {

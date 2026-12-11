@@ -77,7 +77,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     onExecutePlan: () => { void handleExecutePlan(); },
     onOpenPlanReader: () => { openPlanReader(); },
     onApplyVerification: applyVerification,
-    diffOpen, modalOpen: mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
+    diffOpen, modalOpen: mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen || state.usageOpen,
   });
   const focusQueueMenu = () => {
     if (!queued.length || modelMenu || convoMenu || queueMenu || approvalMenu || manualMenu) return false;

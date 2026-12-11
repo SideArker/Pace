@@ -23,11 +23,13 @@ import { QuestionPanel } from "../QuestionPanel.js";
 import { RunningProcesses } from "../RunningProcesses.js";
 import { TaskPanel } from "../TaskPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
+import { UsageManager } from "../UsageManager.js";
 import { Transcript, type Line } from "../Transcript.js";
 import { TranscriptHistory } from "../transcript-history.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { WorkingStatus } from "../WorkingStatus.js";
 import { modelKey } from "../../integrations/models.js";
+import { sessionUsageRoute } from "../../integrations/usage.js";
 import type { AppController } from './useAppController.js';
 import { store, project } from './runtime.js';
 
@@ -80,7 +82,8 @@ export function AppView({ model }: { model: AppController }) {
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
   const hasVisibleActivity = liveLines.some(line => line.activity && !line.activity.completed);
 
-  const fullScreen = terminalTooSmall(terminalColumns, terminalRows) || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
+  const activeUsageRoute = sessionUsageRoute(session);
+  const fullScreen = terminalTooSmall(terminalColumns, terminalRows) || model.themeOpen || model.usageOpen || model.remoteOpen || model.benchmarkOpen ||
     !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
   const screen = (() => {
   if (terminalTooSmall(terminalColumns, terminalRows)) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
@@ -94,6 +97,27 @@ export function AppView({ model }: { model: AppController }) {
       await model.saveTheme(scheme);
       model.setThemeOpen(false); onClear(); setTranscriptRevision(value => value + 1);
       add("info", `Color scheme: ${scheme}.`);
+    }} />;
+
+  if (model.usageOpen) return <UsageManager
+    providers={usageProviders}
+    display={config?.usageDisplay}
+    activeRoute={activeUsageRoute}
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    onRefresh={model.refreshUsage}
+    onClose={() => { model.setUsageOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+    onSave={async usageDisplay => {
+      await model.saveUsageDisplay(usageDisplay);
+      model.setUsageOpen(false); onClear(); setTranscriptRevision(value => value + 1);
+      add(
+        "info",
+        usageDisplay.mode === "off"
+          ? "Usage dock hidden. Run /usage anytime."
+          : usageDisplay.mode === "pinned"
+            ? `Usage dock: pinned (${usageDisplay.pinned?.length ?? 0} bar${usageDisplay.pinned?.length === 1 ? "" : "s"}).`
+            : "Usage dock: smart (follows active conversation + low quotas).",
+      );
     }} />;
 
   if (model.remoteOpen) return <RemoteManager width={terminalColumns} height={Math.max(1, terminalRows - 1)}
@@ -229,6 +253,8 @@ export function AppView({ model }: { model: AppController }) {
         showConversations={showConversationsTab || sortedSessions.length > 1 || pickerFocused}
         queuedPrompts={queued}
         usageProviders={usageProviders}
+        usageDisplay={config?.usageDisplay}
+        activeRoute={activeUsageRoute}
       /> : null}
     </Box>
   );

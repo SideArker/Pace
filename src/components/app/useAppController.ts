@@ -1,6 +1,7 @@
 import { foregroundPanel } from "../foreground-panel.js";
 import { useApp } from "ink";
 import type { ColorScheme } from "../../shared/colors.js";
+import type { UsageDisplayConfig } from "../../shared/types.js";
 import { artifactPath } from "../../core/system/artifacts.js";
 import { useAppState } from "./useAppState.js";
 import { useTerminalDimensions } from "./useTerminalDimensions.js";
@@ -28,6 +29,12 @@ export function useAppController(onClear: () => void) {
   const state = useAppState();
   const saveTheme = async (scheme: ColorScheme) => {
     const updated = { ...state.latestConfig.current!, colorScheme: scheme };
+    await store.saveConfig(updated);
+    state.latestConfig.current = updated;
+    state.setConfig(updated);
+  };
+  const saveUsageDisplay = async (usageDisplay: UsageDisplayConfig) => {
+    const updated = { ...state.latestConfig.current!, usageDisplay };
     await store.saveConfig(updated);
     state.latestConfig.current = updated;
     state.setConfig(updated);
@@ -102,7 +109,9 @@ export function useAppController(onClear: () => void) {
     add: transcript.add,
   });
   const { submit, submitReviewComment } = createSubmit({
-    state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme,
+    state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay,
+    refreshUsage: usage.refreshUsage,
+    usageProviders: usage.usageProviders,
   });
   useDeferredTurns({
     state, transcript, queue,
@@ -113,7 +122,7 @@ export function useAppController(onClear: () => void) {
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
     ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
-    openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear, saveTheme,
+    openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear, saveTheme, saveUsageDisplay,
   };
 }
 

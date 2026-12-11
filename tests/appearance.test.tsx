@@ -126,7 +126,7 @@ it.each([40, 49, 50, 71, 72, 77, 78, 111, 112, 117, 118, 140])('fits the dock an
   const dock = render(<BottomPanel width={width} height={30} queuedPrompts={['Next request']}
     conversations={{ choices: [{ id: 'first', prompt: 'First conversation', state: 'ready' }, { id: 'second', prompt: 'Second conversation', state: 'running' }], selectedIndex: 0, focused: false }}
     usageLimits={{ primary: { usedPercent: 20, windowDurationMins: 300 }, secondary: { usedPercent: 80, windowDurationMins: 10080 } }} />);
-  for (const text of ['Conversations', 'Queued messages', 'Account limits', '80% left', '20% left']) expect(dock).toContain(text);
+  for (const text of ['Conversations', 'Queued messages', 'Codex Usage', '80% left', '20% left']) expect(dock).toContain(text);
   for (const output of [composer, dock]) for (const line of output.split('\n')) expect(stringWidth(line)).toBeLessThanOrEqual(width);
   expect(terminalLayout(width).columns).toBe(width >= 118 ? 3 : width >= 78 ? 2 : 1);
 });
@@ -158,11 +158,10 @@ it('explains unknown account windows, stale data and unavailable price estimates
   const limits = { primary: { usedPercent: 37.5, windowDurationMins: null } };
   const original = structuredClone(limits);
   const output = renderToString(<UsageBar width={40} limits={limits} error="Connection unavailable" />, { columns: 40 });
-  expect(output).toContain('Unknown window');
+  expect(output).toContain('[unknown]');
   expect(output).toContain('63% left');
-  expect(output).toContain('Reset time unavailable');
-  expect(output).toContain('showing');
-  expect(output).toContain('last reading');
+  expect(output).not.toContain('Reset time unavailable');
+  expect(output).toContain('cached');
   expect(limits).toEqual(original);
   const usage = { input_tokens: 1234, output_tokens: 45, cached_input_tokens: 0, cache_write_input_tokens: 0, reasoning_output_tokens: 0 };
   const text = formatLiveUsage(usage, { agent: "codex", backend: "acp", model: 'unpriced-model'  });

@@ -42,15 +42,16 @@ it("shows remaining Codex usage as the primary meter value", () => {
   expect(output).toContain("88% used");
 });
 
-it("shows local reset times for valid windows and omits invalid or absent times", () => {
+it("shows compact reset times for valid windows and omits invalid or absent times", () => {
   const resetsAt = 1_800_000_000;
   const output = renderToString(React.createElement(UsageBar, {
     limits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt },
       secondary: { usedPercent: 34, windowDurationMins: 10080 } }, width: 42,
   }), { columns: 42 });
-  expect(output).toContain(`Resets ${new Date(resetsAt * 1000).toLocaleString()}`);
-  expect(output.match(/Resets/g)).toHaveLength(1);
+  expect(output).toContain('· Jan 15');
+  expect(output.match(/· /g)).toHaveLength(1);
   expect(output).toContain('88% left');
+  expect(output).not.toContain('Reset time unavailable');
   const invalid = renderToString(React.createElement(UsageBar, {
     limits: { primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: Number.POSITIVE_INFINITY } },
   }), { columns: 80 });
@@ -66,7 +67,7 @@ it("keeps the last usage reading visible after a refresh failure", () => {
     error: "Usage unavailable",
   }), { columns: 80 });
   expect(output).toContain("40% left");
-  expect(output).toContain("showing last reading");
+  expect(output).toContain("cached");
 });
 
 it("warns once per crossed usage threshold and re-arms after recovery", () => {
@@ -96,10 +97,10 @@ it("ignores unrecognized and missing usage windows", () => {
   expect(result.levels).toEqual({});
 });
 
-it("uses a plain account limits heading and shows percentages only for actual windows", () => {
+it("uses a compact usage heading without filler and shows percentages only for actual windows", () => {
   const output = renderToString(React.createElement(UsageBar, { limits: { primary: { usedPercent: 25, windowDurationMins: 300 } }, width: 40 }), { columns: 40 });
-  expect(output).toContain("Account limits");
-  expect(output).not.toContain("Account limits · % left");
+  expect(output).toContain("Codex Usage");
+  expect(output).not.toContain("Account limits");
   expect(output).toContain("75% left");
 });
 

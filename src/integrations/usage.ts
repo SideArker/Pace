@@ -20,7 +20,7 @@ export type UsageWindow = {
 
 export function usageWindowShortLabel(window: UsageWindow): string {
   const minutes = window.windowDurationMins;
-  if (minutes === null) return window.label?.trim() || "limit";
+  if (minutes === null) return window.label?.trim() || "unknown";
   return minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
 }
 
