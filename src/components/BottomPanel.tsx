@@ -3,6 +3,7 @@ import { ConversationPicker, type ConversationChoice } from "./ConversationMenus
 import { QueuedMessages } from "./QueuedMessages.js";
 import { UsageBar } from "./UsageBar.js";
 import type { AgentUsage, UsageLimits } from "../integrations/usage.js";
+import type { Route, UsageDisplayConfig } from "../shared/types.js";
 
 export type BottomPanelProps = {
   width: number;
@@ -21,6 +22,8 @@ export type BottomPanelProps = {
   usageProviders?: AgentUsage[];
   usageLimits?: UsageLimits;
   usageError?: string;
+  usageDisplay?: UsageDisplayConfig;
+  activeRoute?: Pick<Route, "agent" | "model">;
 };
 
 export { TWO_COLUMN_MIN_WIDTH, THREE_COLUMN_MIN_WIDTH } from "./layout.js";
@@ -36,10 +39,13 @@ export function BottomPanel({
   usageProviders,
   usageLimits,
   usageError,
+  usageDisplay,
+  activeRoute,
 }: BottomPanelProps) {
   const layout = terminalLayout(width, height);
   const hasConversations = showConversations ?? (!!conversations && (conversations.choices.length > 1 || conversations.focused));
   const hasQueued = queuedPrompts.length > 0;
+  const showUsage = usageDisplay?.mode !== "off";
   const queuedItems = layout.short ? 2 : 4;
   // Reserve space for composer, status, panel borders and section headers.
   const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.min(8, Math.floor((height - 12) / 3)));
@@ -47,7 +53,8 @@ export function BottomPanel({
   const panels: ("conversations" | "queued" | "usage")[] = [];
   if (hasConversations && conversations) panels.push("conversations");
   if (hasQueued) panels.push("queued");
-  panels.push("usage");
+  if (showUsage) panels.push("usage");
+  if (!panels.length) return null;
 
   const renderPanel = (type: "conversations" | "queued" | "usage", panelWidth: number) => {
     switch (type) {
@@ -82,16 +89,19 @@ export function BottomPanel({
             limits={usageLimits}
             error={usageError}
             width={panelWidth}
+            height={height}
+            display={usageDisplay}
+            activeRoute={activeRoute}
           />
         );
     }
   };
 
-  // Case 1: Only Usage (full width single panel)
+  // Case 1: Single panel (full width)
   if (panels.length === 1) {
     return (
       <Box flexDirection="column" width={width} marginTop={1}>
-        {renderPanel("usage", width)}
+        {renderPanel(panels[0]!, width)}
       </Box>
     );
   }

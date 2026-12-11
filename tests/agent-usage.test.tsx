@@ -161,22 +161,42 @@ it('uses only native /status in a disposable ACP session and closes the worker',
   expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null).toBe(true);
 });
 
-it.each([30, 80])('standardizes native quota names and nests the shared Claude pool at %i columns', width => {
-  const codex = parseCodexStatus('**codex 5h limit:** 74% left\n**codex Weekly limit:** 34% left');
+it.each([30, 80])('standardizes native quota names, uses compact single-line meters, and caps default dock view at 4 bars at %i columns', width => {
+  const codex = parseCodexStatus('**codex 5h limit:** 74% left (resets 12:00)\n**codex Weekly limit:** 34% left');
   const agy = parseAgyUsage({ command: { data: { groups: [
     { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.58 }, { window: '5h', remaining_fraction: 0.99 }] },
     { name: 'Claude and GPT models', buckets: [{ window: 'weekly', remaining_fraction: 1 }, { window: '5h', remaining_fraction: 1 }] },
     { name: 'Future models', buckets: [{ window: 'weekly', remaining_fraction: 0.5 }] },
   ] } } });
-  const text = renderToString(<UsageBar width={width} providers={[{ agent: 'codex', limits: codex }, { agent: 'agy', limits: agy }]} />, { columns: width });
-  expect(text.match(/\[5h limit\]/g)).toHaveLength(3);
-  expect(text.match(/\[7d limit\]/g)).toHaveLength(4);
-  expect(text).toContain('Agy Claude Usage');
-  expect(text).toContain('Agy Future models Usage');
-  expect(text.indexOf('Agy Usage')).toBeLessThan(text.indexOf('Agy Claude Usage'));
-  expect(text.indexOf('[5h limit]')).toBeLessThan(text.indexOf('[7d limit]'));
-  expect(text).not.toContain('Weekly');
-  expect(text).not.toContain('Gemini Models');
-  expect(text).toContain('58% left');
-  expect(text).toContain('99% left');
+  const providers = [{ agent: 'codex' as const, limits: codex }, { agent: 'agy' as const, limits: agy }];
+
+  // Default smart view caps at 4 bars and points to /usage for the remaining bars
+  const compactText = renderToString(<UsageBar width={width} providers={providers} />, { columns: width });
+  expect(compactText.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
+  expect(compactText).toContain('/usage');
+  expect(compactText).not.toContain('Reset time unavailable');
+  expect(compactText).not.toContain('Account limits');
+  expect(compactText).not.toContain('Weekly');
+  expect(compactText).not.toContain('Gemini Models');
+  if (width >= 76) {
+    // 2-column grid keeps 4 bars + footer super compact (<= 6 lines total including borders)
+    expect(compactText.trim().split('\n').length).toBeLessThanOrEqual(6);
+  }
+
+  // With maxBars raised, all standardized groups render cleanly
+  const fullText = renderToString(<UsageBar width={width} providers={providers} display={{ mode: 'smart', maxBars: 8 }} />, { columns: width });
+  expect(fullText.match(/\[5h\]/g)).toHaveLength(3);
+  expect(fullText.match(/\[7d\]/g)).toHaveLength(4);
+  expect(fullText).toContain('Agy Claude Usage');
+  expect(fullText).toContain('Agy Future models Usage');
+  expect(fullText).toContain('58% left');
+  expect(fullText).toContain('99% left');
+
+  // Switching activeRoute to an AGY Claude model brings Agy Claude Usage into the 4-bar dock
+  const claudeText = renderToString(
+    <UsageBar width={width} providers={providers} activeRoute={{ agent: 'agy', model: 'claude-sonnet-4' }} />,
+    { columns: width },
+  );
+  expect(claudeText).toContain('Agy Claude Usage');
+  expect(claudeText.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
 });

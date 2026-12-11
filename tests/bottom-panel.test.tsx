@@ -254,4 +254,67 @@ describe("BottomPanel dynamic multi-column dock", () => {
     expect(output).toContain("Queued messages");
     expect(output).toContain("◈ Codex Usage");
   });
+
+  it("hides usage panel completely when usageDisplay mode is off", () => {
+    const empty = renderToString(
+      React.createElement(BottomPanel, {
+        width: 80,
+        height: 24,
+        usageDisplay: { mode: "off" },
+        usageLimits: { primary: { usedPercent: 50, windowDurationMins: 300 } },
+      }),
+      { columns: 80 },
+    );
+    expect(empty.trim()).toBe("");
+
+    const withConversations = renderToString(
+      React.createElement(BottomPanel, {
+        width: 80,
+        height: 24,
+        usageDisplay: { mode: "off" },
+        showConversations: true,
+        conversations: {
+          choices: [{ id: "aaaa-1111", prompt: "Convo 1", state: "ready" }],
+          selectedIndex: 0,
+          focused: false,
+        },
+        usageLimits: { primary: { usedPercent: 50, windowDurationMins: 300 } },
+      }),
+      { columns: 80 },
+    );
+    expect(withConversations).toContain("Conversations");
+    expect(withConversations).not.toContain("Usage");
+  });
+
+  it("limits narrow short-terminal usage rows to stay compact without overflowing", () => {
+    const output = renderToString(
+      React.createElement(BottomPanel, {
+        width: 50,
+        height: 18,
+        usageProviders: [
+          {
+            agent: "codex",
+            limits: {
+              windows: [
+                { usedPercent: 30, windowDurationMins: 300 },
+                { usedPercent: 40, windowDurationMins: 10080 },
+              ],
+            },
+          },
+          {
+            agent: "agy",
+            limits: {
+              windows: [
+                { usedPercent: 10, windowDurationMins: 300 },
+                { usedPercent: 20, windowDurationMins: 10080 },
+              ],
+            },
+          },
+        ],
+      }),
+      { columns: 50 },
+    );
+    expect(output.match(/\[(?:5h|7d)\]/g)).toHaveLength(2);
+    expect(output).toContain("/usage");
+  });
 });
