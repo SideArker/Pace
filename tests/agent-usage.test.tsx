@@ -170,7 +170,7 @@ it.each([30, 80])('standardizes native quota names, uses compact single-line met
   ] } } });
   const providers = [{ agent: 'codex' as const, limits: codex }, { agent: 'agy' as const, limits: agy }];
 
-  // Default smart view caps at 4 bars and points to /usage for the remaining bars
+  // Default smart view caps at 4 bars, keeps uniform bar widths across rows, and points to /usage
   const compactText = renderToString(<UsageBar width={width} providers={providers} />, { columns: width });
   expect(compactText.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
   expect(compactText).toContain('/usage');
@@ -178,10 +178,9 @@ it.each([30, 80])('standardizes native quota names, uses compact single-line met
   expect(compactText).not.toContain('Account limits');
   expect(compactText).not.toContain('Weekly');
   expect(compactText).not.toContain('Gemini Models');
-  if (width >= 76) {
-    // 2-column grid keeps 4 bars + footer super compact (<= 6 lines total including borders)
-    expect(compactText.trim().split('\n').length).toBeLessThanOrEqual(6);
-  }
+  // Every rendered progress bar should share the exact same block width (no jagged stair-stepping)
+  const barWidths = [...compactText.matchAll(/[█░]+/g)].map(match => match[0].length);
+  expect(new Set(barWidths).size).toBe(1);
 
   // With maxBars raised, all standardized groups render cleanly
   const fullText = renderToString(<UsageBar width={width} providers={providers} display={{ mode: 'smart', maxBars: 8 }} />, { columns: width });

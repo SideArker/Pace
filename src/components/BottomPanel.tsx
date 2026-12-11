@@ -113,7 +113,7 @@ export function BottomPanel({
       const col1Width = Math.floor((width - gap) / 2);
       const col2Width = width - col1Width - gap;
       return (
-        <Box flexDirection="row" width={width} gap={gap} marginTop={1}>
+        <Box flexDirection="row" alignItems="flex-start" width={width} gap={gap} marginTop={1}>
           {renderPanel(panels[0]!, col1Width)}
           {renderPanel(panels[1]!, col2Width)}
         </Box>
@@ -133,7 +133,7 @@ export function BottomPanel({
     const colWidth = Math.floor((width - gap * 2) / 3);
     const lastWidth = width - colWidth * 2 - gap * 2;
     return (
-      <Box flexDirection="row" width={width} gap={gap} marginTop={1}>
+      <Box flexDirection="row" alignItems="flex-start" width={width} gap={gap} marginTop={1}>
         {renderPanel("conversations", colWidth)}
         {renderPanel("queued", colWidth)}
         {renderPanel("usage", lastWidth)}
@@ -148,7 +148,7 @@ export function BottomPanel({
     const col2Width = width - col1Width - gap;
     return (
       <Box flexDirection="column" width={width} marginTop={1}>
-        <Box flexDirection="row" width={width} gap={gap}>
+        <Box flexDirection="row" alignItems="flex-start" width={width} gap={gap}>
           {renderPanel("conversations", col1Width)}
           {renderPanel("queued", col2Width)}
         </Box>
