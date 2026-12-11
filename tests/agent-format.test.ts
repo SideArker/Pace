@@ -19,7 +19,7 @@ async function setup() {
 const a: Route = { agent: "codex", backend: "app-server", model: "shared", settings: { modeId: "native-mode-A", profileId: "profile-A" } };
 const b: Route = { agent: "example", backend: "acp", model: "shared", settings: { modeId: "native-mode-B", options: { custom: "deep" } } };
 
-it("rejects legacy schema before models, never discovers or modifies its namespace", async () => {
+it("keeps schema validation strict while importing old conversations without modifying their source namespace", async () => {
   const { root, store, session } = await setup();
   const legacy = { ...session } as Record<string, unknown>; delete legacy.schemaVersion;
   const oldConfig = '{"models":[],"defaultRoute":{},"routingMode":"auto"}';
@@ -30,13 +30,14 @@ it("rejects legacy schema before models, never discovers or modifies its namespa
   const notices: string[] = [], restarted = new PaceStore(root, text => notices.push(text));
   expect(await restarted.loadConfig()).toEqual(DEFAULT_CONFIG);
   await restarted.loadConfig(); expect(notices).toHaveLength(1);
-  expect(await restarted.load(root, session.id)).toBeUndefined();
-  expect(await restarted.list(root)).toEqual([]);
   expect(parseSession(legacy, root)).toBeUndefined();
   expect(parseSessionSummary(legacy, root)).toBeUndefined();
   await expect(store.save(legacy as never)).rejects.toThrow("invalid Pace session");
   expect(() => parseConfig(JSON.parse(oldConfig))).toThrow("Unsupported config schema");
-  await store.save(session); await store.saveConfig(DEFAULT_CONFIG);
+  const loaded = (await restarted.load(root, session.id))!;
+  expect(loaded).toMatchObject({ schemaVersion: 2, id: session.id, legacySourceId: session.id });
+  expect(await restarted.list(root)).toHaveLength(1);
+  await restarted.saveChanges(loaded); await store.saveConfig(DEFAULT_CONFIG);
   expect(await readFile(file, "utf8")).toBe(json);
   expect(await readFile(join(root, "config.json"), "utf8")).toBe(oldConfig);
   expect(store.configPath).toBe(join(root, "v2", "config.json"));

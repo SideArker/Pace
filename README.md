@@ -41,12 +41,15 @@ The current release uses the Codex App Server as its only coding agent runtime. 
 
 The orchestrator owns the work around those turns: it prepares prompts, tracks task state, saves conversations and artifacts, and coordinates planning and execution stages. Optional Vex integration recommends model and effort routes; it does not replace the runtime that carries out coding turns. The terminal interface and local session store handle interaction and persistence.
 
-Pace does not include a Claude runtime today. The runner interface gives a possible integration point for a Claude adapter, but the current runner, protocol handling, and turn events are Codex specific. Supporting Claude would require implementing and validating that adapter; Claude is not a configured or working backend in the current release.
+Pace separates its workflow and conversation history from the agent runtime through
+an `AgentRunner` contract. Codex App Server is the working backend today; ACP is the
+target transport for Codex and AGY, each using its own login, tools, sessions and
+native security modes. See [the architecture](docs/architecture.md).
 
-The agent migration currently keeps Codex App Server as the production backend.
-Config and conversations use schema 2 under `~/.pace/v2/`. Earlier data stays in
-place as Legacy and is not loaded, migrated or executed. See the
-[agent contract and migration map](docs/agent-capabilities.md).
+Config and conversations use schema 2 under `~/.pace/v2/`. Conversations from earlier
+versions appear in the same picker and remain usable for ongoing work. Opening one
+saves a compatible copy, including its artifacts and file history, while preserving
+the original data. The storage schema version is separate from the npm package version.
 
 
 For more on planning and workflow behavior, see [task workflows](docs/task-workflows.md).

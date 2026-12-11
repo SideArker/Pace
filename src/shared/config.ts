@@ -81,7 +81,7 @@ export function withModels(config: Config, models: ModelOption[]): Config {
   return parseConfig({ ...config, models });
 }
 export function parseConfig(value: unknown): Config {
-  if (!isRecord(value) || value.schemaVersion !== 2) throw new Error("Unsupported config schema; Legacy data is not loaded by Pace v2");
+  if (!isRecord(value) || value.schemaVersion !== 2) throw new Error("Unsupported config schema; expected schemaVersion: 2");
   if (!Array.isArray(value.models))
     throw new Error("config.json must contain a models array");
   const models: ModelOption[] = value.models.map((item: unknown) => {

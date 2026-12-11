@@ -142,6 +142,7 @@ function isDeferred(value: unknown): boolean {
     (value.operation === undefined || validOperation(value.operation));
 }
 function validNewFields(value: Record<string, unknown>): boolean {
+  if (value.legacySourceId !== undefined && (typeof value.legacySourceId !== "string" || !/^[0-9a-f-]{36}$/.test(value.legacySourceId))) return false;
   const editId = (id: string) => /^[0-9a-f-]{36}$/.test(id);
   const reviewDecision = (decision: unknown) => oneOf(decision, ["accepted", "rejected"]);
   if (value.fileReviews !== undefined && (!isRecord(value.fileReviews) ||
@@ -450,6 +451,7 @@ export function conversationMetadata(value: Session): Session {
   return {
     schemaVersion: 2,
     metadataOnly: true,
+    ...(value.legacySourceId ? { legacySourceId: value.legacySourceId } : {}),
     id: value.id,
     kind: value.kind === "planning" ? "planning" : "normal",
     title: typeof value.title === "string" ? value.title : undefined,

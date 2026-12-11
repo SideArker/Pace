@@ -231,6 +231,7 @@ export type FileReviewRecord = {
 };
 export type Session = {
   schemaVersion: 2;
+  legacySourceId?: string;
   agentSessions?: Partial<Record<AgentRole, AgentSessionState[]>>;
   /** Picker/recovery metadata is not a writable conversation snapshot. */
   metadataOnly?: true;

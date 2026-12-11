@@ -20,6 +20,7 @@ import { DEFAULT_CONFIG, isRecord, parseConfig } from "../shared/config.js";
 import type { Config, Notice, Session } from "../shared/types.js";
 import { normalizeProject, projectKey } from "./session-model.js";
 import { conversationMetadata, parseSession, parseSessionSummary } from "./session-record.js";
+import { legacySessionSummaries, parseLegacySession, remapLegacySession, relocateLegacyArtifacts } from "./legacy-conversations.js";
 import { keyedRecords, reapplyChanges, SessionConflictError } from "./sessions-revisions.js";
 export { SessionConflictError } from "./sessions-revisions.js";
 export { normalizeProject, projectKey, newSession, rewindConversation, deleteConversationTurn, undoConversationTurn, retryableTurn } from "./session-model.js";
@@ -97,7 +98,7 @@ export class PaceStore {
     this.legacyNoticed = true;
     if (await stat(join(this.baseDir, "config.json")).then(() => true).catch(() => false) ||
         await stat(join(this.baseDir, "sessions")).then(() => true).catch(() => false))
-      this.notice("Legacy config and conversations are incompatible; Pace uses fresh v2 data. Existing files are unchanged.");
+      this.notice("Pace uses a new config. Saved conversations remain available and are upgraded when opened; original files are kept.");
   }
   sessionDir(project: string): string {
     return join(this.dataDir, "sessions", projectKey(project));
@@ -134,15 +135,18 @@ export class PaceStore {
     await atomicJson(this.configPath, parseConfig(config));
   }
   async load(project: string, sessionId: string): Promise<Session | undefined> {
-    const path = join(this.sessionDir(project), `${sessionId}.json`);
+    const path = this.key({ projectPath: project, id: sessionId });
     let session: Session | undefined;
     try {
       const raw: unknown = JSON.parse(await readFile(path, "utf8"));
       session = parseSession(raw, normalizeProject(project));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        session = await this.importLegacySession(project, sessionId);
+      } else {
         this.notice(`Session ${sessionId} unavailable: ${String(error)}`);
-      return undefined;
+        return;
+      }
     }
     if (session) {
       this.track(session);
@@ -150,60 +154,67 @@ export class PaceStore {
     }
     return session;
   }
-  async list(project: string): Promise<Session[]> {
-    const path = this.sessionDir(project);
-    let files: string[];
-    try {
-      files = await readdir(path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        this.notice(`Sessions unavailable: ${String(error)}`);
-      return [];
-    }
-    const sessions: Session[] = [];
-    for (const file of files.filter((name) =>
-      /^[0-9a-f-]{36}\.json$/.test(name),
-    )) {
-      let session: Session | undefined;
-      try {
-        session = parseSession(
-          JSON.parse(await readFile(join(path, file), "utf8")),
-          normalizeProject(project),
-        );
-      } catch {
-        this.notice(`Ignoring unreadable session ${file}`);
-        continue;
+  private async importLegacySession(project: string, id: string): Promise<Session | undefined> {
+    const summary = (await this.listSummaries(project)).find(item => item.id === id);
+    if (!summary?.legacySourceId) return;
+    return this.serial(summary, async () => {
+      const saved = await this.readSaved(summary);
+      if (saved) {
+        if (saved.legacySourceId !== summary.legacySourceId) throw new Error("Conversation ID changed; reopen the conversation picker");
+        return saved;
       }
-      if (session) {
-        this.track(session);
-        await this.recoverInterruptedAttempts(session, false);
-        sessions.push(session);
-      } else this.notice(`Ignoring invalid session ${file}`);
+      const source = join(this.baseDir, "sessions", projectKey(project));
+      const path = join(source, `${summary.legacySourceId}.json`);
+      const session = parseLegacySession(JSON.parse(await readFile(path, "utf8")), normalizeProject(project));
+      if (!session || session.id !== summary.legacySourceId) throw new Error("Invalid saved conversation; original data is unchanged");
+      for (const lock of [`${path}.execution`, ...(session.attempts ?? []).filter(item => ["running", "awaiting_user"].includes(item.status))
+        .map(item => `${path}.attempt-${encodeURIComponent(item.id)}`)]) {
+        const owner = await readOwner(lock);
+        if (owner && await ownerIsLive(owner)) throw new Error("Wait for the previous Pace process to finish this conversation");
+      }
+      for (const attempt of session.attempts ?? [])
+        if (["running", "awaiting_user"].includes(attempt.status) && attempt.owner && await ownerIsLive(attempt.owner))
+          throw new Error("Wait for the previous Pace process to finish this conversation");
+      remapLegacySession(session, id);
+      const copyIfPresent = async (from: string, to: string) => {
+        const exists = await stat(from).then(() => true).catch(error => { if (error.code === "ENOENT") return false; throw error; });
+        if (exists) await cp(from, to, { recursive: true, force: false });
+      };
+      await copyIfPresent(join(source, summary.legacySourceId!), this.conversationDir(project, id));
+      await copyIfPresent(join(source, "edit-blobs"), join(this.sessionDir(project), "edit-blobs"));
+      relocateLegacyArtifacts(session, join(source, summary.legacySourceId!), this.conversationDir(project, id));
+      return this.write(session, 0, false);
+    });
+  }
+  async list(project: string): Promise<Session[]> {
+    const sessions: Session[] = [];
+    for (const summary of await this.listSummaries(project)) {
+      try {
+        const session = await this.load(project, summary.id);
+        if (session) sessions.push(session);
+      } catch (error) { this.notice(`Session ${summary.id} unavailable: ${String(error)}`); }
     }
     return sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
   async listSummaries(project: string): Promise<Session[]> {
     const path = this.sessionDir(project);
-    let files: string[];
-    try {
-      files = await readdir(path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        this.notice(`Sessions unavailable: ${String(error)}`);
+    const files = await readdir(path).catch(error => {
+      if (error.code !== "ENOENT") this.notice(`Sessions unavailable: ${String(error)}`);
       return [];
-    }
+    });
     const sessions: Session[] = [];
-    for (const file of files.filter((name) =>
-      /^[0-9a-f-]{36}\.json$/.test(name),
-    )) {
+    for (const file of files.filter(name => /^[0-9a-f-]{36}\.json$/.test(name))) {
       try {
         const session = await this.readMetadata(path, file);
         if (session) sessions.push(session);
         else this.notice(`Ignoring invalid session ${file}`);
-      } catch {
-        this.notice(`Ignoring unreadable session ${file}`);
-      }
+      } catch { this.notice(`Ignoring unreadable session ${file}`); }
     }
+    try {
+      const deleted = await readdir(join(path, "legacy-deleted")).catch(error => { if (error.code === "ENOENT") return []; throw error; });
+      sessions.push(...await legacySessionSummaries(this.baseDir, normalizeProject(project), sessions, deleted.map(name => name.replace(/\.json$/, ""))));
+    }
+    catch (error) { this.notice(`Older conversations unavailable: ${String(error)}`); }
     return sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
   private async readMetadata(directory: string, file: string): Promise<Session | undefined> {
@@ -236,46 +247,43 @@ export class PaceStore {
     });
   }
   async listProjects(options?: { summariesOnly?: boolean }): Promise<{ projectPath: string; exists: boolean; sessions: Session[] }[]> {
-    const root = join(this.dataDir, "sessions");
-    let entries;
-    try {
-      entries = await readdir(root, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        this.notice(`Projects unavailable: ${String(error)}`);
-      return [];
-    }
     const projects: { projectPath: string; exists: boolean; sessions: Session[] }[] = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
-      let files: string[];
-      try {
-        files = await readdir(join(root, entry.name));
-      } catch {
-        continue;
-      }
-      for (const file of files.filter(name => /^[0-9a-f-]{36}\.json$/.test(name))) {
-        try {
-          const value: unknown = options?.summariesOnly
-            ? await this.readMetadata(join(root, entry.name), file)
-            : JSON.parse(await readFile(join(root, entry.name, file), "utf8"));
-          if (!isRecord(value) || typeof value.projectPath !== "string" ||
-              projectKey(value.projectPath) !== entry.name ||
-              !parseSessionSummary(value, normalizeProject(value.projectPath))) continue;
-          const projectPath = normalizeProject(value.projectPath);
-          const sessions = options?.summariesOnly
-            ? await this.listSummaries(projectPath)
-            : await this.list(projectPath);
-          const exists = await stat(projectPath).then(info => info.isDirectory()).catch(() => false);
-          projects.push({ projectPath, exists, sessions });
-          break;
-        } catch {
-          /* Another session in the directory may still be valid. */
+    const seen = new Set<string>();
+    for (const root of [join(this.dataDir, "sessions"), join(this.baseDir, "sessions")]) {
+      const legacy = root !== join(this.dataDir, "sessions");
+      const entries = await readdir(root, { withFileTypes: true }).catch(error => {
+        if (error.code !== "ENOENT") this.notice(`Projects unavailable: ${String(error)}`);
+        return [];
+      });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
+        const directory = join(root, entry.name);
+        const files = await readdir(directory).catch(() => []);
+        for (const file of files.filter(name => /^[0-9a-f-]{36}\.json$/.test(name))) {
+          try {
+            let value: unknown;
+            if (legacy && options?.summariesOnly) {
+              try { value = JSON.parse(await readFile(join(directory, "metadata", file), "utf8")).record; }
+              catch { /* Discover the path from the full record if no cache exists. */ }
+            }
+            value ??= !legacy && options?.summariesOnly ? await this.readMetadata(directory, file)
+              : JSON.parse(await readFile(join(directory, file), "utf8"));
+            if (!isRecord(value) || typeof value.projectPath !== "string" || projectKey(value.projectPath) !== entry.name) continue;
+            const projectPath = normalizeProject(value.projectPath);
+            if (seen.has(projectPath)) break;
+            const valid = legacy ? parseLegacySession(value, projectPath, true) : parseSessionSummary(value, projectPath);
+            if (!valid) continue;
+            const sessions = options?.summariesOnly ? await this.listSummaries(projectPath) : await this.list(projectPath);
+            if (!sessions.length) continue;
+            const exists = await stat(projectPath).then(info => info.isDirectory()).catch(() => false);
+            projects.push({ projectPath, exists, sessions });
+            seen.add(projectPath);
+            break;
+          } catch { /* Another session in the directory may still be valid. */ }
         }
       }
     }
-    return projects.sort((a, b) =>
-      (b.sessions[0]?.updatedAt ?? "").localeCompare(a.sessions[0]?.updatedAt ?? ""));
+    return projects.sort((a, b) => (b.sessions[0]?.updatedAt ?? "").localeCompare(a.sessions[0]?.updatedAt ?? ""));
   }
   /** Move sessions from a missing project path to an existing project directory.
    * The original directory is retained outside session discovery as a rollback copy. */
@@ -289,6 +297,8 @@ export class PaceStore {
     })) throw new Error("The original project path still exists");
     if (!await stat(newProject).then(info => info.isDirectory()).catch(() => false))
       throw new Error("The new project path must be an existing directory");
+    // Older conversations must be writable in the current namespace before relocation.
+    await this.list(oldProject);
     const source = this.sessionDir(oldProject);
     const target = this.sessionDir(newProject);
     if (await stat(target).then(() => true).catch(error => {
@@ -334,23 +344,26 @@ export class PaceStore {
         await rename(archive, source);
         throw error;
       }
+      for (const session of sessions) if (session.legacySourceId)
+        await atomicJson(join(source, "legacy-deleted", `${session.legacySourceId}.json`), { reconnectedTo: newProject });
       return sessions.length;
     } finally {
       await rm(staged, { recursive: true, force: true }).catch(() => {});
     }
   }
   async latest(project: string): Promise<Session | undefined> {
-    const sessions = await this.list(project);
-    try {
-      const active: unknown = JSON.parse(
-        await readFile(join(this.sessionDir(project), "active.json"), "utf8"),
-      );
-      if (isRecord(active) && typeof active.id === "string")
-        return sessions.find((s) => s.id === active.id) ?? sessions[0];
-    } catch {
-      /* Fall back to the newest session. */
+    const summaries = await this.listSummaries(project);
+    let selected = summaries[0];
+    for (const directory of [this.sessionDir(project), join(this.baseDir, "sessions", projectKey(project))]) {
+      try {
+        const active: unknown = JSON.parse(await readFile(join(directory, "active.json"), "utf8"));
+        if (isRecord(active) && typeof active.id === "string") {
+          const match = summaries.find(item => item.id === active.id);
+          if (match) { selected = match; break; }
+        }
+      } catch { /* Fall back to the newest valid conversation. */ }
     }
-    return sessions[0];
+    return selected ? this.load(project, selected.id) : undefined;
   }
   /** A running record with no live owner belongs to a previous Pace process or a stopped run. */
   async recoverInterruptedAttempts(session: Session, activate: Activation = false): Promise<boolean> {
@@ -629,7 +642,10 @@ export class PaceStore {
   /** Remove an idle conversation and its saved artifacts through the same per-session write queue. */
   async delete(identity: SessionIdentity): Promise<void> {
     await this.withIdleSession(identity, async () => this.serial(identity, async () => {
-      if (!await this.readSaved(identity)) throw new Error("Pace session not found");
+      const saved = await this.readSaved(identity);
+      if (!saved) throw new Error("Pace session not found");
+      if (saved.legacySourceId)
+        await atomicJson(join(this.sessionDir(identity.projectPath), "legacy-deleted", `${saved.legacySourceId}.json`), { deletedAt: new Date().toISOString() });
       const activePath = join(this.sessionDir(identity.projectPath), "active.json");
       const active = await readFile(activePath, "utf8").then(JSON.parse).catch(() => undefined);
       await rm(this.key(identity));

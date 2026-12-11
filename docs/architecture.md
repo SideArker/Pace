@@ -1,26 +1,68 @@
 # Pace architecture
 
-Pace is an independent terminal coding client. Its runtime has four main parts:
+Pace is a terminal coding client that coordinates complete coding agents. The conversation, task goal and public history belong to Pace. An agent carries out work through its own harness, tools, login and native session.
 
-1. **Terminal interface** — accepts requests, displays agent progress, and collects user answers and approval decisions.
-2. **Orchestrator** — prepares each turn and owns task/workflow state, planning and execution handoffs, and persisted outcomes.
-3. **Coding agent runtime** — runs the requested work and reports progress, questions, approvals, file changes, and usage.
-4. **Local session store** — keeps conversation history and task state under `~/.pace`, organized by project and conversation.
+## Components
 
-## Current agent runtime
+- The TUI and `pace exec` accept work and present results. The TUI also handles questions, approvals, queues, file review and conversation switching.
+- The orchestrator owns task state and the plan, execute and verify workflow. It prepares the context for a turn, records attempts and coordinates handoffs.
+- `AgentRunner` is the contract between the orchestrator and a coding harness. It describes execution, progress, errors, questions, approval choices and optional operations such as compaction.
+- `PaceStore` saves configuration, conversation history, task state and artifacts locally, organized by project and conversation.
+- Vex recommends model/settings routes and workflows. The selected agent executes the task; Vex does not replace the harness with a raw model API call.
 
-The shipped implementation uses the [Codex App Server](https://developers.openai.com/codex/app-server) as its only coding agent runtime. Pace starts the Codex CLI's App Server in a child process and exchanges JSON-RPC messages over standard input and output. The App Server executes turns in the selected project; Pace translates its events into the terminal view and saved conversation state.
+The current working backend is Codex App Server over JSON-RPC on standard input and output. ACP is the target communication protocol for Codex and AGY. The neutral runner contract and agent-qualified session state already exist; ACP and AGY are not selectable product backends yet. App Server also supplies the native benchmark transport.
 
-Pace's orchestrator talks to the neutral `AgentRunner` contract in `src/core/agent.ts`, but the current implementation behind it is `AppServerRunner`. Its protocol, event, thread, approval, and usage handling are Codex specific. There is no Claude runner, Claude authentication flow, or Claude API integration in the current release.
+```mermaid
+flowchart TD
+  UI["TUI / pace exec / remote host"] --> Core["Workflow orchestrator"]
+  Core --> Store["Pace conversations, tasks and artifacts"]
+  Core --> Vex["Vex: workflow and route selection"]
+  Core --> Runner["AgentRunner"]
+  Runner --> Native["Codex App Server: available backend"]
+  Runner -. "target transport" .-> ACP["ACP"]
+  ACP --> Codex["Codex harness"]
+  ACP --> AGY["AGY harness"]
+```
 
-That runner boundary is a possible place to attach another agent runtime. A Claude integration would need an adapter that maps Claude's turn lifecycle, tools, questions, permissions, cancellation, and usage into Pace's runner contract. It would also need implementation and tests. The interface alone does not make Claude compatible or available today.
+## Tasks and agent sessions
 
-## Other services
+A route identifies an agent, backend, model and supported native settings. Model names and native session IDs are scoped to their agent/backend pair, so identical strings from different harnesses do not refer to the same execution.
 
-- **Vex is optional routing.** Pace can ask Vex for model and effort recommendations. The selected coding runtime still executes the turn.
-- **The session store is local.** Pace stores schema 2 preferences, conversation index, task state, and artifacts beneath `~/.pace/v2`; legacy config and conversations stay untouched outside discovery; Codex authentication and thread history remain managed by Codex.
-- **The VS Code extension is a reader.** It opens Markdown plans and artifacts saved by Pace; it does not run agent turns.
+A concrete route without an effort uses native defaults. Explicit `selection: "vex"` delegates settings selection; a workflow route of `"vex"` delegates route selection. Omitting effort does not implicitly request routing.
 
-See [task workflows](task-workflows.md) for more on planning, execution, routing, and recovery.
+Each attempt records its role, route, native session, outcome and known usage. Pace retains separate sessions for each harness and role. Returning to a harness supplies public work completed since its last synchronization. Handoffs include the task goal, user constraints, results and artifact references within a bounded context budget. Reasoning traces and raw tool state remain with the originating runtime.
 
-The [agent contract and caller map](agent-capabilities.md) documents this Stage 1 boundary, native session identity and the remaining ACP migration work.
+Undo and history changes invalidate native context that no longer matches the conversation, while retaining historical attempt authorship. Checkpoints and native compaction are separate operations; compaction is optional and its absence does not prevent ordinary turns.
+
+## Authentication, tools and permissions
+
+Each agent uses its official login and keeps its own tools, MCP configuration and native security modes. Pace does not proxy model credentials or share one provider's permissions with another. A workflow role such as scout or verifier describes responsibility; it is not an OS sandbox policy.
+
+The target ACP integration presents the options and native mode/profile IDs offered by the selected agent. Different agents' modes are not assumed to provide equivalent filesystem or network isolation. Native approval requests and questions are distinct interactions. Pace's own Bash permissions remain separate from the coding agent's settings.
+
+Optional features such as quota, memory, compaction and detailed usage depend on the adapter. Missing information is reported as unavailable; incomplete usage stays incomplete. An optional feature failure should not make the conversation unusable. A failed agent turn remains a turn error, without silently switching providers or changing security modes.
+
+## Persistence and older conversations
+
+The current storage schema is `schemaVersion: 2`, stored under `~/.pace/v2/`:
+
+- `config.json` contains models, routing preferences and application settings.
+- `sessions/<project hash>/<conversation UUID>.json` is the authoritative conversation.
+- `sessions/<project hash>/metadata/<UUID>.json` is a disposable list projection, rebuilt when its cache version or source fingerprint changes.
+- `sessions/<project hash>/<UUID>/` holds conversation artifacts and file history. Project-level content-addressed edit blobs support file undo and review.
+
+Metadata projections are never saved over full histories. Writes use revision checks and per-session serialization so background work and user actions do not overwrite each other's changes.
+
+Older Codex conversations are discovered alongside current data. Opening one converts its known Codex routes and native IDs to the current contract and saves a writable copy with its artifacts and file history. The original conversation and files stay in place. Previously imported conversations are listed once; an unrelated UUID collision receives a separate stable ID. A conversation still owned by an older running Pace process must finish before import. Discovery alone does not resume saved commands or retries.
+
+The old configuration is kept but not imported; the new configuration starts with current defaults. Absolute references to external artifacts retain their location. Data schema versions describe compatibility and are independent of npm release numbers; a patch release does not require a new storage directory.
+
+## Routing and runtime boundaries
+
+The target ACP runtime selects a full agent harness and its native settings. Automatic cross-provider routing requires verified integration capabilities and authorization for the actual account/context transfer. It is not enabled by merely adding an agent to a model catalog. There is no automatic failover between providers.
+
+Pricing should be an optional API list-price estimate with a stated source, separate from token usage, subscription billing and quota. The current native routing implementation still uses its existing priced Codex pool; this is a current limitation, not the intended shared routing contract.
+
+The remote host exposes Pace's domain to a separate client. Its current protocol remains the native Codex contract; an agent-aware ACP host contract and matching remote client are not available yet. The VS Code extension reads Markdown plans and artifacts and does not execute turns.
+
+See [task workflows](task-workflows.md), [rules and memory](rules.md) and [testing](testing.md) for user workflows and verification commands.

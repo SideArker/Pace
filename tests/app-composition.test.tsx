@@ -1,13 +1,15 @@
 import React from "react";
 import { PassThrough, Writable } from "node:stream";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
 import * as appState from "../src/components/app/useAppState.js";
-import { newSession, PaceStore } from "../src/core/sessions.js";
+import { newSession, PaceStore, projectKey } from "../src/core/sessions.js";
+import { parseLegacySession } from "../src/core/legacy-conversations.js";
+import * as runtime from "../src/components/app/runtime.js";
 import { operation } from "../src/core/operations.js";
 import { parseSessionSummary } from "../src/core/session-record.js";
 import type { Session } from "../src/shared/types.js";
@@ -118,6 +120,44 @@ it("keeps saved histories unloaded, bounds This Pace, and reloads an evicted con
   expect(load.mock.calls.filter(([, id]) => id === evicted.id)).toHaveLength(2);
   expect(state.thisPaceIds.current.has(evicted.id)).toBe(true);
   expect(state.sessionLines.current.get(evicted.id)?.some(line => line.text === "Full history 0")).toBe(true);
+});
+
+it("opens an older saved conversation and sends new work through the normal composer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pace-old-conversation-ui-"));
+  const isolated = new PaceStore(root);
+  const project = join(root, "project"); await mkdir(project);
+  const raw = { ...newSession(project, "manual"), schemaVersion: undefined, title: "Older work", route: { model: "gpt-6.2-sol", effort: "high" },
+    threadId: "old-native-session", turns: [{ prompt: "First request", result: "First answer", at: new Date().toISOString() }] };
+  const original = JSON.stringify(raw), oldDirectory = join(root, "sessions", projectKey(project));
+  await mkdir(oldDirectory, { recursive: true });
+  const oldFile = join(oldDirectory, `${raw.id}.json`); await writeFile(oldFile, original);
+  let state!: appState.AppState;
+  const useAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation(() => { state = useAppState(); return state; });
+  const load = PaceStore.prototype.load, saveChanges = PaceStore.prototype.saveChanges;
+  const ui = await mount(undefined, [parseLegacySession(raw, project, true)!]);
+  vi.spyOn(PaceStore.prototype, "load").mockImplementation((path, id) => load.call(isolated, path, id));
+  vi.spyOn(PaceStore.prototype, "activate").mockResolvedValue();
+  vi.spyOn(runtime.store, "sessionDir").mockImplementation(path => isolated.sessionDir(path));
+  ui.save.mockImplementation(session => saveChanges.call(isolated, session, false));
+  const turn = vi.spyOn(Orchestrator.prototype, "turn").mockImplementation(async (prompt, session) => {
+    expect(session.threadId).toBe(raw.threadId);
+    session.turns.push({ prompt, result: "Continued older work", at: new Date().toISOString() });
+    await isolated.saveChanges(session, false);
+    return { session, result: "Continued older work", route: session.route, note: "Mock", durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+  try {
+    state.setPickerFocused(true); state.setPickerSearch(raw.title); state.setPickerIndex(0);
+    await vi.waitFor(() => expect(state.pickerFocused && state.pickerSearch === raw.title).toBe(true));
+    await ui.instance.waitUntilRenderFlush(); ui.stdin.write("\r"); await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(() => { expect(state.session?.id).toBe(raw.id); expect(state.switchingSession.current).toBe(false); });
+    expect(state.planReaderTarget).toBeUndefined();
+    await ui.submit("Continue this task");
+    await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Continued older work"));
+    expect((await load.call(isolated, project, raw.id))!.turns.map(item => item.result)).toEqual(["First answer", "Continued older work"]);
+    expect(await readFile(oldFile, "utf8")).toBe(original);
+  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true }); }
 });
 
 it("keeps the composer at 40 × 10 and requests resize below that boundary", async () => {
@@ -902,6 +942,9 @@ it('suspends an explicit menu for a new question and restores it after the answe
 });
 
 it('retains pending question drafts and confirmations across conversation switches and a foreground approval', async () => {
+  let state!: appState.AppState;
+  const useAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation(() => { state = useAppState(); return state; });
   const ui = await mount();
   vi.spyOn(PaceStore.prototype, 'activate').mockResolvedValue();
   const callbacks = new Map<string, (event: import("../src/core/agent.js").Progress) => void>();
@@ -920,6 +963,7 @@ it('retains pending question drafts and confirmations across conversation switch
   await ui.submit('first'); await vi.waitFor(() => expect(callbacks.has('first')).toBe(true));
   ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('first-draft'); await ui.instance.waitUntilRenderFlush();
   ui.stdin.write('\x1b[Z'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
+  await vi.waitFor(() => { expect(state.session?.turns[0]?.prompt).toBe('seed'); expect(state.switchingSession.current).toBe(false); });
   await ui.submit('second'); await vi.waitFor(() => expect(callbacks.has('second')).toBe(true));
   ui.stdin.write('second-other'); await ui.instance.waitUntilRenderFlush();
   ui.stdin.write('\x1b[Z'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();

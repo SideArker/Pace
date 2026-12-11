@@ -33,25 +33,21 @@ Keyboard, Markdown/Unicode rendering, viewport, and cross-process ownership regr
 
 Manual terminal checks should cover Ctrl+J and modified Enter, Ctrl+Left/Right question navigation, Shift+Tab conversation switching, approval priority, Ctrl+O inline entry expansion with the composer and dock still available, native terminal scrollback, resize, and narrow Unicode tables. Use 40×10, 80×24 and 120×40. Record platform, terminal, gesture and observed behavior separately from automated test results. A Linux PTY exercise is real TTY input/render evidence, but is not physical Windows/macOS terminal evidence.
 
-## Agent migration Stage 1
+## Agent contract and persistence
 
-Config and sessions now use schema 2 beneath `~/.pace/v2/`; legacy data remains
-unchanged outside discovery. See [the data contract and caller map](agent-capabilities.md)
-and [the unimplemented fallback backlog](agent-fallbacks.md). Codex App Server is
-still the only production backend. These native tests do not establish ACP parity.
-
-Stage 1 gates:
+Codex App Server is the working backend. Native tests do not establish ACP parity.
+For runner, persistence, older-conversation compatibility and workflow changes, run:
 
 ```bash
 npm run build
 npm run benchmark:check
-npm test -- tests/sessions.test.ts tests/session-revisions.test.ts tests/workflow-session.test.ts tests/durable-workflow.test.ts tests/conversation-metadata.test.ts
-npm test -- tests/router.test.ts tests/routing-selection.test.ts tests/execution.test.ts tests/app-server-progress.test.ts tests/app-server-steering.test.ts tests/compact.test.ts tests/usage-attribution.test.ts tests/models.test.ts
-npm test -- tests/agent-format.test.ts
-PACE_LIVE_MODEL=gpt-6-sol PACE_LIVE_EFFORT=low npm run test:live -- --codex
+npm test -- tests/sessions.test.ts tests/session-revisions.test.ts tests/workflow-session.test.ts tests/durable-workflow.test.ts tests/conversation-metadata.test.ts tests/legacy-conversations.test.ts
+npm test -- tests/router.test.ts tests/routing-selection.test.ts tests/execution.test.ts tests/app-server-progress.test.ts tests/app-server-steering.test.ts tests/compact.test.ts tests/usage-attribution.test.ts tests/models.test.ts tests/agent-format.test.ts
 ```
 
-`agent-format` covers explicit delegation/native defaults, schema rejection, unchanged
-legacy bytes, colliding model/session IDs, metadata cache version rebuild, unload/reload,
-concurrent session registry writes, role attribution and synthetic A → B → A handoff.
-Mock harnesses do not prove real cross-provider auth, tools, native modes or ACP.
+The format and metadata tests cover explicit delegation/native defaults, schema
+validation, colliding identities, cache rebuild, unload/reload, concurrent writes and
+role attribution. Older-conversation tests check normal continuation, saved routes,
+native resume, artifact/file-history access, unchanged source files and repeated
+loads without duplicate import. Synthetic harness tests do not prove real
+cross-provider authentication, tools, native modes or ACP behavior.

@@ -210,6 +210,7 @@ describe("PlanReaderPanel", () => {
     vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
 
     const dir = await mkdtemp(join(tmpdir(), "pace-app-plan-reader-"));
+    vi.spyOn(PaceStore.prototype, "conversationDir").mockImplementation((_project, id) => join(dir, id));
     const planFile = join(dir, "demo.pace-plan.md");
     try {
       await writeFile(planFile, SAMPLE_PLAN, "utf8");
