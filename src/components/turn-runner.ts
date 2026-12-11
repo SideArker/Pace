@@ -30,7 +30,7 @@ type TurnJob = {
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
 type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
-type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming">) => void;
+type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId">) => void;
 type Status = (sessionId: string, value: string) => void;
 
 export type { TurnJob, PendingApproval, PendingQuestion };
@@ -109,7 +109,7 @@ export function createTurnRunner({
     let recoveredSession: Session | undefined;
     let activeRoute: Route = turnSession.route;
     const completedMessages = new Set<string>();
-    const streamingMessages = new Map<string, string>();
+    const pendingMessages = new Map<string, string>();
     const controller = new AbortController();
     const turnId = ++turnSequence.current;
     const sessionId = turnSession.id;
@@ -198,14 +198,15 @@ export function createTurnRunner({
           if (progress.kind === "questionResolved") dismissQuestion(progress.id, sessionId);
           if (progress.kind === "error") addFor(sessionId, "error", progress.text);
           if (progress.kind === "message") {
-            setStatusFor(sessionId, progress.completed === false ? "Responding…" : "Finishing response…");
             const sourceId = `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id ?? "response"}`;
             if (progress.completed === false) {
-              if (sourceId) { streamingMessages.set(sourceId, progress.text); addFor(sessionId, "codex", progress.text, { sourceId, streaming: true }); }
+              setStatusFor(sessionId, "Responding…");
+              pendingMessages.set(sourceId, progress.text);
             } else if (progress.text.trim()) {
-              addFor(sessionId, "codex", progress.text, sourceId ? { sourceId, streaming: false } : undefined);
+              setStatusFor(sessionId, "Finishing response…");
+              addFor(sessionId, "codex", progress.text, { sourceId });
               completedMessages.add(progress.text);
-              if (sourceId) streamingMessages.delete(sourceId);
+              pendingMessages.delete(sourceId);
             }
           }
         },
@@ -228,16 +229,9 @@ export function createTurnRunner({
         await store.saveChanges(turnSession, () => activeSessionId.current === sessionId);
       }
       if (activeSessionId.current === sessionId) setSession({ ...outcome.session });
-      // Keep settled commentary in history; discard only unfinished drafts on success.
-      const drafts = new Set([...streamingMessages].filter(([, text]) => text !== outcome.result).map(([id]) => id));
-      if (drafts.size) {
-        sessionLines.current.set(sessionId, (sessionLines.current.get(sessionId) ?? []).filter(line => !line.sourceId || !drafts.has(line.sourceId)));
-        for (const id of drafts) streamingMessages.delete(id);
-      }
+      pendingMessages.clear();
       if (!completedMessages.has(outcome.result) && outcome.result.trim()) {
-        const partial = [...streamingMessages].find(([, text]) => text === outcome.result)?.[0];
-        addFor(sessionId, "codex", outcome.result, partial ? { sourceId: partial, streaming: false } : undefined);
-        if (partial) streamingMessages.delete(partial);
+        addFor(sessionId, "codex", outcome.result);
       }
       if (intent === "verify_plan") {
         const old = sessionLines.current.get(sessionId) ?? [];
@@ -292,6 +286,12 @@ export function createTurnRunner({
       refreshUsage();
     } catch (error) {
       succeeded = false;
+      const conflictError = error instanceof SessionConflictError || error instanceof TransitionSaveError && error.cause instanceof SessionConflictError;
+      if (conflictError) pendingMessages.clear();
+      else {
+        for (const [sourceId, partial] of pendingMessages) if (partial.trim()) addFor(sessionId, "codex", partial, { sourceId });
+        pendingMessages.clear();
+      }
       const retryReason = error instanceof VexUnavailableError
         ? error.source === "connection" ? "network" : transientRetryReason(error)
         : isUsageLimitError(error) ? "usage" : transientRetryReason(error);
@@ -322,12 +322,11 @@ export function createTurnRunner({
           addFor(sessionId, "error", `Could not save automatic retry: ${String(saveError)}`);
           setStatusFor(sessionId, "Failed");
         }
-      } else if (error instanceof SessionConflictError || error instanceof TransitionSaveError && error.cause instanceof SessionConflictError) {
+      } else if (conflictError) {
         titleAborts.current.get(sessionId)?.abort();
         try {
           const recovery = await store.recoverConflict(turnSession, error instanceof SessionConflictError ? error : error.cause as SessionConflictError);
           recoveredSession = recovery.session;
-          streamingMessages.clear();
           restoreTranscript?.(recoveredSession);
           if (activeSessionId.current === sessionId) setSession({ ...recoveredSession });
           addFor(sessionId, "meta", `Unresolved save conflict (${error instanceof SessionConflictError ? error.field : (error.cause as SessionConflictError).field}; base revision ${turnSession.revision ?? 0}, latest ${recoveredSession.revision ?? 0}). Conversation refreshed; review the rejected changes at ${recovery.snapshotPath}. The agent invocation was not rerun.`);
@@ -354,7 +353,6 @@ export function createTurnRunner({
       const failedTurn = !recoveredSession && turnSession.turns.at(-1) !== previousTurn ? turnSession.turns.at(-1) : undefined;
       if (failedTurn?.usage) addFor(sessionId, "meta", formatTurnFooter(failedTurn.route ?? activeRoute, failedTurn.routeNote ?? "", failedTurn.usage, failedTurn.durationMs ?? 0, failedTurn.estimatedCostUsd));
     } finally {
-      for (const [sourceId, text] of streamingMessages) addFor(sessionId, "codex", text, { sourceId, streaming: false });
       finishTurnActivities(sessionId, turnId);
       const job = jobs.current.get(sessionId);
       await job?.pendingSteer?.catch(() => {});

@@ -41,7 +41,6 @@ export type Line = {
   };
   action?: "revise-plan" | "continue-verifier";
   sourceId?: string;
-  streaming?: boolean;
 };
 
 export function settleTurnActivities(lines: Line[], turnId: number, now = Date.now()): Line[] {

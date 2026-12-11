@@ -25,7 +25,7 @@ export function createTranscriptActions({
   store, nextId, activeSessionId, sessionLines, hydratedTranscripts, preSessionLines, lastReasoningTokens, setLines, setProcesses
 }: TranscriptOptions) {
   const hydrated = hydratedTranscripts?.current ?? new Set<string>();
-  const addFor = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming">) => {
+  const addFor = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId">) => {
     text = publicText({ id: sessionId }, text);
     const old = sessionLines.current.get(sessionId) ?? [];
     const index = options?.sourceId ? old.findIndex(line => line.sourceId === options.sourceId) : -1;

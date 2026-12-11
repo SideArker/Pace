@@ -902,7 +902,7 @@ it.each([{ columns: 40, rows: 10 }, { columns: 80, rows: 16 }, { columns: 80, ro
   let finish!: () => void;
   vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (prompt, session, _config, progress) => {
     if (prompt === 'seed') return { session, result: 'Seed completed', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
-    progress({ kind: 'message', id: 'response', text: 'LiveChatMarker', completed: false });
+    progress({ kind: 'activity', id: 'tool', category: 'tool', title: 'LiveChatMarker', completed: false });
     await new Promise<void>(resolve => { finish = resolve; });
     return { session, result: 'Completed', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
   });

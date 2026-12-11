@@ -9,7 +9,6 @@ export class TranscriptHistory {
     const live: Line[] = [];
     for (const line of lines) {
       const previous = this.printed.get(line.id);
-      if (line.streaming) { live.push(line); continue; }
       if (line.activity && !line.activity.completed) {
         live.push(line);
         continue;

@@ -88,10 +88,10 @@ export class RemoteDomain {
           active.events.set(event.id, { id: `live:${event.id}`, at: previous?.at ?? new Date().toISOString(), kind: "activity", title: event.title, text: `${event.category}: ${event.title}${event.detail ? `\n${event.detail}` : ""}${event.outcome ? `\nOutcome: ${event.outcome}` : ""}`, status: event.completed ? event.outcome ?? "completed" : "running" });
           if (active.events.size > 200) active.events.delete(active.events.keys().next().value!);
         }
-        if (event.kind === "message") {
+        if (event.kind === "message" && event.completed !== false) {
           const id = event.id ?? `message:${active.events.size}`;
           const previous = active.events.get(id);
-          active.events.set(id, { id: `live:${id}`, at: previous?.at ?? new Date().toISOString(), kind: "answer", title: "Agent response", text: event.text.slice(0, 32000), status: event.completed ? "completed" : "running" });
+          active.events.set(id, { id: `live:${id}`, at: previous?.at ?? new Date().toISOString(), kind: "answer", title: "Agent response", text: event.text.slice(0, 32000), status: "completed" });
           if (active.events.size > 200) active.events.delete(active.events.keys().next().value!);
         }
         if (event.kind === "approval") {

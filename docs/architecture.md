@@ -72,8 +72,8 @@ The remote host speaks protocol `v2` (`pace-remote-v2`) and rejects `v1` clients
 
 See [task workflows](task-workflows.md), [rules and memory](rules.md) and [testing](testing.md) for user workflows and verification commands.
 
-## Transcript streaming
+## Agent messages and transcript
 
-ACP text chunks remain mutable drafts until a new message or tool call starts, or the prompt completes. Each settled message enters chat history before subsequent tool output. On success the final assistant message becomes the turn result; earlier commentary remains visible in live and restored chat history. Failed or cancelled turns retain partial text. Saved results produced by the earlier ACP concatenation bug are normalized for display only when the public entries prove the exact concatenation; source files are not rewritten.
+ACP text chunks are buffered per message instead of streamed live into the terminal. While chunks arrive, status reports `Responding…`; a complete message spawns into chat history when a new message, tool call, permission request, or question starts, or when the prompt completes. On success the final assistant message becomes the turn result; earlier commentary remains visible in live and restored chat history. Failed or cancelled turns flush any buffered partial text once. Saved results produced by the earlier ACP concatenation bug are normalized for display only when the public entries prove the exact concatenation; source files are not rewritten.
 
-Ink Static receives only settled rows. Pending tools stay in the live region, and partial ACP tool updates preserve omitted status/output fields, so a detail update cannot revive a completed command.
+Ink Static receives all settled rows, including every agent message as soon as it spawns. Only pending tools stay in the live region, and partial ACP tool updates preserve omitted status/output fields, so a detail update cannot revive a completed command.

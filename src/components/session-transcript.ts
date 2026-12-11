@@ -20,7 +20,7 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
   targetSession = publicSnapshot(targetSession, targetSession);
   const lines: Line[] = [];
   const appendEntry = (entry: PublicEntry) => lines.push({ id: id++, role: entry.kind === 'message' ? 'codex' : entry.kind === 'activity' ? 'activity' : entry.kind, text: entry.text,
-    sourceId: entry.id, streaming: entry.streaming, spaceBefore: false, ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}) });
+    sourceId: entry.id, spaceBefore: false, ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}) });
   let id = firstId;
   if (targetSession.executionSource) lines.push({ id: id++, role: "plan", text: targetSession.executionSource.plan, spaceBefore: false });
   for (const turn of targetSession.turns) {

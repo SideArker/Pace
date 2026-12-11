@@ -34,7 +34,7 @@ export class AcpRunner implements AgentRunner {
   constructor(agent: AcpAgent, private readonly processFactory: AcpProcessFactory = spawnAcp, private readonly requestTimeout = 20_000, private readonly promptTimeout = 30 * 60_000) {
     this.identity = { agent, backend: "acp" };
     this.capabilities = {
-      streaming: { status: "available" }, resume: { status: "available" }, questions: { status: "available" },
+      resume: { status: "available" }, questions: { status: "available" },
       approvals: { status: "available" }, images: { status: "available" }, steering: { status: agent === "codex" ? "available" : "partial", detail: agent === "codex" ? "Pinned _session/steering extension" : "Concurrent native prompt; extra prompt accounting stays incomplete" },
       compaction: { status: agent === "codex" ? "available" : "unknown", detail: "Only an explicit completed lifecycle confirms native compaction" },
       memory: { status: "partial", detail: "Attempt-scoped MCP; availability depends on the configured Basic Memory backend" },
@@ -104,11 +104,12 @@ export class AcpRunner implements AgentRunner {
         const update = params.update;
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
           const id = update.messageId ?? `answer-${anonymousMessage}`;
-          if (openMessageId !== id) settleMessage();
+          const started = openMessageId !== id;
+          if (started) settleMessage();
           openMessageId = id;
           lastMessageId = id;
-          const value = (messages.get(id) ?? "") + update.content.text;
-          messages.set(id, value); emit({ kind: "message", text: value, id, completed: false });
+          messages.set(id, (messages.get(id) ?? "") + update.content.text);
+          if (started) emit({ kind: "status", text: "Responding…" });
         } else if (update.sessionUpdate === "agent_thought_chunk") {
           emit({ kind: "status", text: "Agent is thinking" });
         } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
@@ -136,6 +137,8 @@ export class AcpRunner implements AgentRunner {
       })
       .onRequest(methods.client.session.requestPermission, async ({ params }) => {
         if (phase !== "live" || params.sessionId !== activeSessionId || signal?.aborted) return { outcome: { outcome: "cancelled" } };
+        settleMessage();
+        anonymousMessage++;
         return new Promise(resolve => {
           const finish = (decision: ApprovalDecision) => {
             if (!pending.delete(cancel)) return;
@@ -150,6 +153,8 @@ export class AcpRunner implements AgentRunner {
       .onRequest(methods.client.elicitation.create, async ({ params }) => {
         if (phase !== "live" || params.mode !== "form" || (!("sessionId" in params) || params.sessionId !== activeSessionId) || signal?.aborted) return { action: "decline" };
         if (!isRecord(params.requestedSchema) || !isRecord(params.requestedSchema.properties)) return { action: "decline" };
+        settleMessage();
+        anonymousMessage++;
         const properties: Record<string, Record<string, unknown>> = Object.fromEntries(Object.entries(params.requestedSchema.properties).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1])));
         const questions: UserQuestion[] = Object.entries(properties).map(([id, field]) => ({
           id, header: typeof field.title === "string" ? field.title : id, question: typeof field.description === "string" ? field.description : params.message,
@@ -288,6 +293,10 @@ export class AcpRunner implements AgentRunner {
       await updateChain;
       return { result: final, completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, route, usage: agySteered ? undefined : usage, knownUsage: usage, usageComplete: !!usage && !agySteered, context };
     } catch (error) {
+      if (phase === "live" && !failure) {
+        settleMessage();
+        await updateChain;
+      }
       throw new AgentRunError(String(error instanceof Error ? error.message : error), usage, context, { agentSession: activeSessionId ? ref(activeSessionId) : undefined, threadId: activeSessionId, turnId, route, knownUsage: usage, usageComplete: false });
     } finally {
       phase = "done";
