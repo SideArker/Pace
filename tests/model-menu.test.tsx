@@ -1,3 +1,4 @@
+import { ManualRouteMenu } from "../src/components/ConversationMenus.js";
 import React from "react";
 import { renderToString } from "ink";
 import { expect, it } from "vitest";
@@ -19,13 +20,29 @@ it("groups mixed catalogs by integration, keeping same-name models distinct and 
   expect(output.indexOf("Agy")).toBeLessThan(output.indexOf("Claude"));
   expect(output.match(/same-name/g)).toHaveLength(3);
   expect(output).not.toContain("ACP");
-  expect(modelLabel(input[0]!)).toBe("agy/same-name");
+  expect(modelLabel(input[0]!)).toBe("Agy/same-name");
 });
 
 it("repeats the integration heading when the visible window starts inside a category", () => {
   const keys = Array.from({ length: 10 }, (_, index) => modelKey({ agent: "agy", backend: "acp", model: `model-${index}` }));
   const output = renderToString(<ModelMenu mode="models" models={keys} selectedModel={keys[8]!} selectedIndex={8} />);
   expect(output).toContain("Agy");
-  expect(output).toMatch(/▶\s+○\s+model-8/);
+  expect(output).toMatch(/▶\s+○\s+Agy\/model-8/);
   expect(output).not.toContain("model-0");
+});
+
+it("renders readable provider/model names in the catalog and settings heading", () => {
+  const key = modelKey({ agent: "codex", backend: "acp", model: "gpt-6.2-sol" });
+  for (const mode of ["models", "efforts"] as const) {
+    const output = renderToString(<ModelMenu mode={mode} models={[key]} efforts={["ultra"]} selectedModel={key} selectedIndex={0} />);
+    expect(output).toContain("Codex/Sol 6.2");
+    expect(output).not.toContain("/acp/");
+  }
+});
+
+it("renders the requested model and effort format in manual routes", () => {
+  const route = { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "ultra" };
+  const output = renderToString(<ManualRouteMenu routes={[route]} currentRoute={route} selectedIndex={0} />);
+  expect(output).toContain("Codex/Sol 6.2 Ultra (current)");
+  expect(output).not.toContain("/acp/");
 });

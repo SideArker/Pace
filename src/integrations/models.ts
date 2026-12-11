@@ -19,8 +19,7 @@ export function modelFromKey(key: string): import("../shared/types.js").Route | 
   } catch { return undefined; }
 }
 
-export const modelLabel = (model: Pick<ModelOption, "agent" | "backend" | "model">) =>
-  `${model.agent}/${model.model}`;
+export { modelLabel } from "../shared/agents.js";
 
 /** Keep integration categories contiguous without changing model identity. */
 export function groupModels<T extends Pick<ModelOption, "agent">>(models: T[]): T[] {

@@ -1,3 +1,4 @@
+import { modelLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
 import type { ApprovalMode, Route, TurnSummary } from "../shared/types.js";
@@ -35,18 +36,6 @@ export function ManualRouteMenu({
   currentRoute: Route;
 }) {
   const theme = useTheme();
-  const formatName = (route: Route) => {
-    const name =
-      route.model?.replace(
-        /^gpt-(\d+)-(.+)$/,
-        (_match, ver: string, n: string) =>
-          `GPT-${ver} ${n[0]!.toUpperCase()}${n.slice(1)}`,
-      ) ?? route.model ?? "Unknown";
-    const effort = route.effort
-      ? ` · ${route.effort[0]!.toUpperCase()}${route.effort.slice(1)}`
-      : "";
-    return `${name}${effort}`;
-  };
   const isCurrent = (route: Route) =>
     route.model === currentRoute.model && route.effort === currentRoute.effort;
   const { start, end } = menuWindow(routes.length, selectedIndex);
@@ -63,7 +52,7 @@ export function ManualRouteMenu({
             <Text color={selected ? theme.primary : theme.dim}>{selected ? "▶" : " "}</Text>
             <Text color={current ? theme.secondary : theme.dim}>{current ? "●" : "○"}</Text>
             <Text color={selected ? undefined : theme.muted}>
-              {formatName(route)}
+              {modelLabel(route)}
               {current ? " (current)" : ""}
             </Text>
           </Box>

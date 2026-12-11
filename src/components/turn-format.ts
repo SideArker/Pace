@@ -1,3 +1,4 @@
+import { modelLabel } from "../shared/agents.js";
 import type { Usage } from "../shared/types.js";
 import type { Route } from "../shared/types.js";
 import { costForUsage } from "../core/routing/pricing.js";
@@ -7,7 +8,6 @@ const compact = (count: number) =>
   count >= 1000
     ? `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`
     : String(count);
-const title = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
 function formatWindow(window: UsageWindow): string {
   return `${window.group ? `${window.group} · ` : ''}${usageWindowLabel(window)} ${Math.max(0, Math.min(100, 100 - window.usedPercent))}% left`;
@@ -22,9 +22,7 @@ export function formatUsageLimits(limits?: UsageLimits): string {
 }
 
 export function modelName(route?: Route): string {
-  const model = route?.model ?? "Codex default";
-  const family = /^gpt-[\d.]+-(.+)$/.exec(model)?.[1];
-  return family ? title(family) : model;
+  return modelLabel(route ?? { agent: "codex" });
 }
 
 export function formatLiveUsage(usage: Usage, route: Route): string {
@@ -65,7 +63,7 @@ export function formatTurnFooter(
   estimatedCostUsd?: number,
 ): string {
   const model = modelName(route);
-  const first = [model, title(route?.effort ?? "default")];
+  const first = [model];
   if (durationMs !== undefined)
     first.push(`${(durationMs / 1000).toFixed(1)}s`);
   if (usage)

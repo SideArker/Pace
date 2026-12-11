@@ -58,7 +58,7 @@ for (const aside of [false, true]) {
     if ("routing" in result) {
       expect(result.routing[0]).not.toHaveProperty("choiceLabel");
       expect(env.session.sideAnswers?.[0]?.snapshotAt).toBe(audit[0]!.at);
-    } else expect(env.routing[0]?.choiceLabel).toBe("codex/acp/gpt-6.1-sol at medium reasoning");
+    } else expect(env.routing[0]?.choiceLabel).toBe("Codex/Sol 6.1 Medium");
   });
 
   it(`${label}: records unavailable after two provider failures without starting Codex`, async () => {

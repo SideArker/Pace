@@ -1,3 +1,4 @@
+import { modelLabel } from "../shared/agents.js";
 import { automaticModels } from "../shared/config.js";
 import { effectiveAgentRoute } from "./agent-context.js";
 import { contextKey } from "./context.js";
@@ -187,13 +188,10 @@ export class Orchestrator {
         vexAvailable = false;
       }
       const options = decisionRequest.options;
-      const label = (route: Route) => route.effort === undefined
-        ? `${route.agent}/${route.backend}/${route.model} with native defaults`
-        : `${route.agent}/${route.backend}/${route.model} at ${route.effort} reasoning`;
       const fallbackRoutes = [config.defaultRoute, session.route].filter(route => route.agent === session.route.agent && route.backend === session.route.backend);
       const choice = objective === "task control" ? (priorTask ? "continue" : "replace")
         : objective === "workflow" ? (session.kind === "planning" ? "plan" : "single")
-        : fallbackRoutes.map(route => options.find(option => option.description === label(route))?.id).find(Boolean);
+        : fallbackRoutes.map(route => options.find(option => option.description === modelLabel(route))?.id).find(Boolean);
       if (!choice || !options.some(option => option.id === choice))
         throw new Error(`Vex could not decide ${objective}, and no configured fallback is available.`);
       usedFallback = true;
@@ -419,7 +417,7 @@ export class Orchestrator {
           );
           if (selected && selected !== "vex" && selected.settings) route = { ...route, settings: selected.settings };
           if (!usedFallback && (auto || (selected && (selected === "vex" || selected.selection === "vex")))) {
-            systemMessage(`Vex routed to ${route.agent}/${route.backend}/${route.model ?? "Codex default"} at ${route.effort ?? "default"} reasoning`);
+            systemMessage(`Vex routed to ${modelLabel(route)}`);
           }
         }
       if (auto && !preserveRoute) note = usedFallback ? "Vex unavailable; configured default route" : `Vex chose ${shape} workflow`;
@@ -436,7 +434,7 @@ export class Orchestrator {
       onProgress({ kind: "route", route, role: verifierTurn ? "verifier" : "main", taskId: session.activeTask?.id });
       onProgress({
         kind: "status",
-        text: `${note}: ${route.model ?? "Codex default"} · ${route.effort ?? "default"}`,
+        text: `${note}: ${modelLabel(route)}`,
       });
       const { promptWithHandoff, resumingDeferred, sections: turnSections } = prepareTurnPrompt({
         prompt, session, intent, taskRelation, priorTask, prompts, skills, handoff,

@@ -288,8 +288,8 @@ it('runs a read-only scout, reroutes after handoff, and sums stage costs', async
   });
   expect(notices).toEqual([
     'Vex chose scout workflow.',
-    "Vex routed to codex/acp/gpt-6-luna at low reasoning",
-    "Vex routed to codex/acp/gpt-6-sol at high reasoning",
+    "Vex routed to Codex/Luna 6 Low",
+    "Vex routed to Codex/Sol 6 High",
   ]);
   expect(session.turns.at(-1)?.systemMessages).toEqual(notices);
   expect(calls.map(call => call.mode)).toEqual(['side', 'main']);

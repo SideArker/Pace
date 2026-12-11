@@ -1,3 +1,4 @@
+import { modelLabel } from "../shared/agents.js";
 import { automaticModels } from "../shared/config.js";
 import type { ModelOption, Route, Session, TurnSummary } from "../shared/types.js";
 import type { AgentRunner, Progress } from "./agent.js";
@@ -61,12 +62,12 @@ export async function runPlanningStage({
   if (!routeOverride || routeOverride === "vex" || routeOverride.selection === "vex") {
     onProgress({
       kind: "system",
-      text: `Vex routed to ${sideRoute.agent}/${sideRoute.backend}/${sideRoute.model ?? "Codex default"} at ${sideRoute.effort ?? "default"} reasoning`,
+      text: `Vex routed to ${modelLabel(sideRoute)}`,
     });
   }
   onProgress({
     kind: "status",
-    text: `${objective}: ${sideRoute.model} · ${sideRoute.effort}`,
+    text: `${objective}: ${modelLabel(sideRoute)}`,
   });
   const basePrompt = skillPrompt(handoffPrompt(request, routingTurns, prompts, priorHandoff, session.activeTask), skills);
   let previousResult: string | undefined;

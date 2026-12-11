@@ -69,7 +69,7 @@ export function ModelMenu({
                 {enabled ? "●" : "○"}
               </Text>
               <Text color={selected ? undefined : undefined} bold={selected}>
-                {mode === "models" ? (modelRoute?.model ? modelRoute.model : item) : item}
+                {mode === "models" ? (modelRoute?.model ? modelLabel(modelRoute) : item) : item}
               </Text>
               {mode === "models" && configured ? (
                 <Text color={theme.dim}>({configured.efforts.length ? configured.efforts.join(", ") : "native defaults"})</Text>

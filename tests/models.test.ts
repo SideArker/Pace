@@ -1,3 +1,4 @@
+import { modelLabel } from "../src/shared/agents.js";
 import { expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { modelFromKey, modelKey, readAcpModels } from "../src/integrations/models.js";
@@ -31,4 +32,14 @@ it("reads native ACP model and effort settings and keeps provider identity in mo
   }]);
   expect(modelFromKey(modelKey({ agent: "agy", backend: "acp", model: "same-name" }))).toEqual({ agent: "agy", backend: "acp", model: "same-name" });
   expect(modelKey({ agent: "agy", backend: "acp", model: "same-name" })).not.toBe(modelKey({ agent: "codex", backend: "acp", model: "same-name" }));
+});
+
+it("formats model labels without altering native identity or guessing unknown model names", () => {
+  const route = { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "ultra" };
+  expect(modelLabel(route)).toBe("Codex/Sol 6.2 Ultra");
+  expect(route.model).toBe("gpt-6.2-sol");
+  expect(modelLabel({ ...route, model: "gpt-5.6-luna", effort: "xhigh" })).toBe("Codex/Luna 5.6 Xhigh");
+  expect(modelLabel({ agent: "agy", model: "gemini-4-neon", effort: "high" })).toBe("Agy/gemini-4-neon High");
+  expect(modelLabel({ agent: "custom", model: "vendor/model-v2" })).toBe("Custom/vendor/model-v2");
+  expect(modelLabel({ agent: "agy" })).toBe("Agy/Default");
 });

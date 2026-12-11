@@ -34,7 +34,8 @@ it('maps 64 unpriced native-default routes with colliding model names and preser
   const projected = projectVexRequest(request).request;
   expect(projected.options).toHaveLength(64);
   for (const [index, option] of projected.options.entries()) {
-    expect(option.description).toContain(`${models[index]!.agent}/acp/`);
+    expect(option.description).toContain(`${index % 2 ? "Agy" : "Codex"}/${models[index]!.model}`);
+    expect(option.description).not.toContain("/acp/");
     expect(chosenRoute(option.id, models)).toMatchObject({ agent: models[index]!.agent, backend: 'acp', model: models[index]!.model });
   }
   expect(request.context.availableModels).toEqual(expect.arrayContaining([expect.objectContaining({ agent: 'agy', runtimeCapabilities: { images: { status: 'unavailable' } } })]));

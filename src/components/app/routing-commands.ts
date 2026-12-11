@@ -1,3 +1,4 @@
+import { modelLabel } from "../../shared/agents.js";
 import type { Config, Session, Route } from "../../shared/types.js";
 import { workflowStages, type useModelRouting } from "./useModelRouting.js";
 import type { Line } from "../Transcript.js";
@@ -99,12 +100,7 @@ export async function configureRouting(command: string, parts: string[], {
     }
     try {
       await saveRouting(session, { agent: matched.agent, backend: matched.backend, model: matched.model, effort });
-      const name = matched.model.replace(
-        /^gpt-(\d+)-(.+)$/,
-        (_match: string, ver: string, n: string) =>
-          `GPT-${ver} ${n[0]!.toUpperCase()}${n.slice(1)}`,
-      );
-      add("info", `Manual routing enabled: ${name} ${effort ? effort[0]!.toUpperCase() + effort.slice(1) : "native defaults"}.`);
+      add("info", `Manual routing enabled: ${modelLabel({ ...matched, effort })}.`);
     } catch (error) {
       add("error", `Could not save manual route: ${String(error)}`);
     }

@@ -1,3 +1,4 @@
+import { modelLabel } from "../../shared/agents.js";
 import type { ModelOption, Route } from "../../shared/types.js";
 import { isRecord } from "../../shared/config.js";
 
@@ -59,7 +60,7 @@ export function routeChoices(models: ModelOption[]): RoutingChoice[] {
   return models.flatMap((model, index) =>
     (model.efforts.length ? model.efforts : [undefined]).map((effort) => ({
       id: effort === undefined ? String(index) : `${index}:${effort}`,
-      description: effort === undefined ? `${model.agent}/${model.backend}/${model.model} with native defaults` : `${model.agent}/${model.backend}/${model.model} at ${effort} reasoning`,
+      description: modelLabel({ ...model, effort }),
     })),
   );
 }

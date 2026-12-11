@@ -226,7 +226,7 @@ export function useModelRouting({
         await saveRouting(session, { ...base, effort });
         setConfig(updatedConfig);
         setModelMenu(undefined);
-        add("info", `Manual route: ${modelLabel(discovered)} ${effort}.`);
+        add("info", `Manual route: ${modelLabel({ ...discovered, effort })}.`);
       } catch (error) {
         add("error", `Could not select model: ${String(error)}`);
       }
@@ -237,16 +237,7 @@ export function useModelRouting({
     if (!session) return;
     try {
       await saveRouting(session, route);
-      const name =
-        route.model?.replace(
-          /^gpt-(\d+)-(.+)$/,
-          (_match: string, ver: string, n: string) =>
-            `GPT-${ver} ${n[0]!.toUpperCase()}${n.slice(1)}`,
-        ) ?? route.model ?? "";
-      const effort = route.effort
-        ? ` ${route.effort[0]!.toUpperCase()}${route.effort.slice(1)}`
-        : "";
-      add("info", `Manual routing enabled: ${route.agent}/${name}${effort}.`);
+      add("info", `Manual routing enabled: ${modelLabel(route)}.`);
     } catch (error) {
       add("error", `Could not save manual route: ${String(error)}`);
     }

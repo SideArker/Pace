@@ -43,7 +43,7 @@ export function createAuxiliaryActions({
       if (activeSessionId.current === session.id) setSession({ ...session });
       if (sideAbort.current === controller) {
         add("side", result.result);
-        add("meta", `Side: ${modelName(result.route)} ${result.route.effort ?? "default"} · Main: ${modelName(session.route)} ${session.route.effort ?? "default"}`);
+        add("meta", `Side: ${modelName(result.route)} · Main: ${modelName(session.route)}`);
       }
     } catch (error) {
       if (controller.signal.aborted) {
