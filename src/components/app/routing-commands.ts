@@ -1,4 +1,3 @@
-import { saveContextSharing } from "../../core/operations.js";
 import type { Config, Session, Route } from "../../shared/types.js";
 import { workflowStages, type useModelRouting } from "./useModelRouting.js";
 import type { Line } from "../Transcript.js";
@@ -7,24 +6,14 @@ type RoutingOptions = Pick<ReturnType<typeof useModelRouting>,
   "enabledModels" | "availableWorkflows" | "saveRouting" | "saveWorkflow" |
   "setWorkflowOnly" | "setManualWizard" | "setManualMenu" | "setMenuIndex"
 > & {
-  store: import("../../core/sessions.js").PaceStore;
-  setSession: (session: Session) => void;
   config: Config;
   session: Session;
   add: (role: Line["role"], text: string) => void;
 };
 
 export async function configureRouting(command: string, parts: string[], {
-  store, setSession, config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add
+  config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add
 }: RoutingOptions) {
-  if (command === "/sharing") {
-    if (parts.length !== 1 || !["on", "off"].includes(parts[0]!)) { add("info", `Cross-provider context: ${session.allowCrossProviderContext ? "on" : "off"}. Use /sharing on|off. Enabling permits public conversation context, enabled memory and referenced artifacts across enabled native agents and routing through configured Vex; native tools keep their own file permissions.`); return; }
-    try {
-      setSession(await saveContextSharing(store, session, parts[0] === "on"));
-      add("info", `Cross-provider public context ${parts[0] === "on" ? "enabled for this conversation and derived /execute sessions" : "disabled for future calls"}. Native security modes are unchanged.`);
-    } catch (error) { add("error", `Could not save context sharing: ${String(error)}`); }
-    return;
-  }
   if (command === "/auto") {
     // Auto selection uses the enabled model list in the orchestrator.
     try {

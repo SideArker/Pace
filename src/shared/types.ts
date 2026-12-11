@@ -238,8 +238,6 @@ export type FileReviewRecord = {
   restoredPaths: string[];
 };
 export type Session = {
-  /** Explicit conversation opt-in for public context across enabled providers. */
-  allowCrossProviderContext?: boolean;
   schemaVersion: 2;
   legacySourceId?: string;
   agentSessions?: Partial<Record<AgentRole, AgentSessionState[]>>;

@@ -1,4 +1,3 @@
-import { assertContextTransfer } from "./context-transfer.js";
 import { contextKey } from "./context.js";
 import { effectiveAgentRoute, prepareAgentSession, rememberAgentSession } from "./agent-context.js";
 import { sameAgent, migrateCodexRoute } from "../shared/config.js";
@@ -43,8 +42,6 @@ export function durableRunner(
   return { async run(...args) {
     const [, , selectedRoute, requestedId, output, signal] = args;
     const route = effectiveAgentRoute(session, role, migrateCodexRoute(selectedRoute));
-    const consent = await store.load(session.projectPath, session.id);
-    if (role !== "status") assertContextTransfer({ ...session, allowCrossProviderContext: consent ? consent.allowCrossProviderContext : session.allowCrossProviderContext }, route, role);
     args[2] = route;
     if (runner.identity && !sameAgent(runner.identity, route)) throw new Error("Selected route belongs to another agent/backend");
     if (route.selection === "vex") throw new Error("Resolve delegated settings before starting an attempt");

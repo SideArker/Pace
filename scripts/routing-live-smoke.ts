@@ -68,7 +68,7 @@ try {
 
   const marker = `PUBLIC_${randomUUID().replaceAll('-', '')}`;
   await writeFile(join(project, 'input.txt'), marker);
-  const shared = newSession(project, 'manual'); shared.route = codex; shared.allowCrossProviderContext = true;
+  const shared = newSession(project, 'manual'); shared.route = codex;
   const delegated = (route: Route): Route => { const { effort, ...rest } = route; return { ...rest, selection: 'vex' }; };
   shared.manualWorkflow = { shape: 'scout', routes: { scout: delegated(agy), final: delegated(codex) } };
   await invoke('vex-agy-scout-codex-implementation', shared, `Inspect input.txt and create result.txt containing the same marker. Preserve all source files. Include marker ${marker} in the final answer.`);

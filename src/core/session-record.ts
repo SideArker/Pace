@@ -343,7 +343,7 @@ function agentFields(value: Record<string, unknown>): boolean {
 export function parseSession(value: unknown, project: string): Session | undefined {
   if (
     !isRecord(value) || value.schemaVersion !== 2 ||
-    (value.allowCrossProviderContext !== undefined && typeof value.allowCrossProviderContext !== "boolean") || !isRoute(value.route) || !agentFields(value) ||
+    !isRoute(value.route) || !agentFields(value) ||
     typeof value.id !== "string" ||
     !/^[0-9a-f-]{36}$/.test(value.id) ||
     (value.title !== undefined && (typeof value.title !== "string" || value.title.length > 120)) ||

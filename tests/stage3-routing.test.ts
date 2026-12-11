@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,8 +6,7 @@ import { parseConfig, DEFAULT_CONFIG } from '../src/shared/config.js';
 import { newSession, PaceStore } from '../src/core/sessions.js';
 import { parseSession } from '../src/core/session-record.js';
 import { durableRunner } from '../src/core/task-execution.js';
-import { saveContextSharing, saveRoutingSelection } from '../src/core/operations.js';
-import { contextModels } from '../src/core/context-transfer.js';
+import { saveRoutingSelection } from '../src/core/operations.js';
 import { chosenRoute, routeChoices } from '../src/core/routing/router.js';
 import { stageRequest } from '../src/core/vex/requests.js';
 import { projectVexRequest } from '../src/core/vex/context.js';
@@ -41,32 +40,12 @@ it('maps 64 unpriced native-default routes with colliding model names and preser
   expect(request.context.availableModels).toEqual(expect.arrayContaining([expect.objectContaining({ agent: 'agy', runtimeCapabilities: { images: { status: 'unavailable' } } })]));
   expect(() => routeChoices([...models, { ...models[0]!, model: 'overflow' }])).toThrow('at most 64');
 });
-it('keeps auto within the current provider until conversation opt-in, persists revocation and rejects invalid flags', async () => {
-  const { root, store, session } = await fixture();
-  const models = [{ ...codex, efforts: [] }, { ...agy, efforts: [] }];
-  expect(contextModels(session, models)).toEqual([models[0]]);
-  const allowed = await saveContextSharing(store, session, true);
-  expect(contextModels(allowed, models)).toEqual(models);
-  const restarted = (await new PaceStore(root).load(root, session.id))!;
-  expect(restarted.allowCrossProviderContext).toBe(true);
-  await saveContextSharing(store, restarted, false);
-  expect((await store.load(root, session.id))!.allowCrossProviderContext).toBe(false);
-  expect(parseSession({ ...session, allowCrossProviderContext: 'yes' }, root)).toBeUndefined();
-});
-it('checks latest consent before inference and never exposes the raw Pace JSON path', async () => {
+it('allows cross-provider routing without opt-in and never exposes the raw Pace JSON path', async () => {
   const { root, store, session } = await fixture();
   session.turns = [{ prompt: 'Synthetic source', result: 'PUBLIC_MARKER', at: 'earlier', route: codex }]; await store.saveChanges(session);
-  const allowed = await saveContextSharing(store, session, true);
-  const stale = structuredClone(allowed);
-  await saveContextSharing(store, allowed, false);
-  const run = vi.fn(async () => ({ result: 'done', completed: true }));
-  await expect(durableRunner({ run }, store, stale, 'main', 'final', false).run('Continue', root, agy, undefined, () => {})).rejects.toThrow('Cross-provider context transfer is disabled');
-  expect(run).not.toHaveBeenCalled();
-  const current = (await store.load(root, session.id))!;
-  await expect(saveRoutingSelection(store, current, agy)).rejects.toThrow('Cross-provider context transfer is disabled');
-  const granted = await saveContextSharing(store, current, true);
+  const switched = await saveRoutingSelection(store, session, agy);
   const calls: string[] = [];
-  await durableRunner({ run: async prompt => { calls.push(prompt); return { result: 'done', completed: true, threadId: 'agy-native' }; } }, store, granted, 'main', 'final', false).run('Continue', root, agy, undefined, () => {});
+  await durableRunner({ run: async prompt => { calls.push(prompt); return { result: 'done', completed: true, threadId: 'agy-native' }; } }, store, switched, 'main', 'final', false).run('Continue', root, agy, undefined, () => {});
   expect(calls[0]).not.toContain(`${session.id}.json`);
   expect(await readFile(join(store.sessionDir(root), `${session.id}.json`), 'utf8')).toContain('PUBLIC_MARKER');
 });

@@ -54,7 +54,6 @@ it('switches an imported legacy Codex conversation with an active workflow to Co
     activeTask: { id: 'task-1', originalRequest: 'Initial work', instructions: [], workflow: { version: 1, generation: 1, shape: 'single', stage: 'final', source: 'user', mainRoute: { model: 'gpt-6.1-sol', effort: 'high' }, mainThreadId: 'native-codex-thread' } },
   }));
   let session = (await store.load(project, sessionId))!;
-  session.allowCrossProviderContext = true; await store.saveChanges(session);
   expect(session.activeTask?.workflow?.mainAgentSession).toEqual({ agent: 'codex', backend: 'acp', id: 'native-codex-thread' });
   const codexAcp = { agent: 'codex', backend: 'acp', model: 'gpt-6.1-sol', effort: 'low', settings: { modeId: 'workspace-write' } };
   session = await saveRoutingSelection(store, session, codexAcp, false);

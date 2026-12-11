@@ -15,7 +15,7 @@ const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 async function setup() {
   const root = await mkdtemp(join(tmpdir(), "pace-agent-format-")); roots.push(root);
-  const session = newSession(root, "manual"); session.allowCrossProviderContext = true;
+  const session = newSession(root, "manual");
   return { root, store: new PaceStore(root), session };
 }
 const a: Route = { agent: "codex", backend: "acp", model: "shared", settings: { modeId: "native-mode-A", profileId: "profile-A" } };

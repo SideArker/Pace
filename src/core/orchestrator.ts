@@ -1,4 +1,3 @@
-import { contextModels } from "./context-transfer.js";
 import { automaticModels } from "../shared/config.js";
 import { effectiveAgentRoute } from "./agent-context.js";
 import { contextKey } from "./context.js";
@@ -148,7 +147,7 @@ export class Orchestrator {
     if ("outcome" in preparedSkills) return preparedSkills.outcome;
     const { skills, routingTurns } = preparedSkills;
     let { request } = preparedSkills;
-    const enabled = session.routingMode === "auto" ? automaticModels(contextModels(session, config.models)) : config.models.filter(model => model.enabled !== false);
+    const enabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
     const savedTask = retainedTask(session);
     // Legacy data supplies evidence, never a guessed workflow or completed scout.
     if (!session.activeTask && savedTask) session.activeTask = savedTask;

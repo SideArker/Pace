@@ -42,7 +42,7 @@ Manual terminal checks should cover Ctrl+J and modified Enter, Ctrl+Left/Right q
 
 ## Agent contract, ACP runtime and persistence
 
-Codex ACP is the default backend; AGY ACP is available manually and, after conversation context-sharing opt-in, to automatic routing. App Server remains only a historical backend label in compatibility data.
+Codex ACP is the default backend; AGY ACP is available for manual and automatic routing. App Server remains only a historical backend label in compatibility data.
 For runner, ACP protocol/replay/ownership, remote host v2, persistence, older-conversation compatibility and workflow changes, run:
 
 ```bash
@@ -77,7 +77,7 @@ npm test
 rg -n 'AppServerRunner|CodexRunner|CodexRunError|app-server-|app-server' src scripts tests
 ```
 
-The final search permits historical labels, migration fixtures and assertions rejecting the removed backend. An executable caller is a failed cleanup gate. Vex's ordinary bounded decisions remain at 2–12 options; routing accepts 1–64. `tests/stage3-routing.test.ts` covers executable v2 migration versus historical authorship, colliding identities, all 64 choices, raw session-path omission and revocation before inference. `tests/vex-contract.test.ts` exercises 2/13/24/64 choices through the actual selected MCP process with a loopback provider stub. This is contract evidence, not live inference or routing-quality evidence.
+The final search permits historical labels, migration fixtures and assertions rejecting the removed backend. An executable caller is a failed cleanup gate. Vex's ordinary bounded decisions remain at 2–12 options; routing accepts 1–64. `tests/stage3-routing.test.ts` covers executable v2 migration versus historical authorship, colliding identities, all 64 choices, cross-provider routing and raw session-path omission. `tests/vex-contract.test.ts` exercises 2/13/24/64 choices through the actual selected MCP process with a loopback provider stub. This is contract evidence, not live inference or routing-quality evidence.
 
 New opt-in live routing path:
 

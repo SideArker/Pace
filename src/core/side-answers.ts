@@ -1,4 +1,3 @@
-import { contextModels } from "./context-transfer.js";
 import { automaticModels, validRoute } from "../shared/config.js";
 import { randomUUID } from "node:crypto";
 import type { Config, Session } from "../shared/types.js";
@@ -83,7 +82,7 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
   const session = structuredClone(source);
   const snapshotAt = new Date().toISOString();
   const prompts = loadRoutingPrompts(orchestrator.store.baseDir);
-  const enabled = session.routingMode === "auto" ? automaticModels(contextModels(session, config.models)) : config.models.filter(model => model.enabled !== false);
+  const enabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
   if (!enabled.length) throw new Error("No allowed route is available for a side answer.");
   const request = stageRequest(question, session.turns, enabled, prompts.side.objective, undefined, enabled, prompts, { activeTask: session.activeTask, previousRoute: session.route, hasCodexThread: !!session.threadId });
   const started = performance.now();

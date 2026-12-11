@@ -1,4 +1,3 @@
-import { assertContextTransfer } from "./context-transfer.js";
 import { sameAgent } from "../shared/config.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -74,8 +73,6 @@ export async function saveRoutingSelection(
       latest.routingMode = "auto";
       latest.manualWorkflow = undefined;
     } else {
-      const routes = "shape" in selection ? Object.values(selection.routes).filter(route => route && route !== "vex") : [selection];
-      for (const route of routes) if (route) assertContextTransfer(latest, route);
       Object.assign(latest, manualSelection(latest, selection));
     }
   }, activate);
@@ -110,7 +107,6 @@ export async function preparePlanExecution(store: PaceStore, source: Session, co
   if (!plan?.trim()) throw new Error("No plan found to execute. Provide a plan file or create one with /plan.");
   const session = newSession(source.projectPath, source.routingMode, "normal", config.autoLaunchSkills);
   if (source.routingMode === "manual") { session.route = structuredClone(source.route); session.manualWorkflow = source.manualWorkflow ? { shape: source.manualWorkflow.shape === "scout" || source.manualWorkflow.shape === "scout_plan" ? "scout" : "single", routes: structuredClone(source.manualWorkflow.routes) } : undefined; }
-  session.allowCrossProviderContext = source.allowCrossProviderContext;
   session.title = artifact ? `Exec: ${basename(artifact)}` : `Exec: ${source.title ?? "Plan Execution"}`;
   const prompt = executePlanPrompt(plan) + (extra ? `\n\nAdditional user instructions:\n${extra}` : "");
   session.executionSource = { sessionId: source.id, taskId: source.activeTask?.id, artifact, plan, prompt, ...(operationId ? { operationId } : {}) };
@@ -124,10 +120,4 @@ export function retiredOperation(value: string | { text?: string; prompt?: strin
   if (typeof value !== "string" && (value.intent === "adopt_side" || value.sourceSideId || retiredOperation(value.operation))) return "Unsupported command: /adopt is retired. Remove this blocked operation; /btw remains read-only.";
   if (/^\s*\/adopt(?:\s|$)/i.test(text)) return "Unsupported command: /adopt is retired. Remove this blocked operation; /btw remains read-only.";
   if (/^\s*\/trust(?:\s|$)/i.test(text)) return "Unsupported command: /trust is retired. Request Approval writes only to the project and conversation artifacts.";
-}
-
-/** Consent changes use the latest idle revision, so stale snapshots cannot re-grant it. */
-export async function saveContextSharing(store: PaceStore, source: Session, allowed: boolean) {
-  if (!source.revision) await store.saveChanges(source);
-  return store.updateIdle(source, latest => { latest.allowCrossProviderContext = allowed; });
 }

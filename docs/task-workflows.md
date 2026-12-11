@@ -85,11 +85,11 @@ Memory configuration is resolved once for the workflow before prompt assembly. F
 
 See [test evidence](testing.md) for deterministic, contract, live and platform boundaries.
 
-## ACP routing and context sharing
+## ACP routing
 
-Codex runs through ACP by default. Model/effort decisions support up to 64 candidates with a Stage 3 Vex build. `/sharing` displays the public-data scope; `/sharing on` enables cross-provider context in the current conversation and `/sharing off` blocks future transfers. `/execute` inherits that setting; independent conversations do not. Remote uses the same stored policy; clients without a sharing control must use the TUI to change it. Headless `pace exec` exits with status 2 when a transfer requires this decision.
+Codex runs through ACP by default. Model/effort decisions support up to 64 candidates with a Stage 3 Vex build across all enabled providers.
 
-Review accounts/ToS before enabling sharing. Public handoff includes goal, constraints, results, steering and artifact references, with bounded excerpts. The raw Pace session JSON is not supplied as an escape hatch. Enabled memory and files readable by native tools remain additional data sources. ACP permissions, workflow roles and Pace Bash approvals are separate; use `/approval <native-mode-id>` for the selected agent and `/approval bash <mode>` for Bash.
+Public handoff includes goal, constraints, results, steering and artifact references, with bounded excerpts. The raw Pace session JSON is not supplied as an escape hatch. Enabled memory and files readable by native tools remain additional data sources. ACP permissions, workflow roles and Pace Bash approvals are separate; use `/approval <native-mode-id>` for the selected agent and `/approval bash <mode>` for Bash.
 
 ## Installed agents and quota
 
