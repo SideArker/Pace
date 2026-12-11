@@ -235,13 +235,13 @@ describe("activity transcript", () => {
     const transcript = new TranscriptHistory();
     const before = transcript.update(lines);
     const first = before.history[0];
-    expect(before.history.flat().map(line => line.id)).toEqual([1, 2, 3]);
-    expect(before.live).toEqual([]);
+    expect(before.history.flat().map(line => line.id)).toEqual([1, 3]);
+    expect(before.live.map(line => line.id)).toEqual([2]);
 
     const updated = transcript.update(lines.map(line => line.id === 2
       ? { ...line, text: "Ran: test", activity: { category: "command" as const, completed: true } }
       : line));
-    expect(updated.history.flat().map(line => line.id)).toEqual([1, 2, 3, 2]);
+    expect(updated.history.flat().map(line => line.id)).toEqual([1, 3, 2]);
     expect(updated.live).toEqual([]);
     expect(updated.history[0]).toBe(first);
   });

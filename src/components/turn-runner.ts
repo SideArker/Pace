@@ -228,6 +228,12 @@ export function createTurnRunner({
         await store.saveChanges(turnSession, () => activeSessionId.current === sessionId);
       }
       if (activeSessionId.current === sessionId) setSession({ ...outcome.session });
+      // Successful ACP turns commit only the authoritative final prose; drafts stay live until then.
+      const drafts = new Set([...streamingMessages].filter(([, text]) => text !== outcome.result).map(([id]) => id));
+      if (drafts.size) {
+        sessionLines.current.set(sessionId, (sessionLines.current.get(sessionId) ?? []).filter(line => !line.sourceId || !drafts.has(line.sourceId)));
+        for (const id of drafts) streamingMessages.delete(id);
+      }
       if (!completedMessages.has(outcome.result) && outcome.result.trim()) {
         const partial = [...streamingMessages].find(([, text]) => text === outcome.result)?.[0];
         addFor(sessionId, "codex", outcome.result, partial ? { sourceId: partial, streaming: false } : undefined);

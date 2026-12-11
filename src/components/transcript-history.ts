@@ -1,26 +1,21 @@
 import type { Line } from './Transcript.js';
 
-/** An append-only projection for Ink Static, reset when the chat is redrawn.
- * Running tools must not hold subsequent messages outside terminal scrollback.
- * A tool finishing after its start was printed appends its completion; messages
- * stream in the live area and enter scrollback once their text is complete.
- */
+/** Only immutable rows enter Ink Static; pending tools remain redrawable. */
 export class TranscriptHistory {
   private readonly printed = new Map<number, Line>();
   private readonly history: Line[][] = [];
 
   update(lines: Line[], expanded = false): { history: Line[][]; live: Line[] } {
     const live: Line[] = [];
-    for (const [index, line] of lines.entries()) {
+    for (const line of lines) {
       const previous = this.printed.get(line.id);
       if (line.streaming) { live.push(line); continue; }
-      if (!previous && line.activity && !line.activity.completed && index === lines.length - 1 && !expanded) {
+      if (line.activity && !line.activity.completed) {
         live.push(line);
         continue;
       }
-      if (!previous || previous.activity && !previous.activity.completed && line.activity?.completed) {
-        // Never mutate an item already consumed by Static. Later completions
-        // are separate display updates of the same retained activity.
+      if (!previous) {
+        // Never commit mutable rows to Static: already printed output cannot be updated.
         this.history.push([line]);
         this.printed.set(line.id, line);
       }

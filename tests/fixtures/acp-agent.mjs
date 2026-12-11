@@ -55,6 +55,18 @@ createInterface({ input: process.stdin }).on('line', line => {
       update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: JSON.stringify({ prompt: request.params.prompt, mode: selectedMode, mcp: mcpServers.map(server => server.name) }) } });
       reply(request.id, { stopReason: 'end_turn', usage }); return;
     }
+    if (scenario === 'anonymous-messages') {
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working commentary' } });
+      update({ sessionUpdate: 'tool_call', toolCallId: 'cmd', title: 'Run check', kind: 'execute', status: 'completed' });
+      for (const text of ['Final ', 'answer']) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
+    if (scenario === 'tool-status') {
+      update({ sessionUpdate: 'tool_call', toolCallId: 'cmd', title: 'Run check', kind: 'execute', status: 'in_progress' });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd', title: 'Check complete' });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
     if (scenario === 'progress' || scenario === 'progress-exit') {
       update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PRIVATE_REASONING' } });
       update({ sessionUpdate: 'agent_message_chunk', messageId: 'first', content: { type: 'text', text: 'First ' } });

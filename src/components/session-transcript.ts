@@ -3,6 +3,15 @@ import type { PublicEntry, Session, TurnSummary } from "../shared/types.js";
 import { formatTurnFooter } from "./turn-format.js";
 import type { Line } from "./Transcript.js";
 
+/** Older ACP results concatenated working messages and then saved the same text as a final entry. */
+function displayedResult(turn: TurnSummary): string {
+  if (turn.failed || turn.cancelled) return turn.result;
+  const final = turn.publicTranscript?.find(entry => entry.kind === 'message' && entry.id.endsWith(':final') && entry.text === turn.result);
+  if (!final?.attemptId) return turn.result;
+  const messages = turn.publicTranscript!.filter(entry => entry.kind === 'message' && entry.attemptId === final.attemptId && entry.id !== final.id);
+  return messages.length > 1 && messages.map(entry => entry.text).join('\n\n') === final.text ? messages.at(-1)!.text : turn.result;
+}
+
 /** Rebuild displayed history from the turns retained in the saved session. */
 export function linesFromSession(targetSession: Session, firstId: number, artifactPath: (reference: string) => string): {
   lines: Line[];
@@ -11,10 +20,11 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
   targetSession = publicSnapshot(targetSession, targetSession);
   const lines: Line[] = [];
   const appendEntry = (entry: PublicEntry) => lines.push({ id: id++, role: entry.kind === 'message' ? 'codex' : entry.kind === 'activity' ? 'activity' : entry.kind, text: entry.text,
-    sourceId: entry.id, spaceBefore: false, ...(entry.activity ? { activity: { ...entry.activity, completed: true } } : {}) });
+    sourceId: entry.id, streaming: entry.streaming, spaceBefore: false, ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}) });
   let id = firstId;
   if (targetSession.executionSource) lines.push({ id: id++, role: "plan", text: targetSession.executionSource.plan, spaceBefore: false });
   for (const turn of targetSession.turns) {
+    const result = displayedResult(turn);
     lines.push({
       id: id++, role: turn.displayPrompt ? "system" : "you",
       text: turn.displayPrompt ?? turn.prompt, spaceBefore: lines.length > 0,
@@ -22,7 +32,9 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
     if (turn.publicTranscript) {
       for (const prompt of turn.steeringPrompts ?? []) lines.push({ id: id++, role: "you", text: `Steering: ${prompt}`, spaceBefore: false });
       for (const handoff of handoffsForTurn(turn)) lines.push({ id: id++, role: "handoff", text: handoff, spaceBefore: false });
+      const hasFinal = !turn.failed && !turn.cancelled && turn.publicTranscript.some(entry => entry.kind === 'message' && entry.text === result);
       for (const entry of turn.publicTranscript) {
+        if (hasFinal && entry.kind === 'message' && entry.text !== result) continue;
         const attempt = targetSession.attempts?.find(item => item.id === entry.attemptId);
         if (entry.kind === 'message' && attempt?.role === 'scout' && entry.text === attempt.result && handoffsForTurn(turn).length) continue;
         appendEntry(entry);
@@ -50,7 +62,7 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
         lines.push({ id: id++, role: 'codex', text: observation.text, sourceId: `legacy:${attempt.id}:${attempt.observations.indexOf(observation)}`, spaceBefore: false });
     }
     }
-    if (!turn.publicTranscript?.some(entry => entry.kind === 'message' && entry.text === turn.result)) lines.push({ id: id++, role: turn.cancelled ? "meta" : turn.failed ? "error" : "codex", text: turn.result, spaceBefore: false });
+    if (!turn.publicTranscript?.some(entry => entry.kind === 'message' && entry.text === result)) lines.push({ id: id++, role: turn.cancelled ? "meta" : turn.failed ? "error" : "codex", text: result, spaceBefore: false });
     if (turn.intent === "verify_plan" && !turn.failed) lines.push({
       id: id++, role: "verify-actions",
       text: "Planner: `/plan <zmiany>` · verifier: użyj `v <wiadomość>`",

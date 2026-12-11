@@ -71,3 +71,9 @@ Pricing is an optional API list-price estimate for Codex models with a stated so
 The remote host speaks protocol `v2` (`pace-remote-v2`) and rejects `v1` clients with `426 Upgrade Required`. It projects agent/backend/settings routes, agent capabilities and native modes, and requires `attemptId`, `requestId` and native `optionId` outcomes when answering ACP permission prompts. Updating the separate `Pace-remote` client UI is outside this repository. The VS Code extension reads Markdown plans and artifacts and does not execute turns.
 
 See [task workflows](task-workflows.md), [rules and memory](rules.md) and [testing](testing.md) for user workflows and verification commands.
+
+## Transcript streaming
+
+ACP text chunks remain mutable drafts until the prompt completes. On success the final assistant message becomes the turn result; working prose stays in public evidence but is omitted from the completed chat view. Failed or cancelled turns retain partial text. Saved results produced by the earlier ACP concatenation bug are normalized for display only when the public entries prove the exact concatenation; source files are not rewritten.
+
+Ink Static receives only settled rows. Pending tools stay in the live region, and partial ACP tool updates preserve omitted status/output fields, so a detail update cannot revive a completed command.

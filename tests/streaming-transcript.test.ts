@@ -1,3 +1,4 @@
+import { fixtureRunner, acpRoute } from './acp-fixture.js';
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -155,4 +156,47 @@ it("hydrates saved history before background execution creates its first display
   const restored = linesFromSession(reloaded, 1, p => p).lines.map(line => line.text);
   for (let index = 0; index < 25; index++) expect(restored).toContain(`Saved commentary ${index}`);
   expect(restored.filter(text => text === 'Background final')).toHaveLength(1);
+});
+
+it('removes streamed working prose on success and restores only the authoritative answer', async () => {
+  const env = await fixture();
+  env.runner.run = async (_prompt, _project, _route, _thread, output) => {
+    await output({ kind: 'message', id: 'comment', text: 'Checking files', completed: false });
+    expect(linesFromSession(env.session, 1, p => p).lines.find(line => line.text === 'Checking files')?.streaming).toBe(true);
+    await output({ kind: 'message', id: 'final', text: 'Done.', completed: false });
+    await output({ kind: 'message', id: 'final', text: 'Done.', completed: true });
+    return { completed: true, result: 'Done.' };
+  };
+  expect(await env.runTurn('Work', env.session, env.config)).toBe(true);
+  expect(env.lines().filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Done.']);
+  const loaded = (await env.store.load(env.root, env.session.id))!;
+  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Done.']);
+});
+
+it('repairs display of saved concatenated ACP results without changing persisted history', async () => {
+  const env = await fixture();
+  const turn = { prompt: 'Work', result: 'Checking files\n\nFinal answer', at: '2026-12-11T00:00:00Z', publicTranscript: [
+    { id: 'attempt:message:comment', attemptId: 'attempt', role: 'main' as const, kind: 'message' as const, text: 'Checking files', at: '2026-12-11T00:00:00Z' },
+    { id: 'attempt:message:answer', attemptId: 'attempt', role: 'main' as const, kind: 'message' as const, text: 'Final answer', at: '2026-12-11T00:00:00Z' },
+    { id: 'attempt:final', attemptId: 'attempt', role: 'main' as const, kind: 'message' as const, text: 'Checking files\n\nFinal answer', at: '2026-12-11T00:00:00Z' },
+  ] };
+  env.session.turns = [turn];
+  const original = JSON.stringify(env.session);
+  const lines = linesFromSession(env.session, 1, p => p).lines;
+  expect(lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Final answer']);
+  expect(JSON.stringify(env.session)).toBe(original);
+});
+
+it('runs actual ACP chunks through the TUI and persisted history without draft duplication', async () => {
+  const env = await fixture();
+  env.session.route = acpRoute;
+  env.config.defaultRoute = acpRoute;
+  env.config.models = [{ ...acpRoute, efforts: [] }];
+  const acp = fixtureRunner('progress');
+  env.runner.run = (...args) => acp.run(...args);
+  expect(await env.runTurn('Work', env.session, env.config)).toBe(true);
+  expect(env.lines().filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Second answer']);
+  const loaded = (await env.store.load(env.root, env.session.id))!;
+  expect(loaded.turns.at(-1)?.result).toBe('Second answer');
+  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Second answer']);
 });
