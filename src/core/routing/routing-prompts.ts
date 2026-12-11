@@ -9,11 +9,11 @@ import { isRecord } from "../../shared/config.js";
 const defaultPath = fileURLToPath(
   new URL("../../../routing-prompts.default.json", import.meta.url),
 );
-export const routingPromptFile = "routing-prompts.json";
+export const routingPromptFile = "routing-prompts.v2.json";
 const choiceIds = ["single", "scout", "plan", "scout_plan", "clarify"] as const;
 
 export type RoutingPrompts = {
-  version: 1;
+  version: 2;
   profile?: { id: string; version: string };
   control: { question: string; constraints: string; choices: Record<"continue" | "reroute" | "replan" | "replace" | "clarify", string> };
   assessment: { question: string; constraints: string; choices: Record<"closed" | "partial" | "unknown", string> };
@@ -76,14 +76,14 @@ function parseSection<K extends string>(value: unknown, ids: readonly K[], name:
 }
 
 export function parseRoutingPrompts(value: unknown): RoutingPrompts {
-  if (!isRecord(value) || value.version !== 1)
-    throw new Error("routing-prompts.json: version must be 1");
+  if (!isRecord(value) || value.version !== 2)
+    throw new Error("routing-prompts.json: version must be 2");
   const { stage, objectives, handoff, routingRules, execution, side } = value;
   if (!isRecord(stage) || !isRecord(objectives) || !isRecord(handoff) || !isRecord(routingRules) || !isRecord(execution) || !isRecord(side))
     throw new Error("routing-prompts.json: stage, objectives, handoff, routingRules, execution, and side must be objects");
   if (value.profile !== undefined && !isRecord(value.profile)) throw new Error("routing-prompts.json: profile must be an object");
   return {
-    version: 1,
+    version: 2,
     profile: value.profile === undefined ? { id: "pace-task-workflows", version: "2026-10-22" } : {
       id: nonempty(value.profile.id, "profile.id"), version: nonempty(value.profile.version, "profile.version"),
     },
@@ -141,7 +141,7 @@ export function completionObjective(shape: string, prompts: RoutingPrompts): str
 
 /** Fill absent active settings in memory; explicit invalid edits still fail validation. */
 function withPromptDefaults(value: unknown): unknown {
-  if (!isRecord(value) || value.version !== 1) return value;
+  if (!isRecord(value) || value.version !== 2) return value;
   const defaults = structuredClone(DEFAULT_ROUTING_PROMPTS);
   const completed: Record<string, unknown> = { ...defaults, ...value };
   for (const key of ["control", "assessment", "side", "workflow", "stage", "routingRules", "objectives", "execution", "handoff"] as const) {
@@ -187,6 +187,6 @@ function canonical(value: unknown): unknown {
 /** Hash the parsed effective config, including user overrides, independently of key order. */
 export function routingPromptProfile(prompts: RoutingPrompts): PromptProfile {
   const parsed = parseRoutingPrompts(prompts);
-  return { schemaVersion: parsed.version, profileId: parsed.profile!.id, profileVersion: parsed.profile!.version,
+  return { schemaVersion: 1, profileId: parsed.profile!.id, profileVersion: parsed.profile!.version,
     fingerprint: createHash("sha256").update(JSON.stringify(canonical(parsed))).digest("hex") };
 }

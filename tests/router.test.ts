@@ -1,20 +1,21 @@
 import { expect, it } from 'vitest';
 import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
 import { chosenRoute, routeChoices, validateDecision } from '../src/core/routing/router.js';
-import { costForUsage, PRICE_SNAPSHOT } from '../src/core/routing/pricing.js';
+import { costForUsage } from '../src/core/routing/pricing.js';
 import { shapeRequest, stageRequest } from '../src/core/vex/client.js';
 import { handoffPrompt } from '../src/core/orchestrator-helpers.js';
 import { DEFAULT_ROUTING_PROMPTS } from '../src/core/routing/routing-prompts.js';
 
-it('sends original request, recent conversation, all valid pairs, capabilities, and prices', () => {
+it('sends original request, recent conversation, all valid pairs, capabilities, without pricing', () => {
   const prompt = 'Plan a payment system. Do not implement it.';
   const turns = [{ prompt: 'Previous request', result: 'Previous answer', at: '2026-09-26' }];
   const shape = shapeRequest(prompt, turns, DEFAULT_CONFIG.models);
   const stage = stageRequest(prompt, turns, DEFAULT_CONFIG.models, 'Produce requested plan', '{"summary":"repo finding"}');
   expect(shape.context).toMatchObject({ originalRequest: prompt, recentConversation: [{ user: 'Previous request', assistant: 'Previous answer' }] });
-  expect(shape.context.availableModels).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'gpt-6.2-sol', standardUsdPerMillionTokens: PRICE_SNAPSHOT.rates['gpt-6.2-sol'] })]));
+  expect(shape.context.availableModels).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'gpt-6.2-sol' })]));
   expect(shape.context.availableModels).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'gpt-6.1-terra', capability: expect.stringContaining('Visual reasoning') })]));
   expect(stage.context).toMatchObject({ originalRequest: prompt, stageObjective: 'Produce requested plan', priorStageHandoff: '{"summary":"repo finding"}' });
+  expect(JSON.stringify(stage.context)).not.toMatch(/priceSnapshot|standardUsd|estimatedCostUsd/);
   expect(stage.options).toEqual(routeChoices(DEFAULT_CONFIG.models));
   expect(stage.options).toHaveLength(12);
   expect(shape.decisionType).toBe('routing');
@@ -56,13 +57,12 @@ it('bounds Vex conversation excerpts while keeping the full request for Codex', 
   expect(state.activeTask.originalRequest).toHaveLength(20_000);
 });
 
-it('offers Sol 6.1 with its current verified price and capability', () => {
+it('offers Sol 6.1 with its capability independently of pricing', () => {
   const model = { agent: "codex", backend: "app-server", model: 'gpt-6.1-sol', efforts: ['medium', 'high'] as const, defaultEffort: 'medium' as const };
   const request = shapeRequest('Implement the feature', [], [model]);
   expect(request.context.availableModels).toEqual([expect.objectContaining({
     id: 'gpt-6.1-sol',
     capability: expect.stringContaining('near-Astra'),
-    standardUsdPerMillionTokens: { input: 2, cachedInput: 0.1, cacheWriteInput: 2.5, output: 10 },
   })]);
 });
 
@@ -82,6 +82,7 @@ it('prices ordinary, cached, cache writes, and output once at the stage model ra
   expect(costForUsage({ agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, usage)).toBeCloseTo((70 * 2 + 20 * 0.2 + 10 * 2.5 + 5 * 10) / 1_000_000, 12);
   expect(costForUsage({ agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'low' }, usage)).toBeCloseTo((70 * 0.1 + 20 * 0.01 + 10 * 0.125 + 5 * 0.5) / 1_000_000, 12);
   expect(() => costForUsage({ agent: "codex", backend: "app-server", model: 'gpt-6-sol'  }, { ...usage, cached_input_tokens: 101 })).toThrow('cache tokens exceed');
+  expect(costForUsage({ agent: 'agy', backend: 'acp', model: 'gpt-6-sol' }, usage)).toBeUndefined();
   expect(chosenRoute('1:high', DEFAULT_CONFIG.models)).toEqual({ agent: "codex", backend: "app-server", model: 'gpt-6.2-sol', effort: 'high' });
 });
 

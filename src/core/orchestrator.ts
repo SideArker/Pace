@@ -16,7 +16,7 @@ import {
   chosenRoute,
   type RoutingDecision,
 } from "./routing/router.js";
-import { costForUsage, pricedModels, refreshVersionManifest } from "./routing/pricing.js";
+import { costForUsage } from "./routing/pricing.js";
 import { advanceTask, retainedTask, type TaskRelation } from "./active-task.js";
 import { PaceStore } from "./sessions.js";
 import { verifyPlanPrompt, tryReadPlanFile, structuredHandoff, addUsage, awaitRouting, loadPlanningInstructions, planningPrompt } from "./orchestrator-helpers.js";
@@ -282,15 +282,11 @@ export class Orchestrator {
             throw new Error("A manual workflow route is no longer enabled. Reopen /manual.");
         }
         if (delegated) {
-          await awaitRouting(refreshVersionManifest(), signal);
-          pricedModels(enabled);
           if (Object.values(manualWorkflow.routes).includes("vex") && enabled.reduce((count, model) => count + model.efforts.length, 0) > 12)
             throw new Error("Vex routing supports at most 12 model and effort pairs. Narrow /models.");
         }
       }
       if (auto) {
-        await awaitRouting(refreshVersionManifest(), signal);
-        pricedModels(enabled);
         const choices = enabled.reduce(
           (count, model) => count + model.efforts.length,
           0,

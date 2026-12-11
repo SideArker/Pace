@@ -14,7 +14,8 @@ it('validates the published catalog and compares installed versions numerically'
   expect(Object.keys(manifest.pricing.rates).every(model => /^gpt-(?:[6-9]|\d{2,})(?:[.-]|$)/.test(model))).toBe(true);
   expect(newerPaceVersion('0.9.9', '0.10.0')).toBe(true);
   expect(newerPaceVersion('1.0.0', '0.99.0')).toBe(false);
-  expect(() => parseVersionManifest({ ...manifest, pricing: { ...manifest.pricing, rates: { bad: { input: -1 } } } })).toThrow();
+  expect(parseVersionManifest({ ...manifest, pricing: { ...manifest.pricing, rates: { bad: { input: -1 } } } }).pricing.rates).toEqual({});
+  expect(parseVersionManifest({ ...manifest, pricing: null }).models).toEqual(manifest.models);
   expect(() => parseVersionManifest({ ...manifest, models: { 'gpt-6.1-sol': { efforts: ['max'], defaultEffort: 'max' } } })).toThrow();
 });
 

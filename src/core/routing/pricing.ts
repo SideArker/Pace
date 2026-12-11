@@ -30,23 +30,19 @@ let refreshedAt = 0;
 let pending: Promise<VersionManifest> | undefined;
 
 export function parseVersionManifest(value: unknown): VersionManifest {
-  if (!isRecord(value) || value.schemaVersion !== 1 || !isRecord(value.pace) || !isRecord(value.pricing))
+  if (!isRecord(value) || value.schemaVersion !== 1 || !isRecord(value.pace))
     throw new Error("Invalid Pace versions manifest");
-  const { pace, pricing } = value;
+  const { pace } = value;
+  const pricing = isRecord(value.pricing) ? value.pricing : {};
   if (typeof pace.latest !== "string" || !/^\d+\.\d+\.\d+$/.test(pace.latest) ||
-      typeof pace.releaseUrl !== "string" || !pace.releaseUrl.startsWith("https://github.com/SideArker/Pace/releases") ||
-      typeof pricing.checkedAt !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(pricing.checkedAt) ||
-      !Number.isFinite(Date.parse(pricing.checkedAt)) ||
-      pricing.source !== "https://developers.openai.com/api/docs/pricing" ||
-      pricing.processing !== "standard" || typeof pricing.context !== "string" ||
-      !pricing.context.trim() || !isRecord(pricing.rates) || !Object.keys(pricing.rates).length)
+      typeof pace.releaseUrl !== "string" || !pace.releaseUrl.startsWith("https://github.com/SideArker/Pace/releases") )
     throw new Error("Invalid Pace versions manifest metadata");
   const rates: Record<string, Rates> = {};
-  for (const [model, entry] of Object.entries(pricing.rates)) {
+  for (const [model, entry] of Object.entries(isRecord(pricing.rates) ? pricing.rates : {})) {
     if (!/^[a-zA-Z0-9._-]+$/.test(model) || !isRecord(entry) ||
         !["input", "cachedInput", "cacheWriteInput", "output"].every(key =>
           typeof entry[key] === "number" && Number.isFinite(entry[key]) && (entry[key] as number) > 0))
-      throw new Error(`Invalid price for ${model}`);
+      continue;
     rates[model] = Object.freeze({
       input: entry.input as number,
       cachedInput: entry.cachedInput as number,
@@ -59,7 +55,7 @@ export function parseVersionManifest(value: unknown): VersionManifest {
   for (const [model, entry] of Object.entries(value.models ?? {})) {
     if (!/^[a-zA-Z0-9._-]+$/.test(model) || !isRecord(entry) || !Array.isArray(entry.efforts) ||
         !entry.efforts.length || !entry.efforts.every(effort => EFFORTS.includes(effort as Effort)) ||
-        !entry.efforts.includes(entry.defaultEffort) || !rates[model])
+        !entry.efforts.includes(entry.defaultEffort))
       throw new Error(`Invalid model hint for ${model}`);
     models[model] = Object.freeze({ efforts: [...new Set(entry.efforts)] as Effort[], defaultEffort: entry.defaultEffort as Effort });
   }
@@ -68,10 +64,10 @@ export function parseVersionManifest(value: unknown): VersionManifest {
     pace: Object.freeze({ latest: pace.latest, releaseUrl: pace.releaseUrl }),
     models: Object.freeze(models),
     pricing: Object.freeze({
-      checkedAt: pricing.checkedAt,
-      source: pricing.source,
+      checkedAt: typeof pricing.checkedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(pricing.checkedAt) ? pricing.checkedAt : "unknown",
+      source: pricing.source === "https://developers.openai.com/api/docs/pricing" ? pricing.source : "unknown",
       processing: "standard" as const,
-      context: pricing.context,
+      context: typeof pricing.context === "string" ? pricing.context : "API list price estimate; not subscription billing",
       rates: Object.freeze(rates),
     }),
   });
@@ -92,10 +88,7 @@ export function newerPaceVersion(installed: string, latest: string): boolean {
 }
 
 function shouldUse(candidate: VersionManifest, current: VersionManifest): boolean {
-  if (candidate.pricing.checkedAt < current.pricing.checkedAt ||
-      newerPaceVersion(candidate.pace.latest, current.pace.latest)) return false;
-  return candidate.pricing.checkedAt > current.pricing.checkedAt ||
-    Object.keys(current.pricing.rates).every(model => candidate.pricing.rates[model]);
+  return !newerPaceVersion(candidate.pace.latest, current.pace.latest);
 }
 
 export async function refreshVersionManifest(
@@ -138,20 +131,14 @@ export async function refreshVersionManifest(
 }
 
 export function modelRates(model: string, snapshot: PriceSnapshot = PRICE_SNAPSHOT): Rates | undefined {
-  return snapshot.rates[model];
-}
-export function pricedModels(models: ModelOption[], snapshot: PriceSnapshot = PRICE_SNAPSHOT): ModelOption[] {
-  const missing = models.filter(model => !modelRates(model.model, snapshot)).map(model => model.model);
-  if (missing.length)
-    throw new Error(`No verified price for ${missing.join(", ")}. Disable these models before auto routing.`);
-  return models;
+  return snapshot.source === "https://developers.openai.com/api/docs/pricing" && snapshot.checkedAt !== "unknown" ? snapshot.rates[model] : undefined;
 }
 export function costForUsage(
   route: Route,
   usage: Usage | undefined,
   snapshot: PriceSnapshot = PRICE_SNAPSHOT,
 ): number | undefined {
-  const rates = route.model && modelRates(route.model, snapshot);
+  const rates = route.agent === "codex" && ["app-server", "acp"].includes(route.backend) && route.model && modelRates(route.model, snapshot);
   if (!rates || !usage) return undefined;
   const ordinary = usage.input_tokens - usage.cached_input_tokens - usage.cache_write_input_tokens;
   if (ordinary < 0) throw new Error(`Invalid token usage for ${route.model}: cache tokens exceed input tokens`);

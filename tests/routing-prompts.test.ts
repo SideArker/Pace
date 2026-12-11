@@ -80,12 +80,12 @@ it("keeps edited files unchanged and fills missing active settings in memory", a
 it("keeps sparse profiles isolated from the shipped defaults", async () => {
   dir = await mkdtemp(join(tmpdir(), "pace-routing-prompts-"));
   const path = join(dir, routingPromptFile);
-  await writeFile(path, JSON.stringify({ version: 1, stage: { question: "My question" }, modelCapabilities: { custom: "Custom model" } }));
+  await writeFile(path, JSON.stringify({ version: 2, stage: { question: "My question" }, modelCapabilities: { custom: "Custom model" } }));
   const completed = loadRoutingPrompts(dir);
   expect(completed.modelCapabilities).toEqual({ custom: "Custom model" });
   completed.effortCapabilities.low = "Changed by caller";
   expect(loadRoutingPrompts(dir).effortCapabilities.low).toBe(DEFAULT_ROUTING_PROMPTS.effortCapabilities.low);
-  for (const invalid of [null, { version: 2 }, { version: 1, stage: null }, { version: 1, control: { choices: null } }]) {
+  for (const invalid of [null, { version: 1 }, { version: 2, stage: null }, { version: 2, control: { choices: null } }]) {
     await writeFile(path, JSON.stringify(invalid));
     expect(() => loadRoutingPrompts(dir!)).toThrow();
   }
@@ -192,6 +192,6 @@ it("fingerprints parsed effective profiles independently of object key order and
   changed.profile = { id: "custom", version: "2.3" };
   expect(routingPromptProfile(changed)).toMatchObject({ schemaVersion: 1, profileId: "custom", profileVersion: "2.3" });
   dir = await mkdtemp(join(tmpdir(), "pace-profile-"));
-  await writeFile(join(dir, routingPromptFile), JSON.stringify({ version: 1 }));
+  await writeFile(join(dir, routingPromptFile), JSON.stringify({ version: 2 }));
   expect(routingPromptProfile(loadRoutingPrompts(dir))).toEqual(original);
 });

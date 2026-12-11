@@ -1,6 +1,5 @@
 import { assessmentEvidence, taskCriteria } from "../task-assessment.js";
 import type { ModelOption, Route, Session, TurnSummary } from "../../shared/types.js";
-import { PRICE_SNAPSHOT, modelRates } from "../routing/pricing.js";
 import { routeChoices, type RoutingChoice } from "../routing/router.js";
 import { PROJECTION_CONSTRAINT } from "./context.js";
 import {
@@ -31,7 +30,7 @@ function recentConversation(turns: TurnSummary[]) {
   return turns.slice(-10).map(turn => ({
     user: excerpt(turn.prompt, 1200),
     assistant: excerpt(turn.result, 1200),
-    route: turn.route, stages: turn.stages, routing: turn.routing,
+    route: turn.route, stages: turn.stages?.map(({ estimatedCostUsd, ...stage }) => stage), routing: turn.routing,
     intent: turn.intent, operation: turn.operation, questions: turn.questions, artifacts: turn.artifacts,
     role: turn.intent === "verify_plan" || turn.intent === "continue_verify" ? "verifier" : "main",
     ...(turn.failed ? { failed: true } : {}),
@@ -88,14 +87,7 @@ function taskContext(
         capability:
           prompts.effortCapabilities[effort] ?? prompts.unknownEffortCapability,
       })),
-      standardUsdPerMillionTokens: modelRates(model.model),
     })),
-    priceSnapshot: {
-      checkedAt: PRICE_SNAPSHOT.checkedAt,
-      source: PRICE_SNAPSHOT.source,
-      processing: PRICE_SNAPSHOT.processing,
-      context: PRICE_SNAPSHOT.context,
-    },
   };
 }
 export function shapeRequest(
@@ -149,8 +141,8 @@ export function controlRequest(prompt: string, session: Session, prompts = DEFAU
 export function assessmentRequest(session: Session, attemptId: string, prompts = DEFAULT_ROUTING_PROMPTS): VexRequest {
   const attempt = session.attempts?.find(item => item.id === attemptId && ["main", "scout", "verifier"].includes(item.role));
   // Observations belong in evidence once, rather than both evidence and attempt.
-  const { observations, ...summary } = attempt ?? {};
+  const { observations, pricing, estimatedCostUsd, knownCostUsd, ...summary } = attempt ?? {};
   const catalog = attempt ? assessmentEvidence(attempt) : [];
   return { question: prompts.assessment.question, decisionType: "routing", options: Object.entries(prompts.assessment.choices).map(([id, description]) => ({ id, description })), constraints: `${prompts.assessment.constraints}\n\n${PROJECTION_CONSTRAINT}`,
-    context: { goal: session.activeTask, attempt: attempt ? summary : undefined, priorAttempts: session.attempts?.filter(item => item.taskId === attempt?.taskId && item.id !== attemptId && (attempt?.role === "verifier" ? item.role === "verifier" : ["main", "scout"].includes(item.role))).slice(-10), recentConversation: recentConversation(session.turns), criteria: attempt?.taskCriteria ?? taskCriteria(session.activeTask), evidence: observations?.map((observation, index) => ({ ...observation, ...catalog[index] })) } };
+    context: { goal: session.activeTask, attempt: attempt ? summary : undefined, priorAttempts: session.attempts?.map(({ pricing, estimatedCostUsd, knownCostUsd, ...attempt }) => attempt).filter(item => item.taskId === attempt?.taskId && item.id !== attemptId && (attempt?.role === "verifier" ? item.role === "verifier" : ["main", "scout"].includes(item.role))).slice(-10), recentConversation: recentConversation(session.turns), criteria: attempt?.taskCriteria ?? taskCriteria(session.activeTask), evidence: observations?.map((observation, index) => ({ ...observation, ...catalog[index] })) } };
 }
