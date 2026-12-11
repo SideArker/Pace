@@ -41,6 +41,10 @@ export function useAppInput(options: {
   approvalMenu: boolean;
   setApprovalMenu: Dispatch<SetStateAction<boolean>>;
   selectApprovalMode: (mode: ApprovalMode) => Promise<void>;
+  usageMenu?: boolean;
+  setUsageMenu?: Dispatch<SetStateAction<boolean>>;
+  usageMenuLength?: number;
+  selectUsageMenuItem?: (index: number) => Promise<void>;
   manualMenu?: boolean;
   setManualMenu?: Dispatch<SetStateAction<boolean>>;
   manualRoutes?: Route[];
@@ -90,6 +94,7 @@ export function useAppInput(options: {
     openSessions, activateSession, approval, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, sideAbort, setOutputsExpanded, redrawTranscript,
     modelMenu, setModelMenu, approvalMenu, setApprovalMenu, selectApprovalMode,
+    usageMenu, setUsageMenu, usageMenuLength, selectUsageMenuItem,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,
     menuModels, menuEfforts, menuIndex,
     setMenuIndex, setMenuModel, toggleModel, toggleEffort, resumeMenu,
@@ -139,7 +144,7 @@ export function useAppInput(options: {
     const foreground = options.foreground ?? foregroundPanel(options);
     if (!["passive", "search", "question"].includes(foreground) || foreground === "question" && (key.escape || key.shift && key.tab)) consumePanelInput(options.inputConsumed);
     if (!key.escape) clearEscape();
-    else if (pickerFocused || modelMenu || approvalMenu || resumeMenu || convoMenu || queueMenu || manualMenu) clearEscape();
+    else if (pickerFocused || modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu) clearEscape();
     if (key.ctrl && input === "c") {
       if (draft) {
         setDraft("");
@@ -219,7 +224,7 @@ export function useAppInput(options: {
       onApplyVerification?.();
       return;
     }
-    if (key.escape && !modelMenu && !approvalMenu && !resumeMenu && !convoMenu && !queueMenu && !manualMenu && !pickerFocused) {
+    if (key.escape && !modelMenu && !approvalMenu && !usageMenu && !resumeMenu && !convoMenu && !queueMenu && !manualMenu && !pickerFocused) {
       if (handleCancelEscape()) return;
     }
     if (modelMenu) {
@@ -254,6 +259,14 @@ export function useAppInput(options: {
       else if (key.upArrow || key.downArrow || key.tab)
         setMenuIndex(value => (value + (key.upArrow ? -1 : 1) + modes.length) % modes.length);
       else if (key.return) void selectApprovalMode(modes[menuIndex] ?? modes[0]!);
+      return;
+    }
+    if (usageMenu) {
+      const size = Math.max(1, usageMenuLength ?? 2);
+      if (key.escape) setUsageMenu?.(false);
+      else if (key.upArrow || key.downArrow)
+        setMenuIndex(value => (value + (key.upArrow ? -1 : 1) + size) % size);
+      else if (key.return) void selectUsageMenuItem?.(menuIndex);
       return;
     }
     if (manualMenu) {

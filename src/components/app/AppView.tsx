@@ -17,13 +17,12 @@ import { McpManager } from "../McpManager.js";
 import { RemoteManager } from '../RemoteManager.js';
 import { MemoryManager } from '../MemoryManager.js';
 import { RulesManager } from '../RulesManager.js';
-import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu } from "../Menus.js";
+import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu, UsageMenu } from "../Menus.js";
 import { readClipboardText, saveClipboardImage } from "../pasted-images.js";
 import { QuestionPanel } from "../QuestionPanel.js";
 import { RunningProcesses } from "../RunningProcesses.js";
 import { TaskPanel } from "../TaskPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
-import { UsageManager } from "../UsageManager.js";
 import { Transcript, type Line } from "../Transcript.js";
 import { TranscriptHistory } from "../transcript-history.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
@@ -39,7 +38,7 @@ export function AppView({ model }: { model: AppController }) {
     lines, staticHistory, session, transcriptRevision, showHeader, vexState, terminalDimensions, busy,
     liveUsage, workingTip, diffOpen, setDiffOpen, onClear, setTranscriptRevision, setSession,
     rememberSession, mcpOpen, setMcpOpen, outputsExpanded, modelMenu, menuModels, availableModels,
-    menuEfforts, modelCatalogStatus, menuModel, menuIndex, config, approvalMenu, manualMenu, manualWizard,
+    menuEfforts, modelCatalogStatus, menuModel, menuIndex, config, approvalMenu, usageMenu, manualMenu, manualWizard,
     manualStage, manualOptions, convoMenu, queueMenu, queued, status, runningIds, shellJobs, tick,
     backgroundApprovals, backgroundQuestions, processes, approval, question, pickerFocused, cancelArmed,
     shellMode, draft, setDraft, setSelection, submit, history, add, historyChanging, resumeMenu,
@@ -83,7 +82,7 @@ export function AppView({ model }: { model: AppController }) {
   const hasVisibleActivity = liveLines.some(line => line.activity && !line.activity.completed);
 
   const activeUsageRoute = sessionUsageRoute(session);
-  const fullScreen = terminalTooSmall(terminalColumns, terminalRows) || model.themeOpen || model.usageOpen || model.remoteOpen || model.benchmarkOpen ||
+  const fullScreen = terminalTooSmall(terminalColumns, terminalRows) || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
     !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
   const screen = (() => {
   if (terminalTooSmall(terminalColumns, terminalRows)) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
@@ -97,27 +96,6 @@ export function AppView({ model }: { model: AppController }) {
       await model.saveTheme(scheme);
       model.setThemeOpen(false); onClear(); setTranscriptRevision(value => value + 1);
       add("info", `Color scheme: ${scheme}.`);
-    }} />;
-
-  if (model.usageOpen) return <UsageManager
-    providers={usageProviders}
-    display={config?.usageDisplay}
-    activeRoute={activeUsageRoute}
-    width={terminalColumns}
-    height={Math.max(1, terminalRows - 1)}
-    onRefresh={model.refreshUsage}
-    onClose={() => { model.setUsageOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
-    onSave={async usageDisplay => {
-      await model.saveUsageDisplay(usageDisplay);
-      model.setUsageOpen(false); onClear(); setTranscriptRevision(value => value + 1);
-      add(
-        "info",
-        usageDisplay.mode === "off"
-          ? "Usage dock hidden. Run /usage anytime."
-          : usageDisplay.mode === "pinned"
-            ? `Usage dock: pinned (${usageDisplay.pinned?.length ?? 0} bar${usageDisplay.pinned?.length === 1 ? "" : "s"}).`
-            : "Usage dock: smart (follows active conversation + low quotas).",
-      );
     }} />;
 
   if (model.remoteOpen) return <RemoteManager width={terminalColumns} height={Math.max(1, terminalRows - 1)}
@@ -172,6 +150,7 @@ export function AppView({ model }: { model: AppController }) {
       </Box>
       {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
       {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} currentMode={config?.approvalMode ?? "request-approval"} /> : null}
+      {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={contentWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
       {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
       {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
       {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={menuIndex} /> : null}
@@ -217,7 +196,7 @@ export function AppView({ model }: { model: AppController }) {
           onMoveRight={focusQueueMenu}
           onMoveLeft={() => { setDiffOpen(true); onClear(); }}
           onDeleteQueued={handleQueueDelete}
-          placeholder={modelMenu || approvalMenu || resumeMenu || convoMenu || queueMenu || manualMenu ? "Close menu to type" : shellMode ? "Bash command; ! returns to Pace" : vexState !== "connected" ? "Vex unavailable; manual turns work" : busy ? "Type next prompt to queue it" : "Ask Pace or type /"}
+          placeholder={modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu ? "Close menu to type" : shellMode ? "Bash command; ! returns to Pace" : vexState !== "connected" ? "Vex unavailable; manual turns work" : busy ? "Type next prompt to queue it" : "Ask Pace or type /"}
         />
       </ComposerFrame> : null}
       {foreground === "search" && matches.length > 0 ? (

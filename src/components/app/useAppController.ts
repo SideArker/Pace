@@ -93,6 +93,7 @@ export function useAppController(onClear: () => void) {
   const keyboard = useAppKeyboard({
     foreground,
     state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear,
+    usageProviders: usage.usageProviders, saveUsageDisplay,
   });
   const execution = createExecutionActions({
     state, transcript, queue, interactions,

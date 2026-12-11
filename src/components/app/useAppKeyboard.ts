@@ -1,4 +1,6 @@
-import type { ApprovalMode } from "../../shared/types.js";
+import type { ApprovalMode, UsageDisplayConfig } from "../../shared/types.js";
+import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
+import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
 import { steerQueuedPrompt } from "../queue-steering.js";
 import { store } from "./runtime.js";
@@ -10,7 +12,7 @@ import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 import type { useConversations } from "./useConversations.js";
 
-export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground }: {
+export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground, usageProviders, saveUsageDisplay }: {
   foreground: ReturnType<typeof import("../foreground-panel.js").foregroundPanel>;
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
@@ -21,10 +23,12 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   planning: ReturnType<typeof createPlanningActions>;
   openPlanReader: (path?: string) => void;
   onClear: () => void;
+  usageProviders?: AgentUsage[];
+  saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
 }) {
   const { pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
     approval, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, sideAbort, outputsExpanded, setOutputsExpanded,
-    setTranscriptRevision, approvalMenu, setApprovalMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
+    setTranscriptRevision, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen } = state;
   const { modelMenu, setModelMenu, menuModels, menuEfforts, manualMenu, setManualMenu,
@@ -36,12 +40,52 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   const { interrupt, cancelRetry, activateSession } = sessions;
   const { startOrTogglePlanning, handleExecutePlan, applyVerification } = planning;
   const focusPicker = () => {
-    if (sortedSessions.length < 2 || !question && !approval && (modelMenu || convoMenu || queueMenu || approvalMenu || manualMenu)) return false;
+    if (sortedSessions.length < 2 || !question && !approval && (modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu)) return false;
     const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
     const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
     setPickerIndex(pendingIndex >= 0 ? pendingIndex : current >= 0 ? (current + 1) % sortedSessions.length : 0);
     setPickerFocused(true);
     return true;
+  };
+  const usageItems = usageMenuItems(usageProviders);
+  const selectUsageMenuItem = async (selectedIndex: number) => {
+    const item = usageItems[selectedIndex];
+    const current = latestConfig.current?.usageDisplay;
+    if (!item || !latestConfig.current) return;
+    const maxBars = current?.maxBars ?? DEFAULT_USAGE_MAX_BARS;
+    try {
+      if (item.kind === "mode") {
+        await saveUsageDisplay({
+          mode: item.mode,
+          ...(current?.pinned?.length ? { pinned: current.pinned } : {}),
+          maxBars,
+        });
+        setUsageMenu(false);
+        add(
+          "info",
+          item.mode === "off"
+            ? "Usage dock hidden. Run /usage anytime."
+            : `Usage dock: smart (up to ${maxBars} bars, follows active conversation + low quotas).`,
+        );
+        return;
+      }
+      const base = current?.mode === "pinned"
+        ? (current.pinned ?? [])
+        : selectUsageBars(usageProviders, {
+            display: { mode: "smart", maxBars },
+            activeRoute: sessionUsageRoute(session),
+          }).bars.map(bar => bar.key);
+      const nextPinned = base.includes(item.bar.key)
+        ? base.filter(key => key !== item.bar.key)
+        : [...base, item.bar.key];
+      await saveUsageDisplay({
+        mode: "pinned",
+        ...(nextPinned.length ? { pinned: nextPinned } : {}),
+        maxBars,
+      });
+    } catch (error) {
+      add("error", `Could not save usage display: ${String(error)}`);
+    }
   };
   const cancelArmed = useAppInput({
     foreground, inputConsumed: state.inputConsumed,
@@ -61,6 +105,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         add("info", `Approval mode: ${mode}. Active turns keep their starting mode.`);
       } catch (error) { add("error", `Could not save approval mode: ${String(error)}`); }
     },
+    usageMenu, setUsageMenu, usageMenuLength: usageItems.length, selectUsageMenuItem,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,
     menuIndex, setMenuIndex, setMenuModel, toggleModel, toggleEffort,
     resumeMenu, setResumeMenu, resumeChoices, missingProjectPaths, add,
@@ -77,10 +122,10 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     onExecutePlan: () => { void handleExecutePlan(); },
     onOpenPlanReader: () => { openPlanReader(); },
     onApplyVerification: applyVerification,
-    diffOpen, modalOpen: mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen || state.usageOpen,
+    diffOpen, modalOpen: mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
-    if (!queued.length || modelMenu || convoMenu || queueMenu || approvalMenu || manualMenu) return false;
+    if (!queued.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
     setQueueMenu(true);
     setMenuIndex(0);
     return true;

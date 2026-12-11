@@ -5,7 +5,7 @@ import stringWidth from "string-width";
 import { render, renderToString } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
-import { UsageManager } from "../src/components/UsageManager.js";
+import { UsageMenu } from "../src/components/UsageMenu.js";
 import { PaceStore } from "../src/core/sessions.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
 import { VexRouter } from "../src/core/vex/client.js";
@@ -40,8 +40,8 @@ const sampleProviders: AgentUsage[] = [
     agent: "codex",
     limits: {
       windows: [
-        { usedPercent: 71, windowDurationMins: 300, resetText: "12:00" },
-        { usedPercent: 73, windowDurationMins: 10080 },
+        { usedPercent: 71, windowDurationMins: 300, resetText: "04:18" },
+        { usedPercent: 73, windowDurationMins: 10080, resetText: "13:53 on 17 Dec" },
       ],
     },
   },
@@ -64,90 +64,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([[40, 12], [60, 18], [80, 23], [120, 30]])("renders UsageManager cleanly within %ix%i without overflowing", (width, height) => {
+it.each([40, 60, 80, 120])("renders inline UsageMenu dialog cleanly at width %i with uniform bar widths", width => {
   const output = stripVTControlCharacters(
     renderToString(
-      <UsageManager
+      <UsageMenu
         providers={sampleProviders}
         display={{ mode: "smart", maxBars: 4 }}
         activeRoute={{ agent: "codex", model: "gpt-6.2-sol" }}
-        width={width!}
-        height={height!}
-        onRefresh={() => {}}
-        onSave={async () => {}}
-        onClose={() => {}}
+        selectedIndex={0}
+        width={width}
       />,
-      { columns: width! },
+      { columns: width },
     ),
   );
   const rows = output.trimEnd().split("\n");
-  expect(rows).toHaveLength(height!);
-  expect(output).toContain("Usage");
-  expect(output).toContain("[Smart]");
+  expect(output).toContain("◈ Usage");
+  expect(output).toContain("Smart");
+  expect(output).toContain("Off");
+  expect(output).toContain("Esc close");
   expect(output).not.toContain("Reset time unavailable");
-  for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(width!);
+  for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(width);
+  const barWidths = [...output.matchAll(/[█░]+/g)].map(match => match[0].length);
+  if (barWidths.length) expect(new Set(barWidths).size).toBe(1);
 });
 
-it("supports pinning bars with Space, cycling modes with m, refreshing with r, and saving with Enter", async () => {
-  const stdout = new Terminal();
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-  const onRefresh = vi.fn();
-  const onSave = vi.fn(async () => {});
-  const onClose = vi.fn();
-
-  const instance = render(
-    <UsageManager
-      providers={sampleProviders}
-      display={{ mode: "smart", maxBars: 4 }}
-      activeRoute={{ agent: "codex", model: "gpt-6.2-sol" }}
-      width={100}
-      height={24}
-      onRefresh={onRefresh}
-      onSave={onSave}
-      onClose={onClose}
-    />,
-    { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
-  );
-  instances.push(instance);
-  await instance.waitUntilRenderFlush();
-
-  // Trigger refresh
-  stdin.write("r");
-  await instance.waitUntilRenderFlush();
-  expect(onRefresh).toHaveBeenCalledTimes(1);
-
-  // Move to 5th bar (Agy Claude 5h) and press Space to pin it (auto-switches from Smart to Pinned with Smart seeds + Claude 5h)
-  stdin.write("\x1b[B");
-  stdin.write("\x1b[B");
-  stdin.write("\x1b[B");
-  stdin.write("\x1b[B");
-  await instance.waitUntilRenderFlush();
-  stdin.write(" ");
-  await instance.waitUntilRenderFlush();
-
-  // Save with Enter
-  stdin.write("\r");
-  await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-  expect(onSave).toHaveBeenCalledWith({
-    mode: "pinned",
-    pinned: [
-      "codex:default:300",
-      "codex:default:10080",
-      "agy:default:300",
-      "agy:default:10080",
-      "agy:Claude:300",
-    ],
-    maxBars: 4,
-  });
-
-  // Cycle mode to off with m and close with Esc
-  stdin.write("m");
-  await instance.waitUntilRenderFlush();
-  stdin.write("\x1b");
-  await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-});
-
-it("handles /usage commands in App: /usage off, /usage smart, /usage refresh, and opening /usage manager", async () => {
+it("opens inline /usage dialog without clearing the screen, toggles pins with Enter, switches modes with Enter, and closes with Esc", async () => {
   vi.spyOn(memoryConfig, "loadMemory").mockResolvedValue({ state: "unconfigured" });
   vi.spyOn(globalMemory, "loadGlobalMemory").mockResolvedValue({});
   vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({ ...structuredClone(DEFAULT_CONFIG), colorScheme: "default", skillFolder: null });
@@ -165,7 +106,8 @@ it("handles /usage commands in App: /usage off, /usage smart, /usage refresh, an
 
   const stdout = new Terminal();
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-  const instance = render(<App onClear={() => {}} />, {
+  const onClear = vi.fn();
+  const instance = render(<App onClear={onClear} />, {
     stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000,
   });
   instances.push(instance);
@@ -179,26 +121,44 @@ it("handles /usage commands in App: /usage off, /usage smart, /usage refresh, an
     await instance.waitUntilRenderFlush();
   };
 
-  // /usage off persists mode: 'off'
-  await submit("/usage off");
+  // Opening /usage opens the inline dialog (no onClear) and triggers a background refresh
+  const beforeOpen = readUsage.mock.calls.length;
+  await submit("/usage");
+  await vi.waitFor(() => expect(stripVTControlCharacters(stdout.writes.join(""))).toContain("↑/↓ move · Enter select/toggle · Esc close"));
+  expect(onClear).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(readUsage.mock.calls.length).toBeGreaterThan(beforeOpen));
+
+  // Navigate to 7th item (index 6 = Agy Claude 5h: Smart=0, Off=1, Codex 5h=2, Codex 7d=3, Agy 5h=4, Agy 7d=5, Agy Claude 5h=6)
+  for (let step = 0; step < 6; step += 1) {
+    stdin.write("\x1b[B");
+    await instance.waitUntilRenderFlush();
+  }
+  stdin.write("\r");
+  await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({
+    usageDisplay: expect.objectContaining({
+      mode: "pinned",
+      pinned: expect.arrayContaining(["agy:Claude:300"]),
+    }),
+  })));
+
+  // Press Esc to close dialog and wait for Ink's escape-sequence timeout to return focus to composer
+  const beforeClose = stdout.writes.length;
+  stdin.write("\x1b");
+  await vi.waitFor(() => expect(stdout.writes.slice(beforeClose).join("")).toContain("Ask Pace or type /"));
+
+  // Re-open /usage, move down to Off (index 1), press Enter to hide dock and close
+  await submit("/usage");
+  await vi.waitFor(() => expect(stdout.writes.slice(beforeClose).join("")).toContain("Close menu to type"));
+  stdin.write("\x1b[B");
+  await instance.waitUntilRenderFlush();
+  stdin.write("\r");
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({
     usageDisplay: expect.objectContaining({ mode: "off" }),
   })));
 
-  // /usage smart restores smart mode
+  // Direct subcommand /usage smart still works
   await submit("/usage smart");
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({
     usageDisplay: expect.objectContaining({ mode: "smart" }),
   })));
-
-  // /usage refresh triggers a new usage fetch
-  const beforeRefresh = readUsage.mock.calls.length;
-  await submit("/usage refresh");
-  await vi.waitFor(() => expect(readUsage.mock.calls.length).toBeGreaterThan(beforeRefresh));
-
-  // /usage opens the interactive UsageManager, Esc closes it
-  await submit("/usage");
-  await vi.waitFor(() => expect(stripVTControlCharacters(stdout.writes.join(""))).toContain("Dock mode:"));
-  stdin.write("\x1b");
-  await instance.waitUntilRenderFlush();
 });

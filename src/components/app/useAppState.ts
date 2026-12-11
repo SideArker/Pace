@@ -34,7 +34,6 @@ export function useAppState() {
   const [diffOpen, setDiffOpen] = useState(false);
   const [planReaderTarget, setPlanReaderTarget] = useState<{ path?: string; fallback?: string }>();
   const [themeOpen, setThemeOpen] = useState(false);
-  const [usageOpen, setUsageOpen] = useState(false);
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
@@ -56,6 +55,7 @@ export function useAppState() {
   const runTurnRef = useRef<((text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry?: boolean, operation?: QueuedOperation) => Promise<boolean>) | undefined>(undefined);
   const remoteHost = useRef<RemoteHost | undefined>(undefined);
   const [approvalMenu, setApprovalMenu] = useState(false);
+  const [usageMenu, setUsageMenu] = useState(false);
   const [vexState, setVexState] = useState<
     "connecting" | "connected" | "failed"
   >("connecting");
@@ -98,14 +98,14 @@ export function useAppState() {
     setPickerIndex, pickerSearch, setPickerSearch, lines, setLines,
     status, setStatus, runningIds, setRunningIds, sideBusy,
     setSideBusy, draft, setDraft, history, setHistory,
-    outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, usageOpen, setUsageOpen, mcpOpen,
+    outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
     memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen, remoteOpen, setRemoteOpen,
     setTranscriptRevision, showHeader, setShowHeader, selection, setSelection,
     tick, setTick, shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
     approval, setApproval, question, setQuestion, pendingRevision,
-    setPendingRevision, runTurnRef, remoteHost, approvalMenu, setApprovalMenu,
+    setPendingRevision, runTurnRef, remoteHost, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu,
     vexState, setVexState, resumeMenu, setResumeMenu, convoMenu,
     setConvoMenu, queueMenu, setQueueMenu, resumeChoices, setResumeChoices,
     resumeProcessIds, setResumeProcessIds, missingProjectPaths, setMissingProjectPaths, nextId,

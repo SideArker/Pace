@@ -211,7 +211,12 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       }
       if (command === "/usage") {
         const arg = parts[0]?.toLowerCase();
-        if (!arg) { state.setUsageOpen(true); onClear(); return; }
+        if (!arg) {
+          refreshUsage();
+          setMenuIndex(0);
+          state.setUsageMenu(true);
+          return;
+        }
         if (parts.length !== 1 || !["smart", "pinned", "off", "refresh"].includes(arg)) {
           add("error", "Use /usage [smart|pinned|off|refresh].");
           return;
