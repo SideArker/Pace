@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { render } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
+import * as appState from "../src/components/app/useAppState.js";
 import { newSession, PaceStore } from "../src/core/sessions.js";
 import { operation } from "../src/core/operations.js";
 import { parseSessionSummary } from "../src/core/session-record.js";
@@ -79,6 +80,45 @@ async function mount(dimensions?: { columns: number; rows: number }, saved: Sess
     },
   };
 }
+
+it("keeps saved histories unloaded, bounds This Pace, and reloads an evicted conversation", async () => {
+  let state!: appState.AppState;
+  const useAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation(() => { state = useAppState(); return state; });
+  const saved = Array.from({ length: 12 }, (_, index) => {
+    const session = newSession("/saved-project", "manual");
+    session.title = `record-${String(index).padStart(2, "0")}-only`;
+    session.turns = [{ prompt: session.title, result: `Full history ${index}`, at: "now" }];
+    return session;
+  });
+  const load = vi.spyOn(PaceStore.prototype, "load").mockImplementation(async (_project, id) => saved.find(session => session.id === id));
+  vi.spyOn(PaceStore.prototype, "activate").mockResolvedValue();
+  const ui = await mount(undefined, saved);
+  expect(state.sessionRecords.current.size).toBe(1);
+  expect(state.openSessions.filter(session => session.metadataOnly)).toHaveLength(12);
+  expect(load).not.toHaveBeenCalled();
+  const select = async (target: Session) => {
+    state.setPickerFocused(true); state.setPickerSearch(target.title!); state.setPickerIndex(0);
+    await vi.waitFor(() => {
+      expect(state.pickerFocused).toBe(true);
+      expect(state.pickerSearch).toBe(target.title);
+    });
+    await ui.instance.waitUntilRenderFlush();
+    ui.stdin.write("\r"); await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(() => expect(state.session?.id).toBe(target.id));
+  };
+  for (const target of saved) await select(target);
+  await vi.waitFor(() => expect(state.sessionRecords.current.size).toBe(10));
+  expect(state.thisPaceIds.current).toEqual(new Set(state.sessionRecords.current.keys()));
+  const evicted = saved[0]!;
+  expect(state.thisPaceIds.current.has(evicted.id)).toBe(false);
+  expect(state.sessionLines.current.has(evicted.id)).toBe(false);
+  expect(state.openSessions.find(session => session.id === evicted.id)?.metadataOnly).toBe(true);
+  await select(evicted);
+  expect(load.mock.calls.filter(([, id]) => id === evicted.id)).toHaveLength(2);
+  expect(state.thisPaceIds.current.has(evicted.id)).toBe(true);
+  expect(state.sessionLines.current.get(evicted.id)?.some(line => line.text === "Full history 0")).toBe(true);
+});
 
 it("keeps the composer at 40 × 10 and requests resize below that boundary", async () => {
   const minimum = await mount({ columns: 40, rows: 10 });
@@ -957,9 +997,9 @@ it.each([false, true])('restores every saved entry when switching to and from a 
     ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush(); ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
     await vi.waitFor(expectFullHistory);
     ui.stdout.writes.length = 0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
-    expectFullHistory();
+    await vi.waitFor(expectFullHistory);
     // A resize also rebuilds every entry rather than a terminal-sized tail.
     ui.stdout.writes.length = 0; ui.stdout.columns = 120; ui.stdout.rows = 40; ui.stdout.emit('resize'); await ui.instance.waitUntilRenderFlush();
-    expectFullHistory();
+    await vi.waitFor(expectFullHistory);
   } finally { finish?.(); ui.instance.unmount(); }
 });

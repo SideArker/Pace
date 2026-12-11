@@ -35,13 +35,14 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     if (switchingSession.current) return;
     switchingSession.current = true;
     const previousId = activeSessionId.current;
-    let target = jobs.current.get(chosen.id)?.session ?? chosen;
+    let target = jobs.current.get(chosen.id)?.session ?? sessionRecords.current.get(chosen.id) ?? chosen;
     if (previousId) sessionDrafts.current.set(previousId, draft);
     activeSessionId.current = target.id;
     try {
       if (!thisPaceIds.current.has(target.id) && !jobs.current.has(target.id)) {
         const full = await store.load(target.projectPath, target.id);
-        if (full) target = full;
+        if (!full) throw new Error("Saved conversation no longer exists");
+        target = full;
       }
       promptQueue.current.restore(target.id, target.queuedPrompts ?? []);
       sessionRecords.current.set(target.id, target);
@@ -126,6 +127,8 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     return () => { process.off("SIGINT", onSignal); };
   }, []);
   const showFreshSession = (fresh: Session, status: string) => {
+    sessionRecords.current.set(fresh.id, fresh);
+    thisPaceIds.current.add(fresh.id);
     sessionLines.current.set(fresh.id, []);
     hydratedTranscripts.current.add(fresh.id);
     setSession(fresh);

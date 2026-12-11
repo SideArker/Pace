@@ -1,21 +1,46 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { Session } from "../../shared/types.js";
 import { sectionConversations, type ConversationChoice } from "../Menus.js";
 import { conversationState } from "../approval-state.js";
-import { project } from "./runtime.js";
+import { project, store } from "./runtime.js";
+import { conversationMetadata } from "../../core/session-record.js";
+import { unloadInactiveConversations } from "../loaded-conversations.js";
 import type { AppState } from "./useAppState.js";
 
 export function useConversations(state: AppState) {
   const { sessionRecords, setOpenSessions, runningIds, jobs, pendingApprovals, activeSessionId,
     approval, pendingQuestions, question, openSessions, thisPaceIds, pendingRevision } = state;
   const rememberSession = (target: Session) => {
+    if (target.metadataOnly) throw new Error("Load the full conversation before retaining its history");
+    sessionRecords.current.delete(target.id);
     sessionRecords.current.set(target.id, target);
+    thisPaceIds.current.add(target.id);
     setOpenSessions(old => {
       const index = old.findIndex(item => item.id === target.id);
       if (index < 0) return [target, ...old];
       return old.map((item, at) => at === index ? target : item);
     });
   };
+  useEffect(() => {
+    const protectedIds = new Set([
+      ...jobs.current.keys(), ...pendingApprovals.current.keys(), ...pendingQuestions.current.keys(),
+      ...state.titleAborts.current.keys(), ...state.queueSaves.current.keys(),
+      ...[...state.shells.current].map(shell => shell.sessionId),
+    ]);
+    if (activeSessionId.current) protectedIds.add(activeSessionId.current);
+    const unloaded = unloadInactiveConversations(sessionRecords.current, thisPaceIds.current, protectedIds);
+    if (!unloaded.length) return;
+    const metadata = new Map(unloaded.map(record => [record.id, conversationMetadata(record)]));
+    for (const record of unloaded) {
+      state.sessionLines.current.delete(record.id);
+      state.hydratedTranscripts.current.delete(record.id);
+      state.lastReasoningTokens.current.delete(record.id);
+      state.sessionStatuses.current.delete(record.id);
+      state.unreadCompletions.current.delete(record.id);
+      store.releaseSession(record);
+    }
+    setOpenSessions(old => old.map(record => metadata.get(record.id) ?? record));
+  });
   const getSessionState = (sessionId: string): "running" | "approval" | "question" | "done" => {
     return conversationState(
       runningIds.includes(sessionId) || jobs.current.has(sessionId),
