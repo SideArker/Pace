@@ -109,3 +109,22 @@ it('does not recover a crashed Pace execution while its registered App Server ch
     expect((await store.load(root, session.id))?.attempts?.[0]?.status).toBe('failed');
   } finally { try { process.kill(descendant.childPid); } catch {} }
 });
+
+it('reaps a verified orphan ACP worker before recovering its lease, while preserving reused PIDs', async () => {
+  if (process.platform !== 'linux') return;
+  const { spawn } = await import('node:child_process');
+  const { root } = await setup();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  children.push(child);
+  await once(child, 'spawn');
+  const identity = await processIdentity(child.pid!);
+  const path = join(root, 'orphan-lease');
+  try {
+    await writeFile(path, JSON.stringify({ host: hostname(), pid: 2147483647, nonce: 'orphan', child: { ...identity, worker: 'acp' } }));
+    const lock = await acquireProcessLock(path);
+    expect(await (await import('../src/core/process-lock.js')).processIsLive(identity)).toBe(false);
+    await lock.release();
+    await writeFile(path, JSON.stringify({ host: hostname(), pid: 2147483647, nonce: 'reused', child: { pid: process.pid, start: 'reused', worker: 'acp' } }));
+    const recovered = await acquireProcessLock(path); await recovered.release();
+  } finally { child.kill(); }
+});

@@ -122,7 +122,7 @@ export function durableRunner(
       if (!acceptingProgress) return;
       const event = recordPublicProgress(session, current(), raw);
       const attempt = current();
-      if (event.kind === "process") return lease.registerChild(event.pid).then(async () => { attempt.owner = structuredClone(lease.owner); await saveProgress(); });
+      if (event.kind === "process") return lease.registerChild(event.pid, event.worker).then(async () => { attempt.owner = structuredClone(lease.owner); await saveProgress(); });
       if (event.kind === "thread") {
         attempt.threadId = event.text;
         attempt.agentSession = rememberAgentSession(session, role, route, event.text, false);

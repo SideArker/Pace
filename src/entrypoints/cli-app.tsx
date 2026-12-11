@@ -125,7 +125,7 @@ else if (args[0] === "doctor") {
     if (!addresses.length) { console.error("No private IPv4 LAN interface found."); process.exitCode = 1; }
     else {
       const roots = [process.cwd(), ...(await store.listProjects({ summariesOnly: true })).filter(item => item.exists).map(item => item.projectPath)];
-      const runner = new (await import("../integrations/app-server-runner.js")).AppServerRunner();
+      const runner = new (await import("../integrations/agent-runtime.js")).AgentRuntime();
       const orchestrator = new (await import("../core/orchestrator.js")).Orchestrator(store, runner, new VexRouter());
       const domain = new RemoteDomain(store, orchestrator, [...new Set(roots)]);
       const host = await startRemoteHost({ baseDir: store.baseDir, address: addresses[0]!, domain });

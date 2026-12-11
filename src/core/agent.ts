@@ -12,7 +12,7 @@ export type CompactionResult = {
 export type UserQuestion = { id: string; header: string; question: string; options: { label: string; description: string }[]; isOther: boolean; isSecret: boolean };
 export type UserAnswers = Record<string, { answers: string[] }>;
 export type Progress = (
-  | { kind: "process"; pid: number }
+  | { kind: "process"; pid: number; worker?: "acp" }
   | { kind: "prompt"; threadId: string; input: unknown[] }
   | { kind: "handoff"; text: string }
   | { kind: "steering"; steer?: (prompt: string) => Promise<void> }

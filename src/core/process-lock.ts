@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export type ProcessIdentity = { pid: number; start?: string };
-export type LockOwner = ProcessIdentity & { host: string; nonce: string; child?: ProcessIdentity; idle?: boolean };
+export type LockOwner = ProcessIdentity & { host: string; nonce: string; child?: ProcessIdentity & { worker?: "acp" }; idle?: boolean };
 
 export async function processIdentity(pid: number): Promise<ProcessIdentity & { zombie?: boolean }> {
   if (process.platform !== 'linux') return { pid };
@@ -26,7 +26,20 @@ export async function processIsLive(owner: ProcessIdentity): Promise<boolean> {
 }
 export async function ownerIsLive(owner: LockOwner): Promise<boolean> {
   if (owner.host !== hostname()) return true;
-  return await processIsLive(owner) || !!owner.child && await processIsLive(owner.child);
+  if (await processIsLive(owner)) return true;
+  if (!owner.child || !await processIsLive(owner.child)) return false;
+  // ACP workers are exclusive to this lease, never shared or reusable after the owner dies.
+  if (owner.child.worker !== "acp" || !owner.child.start || process.platform !== "linux" || owner.child.pid === process.pid) return true;
+  const child = await processIdentity(owner.child.pid).catch(() => undefined);
+  if (!child || child.start !== owner.child.start) return false;
+  const stat = (await readFile(`/proc/${child.pid}/stat`, "utf8")).split(") ").at(-1)!.split(" ");
+  if (Number(stat[2]) !== child.pid) return true; // Unknown process group: preserve it.
+  // Recheck identity immediately before signalling a group created by our detached worker.
+  if (!await processIsLive(owner.child) || await processIsLive(owner)) return await processIsLive(owner);
+  process.kill(-child.pid, "SIGTERM");
+  for (let i = 0; i < 12 && await processIsLive(child); i++) await delay(50);
+  if (await processIsLive(child)) process.kill(-child.pid, "SIGKILL");
+  return await processIsLive(child);
 }
 export async function readOwner(path: string): Promise<LockOwner | undefined> {
   try {
@@ -39,7 +52,7 @@ export async function readOwner(path: string): Promise<LockOwner | undefined> {
     throw error;
   }
 }
-export type ProcessLock = { owner: LockOwner; release: () => Promise<void>; registerChild: (pid: number) => Promise<void> };
+export type ProcessLock = { owner: LockOwner; release: () => Promise<void>; registerChild: (pid: number, worker?: "acp") => Promise<void> };
 /** Exclusive creation, with nonce-owned release and serialized, conservative dead-owner recovery. */
 export async function acquireProcessLock(input: string, wait = false, idle = false): Promise<ProcessLock> {
   await mkdir(dirname(input), { recursive: true });
@@ -57,7 +70,7 @@ export async function acquireProcessLock(input: string, wait = false, idle = fal
         finally { await unlink(temp).catch(() => {}); }
       };
       return { owner, release: async () => { if ((await readOwner(path))?.nonce === owner.nonce) await unlink(path); },
-        registerChild: async pid => { owner.child = await processIdentity(pid); await replace(); } };
+        registerChild: async (pid, worker) => { owner.child = { ...await processIdentity(pid), ...(worker ? { worker } : {}) }; await replace(); } };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }

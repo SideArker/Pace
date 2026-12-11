@@ -1,0 +1,267 @@
+import { Readable, Writable } from "node:stream";
+import { readFile } from "node:fs/promises";
+import { extname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
+import type { ClientConnection, PromptResponse, SessionConfigOption, SessionModeState, SessionConfigSelectOption, McpServer } from "@agentclientprotocol/sdk/unstable";
+import type { AgentRunner, Execution, Progress, RunnerMode, UserAnswers, UserQuestion, ApprovalDecision, CompactionResult } from "../core/agent.js";
+import { AgentRunError } from "../core/agent.js";
+import type { AgentIdentity, Route, Usage } from "../shared/types.js";
+import { isRecord } from "../shared/config.js";
+import { artifactPrompt } from "../core/system/artifacts.js";
+import { globalMemoryPrompt } from "../core/memory/global.js";
+import { MemoryAccess } from "../core/memory/access.js";
+import { MEMORY_POLICY } from "../core/memory/config.js";
+import { servePaceMemory } from "./pace-memory-mcp.js";
+import { reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
+
+export function configValues(option: SessionConfigOption): SessionConfigSelectOption[] {
+  return option.type === "select" ? option.options.flatMap(item => "options" in item ? item.options : [item]) : [];
+}
+
+/** Pinned ACP prompt usage excludes cache from input. Thought tokens are already in output. */
+export function acpUsage(value: unknown): Usage | undefined {
+  if (!isRecord(value)) return;
+  const fields = ["inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens", "thoughtTokens"] as const;
+  if (fields.some(key => typeof value[key] !== "number" || !Number.isSafeInteger(value[key]) || (value[key] as number) < 0)) return;
+  const [input, output, read, write, thought] = fields.map(key => value[key] as number);
+  return { input_tokens: input! + read! + write!, cached_input_tokens: read!, cache_write_input_tokens: write!, output_tokens: output!, reasoning_output_tokens: thought! };
+}
+
+export class AcpRunner implements AgentRunner {
+  readonly identity: AgentIdentity;
+  readonly capabilities: AgentRunner["capabilities"];
+  constructor(agent: AcpAgent, private readonly processFactory: AcpProcessFactory = spawnAcp, private readonly requestTimeout = 20_000, private readonly promptTimeout = 30 * 60_000) {
+    this.identity = { agent, backend: "acp" };
+    this.capabilities = {
+      streaming: { status: "available" }, resume: { status: "available" }, questions: { status: "available" },
+      approvals: { status: "available" }, images: { status: "available" }, steering: { status: "partial", detail: agent === "codex" ? "Pinned _session/steering extension" : "Concurrent session/prompt; completion race is unconfirmed" },
+      compaction: { status: agent === "codex" ? "available" : "unknown", detail: "Only an explicit completed lifecycle confirms native compaction" },
+      memory: { status: "partial", detail: "Attempt-scoped MCP; availability depends on the configured Basic Memory backend" },
+      usage: { status: "partial", detail: "Pinned prompt usage extension; missing or interrupted billing stays unknown" },
+      quota: { status: agent === "codex" ? "partial" : "unknown" },
+    };
+  }
+
+  async compact(threadId: string, project: string, route: Route, progress: (event: Progress) => void | Promise<void>, signal?: AbortSignal): Promise<CompactionResult> {
+    if (this.identity.agent !== "codex") throw new Error("AGY native compaction completion is unconfirmed");
+    const started = performance.now();
+    let completed = false;
+    try {
+      const result = await this.execute("/compact", project, route, threadId, progress, signal, "main", undefined, undefined, undefined, { disabled: true }, () => { completed = true; });
+      return { ...result, threadId, route, usageComplete: result.usageComplete ?? false, durationMs: Math.round(performance.now() - started), outcome: completed ? "completed" : "failed", ...(!completed ? { error: "ACP did not confirm compaction completion" } : {}) };
+    } catch (error) {
+      const failure = error instanceof AgentRunError ? error : undefined;
+      return { threadId, route, agentSession: { ...this.identity, id: threadId }, durationMs: Math.round(performance.now() - started), outcome: signal?.aborted ? "cancelled" : "failed", error: String(error), knownUsage: failure?.accounting?.knownUsage, usageComplete: false };
+    }
+  }
+
+  run(...args: Parameters<AgentRunner["run"]>): Promise<Execution> { return this.execute(...args); }
+
+  private async execute(prompt: string, project: string, route: Route, threadId: string | undefined,
+    onProgress: (progress: Progress) => void | Promise<void>, signal?: AbortSignal, mode: RunnerMode = "main",
+    _artifactWritableRoots?: string[], _approvalMode?: import("../shared/types.js").ApprovalMode, artifactDirectory?: string,
+    memoryOptions?: Parameters<AgentRunner["run"]>[10], onCompacted?: () => void): Promise<Execution> {
+    if (route.agent !== this.identity.agent || route.backend !== "acp" || route.selection === "vex" || !route.model)
+      throw new Error(`ACP requires a concrete ${this.identity.agent}/acp route`);
+    signal?.throwIfAborted();
+    const release = reserveAcpWorker();
+    let child: ReturnType<AcpProcessFactory>;
+    try { child = this.processFactory(this.identity.agent as AcpAgent, project); } catch (error) { release(); throw error; }
+    const ref = (id: string) => ({ ...this.identity, id });
+    let activeSessionId = threadId;
+    let phase: "setup" | "load" | "live" | "done" = "setup";
+    let usage: Usage | undefined;
+    let context: Execution["context"];
+    let failure: unknown;
+    let updateChain = Promise.resolve();
+    const turnId = randomUUID();
+    const messages = new Map<string, string>();
+    const pending = new Set<() => void>();
+    const tools = new Map<string, { title: string; category: "command" | "files" | "tool" | "search" }>();
+    let connection: ClientConnection | undefined;
+    let memory: MemoryAccess | undefined;
+    let memoryServer: Awaited<ReturnType<typeof servePaceMemory>> | undefined;
+    const emit = (event: Progress) => {
+      if (phase !== "live") return;
+      updateChain = updateChain.then(() => onProgress(event)).then(() => {}).catch(error => { failure ??= error; });
+    };
+    const clientApp = client({ name: "pace" })
+      .onNotification(methods.client.session.update, ({ params }) => {
+        if (phase !== "live" || params.sessionId !== activeSessionId) return;
+        const update = params.update;
+        if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
+          const id = update.messageId ?? "answer";
+          const value = (messages.get(id) ?? "") + update.content.text;
+          messages.set(id, value); emit({ kind: "message", text: value, id });
+        } else if (update.sessionUpdate === "agent_thought_chunk") {
+          emit({ kind: "status", text: "Agent is thinking" });
+        } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+          const prior = tools.get(update.toolCallId);
+          const title = update.title ?? prior?.title ?? "Agent tool";
+          const category = update.kind ? update.kind === "execute" ? "command" : ["edit", "delete", "move"].includes(update.kind) ? "files" : ["search", "fetch"].includes(update.kind) ? "search" : "tool" : prior?.category ?? "tool";
+          tools.set(update.toolCallId, { title, category });
+          emit({ kind: "activity", id: update.toolCallId, category, title,
+            detail: update.content?.flatMap(item => item.type === "content" && item.content.type === "text" ? [item.content.text] : []).join("\n"),
+            completed: update.status === "completed" || update.status === "failed", ...(update.status === "failed" ? { outcome: "failure" } : update.status === "completed" ? { outcome: "success" } : {}) });
+        } else if (update.sessionUpdate === "plan") {
+          emit({ kind: "tasks", items: update.entries.map(entry => ({ text: entry.content, completed: entry.status === "completed" })) });
+        } else if (update.sessionUpdate === "usage_update") {
+          if (Number.isFinite(update.used) && Number.isFinite(update.size)) context = { tokens: update.used, windowTokens: update.size, model: route.model };
+        } else if (update.sessionUpdate === "compaction_update") {
+          if (update.status === "completed") onCompacted?.();
+          emit({ kind: "status", text: `Agent context compaction: ${update.status ?? "unknown"}` });
+        } else if (update.sessionUpdate === "notice") emit({ kind: "system", text: [update.title, update.description].filter(Boolean).join(" — ") });
+      })
+      .onRequest(methods.client.session.requestPermission, async ({ params }) => {
+        if (phase !== "live" || params.sessionId !== activeSessionId || signal?.aborted) return { outcome: { outcome: "cancelled" } };
+        return new Promise(resolve => {
+          const finish = (decision: ApprovalDecision) => {
+            if (!pending.delete(cancel)) return;
+            const selected = typeof decision === "object" && decision.outcome === "selected" ? params.options.find(item => item.optionId === decision.optionId) : undefined;
+            // ACP choices are explicit. Legacy accept/decline cannot choose an agent option.
+            resolve({ outcome: selected ? { outcome: "selected", optionId: selected.optionId } : { outcome: "cancelled" } });
+          };
+          const cancel = () => finish({ outcome: "cancelled" }); pending.add(cancel);
+          emit({ kind: "approval", id: `${turnId}:${params.toolCall.toolCallId}:${randomUUID()}`, command: params.toolCall.title || "Agent permission request", cwd: project, options: params.options.map(item => ({ ...item })), respond: finish });
+        });
+      })
+      .onRequest(methods.client.elicitation.create, async ({ params }) => {
+        if (phase !== "live" || params.mode !== "form" || (!("sessionId" in params) || params.sessionId !== activeSessionId) || signal?.aborted) return { action: "decline" };
+        if (!isRecord(params.requestedSchema) || !isRecord(params.requestedSchema.properties)) return { action: "decline" };
+        const properties: Record<string, Record<string, unknown>> = Object.fromEntries(Object.entries(params.requestedSchema.properties).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1])));
+        const questions: UserQuestion[] = Object.entries(properties).map(([id, field]) => ({
+          id, header: typeof field.title === "string" ? field.title : id, question: typeof field.description === "string" ? field.description : params.message,
+          options: "enum" in field && Array.isArray(field.enum) ? field.enum.map(value => ({ label: String(value), description: "" })) : [],
+          isOther: true, isSecret: "format" in field && field.format === "password",
+        }));
+        return new Promise(resolve => {
+          const id = `${turnId}:question:${randomUUID()}`;
+          const finish = (answers: UserAnswers) => {
+            if (!pending.delete(cancel)) return;
+            emit({ kind: "questionResolved", id });
+            if (!Object.keys(answers).length) { resolve({ action: "cancel" }); return; }
+            const content: Record<string, string | number | boolean | string[]> = {};
+            for (const [name, field] of Object.entries(properties)) {
+              const values = answers[name]?.answers;
+              if (!values?.length) continue;
+              if (field.type === "boolean") content[name] = values[0] === "true";
+              else if (field.type === "number" || field.type === "integer") {
+                if (!Number.isFinite(Number(values[0]))) { resolve({ action: "decline" }); return; }
+                content[name] = Number(values[0]);
+              } else if (field.type === "array") content[name] = values;
+              else content[name] = values[0]!;
+            }
+            resolve({ action: "accept", content });
+          };
+          const cancel = () => finish({}); pending.add(cancel);
+          emit({ kind: "question", id, questions, respond: finish });
+        });
+      });
+    connection = clientApp.connect(ndJsonStream(Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout!) as unknown as ReadableStream<Uint8Array>));
+    const agent = connection.agent;
+    const exited = new Promise<never>((_resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code, sig) => reject(new Error(`ACP process exited (${code ?? sig ?? "unknown"})`)));
+    });
+    // Attach before initialization, even a synchronous spawn error must not be unhandled.
+    void exited.catch(() => {});
+    let abortTimer: NodeJS.Timeout | undefined;
+    let rejectAbort: (error: Error) => void = () => {};
+    const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
+    const abort = () => {
+      for (const cancel of [...pending]) cancel();
+      if (phase === "live" && activeSessionId) {
+        void agent.notify(methods.agent.session.cancel, { sessionId: activeSessionId }).catch(() => {});
+        abortTimer = setTimeout(() => rejectAbort(new Error("Agent turn cancelled")), 1500);
+      } else rejectAbort(new Error("Agent turn cancelled"));
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    child.stderr?.resume();
+    const request = async <T>(value: Promise<T>, timeout = this.requestTimeout): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined;
+      try { return await Promise.race([value, exited, aborted, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("ACP request timed out")), timeout); })]); }
+      finally { if (timer) clearTimeout(timer); }
+    };
+    try {
+      if (signal?.aborted) abort();
+      if (child.pid) await onProgress({ kind: "process", pid: child.pid, worker: "acp" });
+      const init = await request(agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, elicitation: { form: {} }, session: { compaction: {}, notices: {} },
+      } }));
+      const mcpServers: McpServer[] = [];
+      if (!memoryOptions?.disabled && memoryOptions?.scope) {
+        if (init.agentCapabilities?.mcpCapabilities?.http) {
+          memory = new MemoryAccess(memoryOptions.scope, undefined, signal);
+          try { memoryServer = await servePaceMemory(memory); mcpServers.push(memoryServer.config); }
+          catch (error) { await onProgress({ kind: "system", text: `Project memory unavailable: ${String(error)}` }); }
+        } else await onProgress({ kind: "system", text: "This agent does not expose HTTP MCP; project memory is unavailable." });
+      }
+      let state: { modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null; sessionId?: string };
+      if (threadId) {
+        if (!init.agentCapabilities?.loadSession) throw new Error("This ACP agent cannot resume the selected session");
+        phase = "load";
+        state = await request(agent.request(methods.agent.session.load, { sessionId: threadId, cwd: project, mcpServers }));
+        // Pinned adapters finish replay before resolving session/load; never use a settling sleep.
+        phase = "setup";
+      } else {
+        state = await request(agent.request(methods.agent.session.new, { cwd: project, mcpServers }));
+        activeSessionId = state.sessionId;
+      }
+      if (!activeSessionId) throw new Error("ACP agent did not return a session ID");
+      const modeId = route.settings?.modeId ?? route.settings?.profileId;
+      if (modeId) {
+        if (!state.modes?.availableModes.some(item => item.id === modeId)) throw new Error(`ACP mode is unavailable: ${modeId}`);
+        await request(agent.request(methods.agent.session.setMode, { sessionId: activeSessionId, modeId }));
+      }
+      let options = state.configOptions ?? [];
+      const selected: Record<string, string> = { ...(route.settings?.options ?? {}), model: route.model! };
+      if (route.effort) selected[this.identity.agent === "agy" ? "thought_level" : "reasoning_effort"] = route.effort;
+      for (const [id, value] of Object.entries(selected)) {
+        const option = options.find(item => item.id === id);
+        if (!option || !configValues(option).some(item => item.value === value)) throw new Error(`ACP setting is unavailable: ${id}=${value}`);
+        const updated = await request(agent.request(methods.agent.session.setConfigOption, { sessionId: activeSessionId, configId: id, value }));
+        options = updated.configOptions;
+      }
+      if (!memoryOptions?.disabled && (memoryOptions?.recallQuery || !threadId)) {
+        const preferences = globalMemoryPrompt(memoryOptions?.global);
+        if (preferences) prompt += `\n\n${preferences}`;
+        if (memory && memoryOptions?.recallQuery) {
+          try { prompt += `\n\n${await memory.recall(memoryOptions.recallQuery, MEMORY_POLICY.recallBytes - Buffer.byteLength(preferences))}`; }
+          catch (error) { await onProgress({ kind: "system", text: `Project memory degraded: ${String(error)}. Continuing without recall.` }); }
+        }
+      }
+      const current = prompt.split("\n\nCurrent user request:\n").at(-1)!;
+      const images = mode === "main" ? [...new Set([...current.matchAll(/\[Pace image: ([^\]\n]+\.(?:png|jpe?g|gif|webp))\]/g)].map(match => match[1]!))] : [];
+      if (images.length && !init.agentCapabilities?.promptCapabilities?.image) throw new Error("This agent does not support image input");
+      const content = [{ type: "text" as const, text: artifactPrompt(prompt, artifactDirectory) }, ...await Promise.all(images.map(async path => ({ type: "image" as const, data: (await readFile(path)).toString("base64"), mimeType: ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" }[extname(path).toLowerCase()] ?? "application/octet-stream") })))];
+      phase = "live";
+      emit({ kind: "thread", text: activeSessionId }); emit({ kind: "route", route });
+      if (this.identity.agent === "codex") emit({ kind: "steering", steer: async value => {
+        if (phase !== "live") throw new Error("Turn ended; instruction remains queued");
+        const result = await request(agent.request("_session/steering", { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }], _meta: { steering: { idleBehavior: "promptRequired" } } })) as { outcome?: string };
+        if (result.outcome !== "injected") throw new Error("Steering was not injected; instruction remains queued");
+      } });
+      // AGY's concurrent prompt can start a new turn on an idle race, so Pace keeps queued ownership.
+      const result = await request(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId, prompt: content }), this.promptTimeout) as PromptResponse;
+      usage = acpUsage(result.usage);
+      if (usage) emit({ kind: "usage", usage });
+      await updateChain;
+      if (signal?.aborted || result.stopReason === "cancelled") throw new Error("Agent turn cancelled");
+      if (failure) throw failure;
+      if (result.stopReason !== "end_turn") throw new Error(`ACP prompt stopped: ${result.stopReason}`);
+      if (isRecord(result._meta) && result._meta.error) throw new Error("ACP agent reported a failed turn");
+      return { result: [...messages.values()].join("\n\n"), completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, route, usage, knownUsage: usage, usageComplete: !!usage, context };
+    } catch (error) {
+      throw new AgentRunError(String(error instanceof Error ? error.message : error), usage, context, { agentSession: activeSessionId ? ref(activeSessionId) : undefined, threadId: activeSessionId, turnId, route, knownUsage: usage, usageComplete: false });
+    } finally {
+      phase = "done";
+      for (const cancel of [...pending]) cancel();
+      signal?.removeEventListener("abort", abort);
+      if (abortTimer) clearTimeout(abortTimer);
+      connection.close();
+      try { await stopAcp(child, signal?.aborted ?? false); }
+      finally { await Promise.allSettled([memoryServer?.close(), memory?.close()]); release(); }
+    }
+  }
+}
