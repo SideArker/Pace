@@ -256,7 +256,7 @@ it("persists isolated side results and rejects retired adoption without invoking
 
 it("loads custom profiles in manually delegated scout workflow without Luna", async () => {
   const env = await setup(); const prompts = structuredClone(DEFAULT_ROUTING_PROMPTS); prompts.stage.question = "User custom route chooser";
-  await writeFile(join(env.store.baseDir, "routing-prompts.json"), JSON.stringify(prompts)).catch(async () => { await env.store.save(env.session); await writeFile(join(env.store.baseDir, "routing-prompts.json"), JSON.stringify(prompts)); });
+  await writeFile(join(env.store.baseDir, "routing-prompts.v2.json"), JSON.stringify(prompts)).catch(async () => { await env.store.save(env.session); await writeFile(join(env.store.baseDir, "routing-prompts.v2.json"), JSON.stringify(prompts)); });
   env.session.routingMode = "manual"; env.session.manualWorkflow = { shape: "scout", routes: { scout: "vex", final: "vex" } };
   await env.orchestrator.turn("Implement", env.session, config, () => {});
   expect(env.calls.map(item => item[6])).toEqual(["side", "main"]); expect(env.requests.filter(item => item.context.stageObjective).every(item => item.question === "User custom route chooser")).toBe(true);
@@ -268,7 +268,7 @@ it("shared execution reads latest artifact, creates normal fresh task and record
   await writeFile(path, "# Current complete plan\nChanged after previous turn.");
   env.session.routingMode = "manual";
   const execution = await preparePlanExecution(env.store, env.session, config);
-  expect(execution.session).toMatchObject({ kind: "normal", routingMode: "auto", executionSource: { sessionId: env.session.id, taskId: env.session.activeTask?.id, plan: "# Current complete plan\nChanged after previous turn." } });
+  expect(execution.session).toMatchObject({ kind: "normal", routingMode: "manual", route: env.session.route, executionSource: { sessionId: env.session.id, taskId: env.session.activeTask?.id, plan: "# Current complete plan\nChanged after previous turn." } });
   expect(execution.session.id).not.toBe(env.session.id); expect(execution.prompt).toContain("Changed after previous turn.");
 });
 

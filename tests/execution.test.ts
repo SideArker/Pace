@@ -63,7 +63,7 @@ it('falls back to the configured route after one HTTP 403 and records the failed
   expect(routes).toEqual([config.defaultRoute]);
   expect(outcome.note).toContain('Vex unavailable');
   expect(session.activeTask?.workflow?.source).toBe('policy');
-  expect(session.turns.at(-1)?.promptTrace?.calls[0]?.assembledPrompt).toContain('built-in request_user_input tool');
+  expect(session.turns.at(-1)?.promptTrace?.calls[0]?.assembledPrompt).toContain('structured user input tool');
   expect(session.controlDecisions).toEqual(expect.arrayContaining([
     expect.objectContaining({ source: 'vex', failed: true, requests: 1 }),
     expect.objectContaining({ source: 'policy', choice: 'single', requests: 0 }),

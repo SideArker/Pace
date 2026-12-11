@@ -218,7 +218,7 @@ it("UI direct execute from manual planning creates a normal fresh task using the
   expect(await env.runTurn("/execute", env.source, env.config, "execute_plan")).toBe(true);
   expect(env.calls[0]?.[6]).toBe("main"); expect(env.calls[0]?.[3]).toBeUndefined();
   const fresh = (await env.store.list(env.root)).find(item => item.executionSource)!;
-  expect(fresh).toMatchObject({ kind: "normal", routingMode: "auto", executionSource: { sessionId: env.source.id, taskId: "task", plan: env.source.plan } });
+  expect(fresh).toMatchObject({ kind: "normal", routingMode: "manual", route: env.source.route, executionSource: { sessionId: env.source.id, taskId: "task", plan: env.source.plan } });
   expect(env.source.kind).toBe("planning"); expect(env.jobs.current.size).toBe(0);
   expect(env.statuses).toContain("Turn complete");
 });

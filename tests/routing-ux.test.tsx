@@ -87,7 +87,7 @@ it("keeps positive/negative workflow examples protected within the Vex budget", 
 it("keeps planning native progress/questions in the runtime contract alongside custom instructions", () => {
   const prompt = planningPrompt("Plan it", "/project", "/artifacts/plan.md", undefined, "user customization");
   expect(prompt).toContain("native plan updates");
-  expect(prompt).toContain("item/tool/requestUserInput");
+  expect(prompt).toContain("structured user input tool");
   expect(prompt).toContain("user customization");
   expect(prompt).toContain("Only /artifacts is writable");
 });

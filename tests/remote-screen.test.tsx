@@ -51,6 +51,7 @@ async function mount() {
   vi.spyOn(VexRouter.prototype, "close").mockResolvedValue();
   vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
   vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
+  vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({ agent, status: "ready", detail: "", login: `${agent} login`, models: [], modes: [], capabilities: {} }));
   vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
@@ -78,7 +79,7 @@ async function mount() {
 function remoteHost() {
   vi.spyOn(security, 'lanAddresses').mockReturnValue(['192.168.1.2']);
   let options: Parameters<typeof transport.startRemoteHost>[0];
-  const pairing = { v: 1 as const, address: 'https://192.168.1.2:8443', fingerprint: 'a'.repeat(64), token: 'b'.repeat(64), expiresAt: Date.now() + 120000 };
+  const pairing = { v: 2 as const, address: 'https://192.168.1.2:8443', fingerprint: 'a'.repeat(64), token: 'b'.repeat(64), expiresAt: Date.now() + 120000 };
   const close = vi.fn(async () => { await options.domain.close(); options.onLog?.({ kind: 'host', message: 'Remote host stopped.' }); options.onClose?.(); });
   const newPairing = vi.fn(() => ({ ...pairing, token: 'c'.repeat(64), expiresAt: Date.now() + 120000 }));
   const host = { address: pairing.address, pairing, close, newPairing };
@@ -203,7 +204,7 @@ it('preserves every wrapped log row and scrolls between earliest activity and th
 it('hides expired or clipped QR codes and offers renewal or terminal sizing guidance', async () => {
   const stdout = new Terminal(); stdout.rows = 24; stdout.columns = 80;
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-  const pairing = { v: 1 as const, address: 'https://192.168.1.2:8443', fingerprint: 'a'.repeat(64), token: 'b'.repeat(64), expiresAt: Date.now() + 120000 };
+  const pairing = { v: 2 as const, address: 'https://192.168.1.2:8443', fingerprint: 'a'.repeat(64), token: 'b'.repeat(64), expiresAt: Date.now() + 120000 };
   const props = { width: 80, height: 23, status: 'Listening', logs: [], pairing, error: '', onStart: async () => {}, onStop: async () => {}, onPair: vi.fn(), onClose: vi.fn() };
   const instance = render(<RemoteManager {...props} />, { stdout, stdin, stderr: new PassThrough(), interactive: true, patchConsole: false, maxFps: 1000 });
   instances.push(instance); await instance.waitUntilRenderFlush();

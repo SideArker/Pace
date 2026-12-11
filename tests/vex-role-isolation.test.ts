@@ -17,10 +17,13 @@ it('excludes aside and verifier evidence before limiting main control and assess
   }
   expect(controlRequest('continue', session).options.map(o => o.id)).not.toContain('adopt_side');
 });
-it('drops retired adoption choices from user routing overrides while preserving active overrides', async () => {
+it('drops retired adoption choices from user routing overrides while ignoring legacy v1 routing-prompts.json', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pace-retired-prompts-'));
-  try { const prompts = structuredClone(DEFAULT_ROUTING_PROMPTS); (prompts.control.choices as Record<string, string>).adopt_side = 'old choice'; prompts.control.question = 'custom active question';
-    await writeFile(join(root, 'routing-prompts.json'), JSON.stringify(prompts)); const loaded = loadRoutingPrompts(root);
+  try {
+    await writeFile(join(root, 'routing-prompts.json'), JSON.stringify({ ...structuredClone(DEFAULT_ROUTING_PROMPTS), version: 1, control: { ...DEFAULT_ROUTING_PROMPTS.control, question: 'legacy cost-minimizing override' } }));
+    expect(loadRoutingPrompts(root).control.question).toBe(DEFAULT_ROUTING_PROMPTS.control.question);
+    const prompts = structuredClone(DEFAULT_ROUTING_PROMPTS); (prompts.control.choices as Record<string, string>).adopt_side = 'old choice'; prompts.control.question = 'custom active question';
+    await writeFile(join(root, 'routing-prompts.v2.json'), JSON.stringify(prompts)); const loaded = loadRoutingPrompts(root);
     expect(loaded.control.question).toBe('custom active question'); expect(loaded.control.choices).not.toHaveProperty('adopt_side');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

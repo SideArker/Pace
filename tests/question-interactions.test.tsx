@@ -77,7 +77,7 @@ describe("agent question keyboard interaction", () => {
     actions.showQuestion(request, "session-1");
     state.pendingQuestions.current.get("session-1")!.respond({ scope: { answers: ["Small"] } });
     expect(respond).toHaveBeenCalledWith({ scope: { answers: ["Small"] } });
-    expect(setStatus).toHaveBeenLastCalledWith("Answer submitted · waiting for Codex");
+    expect(setStatus).toHaveBeenLastCalledWith("Answer submitted · waiting for agent");
     expect(state.questionAnsweredAt.current.get("session-1")).toBeTypeOf("number");
   });
 

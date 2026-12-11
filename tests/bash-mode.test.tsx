@@ -50,6 +50,7 @@ async function mount(dimensions?: { columns: number; rows: number }) {
   vi.spyOn(VexRouter.prototype, "close").mockResolvedValue();
   vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
   vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
+  vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({ agent, status: "ready", detail: "", login: `${agent} login`, models: [], modes: [], capabilities: {} }));
   vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
