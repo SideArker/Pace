@@ -32,6 +32,7 @@ export type Line = {
   spaceBefore: boolean;
   activity?: {
     category: "thinking" | "command" | "files" | "tool" | "search" | "plan";
+    toolKind?: string;
     detail?: string;
     completed: boolean;
     outcome?: "success" | "failure";
@@ -60,8 +61,18 @@ const activityColors = {
   plan: "accent",
 } as const;
 
+const toolKindLabels: Record<string, string> = {
+  read: "Read", edit: "Edit", delete: "Delete", move: "Move", search: "Search",
+  execute: "Execute", think: "Think", fetch: "Fetch", switch_mode: "Switch mode", other: "Tool",
+};
+
 function activityTitle(line: Line, width: number, full = false): string {
   const activity = line.activity!;
+  // ACP titles are human-readable prose; their category comes only from protocol metadata.
+  if (activity.toolKind) {
+    const label = Object.hasOwn(toolKindLabels, activity.toolKind) ? toolKindLabels[activity.toolKind] : "Tool";
+    return `${label}(${line.text})`;
+  }
   const text = line.text.replace(/^(?:Running|Ran|Failed): /, "");
   if (activity.category === "thinking") {
     const elapsed = activity.startedAt === undefined ? undefined : Date.now() - activity.startedAt;

@@ -6,7 +6,7 @@ import type { Progress, UserAnswers, UserQuestion } from "./agent.js";
 const publicClock = new Map<string, number>();
 export function publicAt(sessionId: string): string { const now = Math.max(Date.now(), (publicClock.get(sessionId) ?? 0) + 1); publicClock.set(sessionId, now); return new Date(now).toISOString(); }
 const secrets = new Map<string, Set<string>>();
-const structural = /^(?:id|.*Id|.*Ids|at|.*At|role|kind|category|status|state|stage|model|effort|projectPath|threadId|memoryRevision|host|nonce|start|intent|choice|source|version|fileEdits|artifacts|paths)$/;
+const structural = /^(?:id|.*Id|.*Ids|at|.*At|role|kind|category|toolKind|status|state|stage|model|effort|projectPath|threadId|memoryRevision|host|nonce|start|intent|choice|source|version|fileEdits|artifacts|paths)$/;
 export function rememberSecrets(session: Pick<Session, 'id'>, questions: UserQuestion[], answers?: UserAnswers): void {
   const values = secrets.get(session.id) ?? new Set<string>();
   for (const q of questions.filter(q => q.isSecret)) for (const text of [q.question, q.header, ...q.options.flatMap(o => [o.label, o.description]), ...(answers?.[q.id]?.answers ?? [])]) if (text) values.add(text);
@@ -50,7 +50,7 @@ export function recordPublicProgress(session: Session, attempt: StageAttempt, ev
   }
   const safe = publicSnapshot(session, event);
   if (safe.kind === 'message') upsertPublic(attempt, { id: `${attempt.id}:message:${safe.id ?? 'response'}`, kind: 'message', text: safe.text, streaming: safe.completed === false });
-  if (safe.kind === 'activity') upsertPublic(attempt, { id: `${attempt.id}:activity:${safe.id}`, kind: 'activity', text: safe.title, activity: { category: safe.category, text: safe.title, detail: safe.detail, outcome: safe.outcome }, streaming: !safe.completed });
+  if (safe.kind === 'activity') upsertPublic(attempt, { id: `${attempt.id}:activity:${safe.id}`, kind: 'activity', text: safe.title, activity: { category: safe.category, toolKind: safe.toolKind, text: safe.title, detail: safe.detail, outcome: safe.outcome }, streaming: !safe.completed });
   if (safe.kind === 'system') upsertPublic(attempt, { id: `${attempt.id}:system:${randomUUID()}`, kind: 'system', text: safe.text });
   return safe;
 }

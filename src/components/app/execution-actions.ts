@@ -32,7 +32,7 @@ export function createExecutionActions({ state, transcript, queue, interactions,
       .filter(line => line.sourceId?.startsWith(`turn-${turnId}-`) && line.activity?.completed)
       .slice(-200)
       .map(line => ({
-        category: line.activity!.category, text: line.text.slice(0, 2000),
+        category: line.activity!.category, toolKind: line.activity!.toolKind, text: line.text.slice(0, 2000),
         detail: line.activity!.detail?.slice(0, 12000), outcome: line.activity!.outcome,
         durationMs: line.activity!.durationMs, tokens: line.activity!.tokens,
       })),

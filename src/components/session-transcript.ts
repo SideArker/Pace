@@ -46,7 +46,7 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
     for (const handoff of handoffsForTurn(turn)) lines.push({ id: id++, role: "handoff", text: handoff, spaceBefore: false });
     for (const action of turn.activities ?? []) lines.push({
       id: id++, role: "activity", text: action.text, spaceBefore: false,
-      activity: { category: action.category, detail: action.detail, completed: true,
+      activity: { category: action.category, toolKind: action.toolKind, detail: action.detail, completed: true,
         outcome: action.outcome, durationMs: action.durationMs, tokens: action.tokens },
     });
     for (const item of turn.questions ?? []) lines.push({

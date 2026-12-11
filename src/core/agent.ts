@@ -20,7 +20,7 @@ export type Progress = (
   | { kind: "message"; text: string; id?: string; completed?: boolean }
   | { kind: "route"; route: Route }
   | { kind: "usage"; usage: Usage }
-  | { kind: "activity"; id: string; category: "thinking" | "command" | "files" | "tool" | "search" | "plan"; title: string; detail?: string; completed: boolean; outcome?: "success" | "failure" }
+  | { kind: "activity"; id: string; category: "thinking" | "command" | "files" | "tool" | "search" | "plan"; title: string; toolKind?: string; detail?: string; completed: boolean; outcome?: "success" | "failure" }
   | { kind: "tasks"; items: Pick<Task, "text" | "completed">[] }
   | { kind: "question"; id: string; questions: UserQuestion[]; respond: (answers: UserAnswers) => void }
   | { kind: "questionResolved"; id: string }

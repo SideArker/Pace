@@ -84,7 +84,7 @@ export class AcpRunner implements AgentRunner {
     let anonymousMessage = 0;
     let lastMessageId: string | undefined;
     let openMessageId: string | undefined;
-    const tools = new Map<string, { completed?: boolean; outcome?: "success" | "failure"; detail?: string; title: string; category: "command" | "files" | "tool" | "search" }>();
+    const tools = new Map<string, { completed?: boolean; outcome?: "success" | "failure"; detail?: string; title: string; toolKind?: string; category: "command" | "files" | "tool" | "search" }>();
     let connection: ClientConnection | undefined;
     let memory: MemoryAccess | undefined;
     let memoryServer: Awaited<ReturnType<typeof servePaceMemory>> | undefined;
@@ -115,17 +115,18 @@ export class AcpRunner implements AgentRunner {
         } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
           const prior = tools.get(update.toolCallId);
           const title = update.title ?? prior?.title ?? "Agent tool";
-          const category = update.kind ? update.kind === "execute" ? "command" : ["edit", "delete", "move"].includes(update.kind) ? "files" : ["search", "fetch"].includes(update.kind) ? "search" : "tool" : prior?.category ?? "tool";
+          const toolKind = update.kind ?? prior?.toolKind ?? "other";
+          const category = toolKind === "execute" ? "command" : ["edit", "delete", "move"].includes(toolKind) ? "files" : ["search", "fetch"].includes(toolKind) ? "search" : "tool";
           if (update.sessionUpdate === "tool_call") {
             // A tool starts after the preceding prose; commit it before printing tool output.
             settleMessage();
             anonymousMessage++;
           }
           const detail = update.content == null ? prior?.detail : update.content.flatMap(item => item.type === "content" && item.content.type === "text" ? [item.content.text] : []).join("\n");
-          const completed = update.status === undefined ? prior?.completed ?? false : update.status === "completed" || update.status === "failed";
-          const outcome = update.status === undefined ? prior?.outcome : update.status === "failed" ? "failure" as const : update.status === "completed" ? "success" as const : undefined;
-          tools.set(update.toolCallId, { title, category, detail, completed, outcome });
-          emit({ kind: "activity", id: update.toolCallId, category, title, detail, completed, outcome });
+          const completed = update.status == null ? prior?.completed ?? false : update.status === "completed" || update.status === "failed";
+          const outcome = update.status == null ? prior?.outcome : update.status === "failed" ? "failure" as const : update.status === "completed" ? "success" as const : undefined;
+          tools.set(update.toolCallId, { title, toolKind, category, detail, completed, outcome });
+          emit({ kind: "activity", id: update.toolCallId, category, title, toolKind, detail, completed, outcome });
         } else if (update.sessionUpdate === "plan") {
           emit({ kind: "tasks", items: update.entries.map(entry => ({ text: entry.content, completed: entry.status === "completed" })) });
         } else if (update.sessionUpdate === "usage_update") {

@@ -47,3 +47,14 @@ it('buffers text until cancellation and flushes the partial message once without
   }, abort.signal)).rejects.toThrow('cancelled');
   expect(events.filter(item => item.kind === 'message')).toEqual([expect.objectContaining({ kind: 'message', text: 'Started', completed: true })]);
 });
+
+it('preserves ACP kinds across partial and null updates without classifying opaque titles', async () => {
+  const events: Progress[] = [];
+  await fixtureRunner('tool-kinds').run('Inspect', process.cwd(), acpRoute, undefined, e => { events.push(e); });
+  for (const kind of ['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other']) {
+    const activity = events.filter(e => e.kind === 'activity' && e.id === kind).at(-1);
+    expect(activity).toMatchObject({ toolKind: kind, title: 'File', completed: true, outcome: 'success' });
+  }
+  expect(events.find(e => e.kind === 'activity' && e.id === 'late-kind')).toMatchObject({ toolKind: 'other', completed: false });
+  expect(events.filter(e => e.kind === 'activity' && e.id === 'late-kind').at(-1)).toMatchObject({ toolKind: 'read', completed: true });
+});

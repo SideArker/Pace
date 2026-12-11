@@ -61,6 +61,16 @@ createInterface({ input: process.stdin }).on('line', line => {
       for (const text of ['Final ', 'answer']) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
       reply(request.id, { stopReason: 'end_turn', usage }); return;
     }
+    if (scenario === 'tool-kinds') {
+      for (const kind of ['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other']) {
+        update({ sessionUpdate: 'tool_call', toolCallId: kind, title: 'File', kind, status: 'in_progress' });
+        update({ sessionUpdate: 'tool_call_update', toolCallId: kind, status: 'completed' });
+        update({ sessionUpdate: 'tool_call_update', toolCallId: kind, kind: null, status: null, title: null });
+      }
+      update({ sessionUpdate: 'tool_call', toolCallId: 'late-kind', title: 'File' });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'late-kind', kind: 'read', status: 'completed' });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
     if (scenario === 'tool-status') {
       update({ sessionUpdate: 'tool_call', toolCallId: 'cmd', title: 'Run check', kind: 'execute', status: 'in_progress' });
       update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] });

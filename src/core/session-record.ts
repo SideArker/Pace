@@ -90,7 +90,7 @@ function isPublicTranscript(value: unknown): boolean {
   return Array.isArray(value) && value.every(item => isRecord(item) && text(item.id) && typeof item.at === "string" && role(item.role) &&
     ["message", "activity", "question", "system"].includes(String(item.kind)) && typeof item.text === "string" && optionalText(item.attemptId) &&
     (item.streaming === undefined || typeof item.streaming === "boolean") && (item.activity === undefined || isRecord(item.activity) &&
-      ["thinking", "command", "files", "tool", "search", "plan"].includes(String(item.activity.category)) && typeof item.activity.text === "string" && optionalText(item.activity.detail) &&
+      ["thinking", "command", "files", "tool", "search", "plan"].includes(String(item.activity.category)) && typeof item.activity.text === "string" && optionalText(item.activity.toolKind) && optionalText(item.activity.detail) &&
       (item.activity.outcome === undefined || ["success", "failure"].includes(String(item.activity.outcome))) &&
       (item.activity.durationMs === undefined || nonnegative(item.activity.durationMs)) && (item.activity.tokens === undefined || nonnegative(item.activity.tokens))));
 }
@@ -286,7 +286,7 @@ function isTurn(turn: unknown): boolean {
         (turn.routeNote === undefined || typeof turn.routeNote === "string") &&
         (turn.activities === undefined || (Array.isArray(turn.activities) && turn.activities.length <= 200 && turn.activities.every((activity: unknown) =>
           isRecord(activity) && ["thinking", "command", "files", "tool", "search", "plan"].includes(String(activity.category)) &&
-          typeof activity.text === "string" && activity.text.length <= 2000 &&
+          optionalText(activity.toolKind) && typeof activity.text === "string" && activity.text.length <= 2000 &&
           (activity.detail === undefined || (typeof activity.detail === "string" && activity.detail.length <= 12000)) &&
           (activity.outcome === undefined || activity.outcome === "success" || activity.outcome === "failure") &&
           (activity.durationMs === undefined || nonnegative(activity.durationMs)) &&
