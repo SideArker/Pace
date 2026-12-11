@@ -36,8 +36,10 @@ it("round-trips workflow, all attempts, assessment evidence, role and source met
   const loaded = await new PaceStore(root).load(session.projectPath, session.id);
   expect(loaded).toEqual(session);
   const summary = (await store.listSummaries(session.projectPath))[0]!;
-  for (const key of ["revision", "activeTask", "attempts", "controlDecisions", "sideAnswers", "verifier", "executionSource", "queuedPrompts", "deferredTurn"] as const)
+  for (const key of ["revision", "queuedPrompts", "deferredTurn"] as const)
     expect(summary[key]).toEqual(session[key]);
+  for (const key of ["activeTask", "attempts", "controlDecisions", "sideAnswers", "verifier", "executionSource"] as const)
+    expect(summary[key]).toBeUndefined();
 });
 
 it("normalizes legacy queue strings without interpreting command-looking text", () => {

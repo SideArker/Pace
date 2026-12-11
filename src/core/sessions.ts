@@ -19,7 +19,7 @@ import {
 import { DEFAULT_CONFIG, isGpt6OrNewer, isRecord, parseConfig, validRoute } from "../shared/config.js";
 import type { Config, Notice, Session } from "../shared/types.js";
 import { normalizeProject, projectKey } from "./session-model.js";
-import { parseSession, parseSessionSummary } from "./session-record.js";
+import { conversationMetadata, parseSession, parseSessionSummary } from "./session-record.js";
 import { keyedRecords, reapplyChanges, SessionConflictError } from "./sessions-revisions.js";
 export { SessionConflictError } from "./sessions-revisions.js";
 export { normalizeProject, projectKey, newSession, rewindConversation, deleteConversationTurn, undoConversationTurn, retryableTurn } from "./session-model.js";
@@ -211,10 +211,7 @@ export class PaceStore {
       /^[0-9a-f-]{36}\.json$/.test(name),
     )) {
       try {
-        const session = parseSessionSummary(
-          JSON.parse(await readFile(join(path, file), "utf8")),
-          normalizeProject(project),
-        );
+        const session = await this.readMetadata(path, file);
         if (session) sessions.push(session);
         else this.notice(`Ignoring invalid session ${file}`);
       } catch {
@@ -222,6 +219,33 @@ export class PaceStore {
       }
     }
     return sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+  private async readMetadata(directory: string, file: string): Promise<Session | undefined> {
+    const path = join(directory, file), cache = join(directory, "metadata", file);
+    const info = await stat(path);
+    const source = JSON.stringify([info.size, info.mtimeMs, info.ctimeMs, info.ino]);
+    const parse = (value: unknown) => {
+      if (!isRecord(value) || typeof value.projectPath !== "string" || projectKey(value.projectPath) !== basename(directory)) return;
+      const metadata = parseSessionSummary(value, normalizeProject(value.projectPath));
+      return metadata?.id === file.slice(0, -5) ? metadata : undefined;
+    };
+    try {
+      const saved = JSON.parse(await readFile(cache, "utf8"));
+      if (isRecord(saved) && saved.version === 1 && saved.source === source) {
+        const metadata = parse(saved.record);
+        if (metadata) return metadata;
+      }
+    } catch { /* Missing/stale caches are rebuilt from the authoritative file. */ }
+    const metadata = parse(JSON.parse(await readFile(path, "utf8")));
+    if (metadata) await atomicJson(cache, { version: 1, source, record: metadata }).catch(() => {});
+    return metadata;
+  }
+  private async cacheMetadata(session: Session): Promise<void> {
+    const info = await stat(this.key(session));
+    await atomicJson(join(this.sessionDir(session.projectPath), "metadata", `${session.id}.json`), {
+      version: 1, source: JSON.stringify([info.size, info.mtimeMs, info.ctimeMs, info.ino]),
+      record: conversationMetadata(session),
+    });
   }
   async listProjects(options?: { summariesOnly?: boolean }): Promise<{ projectPath: string; exists: boolean; sessions: Session[] }[]> {
     const root = join(this.baseDir, "sessions");
@@ -244,7 +268,9 @@ export class PaceStore {
       }
       for (const file of files.filter(name => /^[0-9a-f-]{36}\.json$/.test(name))) {
         try {
-          const value: unknown = JSON.parse(await readFile(join(root, entry.name, file), "utf8"));
+          const value: unknown = options?.summariesOnly
+            ? await this.readMetadata(join(root, entry.name), file)
+            : JSON.parse(await readFile(join(root, entry.name, file), "utf8"));
           if (!isRecord(value) || typeof value.projectPath !== "string" ||
               projectKey(value.projectPath) !== entry.name ||
               !parseSessionSummary(value, normalizeProject(value.projectPath))) continue;
@@ -446,6 +472,12 @@ export class PaceStore {
     while (revisionBaselines.size > MAX_TRACKED_REVISIONS)
       revisionBaselines.delete(revisionBaselines.keys().next().value!);
   }
+  /** Release store-owned strong snapshots when the UI unloads an idle history. */
+  releaseSession(session: SessionIdentity): void {
+    const prefix = `${this.key(session)}:`;
+    for (const key of recentRevisionBaselines.keys()) if (key.startsWith(prefix)) recentRevisionBaselines.delete(key);
+    for (const key of revisionBaselines.keys()) if (key.startsWith(prefix)) revisionBaselines.delete(key);
+  }
   private async readSaved(identity: SessionIdentity): Promise<Session | undefined> {
     try {
       const value: unknown = JSON.parse(await readFile(this.key(identity), "utf8"));
@@ -469,6 +501,7 @@ export class PaceStore {
     finally { if (writeQueues.get(key) === pending) writeQueues.delete(key); }
   }
   private async write(session: Session, revision: number, activate: Activation): Promise<Session> {
+    if (session.metadataOnly) throw new Error("Load the full conversation before saving picker metadata");
     if (executionScope.getStore() !== this.key(session)) {
       const latest = await this.readSaved(session);
       if (latest && (latest.threadId !== session.threadId || latest.turns.some(turn => !session.turns.some(item => item.at === turn.at)))) {
@@ -482,6 +515,8 @@ export class PaceStore {
     const persisted = parseSession(publicSnapshot(session, JSON.parse(JSON.stringify(session))), normalizeProject(session.projectPath));
     if (!persisted) throw new Error("Cannot save invalid Pace session");
     await atomicJson(this.key(persisted), persisted);
+    // This derived cache may fail without invalidating the durable conversation.
+    await this.cacheMetadata(persisted).catch(() => {});
     this.track(persisted);
     if (typeof activate === "function" ? activate() : activate) await this.activate(persisted);
     return persisted;
@@ -530,6 +565,7 @@ export class PaceStore {
   }
   /** Strict whole-snapshot write. Stale snapshots are never merged implicitly. */
   async save(session: Session, activate: Activation = true): Promise<void> {
+    if (session.metadataOnly) throw new Error("Load the full conversation before saving picker metadata");
     const captured = structuredClone(session);
     await this.serial(captured, async () => {
       const latest = await this.readSaved(captured);
@@ -540,6 +576,7 @@ export class PaceStore {
   }
   /** Reapply a tracked snapshot's concrete changes on the newest persisted revision. */
   async saveChanges(session: Session, activate: Activation = true): Promise<void> {
+    if (session.metadataOnly) throw new Error("Load the full conversation before saving picker metadata");
     await this.serial(session, async () => {
       // Earlier writes may refresh this same object. Capture its state and
       // baseline together only after those writes finish, including on failure.
@@ -608,6 +645,7 @@ export class PaceStore {
       const activePath = join(this.sessionDir(identity.projectPath), "active.json");
       const active = await readFile(activePath, "utf8").then(JSON.parse).catch(() => undefined);
       await rm(this.key(identity));
+      await rm(join(this.sessionDir(identity.projectPath), "metadata", `${identity.id}.json`), { force: true });
       await rm(this.conversationDir(identity.projectPath, identity.id), { recursive: true, force: true });
       if (isRecord(active) && active.id === identity.id) await rm(activePath, { force: true });
     }));

@@ -12,7 +12,7 @@ it('stores a session atomically under a hashed project key and reloads it', asyn
   await store.save(session);
   expect((await store.latest('/example/project'))?.threadId).toBe('thread-123');
   expect(projectKey('/example/project')).toMatch(/^[a-f0-9]{64}$/);
-  expect((await readdir(store.sessionDir('/example/project'))).sort()).toEqual([`${session.id}.json`, 'active.json'].sort());
+  expect((await readdir(store.sessionDir('/example/project'))).sort()).toEqual([`${session.id}.json`, 'active.json', 'metadata'].sort());
   expect((await readFile(join(store.sessionDir('/example/project'), `${session.id}.json`), 'utf8'))).toContain('thread-123');
   expect(store.conversationDir('/example/project', session.id)).toBe(join(store.sessionDir('/example/project'), session.id));
 });
@@ -191,7 +191,7 @@ it('leaves the source untouched if a saved session is invalid', async () => {
   await writeFile(join(store.sessionDir(oldPath), 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.json'), '{bad');
 
   await expect(store.reconnectProject(oldPath, newPath)).rejects.toThrow();
-  expect((await readdir(store.sessionDir(oldPath))).length).toBe(3);
+  expect((await readdir(store.sessionDir(oldPath))).filter(name => name !== 'metadata').length).toBe(3);
   expect(await store.list(newPath)).toEqual([]);
 });
 

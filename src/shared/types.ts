@@ -220,6 +220,8 @@ export type FileReviewRecord = {
   restoredPaths: string[];
 };
 export type Session = {
+  /** Picker/recovery metadata is not a writable conversation snapshot. */
+  metadataOnly?: true;
   memoryRevision?: string;
   memoryRetractedAttempts?: string[];
   steeringRecords?: SteeringRecord[];

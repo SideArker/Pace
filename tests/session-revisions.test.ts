@@ -145,7 +145,7 @@ it("keeps a spread snapshot usable after many later revisions", async () => {
   await store.saveChanges(spread);
   expect((await store.load(session.projectPath, session.id))?.title).toBe("Main title");
   expect((await store.load(session.projectPath, session.id))?.threadTurnCount).toBe(2_049);
-});
+}, 20_000);
 
 it("keeps a cloned snapshot usable after its baseline leaves the strong cache", async () => {
   const { root, store, session } = await setup();

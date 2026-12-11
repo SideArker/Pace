@@ -385,6 +385,12 @@ export function parseSessionSummary(value: unknown, project: string): Session | 
     return undefined;
   }
 
+  return conversationMetadata(value as Session);
+}
+
+/** Keep picker fields and pending-work admission state, never execution history. */
+export function conversationMetadata(value: Session): Session {
+
   const firstTurnPrompt = Array.isArray(value.turns) && isRecord(value.turns[0]) && typeof value.turns[0].prompt === "string"
     ? value.turns[0].prompt
     : undefined;
@@ -414,12 +420,13 @@ export function parseSessionSummary(value: unknown, project: string): Session | 
       : undefined;
 
   return {
+    metadataOnly: true,
     id: value.id,
     kind: value.kind === "planning" ? "planning" : "normal",
     title: typeof value.title === "string" ? value.title : undefined,
     pinned: value.pinned === true,
     archived: value.archived === true,
-    projectPath: project,
+    projectPath: value.projectPath,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     routingMode: value.routingMode === "manual" ? "manual" : "auto",
@@ -431,8 +438,15 @@ export function parseSessionSummary(value: unknown, project: string): Session | 
     ...(typeof value.verifierThreadId === "string" ? { verifierThreadId: value.verifierThreadId } : {}),
     deferredTurn,
     queuedPrompts: queuedOperations(value.queuedPrompts, value.id, value.steeringRecords),
-    ...Object.fromEntries(["revision", "accountingIncomplete", "attempts", "controlDecisions", "sideAnswers", "activeTask", "verifier", "executionSource", "steeringRecords"]
-      .filter(key => value[key] !== undefined).map(key => [key, structuredClone(value[key])])),
+    ...(value.revision === undefined ? {} : { revision: value.revision }),
+    ...(value.accountingIncomplete === undefined ? {} : { accountingIncomplete: value.accountingIncomplete }),
+    ...((value.attempts ?? []).some(attempt => ["running", "awaiting_user"].includes(attempt.status)) ? {
+      attempts: value.attempts!.filter(attempt => ["running", "awaiting_user"].includes(attempt.status)).map(attempt => ({
+        id: attempt.id, taskId: attempt.taskId, generation: attempt.generation,
+        stage: attempt.stage, role: attempt.role, status: attempt.status,
+        route: { ...attempt.route }, startedAt: attempt.startedAt, observations: [],
+      })),
+    } : {}),
     turns: firstTurnPrompt ? [{ prompt: firstTurnPrompt, result: "", at: value.createdAt }] : [],
   };
 }
