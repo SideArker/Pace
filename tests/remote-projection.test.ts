@@ -8,7 +8,7 @@ import type { Orchestrator } from "../src/core/orchestrator.js";
 import type { Config, Session, StageAttempt } from "../src/shared/types.js";
 import { RemoteDomain } from "../src/remote/domain.js";
 import { RemoteInteractionHistory } from "../src/remote/interaction-history.js";
-import { activityPage, activityText, sessionSummary, transcriptRevision } from "../src/remote/session-projection.js";
+import { activityPage, activityText, sessionSummary, transcriptRevision, wireRoute } from "../src/remote/session-projection.js";
 import { parseRequest, type ActivityPage, type ActivityTextPage, type Method, type Request, type SessionSummary, type Snapshot, type TurnTextPage } from "../src/remote/protocol.js";
 
 const at = "2026-10-29T12:00:00.000Z";
@@ -147,7 +147,7 @@ async function fixture(run?: Orchestrator["turn"]) {
   await store.save(value);
   const orchestrator = { turn: run ?? (async () => ({ result: "Done" })) } as unknown as Orchestrator;
   const domain = new RemoteDomain(store, orchestrator, [root]); domains.push(domain);
-  const request = (method: Method, params: Record<string, unknown> = {}) => domain.handle(parseRequest({ v: 1, id: randomUUID(), method, params: { ...(["sessions.list", "sessions.search"].includes(method) ? {} : { sessionId: value.id }), projectId: projectKey(root), ...params } }), "device");
+  const request = (method: Method, params: Record<string, unknown> = {}) => domain.handle(parseRequest({ v: 2, id: randomUUID(), method, params: { ...(["sessions.list", "sessions.search"].includes(method) ? {} : { sessionId: value.id }), projectId: projectKey(root), ...params } }), "device");
   return { domain, store, value, request, orchestrator };
 }
 
@@ -260,7 +260,7 @@ it("mirrors live tools beyond four chat rows and reports running versus waiting 
     expect(snapshot.activity?.items.find(item => item.id === "live:tool-0")?.text).toContain("Passed");
     expect(snapshot.activity?.items.find(item => item.id === "live:reply-1")).toMatchObject({ kind: "answer", title: "Agent response", text: "I found the issue." });
     expect((await request("sessions.list") as SessionSummary[])[0]?.state).toBe("running");
-    progress({ kind: "approval", command: "npm run build", respond: () => {} });
+    progress({ kind: "approval", id: randomUUID(), command: "npm run build", respond: () => {} });
     expect((await request("sessions.list") as SessionSummary[])[0]?.state).toBe("waiting");
     expect((await request("sessions.snapshot") as Snapshot).transcriptRevision).toBe(snapshot.transcriptRevision);
   } finally { release(); await running; }
@@ -278,20 +278,20 @@ it("retains approval/question resolutions and expiry after restart without journ
   const { domain, store, value, request, orchestrator } = await fixture(run);
   const running = orchestrator.turn("Build", value, config, event => { local = event; });
   try {
-    progress({ kind: "approval", command: "npm test", respond: () => {} });
+    progress({ kind: "approval", id: randomUUID(), command: "npm test", respond: () => {} });
     let snapshot = await request("sessions.snapshot") as Snapshot;
-    await request("interaction.answer", { interactionId: snapshot.interactions[0]!.id, decision: "accept" });
-    progress({ kind: "question", questions: [{ id: "private", header: "Private header", question: "Private question text", options: [], isOther: true, isSecret: true }], respond: () => {} });
+    await request("interaction.answer", { interactionId: snapshot.interactions[0]!.id, attemptId: snapshot.interactions[0]!.attemptId, requestId: snapshot.interactions[0]!.requestId, decision: "accept" });
+    progress({ kind: "question", id: randomUUID(), questions: [{ id: "private", header: "Private header", question: "Private question text", options: [], isOther: true, isSecret: true }], respond: () => {} });
     snapshot = await request("sessions.snapshot") as Snapshot;
-    await request("interaction.answer", { interactionId: snapshot.interactions[0]!.id, answers: { private: { answers: ["secret-answer-token"] } } });
-    progress({ kind: "approval", command: "npm run build", respond: () => {} });
+    await request("interaction.answer", { interactionId: snapshot.interactions[0]!.id, attemptId: snapshot.interactions[0]!.attemptId, requestId: snapshot.interactions[0]!.requestId, answers: { private: { answers: ["secret-answer-token"] } } });
+    progress({ kind: "approval", id: randomUUID(), command: "npm run build", respond: () => {} });
     if (local.kind !== "approval") throw new Error("Missing local approval callback");
     local.respond("decline");
-    progress({ kind: "approval", command: "npm run pending", respond: () => {} });
+    progress({ kind: "approval", id: randomUUID(), command: "npm run pending", respond: () => {} });
   } finally { release(); await running; }
   await domain.close();
   const reopened = new RemoteDomain(store, orchestrator, [value.projectPath]); domains.push(reopened);
-  const page = await reopened.handle(parseRequest({ v: 1, id: randomUUID(), method: "sessions.activity", params: { projectId: projectKey(value.projectPath), sessionId: value.id, limit: 100 } }), "device") as ActivityPage;
+  const page = await reopened.handle(parseRequest({ v: 2, id: randomUUID(), method: "sessions.activity", params: { projectId: projectKey(value.projectPath), sessionId: value.id, limit: 100 } }), "device") as ActivityPage;
   const history = page.items.filter(item => item.id.startsWith("interaction:"));
   expect(history).toHaveLength(8);
   expect(history.filter(item => item.id.endsWith(":resolved")).map(item => item.status).sort()).toEqual(["accepted", "answered", "declined", "expired"]);
@@ -326,9 +326,35 @@ it("stops journaling after host shutdown while the terminal-owned turn continues
   const running = orchestrator.turn("Keep working locally", value, config, visible);
   await domain.close();
   try {
-    progress({ kind: "approval", command: "local-only command", respond: () => {} });
+    progress({ kind: "approval", id: randomUUID(), command: "local-only command", respond: () => {} });
     expect(visible).toHaveBeenCalledOnce();
     const history = new RemoteInteractionHistory(store, () => {});
     expect(await history.read(value)).toEqual([]); await history.close();
   } finally { release(); await running; }
+});
+
+it('requires the current native request, attempt and exact permission option ID', async () => {
+  let progress!: Parameters<Orchestrator['turn']>[3]; let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const run: Orchestrator['turn'] = async (_prompt, current, _config, callback) => { progress = callback; await hold; return { session: current, result: 'Done', note: '', route: current.route, durationMs: 1, artifacts: [], stages: [], routing: [] }; };
+  const { request, value, orchestrator } = await fixture(run);
+  const running = orchestrator.turn('Synthetic permission', value, config, () => {});
+  const respond = vi.fn();
+  try {
+    progress({ kind: 'approval', id: 'native-request', attemptId: 'native-attempt', command: 'Synthetic action', options: [{ optionId: 'native-once', name: 'Allow', kind: 'allow_once' }, { optionId: 'native-reject', name: 'Reject', kind: 'reject_once' }], respond });
+    const pending = (await request('sessions.snapshot') as Snapshot).interactions[0]!;
+    const params = { interactionId: pending.id, requestId: pending.requestId, attemptId: pending.attemptId };
+    await expect(request('interaction.answer', { ...params, attemptId: 'other', decision: { outcome: 'selected', optionId: 'native-once' } })).rejects.toThrow('expired');
+    await expect(request('interaction.answer', { ...params, decision: 'accept' })).rejects.toThrow('native permission');
+    await expect(request('interaction.answer', { ...params, decision: { outcome: 'selected', optionId: 'fabricated' } })).rejects.toThrow('native permission');
+    await request('interaction.answer', { ...params, decision: { outcome: 'selected', optionId: 'native-reject' } });
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ outcome: 'selected', optionId: 'native-reject' });
+    await expect(request('interaction.answer', { ...params, decision: { outcome: 'selected', optionId: 'native-once' } })).rejects.toThrow('expired');
+  } finally { release(); await running; }
+});
+
+it('projects provider identity and native settings without normalizing their semantics', () => {
+  const route = { agent: 'agy', backend: 'acp', model: 'same-name', effort: 'native-custom', settings: { modeId: 'plan', options: { thought_level: 'native-custom' } } };
+  expect(wireRoute(route)).toEqual(route);
+  expect(() => parseRequest({ v: 1, id: randomUUID(), method: 'models.list', params: {} })).toThrow();
 });

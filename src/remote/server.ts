@@ -57,11 +57,12 @@ export async function startRemoteHost(options: { baseDir: string; address: strin
       } catch { log('error', 'Pairing denied (invalid, expired, or consumed code / certificate).'); response.writeHead(401).end(); }
     });
     server.requestTimeout = 10000; server.headersTimeout = 10000; server.maxConnections = 16;
-    sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false, handleProtocols: protocols => protocols.has('pace-remote-v1') ? 'pace-remote-v1' : false });
+    sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false, handleProtocols: protocols => protocols.has('pace-remote-v2') ? 'pace-remote-v2' : false });
     const clients = new Map<WebSocket, { id: string; socket: TLSSocket; pending: number; alive: boolean }>();
     server.on('upgrade', (request, socket, head) => {
       const id = identity.authorized(request.socket as TLSSocket);
-      if (!allowed(request) || !id || request.url !== '/remote' || request.headers['sec-websocket-protocol'] !== 'pace-remote-v1' || request.headers.origin) {
+      if (request.headers['sec-websocket-protocol'] === 'pace-remote-v1') { socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 42\r\n\r\nPace remote v2 requires an updated client.'); return; }
+      if (!allowed(request) || !id || request.url !== '/remote' || request.headers['sec-websocket-protocol'] !== 'pace-remote-v2' || request.headers.origin) {
         log('error', 'WebSocket connection denied.');
         socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); return;
       }

@@ -9,8 +9,7 @@ type TurnRevision = { prompt: string; displayPrompt?: string; result: string; me
 const transcriptCache = new WeakMap<Session, { turns: TurnRevision[]; revision: string; extra: string }>();
 
 export function wireRoute(route: Session["route"]): Route {
-  const efforts = ["minimal", "low", "medium", "high", "xhigh", "ultra", "persistent"];
-  return { ...(route.model ? { model: route.model.slice(0, 120) } : {}), ...(route.effort && efforts.includes(route.effort) ? { effort: route.effort as Route["effort"] } : {}) };
+  return structuredClone(route);
 }
 
 /** Hash only the public transcript, so progress notifications do not invalidate text pages. */

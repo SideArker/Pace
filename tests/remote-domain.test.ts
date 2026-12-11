@@ -36,7 +36,7 @@ async function fixture() {
   const vex = { choose: async (request: import("../src/core/vex/requests.js").VexRequest) => decision(request, request.options.some(item => item.id === "closed") ? "unknown" : request.options.some(item => item.id === "reroute") ? "continue" : request.options[0]?.id === "single" ? "single" : "0:medium") };
   const orchestrator = new Orchestrator(store, runner, vex);
   const create = (bridge?: RemoteBridge) => { const domain = new RemoteDomain(store, orchestrator, [root], bridge); domains.push(domain); return domain; };
-  const request = (domain: RemoteDomain, method: Method, params: Record<string, unknown> = {}) => domain.handle({ v: 1, id: randomUUID(), method, params: { projectId: projectKey(root), sessionId: session.id, ...params } } as Request, "device");
+  const request = (domain: RemoteDomain, method: Method, params: Record<string, unknown> = {}) => domain.handle({ v: 2, id: randomUUID(), method, params: { projectId: projectKey(root), sessionId: session.id, ...params } } as Request, "device");
   return { root, store, session, calls, orchestrator, create, request, hold: (callback?: () => Promise<void>) => { hold = callback; } };
 }
 
@@ -49,7 +49,7 @@ it("standalone plan.run executes the latest complete plan in a fresh normal sess
   await env.request(domain, "plan.run", { action: "execute", key: randomUUID() });
   await vi.waitFor(async () => expect((await env.store.list(env.root)).find(item => item.executionSource)?.turns).toHaveLength(1));
   const fresh = (await env.store.list(env.root)).find(item => item.executionSource)!;
-  expect(fresh).toMatchObject({ kind: "normal", routingMode: "auto", executionSource: { sessionId: env.session.id, taskId: "plan-task", plan: "# Updated full plan\nChanged on disk after the last turn." } });
+  expect(fresh).toMatchObject({ kind: "normal", routingMode: "manual", executionSource: { sessionId: env.session.id, taskId: "plan-task", plan: "# Updated full plan\nChanged on disk after the last turn." } });
   expect(env.calls[0]?.[0]).toContain("Changed on disk"); expect(env.calls[0]?.[6]).toBe("main");
   expect((await env.store.load(env.root, env.session.id))?.kind).toBe("planning");
 });
@@ -163,7 +163,7 @@ it("routing.set applies intent to latest storage and publishes the saved snapsho
   expect(displayed.activeTask?.workflow).toEqual({ ...latest.activeTask!.workflow, source: "user", mainRoute: config.defaultRoute });
   expect(displayed.turns).toEqual(latest.turns);
   expect(displayed.manualWorkflow).toBeUndefined();
-  await env.request(domain, "routing.set", { mode: "auto", route: {} });
+  await env.request(domain, "routing.set", { mode: "auto", route: wireRoute(config.defaultRoute) });
   expect(changed).toHaveBeenCalledTimes(2);
   expect(displayed.routingMode).toBe("auto");
   expect(displayed).toEqual(await env.store.load(env.root, env.session.id));

@@ -109,22 +109,22 @@ it('pairs over TLS, logs connection/request/error/disconnect events, renews code
   const credentials = { key: await readFile(keyPath), cert: await readFile(certPath), rejectUnauthorized: false, minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const };
   const pair = (token: string) => new Promise<number>((resolve, reject) => {
     const req = request(`${host.address}/pair`, { ...credentials, method: 'POST', agent: false }, response => { response.resume(); resolve(response.statusCode!); });
-    req.on('error', reject); req.end(JSON.stringify({ v: 1, token, name: 'Test phone' }));
+    req.on('error', reject); req.end(JSON.stringify({ v: 2, token, name: 'Test phone' }));
   });
   expect(await pair(oldToken)).toBe(401);
   expect(await pair(host.pairing.token)).toBe(200);
   expect(await pair(host.pairing.token)).toBe(401);
-  const ws = new WebSocket(host.address.replace('https:', 'wss:') + '/remote', 'pace-remote-v1', credentials);
+  const ws = new WebSocket(host.address.replace('https:', 'wss:') + '/remote', 'pace-remote-v2', credentials);
   await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
   const response = new Promise<string>(resolve => ws.once('message', value => resolve(value.toString())));
-  ws.send(JSON.stringify({ v: 1, id: randomUUID(), method: 'projects.list', params: {} }));
+  ws.send(JSON.stringify({ v: 2, id: randomUUID(), method: 'projects.list', params: {} }));
   expect(JSON.parse(await response).ok).toBe(true);
   const registered = new Promise<string>(resolve => ws.once('message', value => resolve(value.toString())));
-  ws.send(JSON.stringify({ v: 1, id: randomUUID(), method: 'notifications.register', params: { token: 'ExpoPushToken[abcdefghij1234567890]' } }));
+  ws.send(JSON.stringify({ v: 2, id: randomUUID(), method: 'notifications.register', params: { token: 'ExpoPushToken[abcdefghij1234567890]' } }));
   expect(JSON.parse(await registered).data).toEqual({ registered: true });
   expect(await readFile(join(root, 'remote', 'push.json'), 'utf8')).toContain('ExpoPushToken[abcdefghij1234567890]');
   const devices = new Promise<string>(resolve => ws.once('message', value => resolve(value.toString())));
-  ws.send(JSON.stringify({ v: 1, id: randomUUID(), method: 'devices.list', params: {} }));
+  ws.send(JSON.stringify({ v: 2, id: randomUUID(), method: 'devices.list', params: {} }));
   expect(await devices).not.toContain('ExpoPushToken');
   const invalid = new Promise<string>(resolve => ws.once('message', value => resolve(value.toString())));
   ws.send('{invalid'); expect(JSON.parse(await invalid).ok).toBe(false);

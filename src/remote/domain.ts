@@ -14,7 +14,7 @@ import { artifactDirectory, artifactPath } from "../core/system/artifacts.js";
 import { verifyPlanPrompt, tryReadPlanFile } from "../core/orchestrator-helpers.js";
 import { retiredOperation, operation, preparePlanExecution, currentPlan, saveRoutingSelection } from "../core/operations.js";
 import { configuredSkills, enabledSkills } from "../core/system/skills.js";
-import { readAvailableModels } from "../integrations/models.js";
+import { readAvailableModels, readAgentSetup } from "../integrations/models.js";
 import { readUsageLimits } from "../integrations/usage.js";
 import { validRoute } from "../shared/config.js";
 import type { PushEvent } from "./push.js";
@@ -37,6 +37,8 @@ const MAX_FILE = 1024 * 1024;
 const TURN_TEXT_CHARS = 100_000;
 const PRIVATE = /(^|\/)(?:\.env(?:\..*)?|\.git|\.ssh|\.gnupg|\.aws|\.azure|\.config|node_modules|vendor|dist|build)(\/|$)/i;
 const UUID = /^[0-9a-f-]{36}$/i;
+const permissionResolution = (decision: import("../core/agent.js").ApprovalDecision | undefined, options?: PendingInteraction["options"]): "accepted" | "declined" =>
+  decision === "accept" || typeof decision === "object" && decision.outcome === "selected" && !!options?.find(option => option.optionId === decision.optionId)?.kind.startsWith("allow_") ? "accepted" : "declined";
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 
 /** Versioned domain boundary. Never exposes App Server RPC or unrestricted file access. */
@@ -71,12 +73,13 @@ export class RemoteDomain {
     this.previousTurn = orchestrator.turn.bind(orchestrator);
     this.observedTurn = (async (prompt, session, config, callback, signal, activate, intent, displayPrompt, queuedOperation) => {
       this.log(`[${session.id}] Turn started: ${prompt}`);
+      const turnKey = randomUUID();
       const active = { prompt, status: "Starting…", activities: [] as string[], events: new Map<string, ActivityEntry>() };
       this.sessions.set(session.id, session); this.active.set(session.id, active); this.emit(session);
       const progress = Object.assign((event: Parameters<typeof callback>[0]) => {
         if (this.disposed) { callback(event); return; }
         if (this.onLog) {
-          try { this.log(`[${session.id}] ${JSON.stringify(event)}`); } catch { /* Non-serializable diagnostics cannot interrupt a turn. */ }
+          try { this.log(`[${session.id}] ${event.kind === "question" ? "Question requested (content hidden)" : JSON.stringify(event)}`); } catch { /* Non-serializable diagnostics cannot interrupt a turn. */ }
         }
         if (event.kind === "status") active.status = event.text.slice(0, 500);
         if (event.kind === "activity") {
@@ -92,13 +95,13 @@ export class RemoteDomain {
           if (active.events.size > 200) active.events.delete(active.events.keys().next().value!);
         }
         if (event.kind === "approval") {
-          const value = { id: randomUUID(), kind: "approval" as const, command: event.command.slice(0, 16000), ...(event.cwd ? { cwd: event.cwd.slice(0, 1000) } : {}), ...(event.reason ? { reason: event.reason.slice(0, 2000) } : {}), ...(event.network === undefined ? {} : { network: event.network }) };
+          const value = { id: randomUUID(), kind: "approval" as const, attemptId: event.attemptId ?? turnKey, requestId: event.id, ...(event.options ? { options: event.options } : {}), command: event.command.slice(0, 16000), ...(event.cwd ? { cwd: event.cwd.slice(0, 1000) } : {}), ...(event.reason ? { reason: event.reason.slice(0, 2000) } : {}), ...(event.network === undefined ? {} : { network: event.network }) };
           const respond = event.respond;
           this.addInteraction(session, value, respond);
-          event = { ...event, respond: (decision: Parameters<typeof respond>[0]) => { respond(decision); this.removeInteraction(value.id, decision === "accept" ? "accepted" : "declined"); } };
+          event = { ...event, respond: (decision: Parameters<typeof respond>[0]) => { respond(decision); this.removeInteraction(value.id, permissionResolution(decision, value.options)); } };
         }
         if (event.kind === "question") {
-          const value = { id: randomUUID(), kind: "question" as const, questions: event.questions.map(question => ({ ...question, question: question.question.slice(0, 4000), options: question.options.slice(0, 20) })) };
+          const value = { id: randomUUID(), kind: "question" as const, attemptId: event.attemptId ?? turnKey, requestId: event.id, questions: event.questions.map(question => ({ ...question, question: question.question.slice(0, 4000), options: question.options.slice(0, 20) })) };
           const respond = event.respond;
           this.addInteraction(session, value, respond);
           event = { ...event, respond: (answers: Parameters<typeof respond>[0]) => { respond(answers); this.removeInteraction(value.id, "answered"); } };
@@ -243,13 +246,24 @@ export class RemoteDomain {
         const cancelled = this.bridge ? this.bridge.cancel(session.id) : !!this.controllers.get(session.id);
         if (!this.bridge) this.controllers.get(session.id)?.abort(); this.emit(session); return { cancelled, removedQueued };
       }
-      case "interaction.answer": return this.answer(request.params.sessionId, request.params.interactionId, request.params.decision, request.params.answers);
+      case "interaction.answer": await this.session(request.params.projectId, request.params.sessionId); return this.answer(request.params.sessionId, request.params.interactionId, request.params.decision, request.params.answers, request.params.attemptId, request.params.requestId);
       case "routing.set": return this.routing(request.params.projectId, request.params.sessionId, request.params.mode, request.params.route);
       case "approval.set": {
         const config = await this.store.loadConfig(); config.approvalMode = request.params.mode; await this.store.saveConfig(config); return { approvalMode: config.approvalMode };
       }
-      case "models.list": return this.models ??= readAvailableModels();
-      case "usage.get": return readUsageLimits();
+      case "agents.list": return readAgentSetup();
+      case "modes.set": {
+        const session = await this.session(request.params.projectId, request.params.sessionId);
+        if (this.active.has(session.id) || this.bridge?.busy(session.id)) throw new Error("Wait for the active turn before changing its mode");
+        const setup = (await readAgentSetup(session.projectPath)).find(item => item.agent === session.route.agent);
+        if (session.route.backend !== "acp" || !setup?.modes.some(item => item.id === request.params.modeId)) throw new Error("Choose an available native ACP mode");
+        return this.routing(request.params.projectId, session.id, "manual", { ...session.route, settings: { ...session.route.settings, modeId: request.params.modeId } });
+      }
+      case "models.list": {
+        this.models ??= Promise.all([readAvailableModels().catch(() => []), readAgentSetup()]).then(([native, agents]) => [...native, ...agents.flatMap(agent => agent.models)]);
+        return this.models;
+      }
+      case "usage.get": return request.params.agent === "codex" ? readUsageLimits() : { agent: "agy", status: "unknown", detail: "Use agy usage for native account quota" };
       case "skills.list": {
         const config = await this.store.loadConfig(); return enabledSkills(await configuredSkills(config), config).map(({ name, description }) => ({ name, description }));
       }
@@ -281,7 +295,7 @@ export class RemoteDomain {
       turns: s.turns.slice(turnOffset, turnOffset + 1).map(t => ({ prompt: "", ...(t.displayPrompt !== undefined ? { displayPrompt: "" } : {}), result: "", at: t.at, ...(t.fileEdits ? { fileEdits: t.fileEdits } : {}), ...(t.artifacts ? { artifacts: t.artifacts.filter(p => /^(?:artifacts|\.pace\/artifacts)\/[^/\\]+\.md$/.test(p)) } : {}), ...(t.failed ? { failed: true } : {}), ...(t.cancelled ? { cancelled: true } : {}), ...(t.route ? { route: this.wireRoute(t.route) } : {}), ...(t.durationMs ? { durationMs: t.durationMs } : {}), ...(t.usage ? { usage: { input_tokens: t.usage.input_tokens, output_tokens: t.usage.output_tokens } } : {}) })),
       ...(s.queuedPrompts?.length ? { queuedPrompts: s.queuedPrompts.map(item => typeof item === "string" ? item : item.text), queuedOperations: s.queuedPrompts.map(item => operation(item, s.id, s.activeTask?.id)) } : {}),
       ...(turnOffset === 0 && s.sideAnswers?.length ? { sideAnswers: s.sideAnswers.slice(-5).map(item => ({ id: item.id, taskId: item.taskId, attemptId: item.attemptId, snapshotAt: item.snapshotAt, error: item.error?.slice(0, 2000), adopted: item.adopted, question: item.question.slice(0, 2000), result: item.result?.slice(0, 2000), route: this.wireRoute(item.route) })) } : {}),
-      ...(s.tasks ? { tasks: s.tasks.map(t => ({ ...t })) } : {}), ...(s.threadId ? { threadId: s.threadId } : {}), ...(s.threadId && s.contextByThread?.[contextKey(s.route, s.threadId)] ? { contextByThread: { [s.threadId]: s.contextByThread[contextKey(s.route, s.threadId)]! } } : {}) };
+      ...(s.tasks ? { tasks: s.tasks.map(t => ({ ...t })) } : {}), ...(s.agentSession ? { agentSession: s.agentSession } : {}), ...(s.threadId ? { threadId: s.threadId } : {}), ...(s.threadId && s.contextByThread?.[contextKey(s.route, s.threadId)] ? { contextByThread: { [s.threadId]: s.contextByThread[contextKey(s.route, s.threadId)]! } } : {}) };
   }
   private wireRoute(route: PaceSession["route"]): RemoteSession["route"] { return wireRoute(route); }
   private liveActivities(sessionId: string) { return [...(this.active.get(sessionId)?.events.values() ?? [])]; }
@@ -341,16 +355,22 @@ export class RemoteDomain {
   }
   private addInteraction(session: PaceSession, value: PendingInteraction, respond: (answer: never) => void) {
     const timer = setTimeout(() => this.removeInteraction(value.id, "expired"), 10 * 60 * 1000);
-    if (value.kind === "question") this.interactionIds.set(value.questions?.[0]?.id ?? "", value.id);
+    if (value.kind === "question") this.interactionIds.set(value.requestId, value.id);
     this.interactions.set(value.id, { public: value, respond: respond as (answer: unknown) => void, sessionId: session.id, timer });
     this.notify(session, 'input');
     this.history.requested(session, value);
   }
-  private answer(sessionId: string, id: string, decision?: "accept" | "decline", answers?: Record<string, { answers: string[] }>) {
-    const item = this.interactions.get(id); if (!item || item.sessionId !== sessionId) throw new Error("Approval or question expired. Refresh the conversation.");
-    if (item.public.kind === "approval") { if (!decision) throw new Error("Choose approve or decline."); item.respond(decision); }
+  private answer(sessionId: string, id: string, decision: import("../core/agent.js").ApprovalDecision | undefined, answers: Record<string, { answers: string[] }> | undefined, attemptId: string, requestId: string) {
+    const item = this.interactions.get(id); if (!item || item.sessionId !== sessionId || item.public.attemptId !== attemptId || item.public.requestId !== requestId) throw new Error("Approval or question expired. Refresh the conversation.");
+    if (item.public.kind === "approval") {
+      if (!decision || answers) throw new Error("Choose a permission option or cancel");
+      if (item.public.options) {
+        if (typeof decision !== "object" || decision.outcome === "selected" && !item.public.options.some(option => option.optionId === decision.optionId)) throw new Error("Choose an original native permission option ID");
+      } else if (typeof decision !== "string") throw new Error("This native Codex request expects accept or decline");
+      item.respond(decision);
+    }
     else {
-      if (!answers || !item.public.questions) throw new Error("Question answer required.");
+      if (decision || !answers || !item.public.questions) throw new Error("Question answer required.");
       const questions = new Map(item.public.questions.map(q => [q.id, q]));
       if (Object.keys(answers).length !== questions.size) throw new Error("Answer every question before submitting.");
       for (const [key, value] of Object.entries(answers)) {
@@ -358,12 +378,12 @@ export class RemoteDomain {
       }
       item.respond(answers);
     }
-    this.removeInteraction(id, item.public.kind === "approval" ? decision === "accept" ? "accepted" : "declined" : "answered"); return { accepted: true };
+    this.removeInteraction(id, item.public.kind === "approval" ? permissionResolution(decision, item.public.options) : "answered"); return { accepted: true };
   }
   private async routing(projectId: string, sessionId: string, mode: "auto" | "manual", route: Route) {
     const session = await this.session(projectId, sessionId); if (this.active.has(sessionId) || this.bridge?.busy(sessionId)) throw new Error("Wait for active turn before changing routing.");
-    const config = await this.store.loadConfig(); if (mode === "manual" && !validRoute({ agent: "codex", backend: "app-server", ...route }, config.models)) throw new Error("Choose model and effort available in Pace settings.");
-    const updated = await saveRoutingSelection(this.store, session, mode === "manual" ? { agent: "codex", backend: "app-server", ...route } : "auto");
+    const config = await this.store.loadConfig(); if (mode === "manual" && !validRoute(route, config.models)) throw new Error("Choose model and effort available in Pace settings.");
+    const updated = await saveRoutingSelection(this.store, session, mode === "manual" ? route : "auto");
     this.sessions.set(updated.id, updated); this.bridge?.changed(updated); this.emit(updated); return { routingMode: mode, route: updated.route };
   }
   private async artifacts(projectId: string, sessionId: string) {
