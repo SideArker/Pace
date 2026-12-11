@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import { readAgentSetup, type AgentSetup } from "../integrations/models.js";
+import { agentLoginStatus, runAgentLogin } from "../integrations/agent-login.js";
 import { render } from "ink";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
@@ -25,10 +28,20 @@ export async function runStartupSetup(): Promise<boolean> {
   const config = await store.loadConfig();
   const hasRoutingKey = hasConfiguredKey();
   let completed = false;
+  let loginRequest: "codex" | "agy" | undefined;
   let instance: ReturnType<typeof render>;
   function Setup() {
+    const [agents, setAgents] = useState<(AgentSetup & { loginStatus?: "logged-in" | "unknown" })[]>();
+    useEffect(() => {
+      let mounted = true;
+      void readAgentSetup().then(async found => {
+        const statuses = await Promise.all(found.map(async agent => ({ ...agent, loginStatus: await agentLoginStatus(agent.agent, process.cwd()) })));
+        if (mounted) setAgents(statuses);
+      });
+      return () => { mounted = false; };
+    }, []);
     const { columns, rows } = useTerminalDimensions(() => {});
-    return <StartupSetup config={config} hasRoutingKey={hasRoutingKey} width={columns} height={Math.max(1, rows - 1)}
+    return <StartupSetup agents={agents} onLogin={agent => { loginRequest = agent; instance.unmount(); }} config={config} hasRoutingKey={hasRoutingKey} width={columns} height={Math.max(1, rows - 1)}
       onSave={async (updated, apiKey) => {
         if (apiKey) {
           const result = saveApiKey(apiKey);
@@ -42,8 +55,15 @@ export async function runStartupSetup(): Promise<boolean> {
       }}
       onFinish={() => { completed = true; instance.unmount(); }} onCancel={() => instance.unmount()} />;
   }
-  instance = render(<Setup />, interactiveInkOptions);
-  await instance.waitUntilExit();
-  instance.clear();
+  do {
+    loginRequest = undefined;
+    instance = render(<Setup />, interactiveInkOptions);
+    await instance.waitUntilExit();
+    instance.clear();
+    if (loginRequest) {
+      try { await runAgentLogin(loginRequest, process.cwd()); }
+      catch (error) { console.error(`Native login unavailable: ${String(error)}`); }
+    }
+  } while (loginRequest && !completed);
   return completed;
 }

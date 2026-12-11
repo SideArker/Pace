@@ -12,24 +12,26 @@ const approvals: { id: ApprovalMode; description: string }[] = [
   { id: "limited", description: "Read-only turns; ask before each typed Bash command" },
   { id: "full-access", description: "Unrestricted Codex turns; no command approval prompts" },
 ];
-const steps = ["Theme", "Approval mode", "Jev key", "Routing", "Review"];
+const steps = ["Agents", "Theme", "Pace Bash / native Codex", "Jev key", "Routing", "Review"];
 
-export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onFinish, onCancel }: {
+export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onFinish, onCancel, agents, onLogin }: {
+  agents?: (import("../integrations/models.js").AgentSetup & { loginStatus?: "logged-in" | "unknown" })[];
+  onLogin?: (agent: "codex" | "agy") => void;
   config: Config; width: number; height: number; hasRoutingKey: boolean;
   onSave: (config: Config, apiKey?: string) => Promise<void>; onFinish: () => void; onCancel: () => void;
 }) {
   const [draft, setDraft] = useState<Config>({ ...config, routingMode: hasRoutingKey ? config.routingMode : "manual" });
   const [apiKey, setApiKey] = useState("");
-  const [step, setStep] = useState(0);
-  const [index, setIndex] = useState(COLOR_SCHEMES.indexOf(config.colorScheme ?? "default"));
+  const [step, setStep] = useState(-1);
+  const [index, setIndex] = useState(2);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const pending = useRef(false);
   const scheme = step === 0 ? COLOR_SCHEMES[index]! : draft.colorScheme;
   const theme = getTheme(undefined, scheme);
-  const choices = step === 0 ? [...COLOR_SCHEMES] : step === 1 ? approvals.map(mode => mode.id)
+  const choices = step === -1 ? ["Log in to Codex", "Log in to AGY", "Continue setup"] : step === 0 ? [...COLOR_SCHEMES] : step === 1 ? approvals.map(mode => mode.id)
     : step === 3 ? ["manual", "auto"] : ["Save and start Pace"];
-  const selectedIndex = (stage: number, value: Config) => stage === 0 ? COLOR_SCHEMES.indexOf(value.colorScheme ?? "default")
+  const selectedIndex = (stage: number, value: Config) => stage === -1 ? 2 : stage === 0 ? COLOR_SCHEMES.indexOf(value.colorScheme ?? "default")
     : stage === 1 ? approvals.findIndex(mode => mode.id === (value.approvalMode ?? "request-approval"))
     : stage === 3 ? (value.routingMode === "manual" ? 0 : 1) : 0;
   const keyAvailable = hasRoutingKey || !!apiKey;
@@ -42,13 +44,18 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
       setStep(1); setIndex(selectedIndex(1, draft)); setError(undefined); return;
     }
     if (step === 2) return;
-    if (key.leftArrow && step > 0) {
+    if (key.leftArrow && step > -1) {
       setStep(step - 1); setIndex(selectedIndex(step - 1, draft)); setError(undefined);
     } else if (key.upArrow || key.downArrow || key.tab) {
       const direction = key.upArrow || (key.tab && key.shift) ? -1 : 1;
       setIndex(value => (value + direction + choices.length) % choices.length);
       setError(undefined);
     } else if (key.return) {
+      if (step === -1) {
+        if (index < 2) onLogin?.(index === 0 ? "codex" : "agy");
+        else { setStep(0); setIndex(selectedIndex(0, draft)); }
+        return;
+      }
       if (step === 4) {
         pending.current = true; setSaving(true); setError(undefined);
         void onSave(draft, apiKey || undefined).then(onFinish).catch(error => {
@@ -85,9 +92,17 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
       ))}
     </>}
     footer={step === 2 ? "Enter continue/skip · Ctrl+B back · Esc cancel" : "↑/↓/Tab select · Enter next · ← back · Esc cancel"}>
-    <Text bold color={theme.primary}>Pace setup · {step + 1}/{steps.length} · {steps[step]}</Text>
+    <Text bold color={theme.primary}>Pace setup · {step + 2}/{steps.length} · {steps[step + 1]}</Text>
     <Box flexDirection="column" marginTop={1}>
-      {step === 0 ? <>
+      {step === -1 ? <>
+        <Text>Full agents use their own tools, login and native security modes.</Text>
+        {!agents ? <Text>Checking local agents and logins…</Text> : agents.map(agent => <Box key={agent.agent} flexDirection="column">
+          <Text bold>{agent.agent} · {agent.loginStatus === "logged-in" ? "Logged in" : "Login unconfirmed"} · {agent.status === "ready" ? `${agent.models.length} models` : "Unavailable"}</Text>
+          <Text>{agent.login} · {agent.detail}</Text>
+          <Text>{Object.entries(agent.capabilities).map(([name, value]) => `${name}: ${value.status}`).join(" · ")}</Text>
+        </Box>)}
+        <Text>Login opens the official CLI. Functions and native modes: /models → F.</Text>
+      </> : step === 0 ? <>
         <Text>Choose a color scheme. Changes are saved only at the end.</Text>
         <Text color={theme.secondary}>◆ Pace · <Text color={theme.accent}>Live theme preview</Text></Text>
       </> : step === 1 ? <Text>{approvals[index]!.description}</Text>
@@ -107,7 +122,7 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
           <Text>Routing: {draft.routingMode}</Text>
           <Text>Jev key: {apiKey ? "Ready to save (hidden)" : hasRoutingKey ? "Already configured" : "Skipped"}</Text>
           <Text>Default model: {draft.defaultRoute.model ?? "Codex default"}{draft.defaultRoute.effort ? ` · ${draft.defaultRoute.effort}` : ""}</Text>
-          <Text>Codex manages sign-in. If needed, exit and run codex login.</Text>
+          <Text>Agents manage sign-in: codex login · agy login. ACP modes are selected per conversation in /models Functions.</Text>
           <Text>Use /theme, /approval and /models to change preferences later.</Text>
         </>}
     </Box>

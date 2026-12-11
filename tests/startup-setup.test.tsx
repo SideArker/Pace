@@ -39,6 +39,7 @@ async function mount(config = structuredClone(DEFAULT_CONFIG), save = vi.fn(asyn
   });
   instances.push(instance);
   await instance.waitUntilRenderFlush();
+  stdin.write("\r"); await instance.waitUntilRenderFlush(); // Continue past agent setup.
   return { save, finish, cancel,
     output: () => stripVTControlCharacters(stdout.writes.join("")),
     async key(value: string) { stdout.writes.length = 0; stdin.write(value); await instance.waitUntilRenderFlush(); },
@@ -166,7 +167,7 @@ it.each([[40, 18], [80, 24], [120, 40]])("keeps choices and navigation visible a
     width={width!} height={height! - 1} hasRoutingKey={false} onSave={async () => {}} onFinish={() => {}} onCancel={() => {}} />,
   { columns: width! }));
   expect(output).toContain("Pace setup");
-  expect(output).toContain("❯ christmas");
+  expect(output).toContain("❯ Continue setup");
   expect(output).toContain("Esc cancel");
   expect(output.split("\n")).toHaveLength(height! - 1);
   for (const line of output.split("\n")) expect(stringWidth(line)).toBeLessThanOrEqual(width!);
@@ -174,7 +175,7 @@ it.each([[40, 18], [80, 24], [120, 40]])("keeps choices and navigation visible a
 
 it.each(["ts-test-jev-secret", "ts_test_jev_secret", "sk-or-v1-test-secret"])("stages a masked %s key and saves it only after review", async secret => {
   const ui = await mount({ ...structuredClone(DEFAULT_CONFIG), colorScheme: "christmas" });
-  expect(ui.output()).toContain("❯ christmas");
+  expect(ui.output()).toContain("❯ Continue setup");
   await ui.key("\r"); await ui.key("\r");
   expect(ui.output()).toContain("Jev key");
   await ui.key(secret);
@@ -246,7 +247,7 @@ it("supports back navigation from the key field and retains a staged key on revi
   const ui = await mount();
   await ui.key("\r"); await ui.key("\r");
   await ui.key("\x02"); // Ctrl+B leaves arrows available for editing the key
-  expect(ui.output()).toContain("Approval mode");
+  expect(ui.output()).toContain("Pace Bash / native Codex");
   await ui.key("\r"); await ui.key("ts-staged-key"); await ui.key("\r");
   await ui.key("\x1b[D");
   expect(ui.output()).toContain("Enter to keep staged key");
@@ -267,4 +268,12 @@ it.each([[40, 10], [80, 24], [120, 40]])("keeps a long masked key and review nav
   await ui.key("\r"); await ui.key("\r");
   expect(ui.output()).toContain("Save and start Pace");
   expect(ui.output()).toContain("Esc cancel");
+});
+
+it('shows both agents, native login commands, and honest capability states on the setup screen', () => {
+  const output = renderToString(<StartupSetup config={DEFAULT_CONFIG} width={110} height={32} hasRoutingKey={false}
+    agents={(['codex', 'agy'] as const).map(agent => ({ agent, login: `${agent} login`, loginStatus: 'logged-in', status: 'ready', detail: 'Local session available', models: [], modes: [], capabilities: { compaction: { status: agent === 'agy' ? 'unknown' : 'available' } } }))}
+    onSave={async () => {}} onFinish={() => {}} onCancel={() => {}} />);
+  expect(output).toContain('codex · Logged in'); expect(output).toContain('agy · Logged in');
+  expect(output).toContain('codex login'); expect(output).toContain('agy login'); expect(output).toContain('compaction: unknown');
 });

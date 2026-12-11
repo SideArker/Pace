@@ -116,10 +116,17 @@ it.each(["--help", "--version"])("keeps %s free of setup prompts and hides the f
   expect(vi.mocked(console.log).mock.calls.flat().join("\n")).toContain(PACE_VERSION);
 });
 
-it("keeps the existing routing-key setup command", async () => {
-  await run("setup");
+it("keeps set-key for routing keys", async () => {
+  await run("set-key");
   expect(keyPrompt).toHaveBeenCalledOnce();
   expect(setup).not.toHaveBeenCalled();
+  expect(renderApp).not.toHaveBeenCalled();
+});
+
+it("uses interactive startup setup for pace setup", async () => {
+  await run("setup");
+  expect(setup).toHaveBeenCalledOnce();
+  expect(keyPrompt).not.toHaveBeenCalled();
   expect(renderApp).not.toHaveBeenCalled();
 });
 
