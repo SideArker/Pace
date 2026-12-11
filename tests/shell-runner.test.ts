@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createShellRunner, displayCommand, formatCommandActivity, oneOffShellCommand, previewLines, summarizeCommand, type RunningShell } from "../src/components/shell-runner.js";
 import { commandRisk } from "../src/core/command-protection.js";
-import type { Progress } from "../src/integrations/codex.js";
+import type { Progress } from "../src/core/agent.js";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";

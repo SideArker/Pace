@@ -1,5 +1,5 @@
 import type { StageRecord, RoutingRecord } from '../core/orchestrator.js';
-export type Effort = "minimal" | "low" | "medium" | "high" | "xhigh" | "ultra" | "persistent";
+export type Effort = string;
 export type Usage = {
   input_tokens: number;
   cached_input_tokens: number;
@@ -7,17 +7,23 @@ export type Usage = {
   output_tokens: number;
   reasoning_output_tokens: number;
 };
-export type ModelOption = {
+export type AgentIdentity = { agent: string; backend: string };
+export type NativeSettings = { options?: Record<string, string>; modeId?: string; profileId?: string };
+export type AgentSessionRef = AgentIdentity & { id: string };
+export type AgentSessionState = { ref: AgentSessionRef; settings?: NativeSettings; syncedThrough?: string; syncedAttempts?: string[] };
+export type ModelOption = AgentIdentity & {
+  settings?: Record<string, { id: string; values: string[]; default?: string }>;
   model: string;
   efforts: Effort[];
   defaultEffort?: Effort;
   enabled?: boolean;
 };
-export type Route = { model?: string; effort?: Effort };
+export type Route = AgentIdentity & { model?: string; effort?: Effort; settings?: NativeSettings; selection?: "vex" };
 export type ManualWorkflow = {
   shape: "single" | "scout" | "plan" | "scout_plan" | "plan_execute" | "scout_plan_execute" | "plan_verify";
   routes: Partial<Record<"scout" | "plan" | "final", Route | "vex">>;
 };
+/** Transitional permissions for native Codex and Pace Bash, not a shared agent sandbox policy. */
 export type ApprovalMode = "full-access" | "request-approval" | "limited";
 export type Task = { id: string; text: string; completed: boolean; source: "user" | "agent" };
 export type TurnActivity = {
@@ -34,6 +40,7 @@ export type ContextMeasurement = {
   model?: string;
 };
 export type Config = {
+  schemaVersion: 2;
   colorScheme?: import("./colors.js").ColorScheme;
   seasonalThemeApplied?: string;
   models: ModelOption[];
@@ -86,6 +93,7 @@ export type CompactionRecord = {
   usageComplete?: boolean;
   knownCostUsd?: number;
   at: string;
+  agentSession?: AgentSessionRef;
   threadId: string;
   route: Route;
   durationMs: number;
@@ -108,6 +116,7 @@ export type CheckpointNote = {
 export type CheckpointRecord = {
   createdAt: string;
   sourceTurnAt: string;
+  agentSession?: AgentSessionRef;
   threadId: string;
   route: Route;
   note: CheckpointNote;
@@ -118,6 +127,7 @@ export type CheckpointRecord = {
 export type CheckpointGeneration = {
   at: string;
   sourceTurnAt: string;
+  agentSession?: AgentSessionRef;
   threadId: string;
   route: Route;
   durationMs: number;
@@ -138,7 +148,7 @@ export type TaskAssessment = "closed" | "partial" | "unknown";
 export type WorkflowState = {
   version: 1; generation: number; shape: WorkflowShape; stage: "scout" | "plan" | "final";
   status?: StageAttempt["status"];
-  mainRoute?: Route; mainThreadId?: string; scoutHandoff?: string;
+  mainRoute?: Route; mainAgentSession?: AgentSessionRef; mainThreadId?: string; scoutHandoff?: string;
   source: "vex" | "user" | "policy"; needsAssessment?: boolean;
 };
 export type AttemptObservation = {
@@ -147,7 +157,7 @@ export type AttemptObservation = {
 };
 export type SteeringRecord = {
   version: 1; id: string; sessionId: string; taskId?: string;
-  turnKey: string; attemptId?: string; threadId?: string; role: AgentRole;
+  turnKey: string; attemptId?: string; agentSession?: AgentSessionRef; threadId?: string; role: AgentRole;
   text: string; state: "pending" | "delivered" | "unknown";
   createdAt: string; deliveredAt?: string; error?: string;
   inactive?: boolean;
@@ -189,7 +199,7 @@ export type StageAttempt = {
   pricing?: import("../core/routing/pricing.js").PriceSnapshot;
   id: string; taskId: string; generation: number; stage: string; role: AgentRole;
   status: "pending" | "running" | "completed" | "failed" | "cancelled" | "awaiting_user";
-  route: Route; threadId?: string; turnId?: string; startedAt: string; finishedAt?: string;
+  route: Route; agentSession?: AgentSessionRef; threadId?: string; turnId?: string; startedAt: string; finishedAt?: string;
   durationMs?: number; result?: string; error?: string; handoff?: string;
   usage?: Usage; knownUsage?: Usage; usageComplete?: boolean; estimatedCostUsd?: number; knownCostUsd?: number;
   observations: AttemptObservation[];
@@ -205,9 +215,9 @@ export type ControlRecord = {
 };
 export type SideAnswer = {
   id: string; taskId?: string; attemptId: string; question: string; snapshotAt: string;
-  result?: string; error?: string; route: Route; threadId?: string; adopted?: boolean;
+  result?: string; error?: string; route: Route; agentSession?: AgentSessionRef; threadId?: string; adopted?: boolean;
 };
-export type RoleState = { route: Route; threadId?: string; threadTurnCount?: number; context?: ContextMeasurement; tasks?: Task[] };
+export type RoleState = { route: Route; agentSession?: AgentSessionRef; threadId?: string; threadTurnCount?: number; context?: ContextMeasurement; tasks?: Task[] };
 export type ActiveTask = {
   criteria?: { id: string; text: string; required: boolean }[];
   constraints?: string[];
@@ -220,6 +230,8 @@ export type FileReviewRecord = {
   restoredPaths: string[];
 };
 export type Session = {
+  schemaVersion: 2;
+  agentSessions?: Partial<Record<AgentRole, AgentSessionState[]>>;
   /** Picker/recovery metadata is not a writable conversation snapshot. */
   metadataOnly?: true;
   memoryRevision?: string;
@@ -243,6 +255,7 @@ export type Session = {
   pinned?: boolean;
   archived?: boolean;
   projectPath: string;
+  agentSession?: AgentSessionRef;
   threadId?: string;
   threadTurnCount?: number;
   contextByThread?: Record<string, ContextMeasurement>;

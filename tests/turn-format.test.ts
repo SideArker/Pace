@@ -7,17 +7,17 @@ import { parseUsageLimits, usageWarnings } from "../src/integrations/usage.js";
 
 it("shows a compact two-line turn footer with the routing source", () => {
   expect(formatTurnFooter(
-    { model: "gpt-6-sol", effort: "medium" },
+    { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "medium" },
     "Selected by Vex",
     { input_tokens: 15878, cached_input_tokens: 11904, cache_write_input_tokens: 0, output_tokens: 27, reasoning_output_tokens: 11 },
     1200,
   )).toBe("Completed · Sol · Medium · 1.2s · 15.9k input tokens · 27 output tokens\nCache: 11.9k hit, 0 write · Route: auto → Sol");
-  expect(formatTurnFooter({ model: "gpt-6-luna", effort: "low" }, "Policy fallback after Vex abstained or was uncertain"))
+  expect(formatTurnFooter({ agent: "codex", backend: "app-server", model: "gpt-6-luna", effort: "low" }, "Policy fallback after Vex abstained or was uncertain"))
     .toBe("Completed · Luna · Low\nRoute: auto (policy) → Luna");
 });
 
 it("formats observed in-turn usage with the active stage price", () => {
-  expect(formatLiveUsage({ input_tokens: 1200, cached_input_tokens: 200, cache_write_input_tokens: 0, output_tokens: 30, reasoning_output_tokens: 10 }, { model: 'gpt-6-sol', effort: 'high' }))
+  expect(formatLiveUsage({ input_tokens: 1200, cached_input_tokens: 200, cache_write_input_tokens: 0, output_tokens: 30, reasoning_output_tokens: 10 }, { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }))
     .toContain('1.2k input tokens · 30 output tokens · ~$');
 });
 

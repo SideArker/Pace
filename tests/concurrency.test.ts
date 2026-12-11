@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { PaceStore, newSession } from "../src/core/sessions.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
-import type { CodexRunner, Execution } from "../src/integrations/codex.js";
+import type { AgentRunner, Execution } from "../src/core/agent.js";
 
 let directory: string;
 afterEach(async () => { if (directory) await rm(directory, { recursive: true, force: true }); });
@@ -24,7 +24,7 @@ it("runs separate conversations concurrently and keeps background saves from cha
   const firstStarted = new Promise<void>(resolve => { firstReady = resolve; });
   let started!: () => void;
   const bothStarted = new Promise<void>(resolve => { started = resolve; });
-  const runner: CodexRunner = {
+  const runner: AgentRunner = {
     run(prompt) {
       return new Promise<Execution>(resolve => {
         const request = prompt.split("\n")[0]!;
@@ -66,7 +66,7 @@ it("cancels one conversation without stopping another", async () => {
   const bothStarted = new Promise<void>(resolve => { ready = resolve; });
   let completeSecond!: (value: Execution) => void;
   let started = 0;
-  const runner: CodexRunner = {
+  const runner: AgentRunner = {
     run(prompt, _project, _route, _thread, _progress, signal) {
       return new Promise<Execution>((resolve, reject) => {
         if (prompt.startsWith("second\n") || prompt === "second") completeSecond = resolve;

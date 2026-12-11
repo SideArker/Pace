@@ -15,7 +15,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
-const models = [{ model: "gpt-6.1-sol", efforts: ["medium" as const] }];
+const models = [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium" as const] }];
 async function fixture(aside: boolean, verifierTurn = false, scout = false) {
   const root = await mkdtemp(join(tmpdir(), "pace-decisions-")); roots.push(root);
   const store = new PaceStore(root);

@@ -8,8 +8,8 @@ import { taskAccounting, TransitionSaveError } from "../src/core/task-execution.
 import { retiredOperation, operation, preparePlanExecution, saveRoutingSelection } from "../src/core/operations.js";
 import { DEFAULT_ROUTING_PROMPTS } from "../src/core/routing/routing-prompts.js";
 import type { Config, Session } from "../src/shared/types.js";
-import type { CodexRunner } from "../src/integrations/codex-types.js";
-import { CodexRunError } from "../src/integrations/codex-types.js";
+import type { AgentRunner } from "../src/core/agent.js";
+import { AgentRunError } from "../src/core/agent.js";
 import type { VexRequest } from "../src/core/vex/requests.js";
 import { decision } from "./routing-fixture.js";
 import { buildAsidePrompt } from "../src/core/side-answers.js";
@@ -20,7 +20,7 @@ vi.mock("../src/core/routing/pricing.js", async original => {
 });
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
-const config: Config = { routingMode: "auto", defaultRoute: { model: "gpt-6.1-sol", effort: "medium" }, models: [{ model: "gpt-6.1-sol", efforts: ["medium", "high"] }] };
+const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium", "high"] }] };
 const usage = { input_tokens: 100, cached_input_tokens: 20, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 };
 const report = JSON.stringify({ summary: "Located code; implementation remains", findings: [], checks: [], risks: [], nextSteps: ["Implement"] });
 
@@ -28,7 +28,7 @@ it("bounds the model-facing aside snapshot while retaining recent evidence and t
   const session = newSession(process.cwd(), "auto");
   session.activeTask = { id: "task", originalRequest: "Inspect the feature", instructions: [], latestOutcome: "Still investigating" };
   const observations = Array.from({ length: 434 }, (_, index) => ({ kind: "activity" as const, text: `${index}: ${"x".repeat(2_600)}` }));
-  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: {}, startedAt: "now", observations, result: "Main attempt complete" }];
+  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations, result: "Main attempt complete" }];
   const fullLength = JSON.stringify(session.attempts[0]!.observations).length;
 
   const prompt = buildAsidePrompt("Summarize the work so far", session, "Answer the side question", "now");
@@ -43,7 +43,7 @@ it("bounds the model-facing aside snapshot while retaining recent evidence and t
 it("finds relevant saved command output outside the recent observation window", () => {
   const session = newSession(process.cwd(), "auto");
   session.activeTask = { id: "task", originalRequest: "Implement checkout", instructions: [] };
-  session.attempts = [{ id: "old", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: {}, startedAt: "now", observations: [
+  session.attempts = [{ id: "old", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations: [
     { kind: "activity", text: "command: npm run build\nCheckout validator failed on duplicate SKU" },
     ...Array.from({ length: 12 }, (_, index) => ({ kind: "activity" as const, text: `Unrelated output ${index}` })),
   ] }];
@@ -54,13 +54,13 @@ it("finds relevant saved command output outside the recent observation window", 
 async function setup(shape = "single") {
   const root = await mkdtemp(join(tmpdir(), "pace-workflow-")); roots.push(root);
   const store = new PaceStore(join(root, "storage")); const session = newSession(root, "auto");
-  const calls: Parameters<CodexRunner["run"]>[] = []; const requests: VexRequest[] = [];
+  const calls: Parameters<AgentRunner["run"]>[] = []; const requests: VexRequest[] = [];
   let action = "continue", selectedShape = shape, assessment = "partial";
   const vex = { choose: async (request: VexRequest) => {
     requests.push(structuredClone(request));
     return decision(request, request.options.some(item => item.id === "closed") ? assessment : request.options.some(item => item.id === "reroute") ? action : request.options[0]?.id === "single" ? selectedShape : "0:medium");
   } };
-  const runner: CodexRunner = { run: async (...args) => {
+  const runner: AgentRunner = { run: async (...args) => {
     calls.push(args); const [prompt, , , thread, progress, , mode] = args;
     const id = thread ?? `thread-${calls.length}`; await progress({ kind: "thread", text: id });
     await progress({ kind: "tasks", items: [{ text: `${mode} task`, completed: false }] });
@@ -183,7 +183,7 @@ it("bounds assessment and continuation evidence after huge command output withou
     return choose(request);
   };
   const errors: string[] = [];
-  const progress = (event: import("../src/integrations/codex-types.js").Progress) => { if (event.kind === "error") errors.push(event.text); };
+  const progress = (event: import("../src/core/agent.js").Progress) => { if (event.kind === "error") errors.push(event.text); };
   await env.orchestrator.turn("Implement and test", env.session, config, progress);
   await env.orchestrator.turn("Continue", env.session, config, progress);
   expect(errors).toEqual([]);
@@ -218,7 +218,7 @@ it("persists a new thread immediately and checkpoints progress while execution i
 
 for (const cancel of [false, true]) it(`retains ${cancel ? "cancelled" : "failed"} usage attempts after retry, deduplication, truncation and undo`, async () => {
   const env = await setup(); const controller = new AbortController();
-  env.runner.run = async () => { if (cancel) controller.abort(); throw new CodexRunError("failed after inference", usage); };
+  env.runner.run = async () => { if (cancel) controller.abort(); throw new AgentRunError("failed after inference", usage); };
   await expect(env.orchestrator.turn("Implement", env.session, config, () => {}, controller.signal)).rejects.toThrow("failed after inference");
   expect(env.session.attempts?.[0]).toMatchObject({ status: cancel ? "cancelled" : "failed", usage });
   const known = taskAccounting(env.session).knownSubtotalUsd;
@@ -382,7 +382,7 @@ it("a concurrent side completion cannot receive the main answer's assessment or 
 it("all repeated failed attempts survive visible-error deduplication and retain unknown full cost", async () => {
   const env = await setup(); let invocation = 0;
   const original = env.runner.run;
-  env.runner.run = async () => { invocation++; throw new CodexRunError("capacity after partial inference", invocation % 3 === 0 ? undefined : usage); };
+  env.runner.run = async () => { invocation++; throw new AgentRunError("capacity after partial inference", invocation % 3 === 0 ? undefined : usage); };
   for (let index = 0; index < 24; index++) await expect(env.orchestrator.turn("Implement", env.session, config, () => {})).rejects.toThrow("capacity");
   expect(env.session.turns).toHaveLength(1);
   expect(env.session.attempts).toHaveLength(24);
@@ -397,7 +397,7 @@ it("all repeated failed attempts survive visible-error deduplication and retain 
 it("a failed side answer records its usage and error without failing or altering the main task", async () => {
   const env = await setup(); await env.orchestrator.turn("Implement", env.session, config, () => {});
   const before = structuredClone({ task: env.session.activeTask, route: env.session.route, thread: env.session.threadId, count: env.session.threadTurnCount, context: env.session.contextByThread, checkpoint: env.session.checkpoint, tasks: env.session.tasks });
-  env.runner.run = async () => { throw new CodexRunError("side inference failed", usage); };
+  env.runner.run = async () => { throw new AgentRunError("side inference failed", usage); };
   await expect(env.orchestrator.aside("Explain", env.session, config, () => {})).rejects.toThrow("side inference failed");
   expect({ task: env.session.activeTask, route: env.session.route, thread: env.session.threadId, count: env.session.threadTurnCount, context: env.session.contextByThread, checkpoint: env.session.checkpoint, tasks: env.session.tasks }).toEqual(before);
   expect(env.session.sideAnswers?.[0]?.error).toContain("side inference failed");
@@ -453,7 +453,7 @@ it("executes an explicit plan file even when the source session artifact is miss
 it("Vex clarification defaults to a single agent without opening a workflow dialog", async () => {
   const env = await setup("clarify");
   let questions = 0;
-  const progress = Object.assign((event: import("../src/integrations/codex-types.js").Progress) => {
+  const progress = Object.assign((event: import("../src/core/agent.js").Progress) => {
     if (event.kind === "question") questions++;
   }, { interactive: true });
   await env.orchestrator.turn("Help with the repository", env.session, config, progress);
@@ -520,12 +520,12 @@ for (const action of ["continue", "reroute", "replan"]) it(`regression: ${action
 it("regression: explicit manual lead survives restart without consulting routing choices", async () => {
   const env = await setup();
   env.session.routingMode = "manual";
-  env.session.manualWorkflow = { shape: "single", routes: { final: { model: "gpt-6.1-sol", effort: "high" } } };
+  env.session.manualWorkflow = { shape: "single", routes: { final: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "high" } } };
   const manual = { ...config, routingMode: "manual" as const };
   await env.orchestrator.turn("Work", env.session, manual, () => {});
   const loaded = (await new PaceStore(env.store.baseDir).load(env.root, env.session.id))!;
   await env.orchestrator.turn("Continue", loaded, manual, () => {});
-  expect(env.calls.map(call => call[2])).toEqual(Array(2).fill({ model: "gpt-6.1-sol", effort: "high" }));
+  expect(env.calls.map(call => call[2])).toEqual(Array(2).fill({ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "high" }));
   expect(env.requests).toEqual([]);
 });
 

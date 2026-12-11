@@ -5,7 +5,7 @@ import { render, Text } from "ink";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { questionDraft, clearQuestionDraft, type QuestionDraft } from "../src/components/question-draft.js";
 import { QuestionPanel } from "../src/components/QuestionPanel.js";
-import type { UserAnswers, UserQuestion } from "../src/integrations/codex-types.js";
+import type { UserAnswers, UserQuestion } from "../src/core/agent.js";
 import { createInteractionActions } from "../src/components/app/interaction-actions.js";
 import type { AppState } from "../src/components/app/useAppState.js";
 

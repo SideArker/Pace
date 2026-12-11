@@ -1,6 +1,7 @@
 import { isPromptTrace } from "./prompt-trace.js";
+import { isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
-import { EFFORTS, isRecord } from "../shared/config.js";
+import { isRoute, isAgentIdentity, isNativeSettings, isRecord } from "../shared/config.js";
 import type { OperationIntent, QueuedOperation, Session } from "../shared/types.js";
 import type { Usage } from "../shared/types.js";
 import { parseCheckpoint } from "./checkpoint.js";
@@ -20,10 +21,6 @@ const role = (value: unknown) => oneOf(value, ["main", "scout", "verifier", "asi
 const assessment = (value: unknown) => oneOf(value, ["closed", "partial", "unknown"]);
 function isIntent(value: unknown): value is OperationIntent {
   return oneOf(value, ["verify_plan", "execute_plan", "revise_plan", "continue_verify", "aside", "adopt_side"]);
-}
-function isRoute(value: unknown): boolean {
-  return isRecord(value) && optionalText(value.model) &&
-    (value.effort === undefined || EFFORTS.includes(value.effort as (typeof EFFORTS)[number]));
 }
 function isTask(value: unknown): boolean {
   return isRecord(value) && typeof value.id === "string" && value.id.length <= 100 &&
@@ -206,7 +203,7 @@ function queuedOperations(value: unknown, sessionId: string, steering: unknown =
 function isStage(value: unknown): boolean {
   return isRecord(value) && typeof value.objective === 'string' && isRecord(value.route) &&
     (value.route.model === undefined || typeof value.route.model === 'string') &&
-    (value.route.effort === undefined || EFFORTS.includes(value.route.effort as (typeof EFFORTS)[number])) &&
+    (value.route.effort === undefined || (typeof value.route.effort === "string")) &&
     nonnegative(value.durationMs) && (value.usage === undefined || isUsage(value.usage)) &&
     (value.estimatedCostUsd === undefined || nonnegative(value.estimatedCostUsd)) &&
     (value.handoff === undefined || (typeof value.handoff === 'string'));
@@ -233,13 +230,13 @@ function isManualWorkflow(value: unknown): boolean {
   return Object.entries(routes).every(([stage, route]) =>
     required.includes(stage) &&
     (route === "vex" || (isRecord(route) && typeof route.model === "string" &&
-      (route.effort === undefined || EFFORTS.includes(route.effort as (typeof EFFORTS)[number])))));
+      (route.effort === undefined || (typeof route.effort === "string")))));
 }
 function isCompaction(value: unknown): boolean {
   return isRecord(value) && typeof value.at === "string" &&
     typeof value.threadId === "string" && isRecord(value.route) &&
     (value.route.model === undefined || typeof value.route.model === "string") &&
-    (value.route.effort === undefined || EFFORTS.includes(value.route.effort as (typeof EFFORTS)[number])) &&
+    (value.route.effort === undefined || (typeof value.route.effort === "string")) &&
     nonnegative(value.durationMs) &&
     ["completed", "failed", "cancelled"].includes(String(value.outcome)) &&
     (value.usage === undefined || isUsage(value.usage)) &&
@@ -253,7 +250,7 @@ function isCheckpoint(value: unknown): boolean {
   if (!isRecord(value) || typeof value.createdAt !== "string" || typeof value.sourceTurnAt !== "string" ||
     typeof value.threadId !== "string" || !isRecord(value.route) ||
     (value.route.model !== undefined && typeof value.route.model !== "string") ||
-    (value.route.effort !== undefined && !EFFORTS.includes(value.route.effort as (typeof EFFORTS)[number])) ||
+    (value.route.effort !== undefined && !(typeof value.route.effort === "string")) ||
     !isRecord(value.note) || !nonnegative(value.durationMs) || (value.usage !== undefined && !isUsage(value.usage)) ||
     (value.estimatedCostUsd !== undefined && !nonnegative(value.estimatedCostUsd))) return false;
   try { parseCheckpoint(JSON.stringify(value.note)); return true; } catch { return false; }
@@ -262,7 +259,7 @@ function isCheckpointGeneration(value: unknown): boolean {
   return isRecord(value) && typeof value.at === "string" && typeof value.sourceTurnAt === "string" &&
     typeof value.threadId === "string" && isRecord(value.route) &&
     (value.route.model === undefined || typeof value.route.model === "string") &&
-    (value.route.effort === undefined || EFFORTS.includes(value.route.effort as (typeof EFFORTS)[number])) &&
+    (value.route.effort === undefined || (typeof value.route.effort === "string")) &&
     nonnegative(value.durationMs) && ["valid", "invalid", "failed", "cancelled"].includes(String(value.outcome)) &&
     (value.usage === undefined || isUsage(value.usage)) &&
     (value.estimatedCostUsd === undefined || nonnegative(value.estimatedCostUsd)) &&
@@ -283,7 +280,7 @@ function isTurn(turn: unknown): boolean {
         (turn.operation === undefined || validOperation(turn.operation)) &&
         typeof turn.result === "string" &&
         typeof turn.at === "string" &&
-        (turn.route === undefined || (isRecord(turn.route) && (turn.route.model === undefined || typeof turn.route.model === "string") && (turn.route.effort === undefined || EFFORTS.includes(turn.route.effort as (typeof EFFORTS)[number])))) &&
+        (turn.route === undefined || (isRecord(turn.route) && (turn.route.model === undefined || typeof turn.route.model === "string") && (turn.route.effort === undefined || (typeof turn.route.effort === "string")))) &&
         (turn.routeNote === undefined || typeof turn.routeNote === "string") &&
         (turn.activities === undefined || (Array.isArray(turn.activities) && turn.activities.length <= 200 && turn.activities.every((activity: unknown) =>
           isRecord(activity) && ["thinking", "command", "files", "tool", "search", "plan"].includes(String(activity.category)) &&
@@ -297,14 +294,52 @@ function isTurn(turn: unknown): boolean {
         (turn.estimatedCostUsd === undefined || nonnegative(turn.estimatedCostUsd)) &&
         (turn.stages === undefined || (Array.isArray(turn.stages) && turn.stages.every(isStage))) &&
         (turn.routing === undefined || (Array.isArray(turn.routing) && turn.routing.every(isRouting))) &&
-        (turn.artifacts === undefined || (Array.isArray(turn.artifacts) && turn.artifacts.every((artifact: unknown) => typeof artifact === "string" && /^(?:\.pace\/)?artifacts\/[^/\\]+\.md$/.test(artifact)))) &&
+        (turn.artifacts === undefined || (Array.isArray(turn.artifacts) && turn.artifacts.every((artifact: unknown) => typeof artifact === "string" && (isAbsolute(artifact) || /^(?:\.pace\/)?artifacts\/[^/\\]+\.md$/.test(artifact))))) &&
         (turn.failed === undefined || typeof turn.failed === "boolean") &&
         (turn.cancelled === undefined || typeof turn.cancelled === "boolean");
 }
 
+function sessionRef(value: unknown): boolean {
+  return isAgentIdentity(value) && typeof value.id === "string" && !!value.id;
+}
+function agentFields(value: Record<string, unknown>): boolean {
+  const row = (item: unknown, current = false): boolean => {
+    if (!isRecord(item)) return false;
+    for (const key of ["route", "planRoute", "mainRoute"]) if (item[key] !== undefined && !isRoute(item[key])) return false;
+    for (const key of ["agentSession", "mainAgentSession"]) if (item[key] !== undefined) {
+      const ref = item[key];
+      if (!sessionRef(ref)) return false;
+      const route = key === "mainAgentSession" ? item.mainRoute : item.route;
+      if (!current && isRecord(route) && isRecord(ref) && (route.agent !== ref.agent || route.backend !== ref.backend)) return false;
+      if (key === "agentSession" && item.threadId !== undefined && isRecord(ref) && item.threadId !== ref.id) return false;
+    }
+    return true;
+  };
+  if (!row(value, true)) return false;
+  for (const key of ["attempts", "sideAnswers", "steeringRecords", "turns", "undoneTurns", "compactions", "checkpointGenerations"])
+    if (value[key] !== undefined && (!Array.isArray(value[key]) || !(value[key] as unknown[]).every(item => row(item)))) return false;
+  for (const turn of [...(Array.isArray(value.turns) ? value.turns : []), ...(Array.isArray(value.undoneTurns) ? value.undoneTurns : [])])
+    if (isRecord(turn) && Array.isArray(turn.stages) && !turn.stages.every(item => row(item))) return false;
+  if (value.verifier !== undefined && !row(value.verifier) || value.checkpoint !== undefined && !row(value.checkpoint)) return false;
+  if (isRecord(value.activeTask) && value.activeTask.workflow !== undefined && !row(value.activeTask.workflow)) return false;
+  if (isRecord(value.manualWorkflow) && isRecord(value.manualWorkflow.routes) &&
+      !Object.values(value.manualWorkflow.routes).every(route => route === "vex" || isRoute(route))) return false;
+  if (value.agentSessions !== undefined) {
+    if (!isRecord(value.agentSessions)) return false;
+    for (const [key, states] of Object.entries(value.agentSessions)) {
+      if (!role(key) || !Array.isArray(states) || !states.every(state => isRecord(state) && sessionRef(state.ref) &&
+          (state.settings === undefined || isNativeSettings(state.settings)) && optionalText(state.syncedThrough) &&
+          (state.syncedAttempts === undefined || Array.isArray(state.syncedAttempts) && state.syncedAttempts.every(text)))) return false;
+      const keys = states.map(state => JSON.stringify([state.ref.agent, state.ref.backend]));
+      if (new Set(keys).size !== keys.length) return false;
+    }
+  }
+  return true;
+}
+
 export function parseSession(value: unknown, project: string): Session | undefined {
   if (
-    !isRecord(value) ||
+    !isRecord(value) || value.schemaVersion !== 2 || !isRoute(value.route) || !agentFields(value) ||
     typeof value.id !== "string" ||
     !/^[0-9a-f-]{36}$/.test(value.id) ||
     (value.title !== undefined && (typeof value.title !== "string" || value.title.length > 120)) ||
@@ -329,10 +364,10 @@ export function parseSession(value: unknown, project: string): Session | undefin
     (value.route.model !== undefined &&
       typeof value.route.model !== "string") ||
     (value.route.effort !== undefined &&
-      !EFFORTS.includes(value.route.effort as (typeof EFFORTS)[number])) ||
+      !(typeof value.route.effort === "string")) ||
     (value.planRoute !== undefined && (!isRecord(value.planRoute) ||
       (value.planRoute.model !== undefined && typeof value.planRoute.model !== "string") ||
-      (value.planRoute.effort !== undefined && !EFFORTS.includes(value.planRoute.effort as (typeof EFFORTS)[number])))) ||
+      (value.planRoute.effort !== undefined && !(typeof value.planRoute.effort === "string")))) ||
     (value.verifierThreadId !== undefined && (typeof value.verifierThreadId !== "string" || value.verifierThreadId.length > 200)) ||
     (value.activeSkills !== undefined && (!Array.isArray(value.activeSkills) ||
       !value.activeSkills.every((name: unknown) => typeof name === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(name)))) ||
@@ -361,7 +396,7 @@ export function parseSession(value: unknown, project: string): Session | undefin
       (value.deferredTurn.displayPrompt !== undefined && typeof value.deferredTurn.displayPrompt !== "string"))) ||
     (value.kind !== undefined && value.kind !== "normal" && value.kind !== "planning") ||
     (value.plan !== undefined && (typeof value.plan !== "string" || value.plan.length > 50000)) ||
-    (value.planArtifact !== undefined && (typeof value.planArtifact !== "string" || !/^(?:\.pace\/)?artifacts\/[^/\\]+\.pace-plan\.md$/.test(value.planArtifact))) ||
+    (value.planArtifact !== undefined && (typeof value.planArtifact !== "string" || !(isAbsolute(value.planArtifact) || /^(?:\.pace\/)?artifacts\/[^/\\]+\.pace-plan\.md$/.test(value.planArtifact)))) ||
     (value.pendingPlanArtifact !== undefined && (typeof value.pendingPlanArtifact !== "string" || !/^artifacts\/[^/\\]+\.pace-plan\.md$/.test(value.pendingPlanArtifact))) ||
     (value.routingMode !== "auto" && value.routingMode !== "manual")
     || (value.manualWorkflow !== undefined && !isManualWorkflow(value.manualWorkflow))
@@ -372,7 +407,7 @@ export function parseSession(value: unknown, project: string): Session | undefin
 
 export function parseSessionSummary(value: unknown, project: string): Session | undefined {
   if (
-    !isRecord(value) ||
+    !isRecord(value) || value.schemaVersion !== 2 || !isRoute(value.route) || !agentFields(value) ||
     typeof value.id !== "string" ||
     !/^[0-9a-f-]{36}$/.test(value.id) ||
     (value.title !== undefined && (typeof value.title !== "string" || value.title.length > 120)) ||
@@ -395,14 +430,7 @@ export function conversationMetadata(value: Session): Session {
     ? value.turns[0].prompt
     : undefined;
 
-  const route = isRecord(value.route)
-    ? {
-        model: typeof value.route.model === "string" ? value.route.model : undefined,
-        effort: EFFORTS.includes(value.route.effort as (typeof EFFORTS)[number])
-          ? (value.route.effort as (typeof EFFORTS)[number])
-          : undefined,
-      }
-    : {};
+  const route = structuredClone(value.route);
 
   const deferredTurn = isRecord(value.deferredTurn) &&
     typeof value.deferredTurn.prompt === "string" &&
@@ -420,6 +448,7 @@ export function conversationMetadata(value: Session): Session {
       : undefined;
 
   return {
+    schemaVersion: 2,
     metadataOnly: true,
     id: value.id,
     kind: value.kind === "planning" ? "planning" : "normal",
@@ -431,10 +460,12 @@ export function conversationMetadata(value: Session): Session {
     updatedAt: value.updatedAt,
     routingMode: value.routingMode === "manual" ? "manual" : "auto",
     route,
-    ...(isRecord(value.planRoute) ? { planRoute: {
-      model: typeof value.planRoute.model === "string" ? value.planRoute.model : undefined,
-      effort: EFFORTS.includes(value.planRoute.effort as (typeof EFFORTS)[number]) ? value.planRoute.effort as (typeof EFFORTS)[number] : undefined,
-    } } : {}),
+    ...(value.planRoute ? { planRoute: structuredClone(value.planRoute) } : {}),
+    ...(value.manualWorkflow ? { manualWorkflow: structuredClone(value.manualWorkflow) } : {}),
+    ...(value.verifier ? { verifier: { ...structuredClone(value.verifier), tasks: undefined } } : {}),
+    ...(value.agentSession ? { agentSession: structuredClone(value.agentSession) } : {}),
+    ...(value.agentSessions ? { agentSessions: structuredClone(value.agentSessions) } : {}),
+    ...(value.activeTask ? { activeTask: structuredClone(value.activeTask) } : {}),
     ...(typeof value.verifierThreadId === "string" ? { verifierThreadId: value.verifierThreadId } : {}),
     deferredTurn,
     queuedPrompts: queuedOperations(value.queuedPrompts, value.id, value.steeringRecords),
@@ -444,7 +475,7 @@ export function conversationMetadata(value: Session): Session {
       attempts: value.attempts!.filter(attempt => ["running", "awaiting_user"].includes(attempt.status)).map(attempt => ({
         id: attempt.id, taskId: attempt.taskId, generation: attempt.generation,
         stage: attempt.stage, role: attempt.role, status: attempt.status,
-        route: { ...attempt.route }, startedAt: attempt.startedAt, observations: [],
+        route: structuredClone(attempt.route), agentSession: structuredClone(attempt.agentSession), threadId: attempt.threadId, startedAt: attempt.startedAt, observations: [],
       })),
     } : {}),
     turns: firstTurnPrompt ? [{ prompt: firstTurnPrompt, result: "", at: value.createdAt }] : [],

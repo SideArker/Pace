@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { AppServerRunner } from "../src/integrations/app-server-runner.js";
-import { CodexRunError, type Progress } from "../src/integrations/codex-types.js";
+import { AgentRunError, type Progress } from "../src/core/agent.js";
 import type { Route } from "../src/shared/types.js";
 
 type Message = { method: string; params: unknown };
-const route: Route = { model: "gpt-6-sol", effort: "medium" };
+const route: Route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "medium" };
 const billing = (inputTokens = 100, outputTokens = 20) => ({
   totalTokens: inputTokens + outputTokens,
   inputTokens, cachedInputTokens: 10, cacheWriteInputTokens: 0, outputTokens, reasoningOutputTokens: 2,
@@ -54,7 +54,7 @@ describe("App Server usage attribution", () => {
   });
 
   it("does not charge delayed Sol usage to Luna or delayed Luna usage to Sol", async () => {
-    const routes: Route[] = [route, { model: "gpt-6-luna", effort: "low" }, route];
+    const routes: Route[] = [route, { agent: "codex", backend: "app-server", model: "gpt-6-luna", effort: "low" }, route];
     const results = [];
     for (const [index, selected] of routes.entries()) {
       const { runner, requests } = fixture([reading(5000 + index, 1000, 200, "previous"), reading(6000 + index), completed()]);
@@ -161,9 +161,9 @@ describe("App Server usage attribution", () => {
   it("retains known subtotal on failure with incomplete measurement", async () => {
     const badRunner = fixture([reading(), { method: "thread/tokenUsage/updated", params: { threadId: "thread" } }, completed("current", "failed")]).runner;
     try { await run(badRunner); throw new Error("Expected failure"); } catch (error) {
-      expect(error).toBeInstanceOf(CodexRunError);
+      expect(error).toBeInstanceOf(AgentRunError);
       expect(error).toMatchObject({ accounting: { usageComplete: false, knownUsage: { input_tokens: 100 } } });
-      expect((error as CodexRunError).usage).toBeUndefined();
+      expect((error as AgentRunError).usage).toBeUndefined();
     }
   });
 

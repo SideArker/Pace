@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
-import { AppServerRunner, type CodexRunner, type Progress } from '../transports.js';
+import { AppServerRunner, type AgentRunner, type Progress } from '../transports.js';
 import { assertDebug, atomicJson, hash } from '../storage.js';
 import { beginTrial, finishTrial, checkControl } from '../control.js';
 import { handoffPrompt, structuredHandoff } from '../../core/orchestrator-helpers.js';
@@ -32,7 +32,7 @@ export function parseFreshSuite(value: unknown): FreshSuite {
 }
 
 export async function runFreshCompletion({ suite, repeats, out, signal, runner = new AppServerRunner(undefined, undefined, false), prompts = DEFAULT_ROUTING_PROMPTS }: {
-  suite: FreshSuite; repeats: number; out: string; signal?: AbortSignal; runner?: CodexRunner; prompts?: RoutingPrompts;
+  suite: FreshSuite; repeats: number; out: string; signal?: AbortSignal; runner?: AgentRunner; prompts?: RoutingPrompts;
 }): Promise<void> {
   assertDebug();
   if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) throw new Error('Repetitions must be 1–10');

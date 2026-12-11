@@ -81,9 +81,10 @@ it("recognizes existing conversation storage without a saved config", async () =
 
 it("preserves an existing invalid config for normal startup to report", async () => {
   root = await mkdtemp(join(tmpdir(), "pace-invalid-existing-config-"));
-  await writeFile(join(root, "config.json"), "invalid config");
+  await mkdir(new PaceStore(root).dataDir, { recursive: true });
+  await writeFile(new PaceStore(root).configPath, "invalid config");
   expect(await needsStartupSetup(root)).toBe(false);
-  expect(await readFile(join(root, "config.json"), "utf8")).toBe("invalid config");
+  expect(await readFile(new PaceStore(root).configPath, "utf8")).toBe("invalid config");
 });
 
 it("does not treat unexpected storage errors as first use", async () => {
@@ -130,14 +131,14 @@ it.each(["\x1b", "\x03"])("cancels with %j without changing an existing config",
   root = await mkdtemp(join(tmpdir(), "pace-startup-cancel-"));
   const store = new PaceStore(root);
   await store.saveConfig(structuredClone(DEFAULT_CONFIG));
-  const before = await readFile(join(root, "config.json"), "utf8");
+  const before = await readFile(new PaceStore(root).configPath, "utf8");
   const save = vi.fn((config: Config) => store.saveConfig(config));
   const ui = await mount(await store.loadConfig(), save);
   await ui.key("\t"); await ui.key("\r"); await ui.key(key);
   await vi.waitFor(() => expect(ui.cancel).toHaveBeenCalledOnce());
   expect(save).not.toHaveBeenCalled();
   expect(ui.finish).not.toHaveBeenCalled();
-  expect(await readFile(join(root, "config.json"), "utf8")).toBe(before);
+  expect(await readFile(new PaceStore(root).configPath, "utf8")).toBe(before);
 });
 
 it("starts with saved choices, supports back navigation, and retries a failed save", async () => {

@@ -1,3 +1,4 @@
+import { sameAgent } from "../shared/config.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
@@ -44,6 +45,11 @@ export function manualSelection(source: Session, selection: Route | ManualWorkfl
     };
     choice = shape;
   } else {
+    if (!sameAgent(session.route, selection)) {
+      // Preserve the previous harness in the registry; the next invocation
+      // selects the target session and synchronizes its missing public work.
+      session.checkpoint = undefined;
+    }
     session.route = { ...selection }; session.manualWorkflow = undefined;
     if (session.activeTask?.workflow) { session.activeTask.workflow.mainRoute = { ...selection }; session.activeTask.workflow.source = "user"; }
     choice = `${selection.model ?? "default"}:${selection.effort ?? "default"}`;

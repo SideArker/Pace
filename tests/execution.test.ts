@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { PaceStore, newSession, undoConversationTurn } from '../src/core/sessions.js';
-import { AppServerRunner, appServerThreadParams, appServerTurnParams, appUsage, type CodexRunner, type Progress } from '../src/integrations/codex.js';
+import { type AgentRunner, type Progress } from "../src/core/agent.js";
+import { AppServerRunner, appServerThreadParams, appServerTurnParams, appUsage } from '../src/integrations/codex.js';
 import { serverArgs } from '../src/integrations/app-server-process.js';
 import type { Config, Route } from '../src/shared/types.js';
 import type { VexRequest } from '../src/core/vex/client.js';
@@ -19,8 +20,8 @@ vi.mock("../src/core/routing/pricing.js", async original => {
 });
 let dir: string;
 afterEach(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
-const config: Config = { routingMode: 'auto', defaultRoute: { model: 'gpt-6-sol', effort: 'high' }, models: [
-  { model: 'gpt-6-luna', efforts: ['low'] }, { model: 'gpt-6-sol', efforts: ['medium', 'high'] },
+const config: Config = { schemaVersion: 2, routingMode: 'auto', defaultRoute: { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, models: [
+  { agent: "codex", backend: "app-server", model: 'gpt-6-luna', efforts: ['low'] }, { agent: "codex", backend: "app-server", model: 'gpt-6-sol', efforts: ['medium', 'high'] },
 ] };
 async function writePromptPlan(prompt: string, content: string) {
   const path = prompt.match(/The saved plan path is (\/[^\n]+?\.pace-plan\.md)/)?.[1];
@@ -31,7 +32,7 @@ async function writePromptPlan(prompt: string, content: string) {
 it('keeps the existing thread when routing changes model', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const calls: { id?: string; route: Route; prompt: string }[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, route, id, progress) {
+  const runner: AgentRunner = { async run(prompt, _project, route, id, progress) {
     calls.push({ id, route, prompt });
     if (!id) await progress({ kind: 'thread', text: 'thread-1' });
     return { threadId: 'thread-1', result: 'done', completed: true };
@@ -42,8 +43,8 @@ it('keeps the existing thread when routing changes model', async () => {
   const orchestrator = new Orchestrator(store, runner, vex);
   await orchestrator.turn('first', session, config, () => {});
   await orchestrator.turn('second', session, config, () => {});
-  expect(calls[0]).toMatchObject({ id: undefined, route: { model: 'gpt-6-sol', effort: 'high' } });
-  expect(calls[1]).toMatchObject({ id: 'thread-1', route: { model: 'gpt-6-sol', effort: 'medium' } });
+  expect(calls[0]).toMatchObject({ id: undefined, route: { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' } });
+  expect(calls[1]).toMatchObject({ id: 'thread-1', route: { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'medium' } });
   expect(calls[1]?.prompt).not.toContain('Retained conversation:');
   expect((await store.latest('/example/project'))?.turns).toHaveLength(2);
 });
@@ -52,7 +53,7 @@ it('falls back to the configured route after one HTTP 403 and records the failed
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const choose = vi.fn(async () => { throw new Error('Vex decision tool failed (HTTP 403)'); });
   const routes: Route[] = [];
-  const runner: CodexRunner = { async run(_prompt, _project, route) {
+  const runner: AgentRunner = { async run(_prompt, _project, route) {
     routes.push(route);
     return { result: 'Done', completed: true };
   } };
@@ -86,8 +87,8 @@ it('records a failed Vex connection before using the configured route', async ()
 it('reroutes a saved Luna low completion stage and rejects an explicit Luna low completion route', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const routes: Route[] = [];
-  const runner: CodexRunner = { run: async (_prompt, _project, route) => { routes.push(route); return { result: 'Done', completed: true }; } };
-  const low: Route = { model: 'gpt-6-luna', effort: 'low' };
+  const runner: AgentRunner = { run: async (_prompt, _project, route) => { routes.push(route); return { result: 'Done', completed: true }; } };
+  const low: Route = { agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'low' };
   const session = newSession(dir, 'auto');
   session.route = low;
   session.activeTask = { id: 'task', originalRequest: 'Implement the fix', instructions: [], workflow: {
@@ -96,7 +97,7 @@ it('reroutes a saved Luna low completion stage and rejects an explicit Luna low 
   const vex = { choose: async (request: VexRequest) => decision(request,
     request.options.some(option => option.id === 'continue') ? 'continue' : request.options[0]!.id) };
   await new Orchestrator(new PaceStore(dir), runner, vex).turn('Continue', session, config, () => {});
-  expect(routes).toEqual([{ model: 'gpt-6-sol', effort: 'medium' }]);
+  expect(routes).toEqual([{ agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'medium' }]);
   const manual = newSession(dir, 'manual');
   manual.route = low;
   await expect(new Orchestrator(new PaceStore(dir), runner, vex).turn('Implement', manual,
@@ -132,7 +133,7 @@ it('lets Vex route paraphrased implementation follow-ups using conversation stat
   session.turns.push({ prompt: 'Plan a CSV export and tests. No edits yet.', result: 'I found the export code. The implementation remains.', at: '2026-09-30' });
   const requests: VexRequest[] = [];
   const calls: { prompt: string; route: Route }[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, route) {
+  const runner: AgentRunner = { async run(prompt, _project, route) {
     calls.push({ prompt, route });
     return { threadId: 'thread-1', result: 'Implemented and tested', completed: true };
   } };
@@ -150,7 +151,7 @@ it('lets Vex route paraphrased implementation follow-ups using conversation stat
   });
   expect(requests[0]?.context.conversationState).toMatchObject({ activeTask: { originalRequest: 'Plan a CSV export and tests. No edits yet.' } });
   expect(requests[2]?.options.map(option => option.id)).toEqual(['0:medium', '0:high']);
-  expect(calls[0]?.route).toEqual({ model: 'gpt-6-sol', effort: 'high' });
+  expect(calls[0]?.route).toEqual({ agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' });
   expect(calls[0]?.prompt).toMatch(/^Could you turn that plan into working code\?/);
   expect(calls[0]?.prompt).not.toContain('Follow-up task context:');
 });
@@ -158,26 +159,26 @@ it('lets Vex route paraphrased implementation follow-ups using conversation stat
 it('reroutes an active task when its saved model has been disabled', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-disabled-task-route-'));
   const routes: Route[] = [];
-  const runner: CodexRunner = { async run(_prompt, _project, route) {
+  const runner: AgentRunner = { async run(_prompt, _project, route) {
     routes.push(route);
     return { result: 'Continued', completed: true };
   } };
   const session = newSession('/example/project', 'auto');
-  session.route = { model: 'gpt-6-sol', effort: 'high' };
+  session.route = { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' };
   session.turns.push({ prompt: 'Implement the feature', result: 'In progress', at: '2026-11-01' });
   session.activeTask = { originalRequest: 'Implement the feature', instructions: [], workflow: {
     version: 1, generation: 1, shape: 'single', stage: 'final',
-    mainRoute: { model: 'gpt-6-sol', effort: 'high' }, source: 'vex',
+    mainRoute: { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, source: 'vex',
   } };
   const vex = { choose: async (request: VexRequest) => decision(request,
     request.options.some(option => option.id === 'continue') ? 'continue' : request.options[0]!.id) };
   const events: Progress[] = [];
   const available: Config = { ...config, models: [
-    { model: 'gpt-6-luna', efforts: ['medium'] },
-    { model: 'gpt-6-sol', efforts: ['high'], enabled: false },
+    { agent: "codex", backend: "app-server", model: 'gpt-6-luna', efforts: ['medium'] },
+    { agent: "codex", backend: "app-server", model: 'gpt-6-sol', efforts: ['high'], enabled: false },
   ] };
   await new Orchestrator(new PaceStore(dir), runner, vex).turn('Continue', session, available, event => { events.push(event); });
-  expect(routes).toEqual([{ model: 'gpt-6-luna', effort: 'medium' }]);
+  expect(routes).toEqual([{ agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'medium' }]);
   expect(events).toContainEqual(expect.objectContaining({ kind: 'system', text: expect.stringContaining('Saved task route gpt-6-sol is unavailable') }));
 });
 
@@ -189,7 +190,7 @@ it('continues a saved task when Vex would otherwise ask for the deliverable agai
   session.turns.push({ prompt: 'BRO CONTINUE', result: 'Usage limit', failed: true, at: '2026-10-05' });
   const requests: VexRequest[] = [];
   let executionPrompt = '';
-  const runner: CodexRunner = { async run(prompt) {
+  const runner: AgentRunner = { async run(prompt) {
     executionPrompt = prompt;
     return { threadId: 'thread-1', result: 'Implemented CSV export and tests', completed: true };
   } };
@@ -217,7 +218,7 @@ it('routes a continuation into the Codex thread when Pace lacks the original tas
   const requests: VexRequest[] = [];
   let sentThread: string | undefined;
   let sentPrompt = '';
-  const runner: CodexRunner = { async run(prompt, _project, _route, id) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, id) {
     sentThread = id;
     sentPrompt = prompt;
     return { threadId: id, result: 'Continued original work', completed: true };
@@ -247,7 +248,7 @@ it('replays only retained turns after undo starts a new Codex thread', async () 
   undoConversationTurn(session);
   let sentPrompt = '';
   let sentThread: string | undefined;
-  const runner: CodexRunner = { async run(prompt, _project, _route, threadId) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, threadId) {
     sentPrompt = prompt;
     sentThread = threadId;
     return { threadId: 'new-thread', result: 'done', completed: true };
@@ -268,7 +269,7 @@ it('runs a read-only scout, reroutes after handoff, and sums stage costs', async
   const calls: { route: Route; mode?: string; prompt: string; id?: string }[] = [];
   const scoutUsage = { input_tokens: 100, cached_input_tokens: 20, cache_write_input_tokens: 10, output_tokens: 5, reasoning_output_tokens: 3 };
   const mainUsage = { input_tokens: 200, cached_input_tokens: 100, cache_write_input_tokens: 0, output_tokens: 20, reasoning_output_tokens: 10 };
-  const runner: CodexRunner = { async run(prompt, _project, route, id, _progress, _signal, mode) {
+  const runner: AgentRunner = { async run(prompt, _project, route, id, _progress, _signal, mode) {
     calls.push({ route, mode, prompt, id });
     return mode === 'side'
       ? { result: JSON.stringify({ summary: 'Edit src/a.ts', findings: [{ path: 'src/a.ts', line: 12, finding: 'Parser is defined here', relevance: 'Target for edit' }], nextSteps: ['Update parser'], checks: ['npm test'], risks: [], privateTrace: 'unshared scout history' }), completed: true, usage: scoutUsage }
@@ -296,7 +297,7 @@ it('runs a read-only scout, reroutes after handoff, and sums stage costs', async
   expect(calls.map(call => call.mode)).toEqual(['side', 'main']);
   expect(calls.map(call => call.id)).toEqual([undefined, 'existing-main-thread']);
   expect(calls[0]?.prompt).toContain('We discussed the parser in src/a.ts');
-  expect(calls[0]?.route).toEqual({ model: 'gpt-6-luna', effort: 'low' });
+  expect(calls[0]?.route).toEqual({ agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'low' });
   expect(requests[3]?.options.map(option => option.id)).toEqual(['0:medium', '0:high']);
   expect((requests[3]?.context.availableModels as { id: string }[]).map(model => model.id)).toContain('gpt-6-sol');
   expect(calls[1]?.prompt).toContain('Parser is defined here');
@@ -319,7 +320,7 @@ it('passes scout findings to a terminal artifact plan', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const calls: { prompt: string; mode?: string; threadId?: string }[] = [];
   const usage = { input_tokens: 100, cached_input_tokens: 20, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 2 };
-  const runner: CodexRunner = { async run(prompt, _project, _route, threadId, _progress, _signal, mode) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, threadId, _progress, _signal, mode) {
     calls.push({ prompt, mode, threadId });
     if (calls.length === 2) await writePromptPlan(prompt, '# Plan parser migration\n\nScout found parser.\n');
     return { result: calls.length === 1
@@ -353,13 +354,13 @@ it('passes scout findings to a terminal artifact plan', async () => {
 it('starts a fresh main thread from a valid checkpoint and counts turns per thread', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   let session = newSession('/example/project', 'manual');
-  session.route = { model: 'gpt-6-sol', effort: 'high' };
+  session.route = { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' };
   session.threadId = 'old-thread';
   session.turns = Array.from({ length: 16 }, (_, index) => ({ prompt: `old-${index}`, result: `result-${index}`, at: `turn-${index}` }));
   session.checkpoint = { createdAt: 'now', sourceTurnAt: 'turn-15', threadId: 'old-thread', route: session.route,
     note: { complete: true, goal: 'Finish parser', constraints: [], findings: [], changes: [], checks: [], unfinished: ['Add tests'], questions: [], risks: [] }, durationMs: 10 };
   const calls: { prompt: string; threadId?: string }[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, _route, threadId) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, threadId) {
     calls.push({ prompt, threadId });
     return { threadId: threadId ?? 'fresh-thread', result: 'done', completed: true };
   } };
@@ -385,12 +386,12 @@ it('starts a fresh main thread from a valid checkpoint and counts turns per thre
 it('does not resume the old thread when a fresh run omits its new ID', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const session = newSession('/example/project', 'manual');
-  session.route = { model: 'gpt-6-sol', effort: 'high' };
+  session.route = { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' };
   session.threadId = 'old-thread';
   session.turns = [{ prompt: 'Original work', result: 'Partial work', at: 'turn-1' }];
   session.checkpoint = { createdAt: 'now', sourceTurnAt: 'turn-1', threadId: 'old-thread', route: session.route,
     note: { complete: true, goal: 'Finish work', constraints: [], findings: [], changes: [], checks: [], unfinished: ['Test'], questions: [], risks: [] }, durationMs: 10 };
-  const runner: CodexRunner = { async run(_prompt, _project, _route, threadId) {
+  const runner: AgentRunner = { async run(_prompt, _project, _route, threadId) {
     expect(threadId).toBeUndefined();
     return { result: 'done', completed: true };
   } };
@@ -401,7 +402,7 @@ it('does not resume the old thread when a fresh run omits its new ID', async () 
 
 it('runs a single agent when Vex cannot choose a workflow', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
-  const runner: CodexRunner = { async run() { return { result: 'Done', completed: true }; } };
+  const runner: AgentRunner = { async run() { return { result: 'Done', completed: true }; } };
   const vex = { choose: async (request: VexRequest) => decision(request, request.options.some(option => option.id === 'clarify') ? 'clarify' : request.options[0]!.id) };
   const outcome = await new Orchestrator(new PaceStore(dir), runner, vex).turn('Something', newSession('/example/project', 'auto'), config, () => {});
   expect(outcome.result).toBe('Done');
@@ -412,7 +413,7 @@ it('runs a single agent when Vex cannot choose a workflow', async () => {
 it('uses Codex question events for consequential decisions after Vex defaults to single', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   let questionSeen = false;
-  const runner: CodexRunner = { async run(_prompt, _project, _route, _thread, progress) {
+  const runner: AgentRunner = { async run(_prompt, _project, _route, _thread, progress) {
     await progress({ kind: 'question', id: 'q1', questions: [{ id: 'decision', header: 'Choice', question: 'Which fix?', options: [], isSecret: false }], respond: () => {} });
     return { result: 'Done', completed: true };
   } };
@@ -427,7 +428,7 @@ it('stops before completion when scout report lacks verifiable findings schema',
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   let mainRuns = 0;
   const sidePrompts: string[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, _route, _id, _progress, _signal, mode) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, _id, _progress, _signal, mode) {
     if (mode === 'side') {
       sidePrompts.push(prompt);
       return { result: JSON.stringify({ summary: 'Found code', files: ['src/a.ts'], checks: [], risks: [] }), completed: true };
@@ -448,7 +449,7 @@ it('stops before completion when scout report lacks verifiable findings schema',
 it('uses a corrected scout report for the completion stage', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   let sideRuns = 0;
-  const runner: CodexRunner = { async run(prompt, _project, _route, _id, _progress, _signal, mode) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, _id, _progress, _signal, mode) {
     if (mode === 'side') {
       sideRuns++;
       return { result: sideRuns === 1
@@ -468,7 +469,7 @@ it('uses a corrected scout report for the completion stage', async () => {
 it('stops after a Vex-selected artifact plan', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const calls: { mode?: string; prompt: string; route: Route }[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, route, _id, _progress, _signal, mode) {
+  const runner: AgentRunner = { async run(prompt, _project, route, _id, _progress, _signal, mode) {
     calls.push({ prompt, route, mode });
     await writePromptPlan(prompt, '# Parser plan\n\n1. Update src/parser.ts.\n');
     return { result: '# Parser plan\n\n1. Update src/parser.ts.\n', completed: true };
@@ -478,7 +479,7 @@ it('stops after a Vex-selected artifact plan', async () => {
   const outcome = await new Orchestrator(new PaceStore(dir), runner, vex).turn('Plan parser changes', session, config, () => {});
   expect(calls.map(call => call.mode)).toEqual(['planning']);
   expect(calls[0]?.prompt).toContain('[PLANNING MODE INSTRUCTION]');
-  expect(outcome.stages.map(stage => stage.route)).toEqual([{ model: 'gpt-6-sol', effort: 'high' }]);
+  expect(outcome.stages.map(stage => stage.route)).toEqual([{ agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }]);
   expect(session.kind).toBe('planning');
   expect(session.plan).toContain('Update src/parser.ts');
   expect(outcome.result).toBe('# Parser plan\n\n1. Update src/parser.ts.\n');
@@ -491,7 +492,7 @@ it('keeps explicit plan execution on writable completion routes', async () => {
   const session = newSession('/example/project', 'auto', 'normal');
   const requests: VexRequest[] = [];
   const calls: { mode?: string; prompt: string }[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, _route, _id, _progress, _signal, mode) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, _id, _progress, _signal, mode) {
     calls.push({ prompt, mode });
     return { result: 'Implemented', completed: true };
   } };
@@ -519,21 +520,21 @@ it('keeps explicit plan execution on writable completion routes', async () => {
 it('loads an older manual plan-verify workflow as plan only', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const calls: { prompt: string; route: Route; mode?: string }[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, route, _id, _progress, _signal, mode) {
+  const runner: AgentRunner = { async run(prompt, _project, route, _id, _progress, _signal, mode) {
     calls.push({ prompt, route, mode });
     await writePromptPlan(prompt, '# Legacy plan\n\nUpdate parser.\n');
     return { result: '# Legacy plan\n\nUpdate parser.\n', completed: true };
   } };
   const session = newSession(dir, 'manual');
   session.manualWorkflow = { shape: 'plan_verify', routes: {
-    plan: { model: 'gpt-6-luna', effort: 'low' }, final: { model: 'gpt-6-sol', effort: 'high' },
+    plan: { agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'low' }, final: { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' },
   } };
   const outcome = await new Orchestrator(new PaceStore(dir), runner, { choose: async () => { throw new Error('Vex should not choose explicit routes'); } }).turn('Plan parser', session, config, () => {});
   expect(calls.map(call => call.mode)).toEqual(['planning']);
   expect(outcome.result).toBe('# Legacy plan\n\nUpdate parser.\n');
   expect(session.turns.at(-1)?.systemMessages?.some(message => message.startsWith('Plan saved: '))).toBe(true);
   expect(outcome.session.plan).toContain('Legacy plan');
-  expect(outcome.stages.map(stage => stage.route)).toEqual([{ model: 'gpt-6-sol', effort: 'high' }]);
+  expect(outcome.stages.map(stage => stage.route)).toEqual([{ agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }]);
 });
 
 it('verifies an existing plan in a fresh read-only thread with a stronger route', async () => {
@@ -543,7 +544,7 @@ it('verifies an existing plan in a fresh read-only thread with a stronger route'
   session.plan = '# Draft plan\n\nUpdate parser.\n';
   const originalPlan = session.plan;
   const calls: { prompt: string; route: Route; threadId?: string; mode?: string }[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, route, threadId, _progress, _signal, mode) {
+  const runner: AgentRunner = { async run(prompt, _project, route, threadId, _progress, _signal, mode) {
     calls.push({ prompt, route, threadId, mode });
     return { result: 'Problem: parser path is wrong. See src/parser.ts:12.', threadId: 'review-thread', completed: true };
   } };
@@ -557,11 +558,11 @@ it('verifies an existing plan in a fresh read-only thread with a stronger route'
   expect(requests.filter(item => item.context.stageObjective)).toHaveLength(1);
   expect(requests[0]?.options.map(option => option.id)).toEqual(['0:low', '1:medium', '1:high']);
   expect(calls).toHaveLength(1);
-  expect(calls[0]).toMatchObject({ route: { model: 'gpt-6-sol', effort: 'high' }, mode: 'side', threadId: undefined });
+  expect(calls[0]).toMatchObject({ route: { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, mode: 'side', threadId: undefined });
   expect(calls[0]?.prompt).toContain('Independently verify the plan');
   expect(session.threadId).toBe('draft-thread');
   expect(session.plan).toBe(originalPlan);
-  expect(session.route).toEqual({});
+  expect(session.route).toEqual({ agent: "codex", backend: "app-server" });
   expect(outcome.result).toBe('Problem: parser path is wrong. See src/parser.ts:12.');
   expect(session.turns.at(-1)?.systemMessages?.some(message => message.startsWith('Plan saved: '))).toBe(false);
 });
@@ -569,12 +570,12 @@ it('verifies an existing plan in a fresh read-only thread with a stronger route'
 it('lets Vex choose effort within a manually selected model', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const requests: VexRequest[] = [];
-  const runner: CodexRunner = { async run(_prompt, _project, route) {
-    expect(route).toEqual({ model: 'gpt-6-sol', effort: 'high' });
+  const runner: AgentRunner = { async run(_prompt, _project, route) {
+    expect(route).toEqual({ agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' });
     return { result: 'done', completed: true };
   } };
   const session = newSession('/example/project', 'manual');
-  session.manualWorkflow = { shape: 'single', routes: { final: { model: 'gpt-6-sol' } } };
+  session.manualWorkflow = { shape: 'single', routes: { final: { agent: 'codex', backend: 'app-server', model: 'gpt-6-sol', selection: 'vex' } } };
   const vex = { choose: async (request: VexRequest) => {
     requests.push(request);
     if (request.options.some(option => option.id === 'closed')) return decision(request, 'unknown');
@@ -588,7 +589,7 @@ it('lets Vex choose effort within a manually selected model', async () => {
 it('retries invalid decisions once, then exposes error without model fallback', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   let calls = 0;
-  const runner: CodexRunner = { async run() { throw new Error('Codex must not run'); } };
+  const runner: AgentRunner = { async run() { throw new Error('Codex must not run'); } };
   const vex = { choose: async () => { calls++; return { choice: 'invalid' }; } };
   await expect(new Orchestrator(new PaceStore(dir), runner, vex).turn('Work', newSession('/example/project', 'auto'), config, () => {})).rejects.toThrow('Invalid Vex routing decision');
   expect(calls).toBe(2);
@@ -600,7 +601,7 @@ it('records cancellation during routing and never starts Codex', async () => {
   let started!: () => void;
   const routingStarted = new Promise<void>(resolve => { started = resolve; });
   const routingReleased = new Promise<void>(() => {});
-  const runner: CodexRunner = { async run() { throw new Error('Codex must not run'); } };
+  const runner: AgentRunner = { async run() { throw new Error('Codex must not run'); } };
   const session = newSession('/example/project', 'auto');
   const store = new PaceStore(dir);
   const vex = { choose: async (request: VexRequest) => {
@@ -623,7 +624,7 @@ it('saves cancellation while Vex is connecting before routing begins', async () 
   const connecting = new Promise<void>(resolve => { started = resolve; });
   const session = newSession('/example/project', 'auto');
   const store = new PaceStore(dir);
-  const runner: CodexRunner = { async run() { throw new Error('Codex must not run'); } };
+  const runner: AgentRunner = { async run() { throw new Error('Codex must not run'); } };
   const vex = {
     async verify() { started(); await new Promise<void>(() => {}); },
     async choose() { throw new Error('Routing must not start'); },
@@ -640,9 +641,9 @@ it('saves cancellation while Vex is connecting before routing begins', async () 
 it('runs a saved manual route when Vex is unavailable', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const session = newSession('/example/project', 'manual');
-  session.route = { model: 'gpt-6-sol', effort: 'high' };
+  session.route = { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' };
   const routes: Route[] = [];
-  const runner: CodexRunner = { async run(_prompt, _project, route) {
+  const runner: AgentRunner = { async run(_prompt, _project, route) {
     routes.push(route);
     return { result: 'done', completed: true };
   } };
@@ -658,37 +659,37 @@ it('runs a saved manual route when Vex is unavailable', async () => {
 it('rejects disabled models and lets manual mode keep its route', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const routes: Route[] = [];
-  const runner: CodexRunner = { async run(_prompt, _project, route) { routes.push(route); return { result: 'done', completed: true }; } };
+  const runner: AgentRunner = { async run(_prompt, _project, route) { routes.push(route); return { result: 'done', completed: true }; } };
   const session = newSession('/example/project', 'manual');
-  session.route = { model: 'gpt-6-sol', effort: 'high' };
+  session.route = { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' };
   const orchestrator = new Orchestrator(new PaceStore(dir), runner, { choose: async () => { throw new Error('No Vex routing in manual mode'); } });
   await orchestrator.turn('work', session, config, () => {});
   expect(routes).toEqual([session.route]);
-  await expect(orchestrator.turn('work', session, { ...config, models: [{ model: 'gpt-6-luna', efforts: ['low'] }] }, () => {})).rejects.toThrow('no longer enabled');
+  await expect(orchestrator.turn('work', session, { ...config, models: [{ agent: "codex", backend: "app-server", model: 'gpt-6-luna', efforts: ['low'] }] }, () => {})).rejects.toThrow('no longer enabled');
 });
 
 it('uses Codex app-server sandbox values for threads and turns', () => {
   const usage = { input_tokens: 20, cached_input_tokens: 4, cache_write_input_tokens: 0, output_tokens: 8, reasoning_output_tokens: 2 };
   expect(appUsage({ last: { inputTokens: 20, cachedInputTokens: 4, outputTokens: 8, reasoningOutputTokens: 2 } })).toEqual(usage);
-  expect(appServerThreadParams('/project', { model: 'gpt-6-luna', effort: 'low' }, undefined, 'side')).toMatchObject({ approvalPolicy: 'never', sandbox: 'read-only' });
-  expect(appServerThreadParams('/project', { model: 'gpt-6-sol', effort: 'high' }, 'thread-1', 'main')).toMatchObject({ threadId: 'thread-1', approvalPolicy: 'on-request', sandbox: 'workspace-write' });
-  const side = appServerTurnParams('scout', '/project', { model: 'gpt-6-luna', effort: 'low' }, 'thread-1', 'side', ['/trusted']);
+  expect(appServerThreadParams('/project', { agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'low' }, undefined, 'side')).toMatchObject({ approvalPolicy: 'never', sandbox: 'read-only' });
+  expect(appServerThreadParams('/project', { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, 'thread-1', 'main')).toMatchObject({ threadId: 'thread-1', approvalPolicy: 'on-request', sandbox: 'workspace-write' });
+  const side = appServerTurnParams('scout', '/project', { agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'low' }, 'thread-1', 'side', ['/trusted']);
   expect(side).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false }, input: [{ type: 'text', text: 'scout' }] });
   expect(JSON.stringify(side)).not.toContain('/trusted');
-  const main = appServerTurnParams('work', '/project', { model: 'gpt-6-sol', effort: 'high' }, 'thread-1', 'main', ['/trusted']);
+  const main = appServerTurnParams('work', '/project', { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, 'thread-1', 'main', ['/trusted']);
   expect(main).toMatchObject({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/project', '/trusted'], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } });
-  expect(appServerTurnParams('Describe [Pace image: /project/.pace/pasted-images/photo.png]', '/project', {}, 'thread-1', 'main', []).input).toEqual([
+  expect(appServerTurnParams('Describe [Pace image: /project/.pace/pasted-images/photo.png]', '/project', { agent: "codex", backend: "app-server" }, 'thread-1', 'main', []).input).toEqual([
     expect.objectContaining({ type: 'text', text: expect.stringContaining('Describe [Pace image: /project/.pace/pasted-images/photo.png]') }),
     { type: 'localImage', path: '/project/.pace/pasted-images/photo.png' },
   ]);
-  expect(appServerThreadParams('/project', {}, undefined, 'main', 'full-access')).toMatchObject({ approvalPolicy: 'never', sandbox: 'danger-full-access' });
-  expect(appServerTurnParams('work', '/project', {}, 'thread-1', 'main', [], 'full-access')).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
-  expect(appServerThreadParams('/project', {}, undefined, 'main', 'limited')).toMatchObject({ approvalPolicy: 'untrusted', sandbox: 'read-only' });
-  expect(appServerTurnParams('work', '/project', {}, 'thread-1', 'main', ['/trusted'], 'limited')).toMatchObject({ approvalPolicy: 'untrusted', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
-  expect(appServerTurnParams('Create an artifact', '/project', {}, 'thread-1', 'main', ['/conversation/artifacts'], 'request-approval', '/conversation/artifacts').input[0]).toMatchObject({ text: expect.stringContaining('/conversation/artifacts') });
-  expect(appServerTurnParams('scout', '/project', {}, 'thread-1', 'side', [], 'full-access')).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly' } });
-  expect(appServerThreadParams('/conversation/artifacts', {}, undefined, 'planning', 'full-access')).toMatchObject({ cwd: '/conversation/artifacts', approvalPolicy: 'never', sandbox: 'workspace-write' });
-  const planning = appServerTurnParams('plan', '/conversation/artifacts', {}, 'thread-1', 'planning', ['/project', '/trusted'], 'full-access');
+  expect(appServerThreadParams('/project', { agent: "codex", backend: "app-server" }, undefined, 'main', 'full-access')).toMatchObject({ approvalPolicy: 'never', sandbox: 'danger-full-access' });
+  expect(appServerTurnParams('work', '/project', { agent: "codex", backend: "app-server" }, 'thread-1', 'main', [], 'full-access')).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
+  expect(appServerThreadParams('/project', { agent: "codex", backend: "app-server" }, undefined, 'main', 'limited')).toMatchObject({ approvalPolicy: 'untrusted', sandbox: 'read-only' });
+  expect(appServerTurnParams('work', '/project', { agent: "codex", backend: "app-server" }, 'thread-1', 'main', ['/trusted'], 'limited')).toMatchObject({ approvalPolicy: 'untrusted', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
+  expect(appServerTurnParams('Create an artifact', '/project', { agent: "codex", backend: "app-server" }, 'thread-1', 'main', ['/conversation/artifacts'], 'request-approval', '/conversation/artifacts').input[0]).toMatchObject({ text: expect.stringContaining('/conversation/artifacts') });
+  expect(appServerTurnParams('scout', '/project', { agent: "codex", backend: "app-server" }, 'thread-1', 'side', [], 'full-access')).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly' } });
+  expect(appServerThreadParams('/conversation/artifacts', { agent: "codex", backend: "app-server" }, undefined, 'planning', 'full-access')).toMatchObject({ cwd: '/conversation/artifacts', approvalPolicy: 'never', sandbox: 'workspace-write' });
+  const planning = appServerTurnParams('plan', '/conversation/artifacts', { agent: "codex", backend: "app-server" }, 'thread-1', 'planning', ['/project', '/trusted'], 'full-access');
   expect(planning).toMatchObject({ cwd: '/conversation/artifacts', approvalPolicy: 'never', sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/conversation/artifacts'], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } });
   expect(JSON.stringify(planning)).not.toContain('/project');
   expect(JSON.stringify(planning)).not.toContain('/trusted');
@@ -723,7 +724,7 @@ it('declines a destructive Codex command before showing an approval prompt', asy
       },
     };
   });
-  await runner.run('work', process.cwd(), {}, undefined, event => { progress.push(event); });
+  await runner.run('work', process.cwd(), { agent: "codex", backend: "app-server" }, undefined, event => { progress.push(event); });
   expect(decisions).toEqual([{ decision: 'decline' }]);
   expect(progress.some(event => event.kind === 'approval')).toBe(false);
 });
@@ -752,7 +753,7 @@ it('declines planning approval requests without prompting', async () => {
       },
     };
   });
-  await runner.run('plan', dir, {}, undefined, event => { progress.push(event); }, undefined, 'planning', [dir], 'full-access', artifacts);
+  await runner.run('plan', dir, { agent: "codex", backend: "app-server" }, undefined, event => { progress.push(event); }, undefined, 'planning', [dir], 'full-access', artifacts);
   expect(decisions).toEqual([{ decision: 'decline' }]);
   expect(progress.some(event => event.kind === 'approval')).toBe(false);
 });
@@ -785,7 +786,7 @@ it('keeps a Codex turn open until an agent question is answered', async () => {
     };
   });
   let finished = false;
-  const running = runner.run('work', process.cwd(), {}, undefined, event => {
+  const running = runner.run('work', process.cwd(), { agent: "codex", backend: "app-server" }, undefined, event => {
     if (event.kind === 'question') asked(event);
   }).then(value => { finished = true; return value; });
   const request = await questionReady;
@@ -819,7 +820,7 @@ it('dismisses a question when Codex resolves it without an answer', async () => 
       return method === 'turn/start' ? { turn: { id: 'turn-1' } } : {};
     },
   }));
-  await runner.run('work', process.cwd(), {}, undefined, event => { progress.push(event); });
+  await runner.run('work', process.cwd(), { agent: "codex", backend: "app-server" }, undefined, event => { progress.push(event); });
   expect(progress.map(event => event.kind)).toContain('question');
   expect(progress).toContainEqual({ kind: 'questionResolved', id: '10' });
 });
@@ -843,7 +844,7 @@ it('releases an unanswered agent question when a turn is cancelled', async () =>
       return method === 'turn/start' ? { turn: { id: 'turn-1' } } : {};
     },
   }));
-  const running = runner.run('work', process.cwd(), {}, undefined, event => {
+  const running = runner.run('work', process.cwd(), { agent: "codex", backend: "app-server" }, undefined, event => {
     if (event.kind === 'question') asked();
   }, controller.signal);
   await questionReady;
@@ -855,9 +856,9 @@ it('releases an unanswered agent question when a turn is cancelled', async () =>
 it('saves agent questions and redacts secret answers in the conversation', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const session = newSession(process.cwd(), 'manual');
-  session.route = { model: 'gpt-6-sol', effort: 'high' };
+  session.route = { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' };
   const store = new PaceStore(dir);
-  const runner: CodexRunner = { async run(_prompt, _project, _route, _threadId, progress) {
+  const runner: AgentRunner = { async run(_prompt, _project, _route, _threadId, progress) {
     await progress({ kind: 'question', id: 'one', questions: [
       { id: 'scope', header: 'Scope', question: 'Which scope?', options: [], isOther: false, isSecret: false },
       { id: 'token', header: 'Token', question: 'What token?', options: [], isOther: false, isSecret: true },
@@ -891,7 +892,7 @@ it('ends an active turn when Codex app-server exits', async () => {
     exit = onExit;
     return server;
   });
-  await expect(runner.run('work', process.cwd(), { model: 'gpt-6-sol', effort: 'high' }, undefined, () => {}))
+  await expect(runner.run('work', process.cwd(), { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, undefined, () => {}))
     .rejects.toThrow('App Server exited');
 });
 
@@ -910,7 +911,7 @@ it('shows file path and diff as soon as app-server updates the patch', async () 
       return method === 'turn/start' ? { turn: { id: 'turn-1' } } : {};
     },
   }));
-  await runner.run('edit', process.cwd(), { model: 'gpt-6-sol', effort: 'high' }, undefined, event => { progress.push(event); });
+  await runner.run('edit', process.cwd(), { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, undefined, event => { progress.push(event); });
   const edits = progress.filter(event => event.kind === 'activity' && event.category === 'files');
   expect(edits).toHaveLength(2);
   expect(edits[0]).toMatchObject({ title: `Edited ${join('src', 'example.ts')}`, detail: '@@ -1 +1 @@\n-old\n+new', completed: false });
@@ -935,7 +936,7 @@ it('reads current context from the raw App Server usage event', async () => {
       return method === 'turn/start' ? { turn: { id: 'turn-1' } } : {};
     },
   }));
-  const execution = await runner.run('work', process.cwd(), { model: 'gpt-6-sol', effort: 'high' }, undefined, () => {});
+  const execution = await runner.run('work', process.cwd(), { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, undefined, () => {});
   expect(execution.context).toEqual({ tokens: 130_000, windowTokens: 250_000, model: 'gpt-6-sol' });
   expect(execution.usage).toMatchObject({ input_tokens: 120_000, output_tokens: 10_000 });
 });
@@ -965,7 +966,7 @@ it('sums distinct model requests without counting resumed history or duplicate u
     },
   }));
   const progress: Progress[] = [];
-  const execution = await runner.run('work', process.cwd(), { model: 'gpt-6-sol', effort: 'high' }, 'thread-1', event => { progress.push(event); });
+  const execution = await runner.run('work', process.cwd(), { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, 'thread-1', event => { progress.push(event); });
   expect(execution.usage).toMatchObject({ input_tokens: 170, output_tokens: 30 });
   expect(execution.context).toEqual({ tokens: 100, windowTokens: 1000, model: 'gpt-6-sol' });
   expect(progress.filter(event => event.kind === 'usage').map(event => event.usage)).toMatchObject([
@@ -990,7 +991,7 @@ it('retains observed usage when a turn fails after model work', async () => {
       return method === 'turn/start' ? { turn: { id: 'turn-1' } } : {};
     },
   }));
-  await expect(runner.run('work', process.cwd(), { model: 'gpt-6-sol' }, undefined, () => {}))
+  await expect(runner.run('work', process.cwd(), { agent: "codex", backend: "app-server", model: 'gpt-6-sol'  }, undefined, () => {}))
     .rejects.toMatchObject({ message: 'limit', usage: { input_tokens: 100, output_tokens: 20 } });
 });
 
@@ -1009,7 +1010,7 @@ it('preserves all completed agent messages across multiple turn steps in AppServ
       return method === 'turn/start' ? { turn: { id: 'turn-1' } } : {};
     },
   }), message => { if (message.method) observed.push(message.method); });
-  const execution = await runner.run('work', process.cwd(), { model: 'gpt-6-sol', effort: 'high' }, undefined, event => { progress.push(event); });
+  const execution = await runner.run('work', process.cwd(), { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, undefined, event => { progress.push(event); });
   expect(progress.filter(event => event.kind === 'message')).toEqual([
     { kind: 'message', id: 'msg-1', text: 'Step 1 starting', completed: true },
     { kind: 'message', id: 'msg-2', text: 'Step 2 done', completed: true },

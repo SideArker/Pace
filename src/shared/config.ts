@@ -14,29 +14,34 @@ export function isGpt6OrNewer(model: string): boolean {
   return version !== null && Number(version[1]) >= 6;
 }
 export const DEFAULT_CONFIG: Config = {
+  schemaVersion: 2,
   models: [
     {
+      agent: "codex", backend: "app-server",
       model: "gpt-6-luna",
       efforts: ["low", "medium", "high"],
       defaultEffort: "low",
     },
     {
+      agent: "codex", backend: "app-server",
       model: "gpt-6.2-sol",
       efforts: ["medium", "high", "xhigh", "ultra"],
       defaultEffort: "high",
     },
     {
+      agent: "codex", backend: "app-server",
       model: "gpt-6.1-terra",
       efforts: ["medium", "high"],
       defaultEffort: "medium",
     },
     {
+      agent: "codex", backend: "app-server",
       model: "gpt-6.2-astra",
       efforts: ["high", "xhigh", "ultra"],
       defaultEffort: "high",
     },
   ],
-  defaultRoute: { model: "gpt-6.2-sol", effort: "high" },
+  defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.2-sol", effort: "high" },
   routingMode: "auto",
   approvalMode: "request-approval",
   colorScheme: "christmas",
@@ -45,52 +50,47 @@ export const DEFAULT_CONFIG: Config = {
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+export function isAgentIdentity(value: unknown): value is import("./types.js").AgentIdentity & Record<string, unknown> {
+  return isRecord(value) && [value.agent, value.backend].every(id => typeof id === "string" && /^[a-zA-Z0-9._-]+$/.test(id));
+}
+export function isNativeSettings(value: unknown): boolean {
+  return isRecord(value) && (value.modeId === undefined || typeof value.modeId === "string") &&
+    (value.profileId === undefined || typeof value.profileId === "string") &&
+    (value.options === undefined || isRecord(value.options) && Object.values(value.options).every(item => typeof item === "string"));
+}
+export function isRoute(value: unknown): value is Route {
+  return isAgentIdentity(value) && isRecord(value) &&
+    (value.model === undefined || typeof value.model === "string" && !!value.model) &&
+    (value.effort === undefined || typeof value.effort === "string" && !!value.effort) &&
+    (value.selection === undefined || value.selection === "vex" && value.effort === undefined) &&
+    (value.settings === undefined || isNativeSettings(value.settings));
+}
+export function sameAgent(a: import("./types.js").AgentIdentity, b: import("./types.js").AgentIdentity): boolean {
+  return a.agent === b.agent && a.backend === b.backend;
+}
 export function validRoute(route: Route, models: ModelOption[]): boolean {
+  if (!isRoute(route)) return false;
   if (!route.model) return !route.effort;
-  const option = models.find((item) => item.model === route.model);
-  return !!option && (!route.effort || option.efforts.includes(route.effort));
+  const option = models.find(item => sameAgent(item, route) && item.model === route.model);
+  return !!option && (!route.effort || option.efforts.includes(route.effort)) &&
+    (!route.settings?.options || Object.entries(route.settings.options).every(([id, value]) =>
+      Object.values(option.settings ?? {}).some(setting => setting.id === id && setting.values.includes(value))));
 }
 export function withModels(config: Config, models: ModelOption[]): Config {
-  const defaultModel = models.find(
-    (model) => model.model === config.defaultRoute.model,
-  );
-  const defaultRoute =
-    defaultModel &&
-    config.defaultRoute.effort &&
-    !defaultModel.efforts.includes(config.defaultRoute.effort)
-      ? {
-          model: defaultModel.model,
-          effort: defaultModel.defaultEffort ?? defaultModel.efforts[0],
-        }
-      : config.defaultRoute;
-  return parseConfig({ ...config, models, defaultRoute });
+  // Availability is transient; keep disabled/missing model preferences intact.
+  return parseConfig({ ...config, models });
 }
 export function parseConfig(value: unknown): Config {
-  if (!isRecord(value) || !Array.isArray(value.models))
+  if (!isRecord(value) || value.schemaVersion !== 2) throw new Error("Unsupported config schema; Legacy data is not loaded by Pace v2");
+  if (!Array.isArray(value.models))
     throw new Error("config.json must contain a models array");
   const models: ModelOption[] = value.models.map((item: unknown) => {
-    if (
-      isRecord(item) &&
-      Array.isArray(item.efforts) &&
-      item.efforts.includes("max")
-    )
-      throw new Error(
-        '"max" reasoning effort is not supported by Pace; remove it from config.json',
-      );
-    if (
-      !isRecord(item) ||
-      typeof item.model !== "string" ||
-      !/^[a-zA-Z0-9._-]+$/.test(item.model) ||
-      !Array.isArray(item.efforts) ||
-      !item.efforts.length ||
-      !item.efforts.every((effort: unknown) =>
-        EFFORTS.includes(effort as Effort),
-      )
-    ) {
-      throw new Error(
-        "Each model needs a valid ID and a nonempty list of supported reasoning efforts",
-      );
-    }
+    if (!isAgentIdentity(item) || !isRecord(item) || typeof item.model !== "string" || !item.model.length ||
+        !Array.isArray(item.efforts) || !item.efforts.every(effort => typeof effort === "string" && !!effort))
+      throw new Error("Each model needs agent/backend, a model ID and supported settings");
+    if (item.settings !== undefined && (!isRecord(item.settings) || !Object.values(item.settings).every(setting =>
+      isRecord(setting) && typeof setting.id === "string" && Array.isArray(setting.values) && setting.values.every(value => typeof value === "string") &&
+      (setting.default === undefined || setting.values.includes(setting.default as string))))) throw new Error("Invalid model settings catalog");
     if (
       item.defaultEffort !== undefined &&
       !item.efforts.includes(item.defaultEffort)
@@ -102,29 +102,18 @@ export function parseConfig(value: unknown): Config {
     if (item.enabled !== undefined && typeof item.enabled !== "boolean")
       throw new Error(`Invalid enabled flag for ${item.model}`);
     return {
+      agent: item.agent, backend: item.backend,
+      settings: item.settings as ModelOption["settings"],
       model: item.model,
       efforts: [...new Set(item.efforts)] as Effort[],
       defaultEffort: item.defaultEffort as Effort | undefined,
       enabled: item.enabled as boolean | undefined,
     };
   });
-  if (new Set(models.map((item) => item.model)).size !== models.length)
+  if (new Set(models.map((item) => JSON.stringify([item.agent, item.backend, item.model]))).size !== models.length)
     throw new Error("Duplicate model IDs");
-  const rawRoute = value.defaultRoute ?? {};
-  if (!isRecord(rawRoute)) throw new Error("defaultRoute must be an object");
-  if (rawRoute.effort === "max")
-    throw new Error(
-      '"max" reasoning effort is not supported by Pace; remove it from config.json',
-    );
-  const defaultRoute: Route = {
-    model: typeof rawRoute.model === "string" ? rawRoute.model : undefined,
-    effort:
-      typeof rawRoute.effort === "string"
-        ? (rawRoute.effort as Effort)
-        : undefined,
-  };
-  if (!validRoute(defaultRoute, models))
-    throw new Error("defaultRoute is not in configured model options");
+  const defaultRoute = value.defaultRoute;
+  if (!isRoute(defaultRoute)) throw new Error("Invalid defaultRoute identity or settings");
   if (value.routingMode !== "auto" && value.routingMode !== "manual")
     throw new Error("routingMode must be auto or manual");
   if (value.approvalMode !== undefined && !["full-access", "request-approval", "limited"].includes(value.approvalMode as string))
@@ -148,6 +137,7 @@ export function parseConfig(value: unknown): Config {
   if (value.seasonalThemeApplied !== undefined && typeof value.seasonalThemeApplied !== "string")
     throw new Error("seasonalThemeApplied must be a string");
   return {
+    schemaVersion: 2,
     colorScheme: (value.colorScheme ?? "christmas") as Config["colorScheme"],
     seasonalThemeApplied: value.seasonalThemeApplied as string | undefined,
     models,

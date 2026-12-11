@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PublicEntry, Session, StageAttempt, TurnSummary } from '../shared/types.js';
-import type { Progress, UserAnswers, UserQuestion } from '../integrations/codex-types.js';
+import type { Progress, UserAnswers, UserQuestion } from "./agent.js";
 
 // Deliberately process memory only: neither drafts nor the redaction dictionary is persisted.
 const publicClock = new Map<string, number>();

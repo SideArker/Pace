@@ -1,6 +1,6 @@
 import { publicText } from "../../core/public-transcript.js";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import type { Progress } from "../../integrations/codex.js";
+import type { Progress } from "../../core/agent.js";
 import type { Session } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
 import { artifactLabel } from "../../core/system/artifacts.js";

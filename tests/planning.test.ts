@@ -37,7 +37,7 @@ describe("Planning helpers and theme", () => {
       session.turns.push({ prompt: "Plan feature", result: "Drafted plan", at: "2026-11-01" });
       session.activeTask = { originalRequest: "Plan feature", instructions: [], workflow: {
         version: 1, generation: 2, shape: "plan", stage: "plan", status: "completed",
-        mainRoute: { model: "gpt-6-sol", effort: "high" }, mainThreadId: "restricted-plan-thread",
+        mainRoute: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" }, mainThreadId: "restricted-plan-thread",
         scoutHandoff: "scout summary", source: "vex",
       } };
       let updated: Session | undefined;
@@ -76,7 +76,7 @@ describe("Planning helpers and theme", () => {
       session.turns.push({ prompt: "Original request", result: "Previous answer", at: "2026-11-01" });
       session.activeTask = { originalRequest: "Original request", instructions: [], workflow: {
         version: 1, generation: 1, shape: "single", stage: "final", status: "completed",
-        mainRoute: { model: "gpt-6-sol", effort: "high" }, mainThreadId: "workspace-thread",
+        mainRoute: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" }, mainThreadId: "workspace-thread",
         source: "vex",
       } };
       let updated: Session | undefined;

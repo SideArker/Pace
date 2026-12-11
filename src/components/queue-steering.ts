@@ -39,7 +39,7 @@ export async function steerQueuedPrompt(
       const attempt = job.session.attempts?.find(record => record.id === job.steerAttemptId);
       (job.session.steeringRecords ??= []).push({
         version: 1, id: item.id, sessionId, taskId: job.session.activeTask?.id,
-        turnKey: job.turnKey, attemptId: job.steerAttemptId, threadId: attempt?.threadId,
+        turnKey: job.turnKey, attemptId: job.steerAttemptId, threadId: attempt?.threadId, agentSession: attempt?.agentSession,
         role: job.steerRole ?? "main", text, state: "pending", createdAt: new Date().toISOString(),
       });
     }

@@ -1,5 +1,5 @@
 import type { Route, Session } from "../shared/types.js";
-import type { CodexRunner, RunnerMode } from "../integrations/codex-types.js";
+import type { AgentRunner, RunnerMode } from "./agent.js";
 
 export type PromptSection = { source: string; text: string; replaced?: string };
 export type PromptTrace = {
@@ -39,8 +39,8 @@ export function promptChange(source: string, before: string, after: string): Pro
   return [{ source, text: after.slice(first, after.length - last), ...(before.length - last > first ? { replaced: before.slice(first, before.length - last) } : {}) }];
 }
 
-export function tracedRunner(runner: CodexRunner, trace: PromptTrace): CodexRunner {
-  return { async run(...args) {
+export function tracedRunner(runner: AgentRunner, trace: PromptTrace): AgentRunner {
+  return { identity: runner.identity, capabilities: runner.capabilities, async run(...args) {
     const call: PromptTrace["calls"][number] = redactTrace({ mode: args[6] ?? "main", route: args[2], assembledPrompt: args[0], resumedThreadId: args[3] });
     trace.calls.push(call);
     const output = args[4];

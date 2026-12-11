@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { AppServerRunner } from "../src/integrations/app-server-runner.js";
-import type { Progress } from "../src/integrations/codex-types.js";
+import type { Progress } from "../src/core/agent.js";
 
 function fixture(reply: () => Promise<unknown> = async () => ({ turnId: "turn-1" })) {
   let emit!: (message: { method: string; params: unknown }) => void;
@@ -22,7 +22,7 @@ function fixture(reply: () => Promise<unknown> = async () => ({ turnId: "turn-1"
   const events: Progress[] = [];
   let steer: ((prompt: string) => Promise<void>) | undefined;
   const controller = new AbortController();
-  const done = runner.run("work", process.cwd(), {}, undefined, event => {
+  const done = runner.run("work", process.cwd(), { agent: "codex", backend: "app-server" }, undefined, event => {
     events.push(event);
     if (event.kind === "steering" && event.steer) steer = event.steer;
   }, controller.signal);

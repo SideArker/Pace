@@ -1,7 +1,9 @@
+import { sameAgent } from "../shared/config.js";
+import { contextKey } from "./context.js";
 import type { ApprovalMode, CheckpointNote, Session, CheckpointRecord, CheckpointGeneration, Usage } from "../shared/types.js";
 import { sumUsage } from "../shared/usage.js";
-import type { CodexRunner, Progress } from "../integrations/codex.js";
-import { CodexRunError } from "../integrations/codex-types.js";
+import type { AgentRunner, Progress } from "./agent.js";
+import { AgentRunError } from "./agent.js";
 import { costForUsage } from "./routing/pricing.js";
 import { contextPercent, measuredContext } from "./context.js";
 import { TransitionSaveError } from "./task-execution.js";
@@ -46,7 +48,7 @@ export function checkpointHandoff(note: CheckpointNote, recent: { user: string; 
 }
 
 export function checkpointDue(session: Session): boolean {
-  if (!session.threadId || !session.turns.length) return false;
+  if (!session.threadId || !session.turns.length || session.agentSession && !sameAgent(session.agentSession, session.route)) return false;
   if ((session.threadTurnCount ?? session.turns.length) < 16 &&
     (contextPercent(measuredContext(session)) ?? 0) < CHECKPOINT_CONTEXT_PERCENT) return false;
   const checkpoint = session.checkpoint;
@@ -64,7 +66,7 @@ export function checkpointDue(session: Session): boolean {
 /** Generates inside the current Codex thread so its tool results remain visible. */
 export async function createCheckpointIfDue(
   session: Session,
-  runner: CodexRunner,
+  runner: AgentRunner,
   onProgress: (progress: Progress) => void | Promise<void>,
   signal?: AbortSignal,
   approvalMode: ApprovalMode = "request-approval",
@@ -98,22 +100,22 @@ export async function createCheckpointIfDue(
         usage = execution.usage;
         answer = execution.result;
         session.contextByThread ??= {};
-        if (execution.context) session.contextByThread[threadId] = execution.context;
-        else delete session.contextByThread[threadId];
+        if (execution.context) session.contextByThread[contextKey(session.route, threadId)] = execution.context;
+        else delete session.contextByThread[contextKey(session.route, threadId)];
         note = parseCheckpoint(answer);
         outcome = "valid";
       } catch (cause) {
         if (cause instanceof TransitionSaveError) throw cause;
-        if (cause instanceof CodexRunError) {
+        if (cause instanceof AgentRunError) {
           usage = cause.usage;
           if (cause.context) {
             session.contextByThread ??= {};
-            session.contextByThread[threadId] = cause.context;
+            session.contextByThread[contextKey(session.route, threadId)] = cause.context;
           }
         }
         error = String(deadline.signal.aborted ? deadline.signal.reason : cause);
         outcome = signal?.aborted ? "cancelled" : answer !== undefined ? "invalid" : "failed";
-        if (session.contextByThread && answer === undefined && !(cause instanceof CodexRunError && cause.context)) delete session.contextByThread[threadId];
+        if (session.contextByThread && answer === undefined && !(cause instanceof AgentRunError && cause.context)) delete session.contextByThread[contextKey(session.route, threadId)];
       }
       const durationMs = Math.round(performance.now() - started);
       totalDurationMs += durationMs;
@@ -123,13 +125,13 @@ export async function createCheckpointIfDue(
       if (cost === undefined) allCostsKnown = false;
       else totalCost += cost;
       const generation: CheckpointGeneration = {
-        at: new Date().toISOString(), sourceTurnAt, threadId, route: session.route,
+        at: new Date().toISOString(), sourceTurnAt, threadId, agentSession: session.agentSession, route: session.route,
         durationMs, outcome, usage, estimatedCostUsd: cost, error,
       };
       session.checkpointGenerations = [...(session.checkpointGenerations ?? []), generation].slice(-50);
       if (note) {
         const checkpoint: CheckpointRecord = {
-          createdAt: generation.at, sourceTurnAt, threadId, route: session.route, note,
+          createdAt: generation.at, sourceTurnAt, threadId, agentSession: session.agentSession, route: session.route, note,
           durationMs: totalDurationMs,
           usage: allUsageKnown ? combinedUsage : undefined,
           estimatedCostUsd: allCostsKnown ? totalCost : undefined,

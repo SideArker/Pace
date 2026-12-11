@@ -9,7 +9,7 @@ import { AppServer } from '../src/integrations/app-server-process.js';
 import { VexRouter } from '../src/core/vex/client.js';
 import { isolatedAppServer } from '../src/benchmark/isolation.js';
 import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
-import type { Progress } from '../src/integrations/codex-types.js';
+import type { Progress } from "../src/core/agent.js";
 
 // Deliberately separate from Vitest/default tests and release gates. No model output is stubbed.
 const selected = process.argv.slice(2);
@@ -29,17 +29,17 @@ try {
     assert(request.options.some(choice => choice.id === decision.choice));
     cases.push({ case: 'vex-decision', choice: decision.choice, contractVersion: decision.contractVersion, usage: 'unknown', cost: 'unknown', status: 'passed' });
   } else {
-    const raw = await readFile(join(homedir(), '.pace', 'config.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return JSON.stringify(DEFAULT_CONFIG); throw error; });
+    const raw = await readFile(join(homedir(), '.pace', 'v2', 'config.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return JSON.stringify(DEFAULT_CONFIG); throw error; });
     const configured = parseConfig(JSON.parse(raw));
-    const route = process.env.PACE_LIVE_MODEL ? { model: process.env.PACE_LIVE_MODEL, effort: configured.defaultRoute.effort ?? 'medium' as const } : configured.defaultRoute;
+    const route = process.env.PACE_LIVE_MODEL ? { agent: "codex", backend: "app-server", model: process.env.PACE_LIVE_MODEL, effort: process.env.PACE_LIVE_EFFORT ?? configured.defaultRoute.effort ?? 'medium' as const } : configured.defaultRoute;
     if (!route.model) throw new Error('No live Codex model is configured');
     root = await mkdtemp(join(tmpdir(), 'pace-live-smoke-'));
     const project = join(root, 'fixture'); await mkdir(project); await writeFile(join(project, 'value.txt'), 'before\n');
     // Existing isolation path copies only auth into a disposable profile and verifies denied host access.
     const launch = await isolatedAppServer(project, root);
     const store = new PaceStore(join(root, 'store'));
-    const session = newSession(project, 'manual'); session.route = route; session.title = 'Disposable live smoke';
-    const config = { ...configured, routingMode: 'manual' as const, approvalMode: 'request-approval' as const, defaultRoute: route, models: [{ model: route.model, efforts: [route.effort ?? 'medium' as const] }], skillFolder: null, autoLaunchSkills: [] };
+    let session = newSession(project, 'manual'); session.route = route; session.title = 'Disposable live smoke';
+    const config = { ...configured, routingMode: 'manual' as const, approvalMode: 'request-approval' as const, defaultRoute: route, models: [{ agent: route.agent, backend: route.backend, model: route.model, efforts: [route.effort ?? 'medium' as const] }], skillFolder: null, autoLaunchSkills: [] };
     const runner = new AppServerRunner((message, exit) => new AppServer(message, exit, false, launch), undefined, false, 'pace-memory');
     const orchestrator = new Orchestrator(store, runner);
     let questions = 0;
@@ -58,6 +58,11 @@ try {
     await invoke('fixture-tool-and-question', 'In this disposable fixture, use a filesystem tool to replace value.txt with exactly after followed by a newline. Then call request_user_input to ask me to confirm the fixture. Wait for the answer and finish in at most 20 words. Only touch value.txt; do not make a plan or use subagents.');
     assert.equal(await readFile(join(project, 'value.txt'), 'utf8'), 'after\n'); assert(questions > 0, 'No real agent question was observed');
     const thread = session.threadId; assert(thread, 'No real thread ID was returned');
+    const restarted = new PaceStore(store.baseDir);
+    session = (await restarted.load(project, session.id))!;
+    assert(session, 'New-format session did not reload');
+    assert.deepEqual((await restarted.listSummaries(project))[0]?.route, route);
+    assert.equal(session.agentSession?.backend, 'app-server');
     await invoke('real-thread-followup', 'Use a filesystem tool to read value.txt, verify the previous change, then replace it with exactly followup followed by a newline. Only touch that fixture file. Keep the final response under 20 words.');
     assert.equal(session.threadId, thread); assert.equal(await readFile(join(project, 'value.txt'), 'utf8'), 'followup\n');
     const cancel = new AbortController(); let requestedCancel = false;
@@ -69,6 +74,11 @@ try {
     assert(requestedCancel, 'No active command was observed for cancellation');
     assert.equal(session.attempts?.length, 3, 'Unexpected additional execution');
     assert.equal(session.attempts?.at(-1)?.status, 'cancelled');
+    const { undoConversationTurn } = await import('../src/core/session-model.js');
+    undoConversationTurn(session); await store.saveChanges(session, false);
+    const undone = await new PaceStore(store.baseDir).load(project, session.id);
+    assert.equal(undone?.threadId, undefined); assert.equal(undone?.agentSessions, undefined);
+    cases.push({ case: 'v2-restart-metadata-undo', status: 'passed' });
   }
   report.status = 'passed';
 } catch (error) {

@@ -7,10 +7,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 it('excludes aside and verifier evidence before limiting main control and assessment, even without sideAnswers', () => {
   const session = newSession('/project', 'auto'); session.activeTask = { id: 'task', originalRequest: 'Main goal', instructions: [] };
-  session.attempts = [{ id: 'main', taskId: 'task', generation: 1, role: 'main', stage: 'final', status: 'completed', startedAt: 'now', route: {}, result: 'PERMITTED_MAIN', observations: [{ kind: 'answer', text: 'PERMITTED_OBSERVATION' }] },
-    { id: 'scout', taskId: 'task', generation: 1, role: 'scout', stage: 'scout', status: 'completed', startedAt: 'now', route: {}, result: 'PERMITTED_SCOUT', observations: [] },
-    ...Array.from({ length: 15 }, (_, i) => ({ id: `side-${i}`, taskId: 'task', generation: 1, role: 'aside' as const, stage: 'side', status: 'completed' as const, startedAt: 'now', route: {}, result: 'ASIDE_RESULT_MARKER', observations: [{ kind: 'answer' as const, text: 'ASIDE_OBSERVATION_MARKER' }] })),
-    { id: 'verifier', taskId: 'task', generation: 1, role: 'verifier', stage: 'verify', status: 'completed', startedAt: 'now', route: {}, result: 'VERIFIER_PRIVATE', observations: [] }];
+  session.attempts = [{ id: 'main', taskId: 'task', generation: 1, role: 'main', stage: 'final', status: 'completed', startedAt: 'now', route: { agent: "codex", backend: "app-server" }, result: 'PERMITTED_MAIN', observations: [{ kind: 'answer', text: 'PERMITTED_OBSERVATION' }] },
+    { id: 'scout', taskId: 'task', generation: 1, role: 'scout', stage: 'scout', status: 'completed', startedAt: 'now', route: { agent: "codex", backend: "app-server" }, result: 'PERMITTED_SCOUT', observations: [] },
+    ...Array.from({ length: 15 }, (_, i) => ({ id: `side-${i}`, taskId: 'task', generation: 1, role: 'aside' as const, stage: 'side', status: 'completed' as const, startedAt: 'now', route: { agent: "codex", backend: "app-server" }, result: 'ASIDE_RESULT_MARKER', observations: [{ kind: 'answer' as const, text: 'ASIDE_OBSERVATION_MARKER' }] })),
+    { id: 'verifier', taskId: 'task', generation: 1, role: 'verifier', stage: 'verify', status: 'completed', startedAt: 'now', route: { agent: "codex", backend: "app-server" }, result: 'VERIFIER_PRIVATE', observations: [] }];
   for (const request of [controlRequest('continue', session), assessmentRequest(session, 'main')]) {
     const json = JSON.stringify(request); expect(json).not.toContain('ASIDE_'); expect(json).not.toContain('VERIFIER_PRIVATE');
     expect(json).toContain('PERMITTED_MAIN'); expect(json).toContain('PERMITTED_SCOUT');

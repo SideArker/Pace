@@ -8,7 +8,7 @@ export async function execTurn(prompt: string, project = process.cwd()): Promise
     console.error('Usage: pace exec "prompt"');
     return 2;
   }
-  const store = new PaceStore();
+  const store = new PaceStore(undefined, message => console.error(message));
   const vex = new VexRouter();
   const controller = new AbortController();
   const cancel = () => controller.abort();

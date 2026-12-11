@@ -16,7 +16,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { DEFAULT_CONFIG, isGpt6OrNewer, isRecord, parseConfig, validRoute } from "../shared/config.js";
+import { DEFAULT_CONFIG, isRecord, parseConfig } from "../shared/config.js";
 import type { Config, Notice, Session } from "../shared/types.js";
 import { normalizeProject, projectKey } from "./session-model.js";
 import { conversationMetadata, parseSession, parseSessionSummary } from "./session-record.js";
@@ -89,8 +89,18 @@ export class PaceStore {
     readonly baseDir = join(homedir(), ".pace"),
     readonly notice: Notice = () => {},
   ) {}
+  get dataDir(): string { return join(this.baseDir, "v2"); }
+  get configPath(): string { return join(this.dataDir, "config.json"); }
+  private legacyNoticed = false;
+  private async noticeLegacy(): Promise<void> {
+    if (this.legacyNoticed) return;
+    this.legacyNoticed = true;
+    if (await stat(join(this.baseDir, "config.json")).then(() => true).catch(() => false) ||
+        await stat(join(this.baseDir, "sessions")).then(() => true).catch(() => false))
+      this.notice("Legacy config and conversations are incompatible; Pace uses fresh v2 data. Existing files are unchanged.");
+  }
   sessionDir(project: string): string {
-    return join(this.baseDir, "sessions", projectKey(project));
+    return join(this.dataDir, "sessions", projectKey(project));
   }
   conversationDir(project: string, sessionId: string): string {
     return join(this.sessionDir(project), sessionId);
@@ -113,39 +123,15 @@ export class PaceStore {
     return path;
   }
   async loadConfig(): Promise<Config> {
-    try {
-      const config = parseConfig(
-        JSON.parse(await readFile(join(this.baseDir, "config.json"), "utf8")),
-      );
-      // An untouched config from older Pace versions meant "use the Codex default".
-      if (config.routingMode === "auto" && !config.models.length && !config.defaultRoute.model)
-        return structuredClone(DEFAULT_CONFIG);
-      const models = config.models.filter(model => isGpt6OrNewer(model.model));
-      const needsModelMigration = models.length !== config.models.length;
-      const needsSeasonalTheme = config.seasonalThemeApplied !== "christmas";
-      if (!needsModelMigration && !needsSeasonalTheme) return config;
-      const first = models.find(model => model.enabled !== false && model.model === DEFAULT_CONFIG.defaultRoute.model &&
-        model.efforts.includes(DEFAULT_CONFIG.defaultRoute.effort!)) ?? models.find(model => model.enabled !== false) ?? models[0];
-      const migratedModels = !needsModelMigration
-        ? config
-        : !first
-          ? { ...config, models: structuredClone(DEFAULT_CONFIG.models), defaultRoute: { ...DEFAULT_CONFIG.defaultRoute } }
-          : { ...config, models, defaultRoute: validRoute(config.defaultRoute, models)
-            ? config.defaultRoute : { model: first.model, effort: first.defaultEffort ?? first.efforts[0] } };
-      const updated: Config = needsSeasonalTheme
-        ? { ...migratedModels, colorScheme: "christmas", seasonalThemeApplied: "christmas" }
-        : migratedModels;
-      await this.saveConfig(updated);
-      return updated;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT")
-        return structuredClone(DEFAULT_CONFIG);
-      this.notice(`Config unavailable: ${String(error)}`);
-      throw error;
+    await this.noticeLegacy();
+    try { return parseConfig(JSON.parse(await readFile(this.configPath, "utf8"))); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return structuredClone(DEFAULT_CONFIG);
+      this.notice(`Config unavailable: ${String(error)}`); throw error;
     }
   }
   async saveConfig(config: Config): Promise<void> {
-    await atomicJson(join(this.baseDir, "config.json"), parseConfig(config));
+    await atomicJson(this.configPath, parseConfig(config));
   }
   async load(project: string, sessionId: string): Promise<Session | undefined> {
     const path = join(this.sessionDir(project), `${sessionId}.json`);
@@ -231,24 +217,26 @@ export class PaceStore {
     };
     try {
       const saved = JSON.parse(await readFile(cache, "utf8"));
-      if (isRecord(saved) && saved.version === 1 && saved.source === source) {
+      if (isRecord(saved) && saved.version === 2 && saved.source === source) {
         const metadata = parse(saved.record);
         if (metadata) return metadata;
       }
     } catch { /* Missing/stale caches are rebuilt from the authoritative file. */ }
-    const metadata = parse(JSON.parse(await readFile(path, "utf8")));
-    if (metadata) await atomicJson(cache, { version: 1, source, record: metadata }).catch(() => {});
+    const raw = JSON.parse(await readFile(path, "utf8"));
+    const full = isRecord(raw) && typeof raw.projectPath === "string" ? parseSession(raw, normalizeProject(raw.projectPath)) : undefined;
+    const metadata = full ? parse(full) : undefined;
+    if (metadata) await atomicJson(cache, { version: 2, source, record: metadata }).catch(() => {});
     return metadata;
   }
   private async cacheMetadata(session: Session): Promise<void> {
     const info = await stat(this.key(session));
     await atomicJson(join(this.sessionDir(session.projectPath), "metadata", `${session.id}.json`), {
-      version: 1, source: JSON.stringify([info.size, info.mtimeMs, info.ctimeMs, info.ino]),
+      version: 2, source: JSON.stringify([info.size, info.mtimeMs, info.ctimeMs, info.ino]),
       record: conversationMetadata(session),
     });
   }
   async listProjects(options?: { summariesOnly?: boolean }): Promise<{ projectPath: string; exists: boolean; sessions: Session[] }[]> {
-    const root = join(this.baseDir, "sessions");
+    const root = join(this.dataDir, "sessions");
     let entries;
     try {
       entries = await readdir(root, { withFileTypes: true });
@@ -324,7 +312,7 @@ export class PaceStore {
         throw new Error("Invalid active session at the original project path");
       activeId = active.id;
     }
-    const root = join(this.baseDir, "sessions");
+    const root = join(this.dataDir, "sessions");
     const staged = join(root, `.reconnect-${randomUUID()}`);
     const archiveRoot = join(this.baseDir, "reconnected");
     const archive = join(archiveRoot, `${projectKey(oldProject)}-${randomUUID()}`);
@@ -511,7 +499,7 @@ export class PaceStore {
     }
     session.revision = revision + 1;
     session.updatedAt = new Date().toISOString();
-    // Track exactly the JSON shape readers see, including legacy normalization.
+    // Validate the version before any projection or normalization.
     const persisted = parseSession(publicSnapshot(session, JSON.parse(JSON.stringify(session))), normalizeProject(session.projectPath));
     if (!persisted) throw new Error("Cannot save invalid Pace session");
     await atomicJson(this.key(persisted), persisted);

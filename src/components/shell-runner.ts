@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Progress } from "../integrations/codex.js";
+import type { Progress } from "../core/agent.js";
 import type { Line } from "./Transcript.js";
 import { commandRisk } from "../core/command-protection.js";
 

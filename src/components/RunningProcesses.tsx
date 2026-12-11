@@ -1,7 +1,7 @@
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
 import { displayCommand, summarizeCommand } from "./shell-runner.js";
-import type { Progress } from "../integrations/codex.js";
+import type { Progress } from "../core/agent.js";
 import type { Line } from "./Transcript.js";
 
 export type RunningProcess = { id: string; sessionId: string; command: string; startedAt: number };

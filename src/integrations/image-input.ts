@@ -1,5 +1,5 @@
 import { artifactPrompt } from "../core/system/artifacts.js";
-import type { RunnerMode } from "./codex-types.js";
+import type { RunnerMode } from "../core/agent.js";
 
 const imageMarker = /\[Pace image: ([^\]\n]+\.(?:png|jpg|gif|webp))\]/g;
 

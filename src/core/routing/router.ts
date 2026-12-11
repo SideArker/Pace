@@ -71,5 +71,5 @@ export function chosenRoute(choice: string, models: ModelOption[]): Route {
     !model.efforts.includes(effort as ModelOption["efforts"][number])
   )
     throw new Error("Vex selected an unavailable route");
-  return { model: model.model, effort: effort as Route["effort"] };
+  return { agent: model.agent, backend: model.backend, model: model.model, effort: effort as Route["effort"] };
 }

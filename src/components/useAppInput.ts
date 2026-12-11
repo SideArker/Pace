@@ -1,7 +1,7 @@
 import { foregroundPanel, consumePanelInput } from "./foreground-panel.js";
 import { useInput } from "ink";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import type { Progress } from "../integrations/codex.js";
+import type { Progress } from "../core/agent.js";
 import { EFFORTS } from "../shared/config.js";
 import type { ApprovalMode, Route, Session } from "../shared/types.js";
 import { PaceStore, rewindConversation, deleteConversationTurn } from "../core/sessions.js";

@@ -25,7 +25,7 @@ it('sends original request, recent conversation, all valid pairs, capabilities, 
 
 it('gives Vex full route choice and task context for paraphrased follow-ups', () => {
   const turns = [{ prompt: 'Plan a CSV export. Do not edit yet.', result: 'Add a writer, CLI flag, and tests.', at: '2026-09-30' }];
-  const state = { previousRoute: { model: 'gpt-6-luna', effort: 'low' } as const, openTasks: ['Implement CSV writer'], hasCodexThread: true };
+  const state = { previousRoute: { agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'low' } as const, openTasks: ['Implement CSV writer'], hasCodexThread: true };
   for (const prompt of ['Implement this', 'Please turn that plan into working code', 'Go ahead with the changes']) {
     const shape = shapeRequest(prompt, turns, DEFAULT_CONFIG.models, undefined, state);
     const stage = stageRequest(prompt, turns, DEFAULT_CONFIG.models, 'Complete task', undefined, DEFAULT_CONFIG.models, undefined, state);
@@ -57,7 +57,7 @@ it('bounds Vex conversation excerpts while keeping the full request for Codex', 
 });
 
 it('offers Sol 6.1 with its current verified price and capability', () => {
-  const model = { model: 'gpt-6.1-sol', efforts: ['medium', 'high'] as const, defaultEffort: 'medium' as const };
+  const model = { agent: "codex", backend: "app-server", model: 'gpt-6.1-sol', efforts: ['medium', 'high'] as const, defaultEffort: 'medium' as const };
   const request = shapeRequest('Implement the feature', [], [model]);
   expect(request.context.availableModels).toEqual([expect.objectContaining({
     id: 'gpt-6.1-sol',
@@ -79,16 +79,16 @@ it('accepts narrow leads and exact ties, rejects invalid or inconsistent choices
 
 it('prices ordinary, cached, cache writes, and output once at the stage model rate', () => {
   const usage = { input_tokens: 100, cached_input_tokens: 20, cache_write_input_tokens: 10, output_tokens: 5, reasoning_output_tokens: 3 };
-  expect(costForUsage({ model: 'gpt-6-sol', effort: 'high' }, usage)).toBeCloseTo((70 * 2 + 20 * 0.2 + 10 * 2.5 + 5 * 10) / 1_000_000, 12);
-  expect(costForUsage({ model: 'gpt-6-luna', effort: 'low' }, usage)).toBeCloseTo((70 * 0.1 + 20 * 0.01 + 10 * 0.125 + 5 * 0.5) / 1_000_000, 12);
-  expect(() => costForUsage({ model: 'gpt-6-sol' }, { ...usage, cached_input_tokens: 101 })).toThrow('cache tokens exceed');
-  expect(chosenRoute('1:high', DEFAULT_CONFIG.models)).toEqual({ model: 'gpt-6.2-sol', effort: 'high' });
+  expect(costForUsage({ agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'high' }, usage)).toBeCloseTo((70 * 2 + 20 * 0.2 + 10 * 2.5 + 5 * 10) / 1_000_000, 12);
+  expect(costForUsage({ agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'low' }, usage)).toBeCloseTo((70 * 0.1 + 20 * 0.01 + 10 * 0.125 + 5 * 0.5) / 1_000_000, 12);
+  expect(() => costForUsage({ agent: "codex", backend: "app-server", model: 'gpt-6-sol'  }, { ...usage, cached_input_tokens: 101 })).toThrow('cache tokens exceed');
+  expect(chosenRoute('1:high', DEFAULT_CONFIG.models)).toEqual({ agent: "codex", backend: "app-server", model: 'gpt-6.2-sol', effort: 'high' });
 });
 
 it('accepts supported reasoning effort levels for user-selected models', () => {
-  const config = parseConfig({ ...DEFAULT_CONFIG, models: [{ model: 'gpt-6-luna', efforts: ['ultra'] }], defaultRoute: { model: 'gpt-6-luna', effort: 'ultra' } });
+  const config = parseConfig({ ...DEFAULT_CONFIG, models: [{ agent: "codex", backend: "app-server", model: 'gpt-6-luna', efforts: ['ultra'] }], defaultRoute: { agent: "codex", backend: "app-server", model: 'gpt-6-luna', effort: 'ultra' } });
   expect(config.models[0]?.efforts).toEqual(['ultra']);
-  expect(() => parseConfig({ ...DEFAULT_CONFIG, models: [{ model: 'gpt-6-luna', efforts: ['max'] }] })).toThrow('max');
+  expect(parseConfig({ ...DEFAULT_CONFIG, models: [{ agent: 'other', backend: 'acp', model: 'other-model', efforts: ['max'] }] }).models[0]?.efforts).toEqual(['max']);
 });
 
 it('retains reviewed feedback requests and exact workflow options within the payload budget', async () => {
@@ -98,7 +98,7 @@ it('retains reviewed feedback requests and exact workflow options within the pay
   const cases = JSON.parse(await readFile(new URL('./fixtures/workflow-feedback.json', import.meta.url), 'utf8')) as { request: string; acceptable: string[] }[];
   expect(cases).toHaveLength(3);
   for (const scenario of cases) {
-    const request = shapeRequest(scenario.request, [], [{ model: 'gpt-6.1-sol', efforts: ['medium'] }, { model: 'gpt-6-luna', efforts: ['low'] }]);
+    const request = shapeRequest(scenario.request, [], [{ agent: "codex", backend: "app-server", model: 'gpt-6.1-sol', efforts: ['medium'] }, { agent: "codex", backend: "app-server", model: 'gpt-6-luna', efforts: ['low'] }]);
     const projected = projectVexRequest(request);
     expect(projected.request.context.originalRequest).toBe(scenario.request);
     expect(projected.request.options).toEqual(request.options);

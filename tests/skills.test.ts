@@ -7,7 +7,7 @@ import { existingFolder } from '../src/core/system/folders.js';
 import { parseConfig, DEFAULT_CONFIG } from '../src/shared/config.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { PaceStore, newSession } from '../src/core/sessions.js';
-import type { CodexRunner } from '../src/integrations/codex.js';
+import type { AgentRunner } from "../src/core/agent.js";
 import { singleVex } from './routing-fixture.js';
 import type { VexRequest } from '../src/core/vex/client.js';
 
@@ -32,10 +32,10 @@ it('ignores legacy trusted folders and passes skill names plus only the artifact
   const skillFolder = join(dir, 'skills');
   await mkdir(join(skillFolder, 'review'), { recursive: true });
   await writeFile(join(skillFolder, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review code changes.\n---\nInstructions');
-  const config = parseConfig({ ...DEFAULT_CONFIG, models: [{ model: 'gpt-6-sol', efforts: ['medium'] }], defaultRoute: { model: 'gpt-6-sol', effort: 'medium' }, trustedFolders: [trusted], skillFolder });
+  const config = parseConfig({ ...DEFAULT_CONFIG, models: [{ agent: "codex", backend: "app-server", model: 'gpt-6-sol', efforts: ['medium'] }], defaultRoute: { agent: "codex", backend: "app-server", model: 'gpt-6-sol', effort: 'medium' }, trustedFolders: [trusted], skillFolder });
   let received = '';
   let folders: string[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, _route, _thread, _progress, _signal, _mode, trustedFolders) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, _thread, _progress, _signal, _mode, trustedFolders) {
     received = prompt; folders = trustedFolders ?? [];
     return { result: 'done', completed: true };
   } };
@@ -105,7 +105,7 @@ it('keeps a skill active across turns and routes only user requests', async () =
     if (request.context.originalRequest) requests.push(String(request.context.originalRequest));
     return baseVex.choose(request);
   } };
-  const runner: CodexRunner = { async run(prompt) { prompts.push(prompt); return { result: 'done', completed: true }; } };
+  const runner: AgentRunner = { async run(prompt) { prompts.push(prompt); return { result: 'done', completed: true }; } };
   const orchestrator = new Orchestrator(store, runner, vex);
   await orchestrator.turn('/caveman lite', session, config, () => {});
   expect(requests).toEqual([]);
@@ -137,7 +137,7 @@ it('routes an @skill mention unchanged and applies the skill for that turn', asy
     if (request.context.originalRequest) requests.push(request);
     return baseVex.choose(request);
   } };
-  const runner: CodexRunner = { async run(prompt) { prompts.push(prompt); return { result: 'done', completed: true }; } };
+  const runner: AgentRunner = { async run(prompt) { prompts.push(prompt); return { result: 'done', completed: true }; } };
   const session = newSession(dir, 'auto');
   const orchestrator = new Orchestrator(new PaceStore(join(dir, 'store')), runner, vex);
   await orchestrator.turn('@rigorous-code-review', session, config, () => {});
@@ -168,7 +168,7 @@ it('selects multiple ON-LAUNCH skills and applies them once per new main thread'
   updateAutoLaunchSkills(session, 'format');
   const calls: { prompt: string; threadId?: string }[] = [];
   let nextId = 1;
-  const runner: CodexRunner = { async run(prompt, _project, _route, threadId, progress) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, threadId, progress) {
     calls.push({ prompt, threadId });
     const id = threadId ?? `thread-${nextId++}`;
     if (!threadId) await progress({ kind: 'thread', text: id });
@@ -190,7 +190,7 @@ it('selects multiple ON-LAUNCH skills and applies them once per new main thread'
   await orchestrator.turn('Third request', resumed, config, () => {});
   expect(calls[2]?.prompt).not.toContain('ON-LAUNCH skills');
   resumed.checkpoint = { createdAt: new Date().toISOString(), sourceTurnAt: resumed.turns.at(-1)!.at,
-    threadId: 'thread-1', route: {}, durationMs: 1,
+    threadId: 'thread-1', route: { agent: "codex", backend: "app-server" }, durationMs: 1,
     note: { complete: true, goal: 'Continue work', constraints: [], findings: [], changes: [], checks: [], unfinished: [], questions: [], risks: [] } };
   await orchestrator.turn('After checkpoint', resumed, config, () => {});
   expect(calls[3]?.threadId).toBeUndefined();
@@ -220,7 +220,7 @@ it('loads saved ON-LAUNCH defaults into new conversations without changing exist
   loaded.autoLaunchSkills!.length = 0;
   expect(fresh.autoLaunchSkills).toEqual(['review']);
   const prompts: string[] = [];
-  const runner: CodexRunner = { async run(prompt) {
+  const runner: AgentRunner = { async run(prompt) {
     prompts.push(prompt);
     return { threadId: 'new-thread', result: 'done', completed: true };
   } };
@@ -238,7 +238,7 @@ it('keeps ON-LAUNCH pending before thread start and records a thread returned wi
   updateAutoLaunchSkills(session, 'review');
   const prompts: string[] = [];
   let attempts = 0;
-  const runner: CodexRunner = { async run(prompt) {
+  const runner: AgentRunner = { async run(prompt) {
     prompts.push(prompt);
     if (++attempts === 1) throw new Error('failed before thread start');
     return { threadId: 'returned-thread', result: 'done', completed: true };

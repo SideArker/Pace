@@ -28,7 +28,7 @@ try {
           const server = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
           server.unref(); await output({ kind: 'process', pid: server.pid! }); process.send!({ childPid: server.pid });
         }
-        process.send!('running'); await wait('release'); return { completed: true, result: 'done' }; } }, store, session, 'main', 'final', false).run('work', project, {}, undefined, () => {});
+        process.send!('running'); await wait('release'); return { completed: true, result: 'done' }; } }, store, session, 'main', 'final', false).run('work', project, { agent: 'codex', backend: 'app-server' }, undefined, () => {});
     });
   } else if (action === 'read') {
     process.send!((await store.load(project, id))?.attempts?.[0]?.status);

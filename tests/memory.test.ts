@@ -22,7 +22,7 @@ async function fixture() {
   const project = join(root, 'project'), base = join(root, 'store'); await mkdir(project);
   const config = await candidateMemory(project, join(root, 'notes'), '/fake/basic-memory', base);
   const store = new PaceStore(base), session = newSession(project, 'manual');
-  const attempt = { id: randomUUID(), taskId: 'task', generation: 1, role: 'main' as const, stage: 'final', status: 'completed' as const, route: {}, observations: [], startedAt: '2026-01-01T00:00:00.000Z' };
+  const attempt = { id: randomUUID(), taskId: 'task', generation: 1, role: 'main' as const, stage: 'final', status: 'completed' as const, route: { agent: "codex", backend: "app-server" }, observations: [], startedAt: '2026-01-01T00:00:00.000Z' };
   session.attempts = [attempt]; session.turns = [{ at: 'source-turn', prompt: 'task', result: 'done', memoryAttemptId: attempt.id }]; await store.save(session);
   const scope: MemoryScope = { config, baseDir: base, sessionId: session.id, taskId: 'task', role: 'main', attemptId: attempt.id, startedAt: attempt.startedAt, branch: 'main', commit: 'old-commit' };
   const notes = new Map<string, string>();
@@ -185,7 +185,7 @@ it('captures an existing validated checkpoint once and retracts all source stage
   const f = await fixture(); await saveMemory(f.config, f.base);
   vi.spyOn(basicMemory, 'connectBasicMemory').mockImplementation(f.connect);
   f.session.attempts![0]!.memoryProvenance = { projectId: f.config.id, branch: 'main' };
-  f.session.checkpoint = { createdAt: '2026-01-02', sourceTurnAt: 'source-turn', threadId: 'thread', route: {}, durationMs: 1,
+  f.session.checkpoint = { createdAt: '2026-01-02', sourceTurnAt: 'source-turn', threadId: 'thread', route: { agent: "codex", backend: "app-server" }, durationMs: 1,
     note: { complete: true, goal: 'Preserve ordering', constraints: [], findings: [{ file: 'queue.ts', detail: 'Ordering was verified in the source turn' }], changes: [], checks: [], unfinished: [], questions: [], risks: [] } };
   await f.store.saveChanges(f.session);
   await captureCheckpoint(f.store, f.session); await captureCheckpoint(f.store, f.session);
@@ -211,14 +211,14 @@ it('recalls through App Server only when requested and disables raw backend MCP 
       return {};
     },
   }));
-  await runner.run('New task', f.project, {}, undefined, () => {}, undefined, 'main', [], 'request-approval', undefined, { scope: f.scope, recallQuery: 'ordering', global: { version: 1, revision: randomUUID(), enabled: true, content: 'a'.repeat(800) } });
+  await runner.run('New task', f.project, { agent: "codex", backend: "app-server" }, undefined, () => {}, undefined, 'main', [], 'request-approval', undefined, { scope: f.scope, recallQuery: 'ordering', global: { version: 1, revision: randomUUID(), enabled: true, content: 'a'.repeat(800) } });
   expect(JSON.stringify(requests.find(item => item.method === 'turn/start')?.params.input)).toContain('Preserve queue ordering');
   const sent = requests.find(item => item.method === 'turn/start')!.params.input.map((item: { text?: string }) => item.text ?? '').join('\n');
   expect(Buffer.byteLength(sent)).toBeLessThanOrEqual(Buffer.byteLength('New task\n\n') + MEMORY_POLICY.recallBytes);
   expect(requests.find(item => item.method === 'thread/start')?.params.config).toEqual({ 'mcp_servers."basic-memory".enabled': false });
   expect(requests.find(item => item.method === 'thread/start')?.params.dynamicTools[0].name).toBe('pace_memory');
   f.call.mockClear();
-  await runner.run('Continue', f.project, {}, 'thread', () => {}, undefined, 'main', [], 'request-approval', undefined, { scope: f.scope });
+  await runner.run('Continue', f.project, { agent: "codex", backend: "app-server" }, 'thread', () => {}, undefined, 'main', [], 'request-approval', undefined, { scope: f.scope });
   expect(f.call.mock.calls.some(([name]) => name === 'search_notes')).toBe(false);
 });
 

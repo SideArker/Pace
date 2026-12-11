@@ -12,7 +12,7 @@ import { linesFromSession } from "../src/components/session-transcript.js";
 import { newSession, PaceStore } from "../src/core/sessions.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
-import type { CodexRunner } from "../src/integrations/codex-types.js";
+import type { AgentRunner } from "../src/core/agent.js";
 import type { Config } from "../src/shared/types.js";
 import { singleVex } from "./routing-fixture.js";
 
@@ -26,8 +26,8 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "pace-streaming-ui-")); roots.push(root);
   const store = new PaceStore(join(root, "storage")); const session = newSession(root, "manual");
-  session.title = "Streaming"; session.route = { model: "gpt-6-sol", effort: "high" };
-  const config: Config = { routingMode: "manual", defaultRoute: session.route, models: [{ model: "gpt-6-sol", efforts: ["high"] }], skillFolder: null };
+  session.title = "Streaming"; session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }], skillFolder: null };
   const activeSessionId = { current: session.id }; const sessionLines = { current: new Map<string, Line[]>() };
   const jobs = { current: new Map<string, TurnJob>() };
   let visible: Line[] = [];
@@ -35,7 +35,7 @@ async function fixture() {
     store, activeSessionId, sessionLines, nextId: { current: 1 }, preSessionLines: { current: [] }, lastReasoningTokens: { current: new Map() },
     setLines: value => { visible = typeof value === "function" ? value(visible) : value; }, setProcesses: () => {},
   });
-  const runner: CodexRunner = { async run() { return { completed: true, result: "Default result" }; } };
+  const runner: AgentRunner = { async run() { return { completed: true, result: "Default result" }; } };
   const runTurn = createTurnRunner({
     turnSequence: { current: 0 }, activeSessionId, jobs, sessionLines, runner,
     promptQueue: { current: new PromptQueue() }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() }, pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() },

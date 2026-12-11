@@ -55,13 +55,13 @@ export class FileEdits {
   readonly project: string;
   private readonly directory: string;
   private readonly blobs: string;
-  private readonly excludedStorage: string;
+  private readonly excludedStorage: string[];
   constructor(store: PaceStore, session: Pick<Session, "projectPath" | "id">) {
     this.project = resolve(session.projectPath);
     this.directory = join(store.conversationDir(this.project, session.id), "edits");
     this.blobs = join(store.sessionDir(this.project), "edit-blobs");
     const base = resolve(store.baseDir);
-    this.excludedStorage = this.project === base || this.project.startsWith(base + sep) ? join(base, "sessions") : base;
+    this.excludedStorage = this.project === base || this.project.startsWith(base + sep) ? [join(base, "sessions"), resolve(store.dataDir)] : [base];
   }
   private path(path: string): string {
     if (!path || isAbsolute(path) || path.split(/[\\/]/).some(part => !part || part === ".." || part === "." || part === ".git"))
@@ -119,7 +119,7 @@ export class FileEdits {
         for (const entry of await readdir(folder, { withFileTypes: true })) {
           if (excluded.has(entry.name)) continue;
           const path = join(folder, entry.name);
-          if (resolve(path) === this.excludedStorage) continue;
+          if (this.excludedStorage.includes(resolve(path))) continue;
           if (entry.isDirectory()) await visit(path);
           else if (entry.isFile() || entry.isSymbolicLink()) files.push(relative(this.project, path));
           if (files.length > 10_000) throw new Error("Project exceeds 10,000 snapshot files.");
@@ -140,7 +140,7 @@ export class FileEdits {
     let size = 0;
     for (const path of files) {
       const target = this.path(path);
-      if (target === this.excludedStorage || target.startsWith(this.excludedStorage + sep)) continue;
+      if (this.excludedStorage.some(root => target === root || target.startsWith(root + sep))) continue;
       // Git lists submodules as directories. Their contents belong to a different repository.
       try { if ((await lstat(target)).isDirectory()) continue; } catch (error) { if (!missing(error)) throw error; }
       const file = await this.state(path);

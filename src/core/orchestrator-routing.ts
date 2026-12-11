@@ -1,7 +1,7 @@
 import { redactTrace, type PromptTrace } from "./prompt-trace.js";
 import { projectVexRequest } from "./vex/context.js";
 import type { Session } from "../shared/types.js";
-import type { Progress } from "../integrations/codex-types.js";
+import type { Progress } from "./agent.js";
 import type { VexRequest, VexRouter } from "./vex/client.js";
 import type { RoutingDecision } from "./routing/router.js";
 import type { RoutingPrompts } from "./routing/routing-prompts.js";

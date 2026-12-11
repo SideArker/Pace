@@ -3,7 +3,7 @@ import { PACE_VERSION } from "../shared/version.js";
 import type { Effort } from "../shared/types.js";
 import { AppServer, type AppServerConnection } from "./app-server-process.js";
 
-export type AvailableModel = {
+export type AvailableModel = import("../shared/types.js").AgentIdentity & {
   model: string;
   efforts: Effort[];
   defaultEffort: Effort;
@@ -30,7 +30,7 @@ export function parseModelPage(value: unknown): { models: AvailableModel[]; next
       : efforts[0];
     if (!defaultEffort) continue;
     if (!efforts.includes(defaultEffort)) efforts.push(defaultEffort);
-    models.push({ model: entry.model, efforts, defaultEffort });
+    models.push({ agent: "codex", backend: "app-server", model: entry.model, efforts, defaultEffort });
   }
   return { models, nextCursor: value.nextCursor };
 }

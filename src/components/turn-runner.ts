@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { Config, Route, Session, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
-import type { CodexRunner, Progress } from "../integrations/codex.js";
+import type { AgentRunner, Progress } from "../core/agent.js";
 import { Orchestrator, VexUnavailableError } from "../core/orchestrator.js";
 import { artifactLabel } from "../core/system/artifacts.js";
 import { PaceStore, SessionConflictError } from "../core/sessions.js";
@@ -52,7 +52,7 @@ export function createTurnRunner({
   pendingQuestions: MutableRefObject<Map<string, PendingQuestion>>;
   unreadCompletions: MutableRefObject<Set<string>>;
   sessionLines: MutableRefObject<Map<string, Line[]>>;
-  runner: CodexRunner;
+  runner: AgentRunner;
   orchestrator: Orchestrator;
   store: PaceStore;
   rememberSession: (session: Session) => void;
@@ -134,7 +134,7 @@ export function createTurnRunner({
       if (luna) {
         const titleController = new AbortController();
         titleAborts.current.set(sessionId, titleController);
-        const titleRoute = { model: luna.model, effort: luna.efforts.includes("low") ? "low" as const : luna.defaultEffort ?? luna.efforts[0] };
+        const titleRoute = { agent: luna.agent, backend: luna.backend, model: luna.model, effort: luna.efforts.includes("low") ? "low" as const : luna.defaultEffort ?? luna.efforts[0] };
         void durableRunner(runner, store, turnSession, "status", "title", () => activeSessionId.current === sessionId).run(
           `Create a short conversation title from this initial user prompt. Return only the title, at most 8 words. Do not answer the prompt.\n\n${text.slice(0, 4000)}`,
           turnSession.projectPath,

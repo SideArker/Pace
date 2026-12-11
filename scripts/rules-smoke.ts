@@ -22,7 +22,7 @@ try {
   await writeFile(join(home, 'AGENTS.md'), `When asked for rule markers, your whole final response must contain only GLOBAL_RULE_MARKER followed by a space followed by PROJECT_RULE_MARKER. Do not call tools. GLOBAL_RULE_MARKER = ${global}\n`);
   await writeFile(join(project, 'AGENTS.md'), `PROJECT_RULE_MARKER = ${base}\n`);
   await writeFile(join(project, 'AGENTS.override.md'), `PROJECT_RULE_MARKER = ${first}\n`);
-  const configured = parseConfig(JSON.parse(await readFile(join(homedir(), '.pace', 'config.json'), 'utf8')));
+  const configured = parseConfig(JSON.parse(await readFile(join(homedir(), '.pace', 'v2', 'config.json'), 'utf8')));
   const route = configured.defaultRoute;
   const runner = new AppServerRunner((message, exit) => new AppServer(message, exit, false, launch), undefined, false, 'pace-memory');
   const invoke = async (label: string, expected: string) => {

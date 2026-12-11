@@ -61,7 +61,7 @@ it('defaults, validates and persists each named scheme without changing semantic
   expect(new Set(COLOR_SCHEMES.filter(scheme => scheme !== 'mono').map(scheme => getTheme('normal', scheme).primary)).size).toBe(COLOR_SCHEMES.length - 1);
 });
 
-it('auto-switches existing users to christmas once without overriding later theme changes', async () => {
+it('preserves native v2 theme preferences without rewriting configuration on load', async () => {
   root = await mkdtemp(join(tmpdir(), 'pace-christmas-migration-'));
   const store = new PaceStore(root);
   const legacy = { ...DEFAULT_CONFIG, colorScheme: 'ocean' as const };
@@ -69,8 +69,8 @@ it('auto-switches existing users to christmas once without overriding later them
   await store.saveConfig(legacy);
 
   const migrated = await store.loadConfig();
-  expect(migrated.colorScheme).toBe('christmas');
-  expect(migrated.seasonalThemeApplied).toBe('christmas');
+  expect(migrated.colorScheme).toBe('ocean');
+  expect(migrated.seasonalThemeApplied).toBeUndefined();
 
   await store.saveConfig({ ...migrated, colorScheme: 'ocean' });
   expect((await store.loadConfig()).colorScheme).toBe('ocean');
@@ -165,7 +165,7 @@ it('explains unknown account windows, stale data and unavailable price estimates
   expect(output).toContain('last reading');
   expect(limits).toEqual(original);
   const usage = { input_tokens: 1234, output_tokens: 45, cached_input_tokens: 0, cache_write_input_tokens: 0, reasoning_output_tokens: 0 };
-  const text = formatLiveUsage(usage, { model: 'unpriced-model' });
+  const text = formatLiveUsage(usage, { agent: "codex", backend: "app-server", model: 'unpriced-model'  });
   expect(text).toContain('1.2k input tokens · 45 output tokens');
   expect(text).toContain('API estimate unavailable');
   expect(text).not.toContain('$0');

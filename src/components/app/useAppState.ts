@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { Progress } from "../../integrations/codex.js";
+import type { Progress } from "../../core/agent.js";
 import type { Config, OperationIntent, QueuedOperation, Session } from "../../shared/types.js";
 import type { Skill } from "../../core/system/skills.js";
 import type { RemoteHost } from "../../remote/server.js";

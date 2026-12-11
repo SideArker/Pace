@@ -3,12 +3,12 @@ import { prepareTurnPrompt, prepareRunnerPrompt } from '../core/orchestrator-pro
 import { DEFAULT_ROUTING_PROMPTS } from '../core/routing/routing-prompts.js';
 import { PaceStore, newSession } from '../core/sessions.js';
 import { durableRunner, ensureTask } from '../core/task-execution.js';
-import type { CodexRunner, Progress } from '../integrations/codex-types.js';
+import type { AgentRunner, Progress } from "../core/agent.js";
 import type { Route } from '../shared/types.js';
 
 /** Fixed-route experiment using the production prompt, attempt, recall and capture paths. */
 export async function runMemoryAgent({ prompt, workspace, baseDir, route, runner, signal, memory, progress = () => {} }: {
-  prompt: string; workspace: string; baseDir: string; route: Route; runner: CodexRunner; signal?: AbortSignal; memory: boolean; progress?: (event: Progress) => void;
+  prompt: string; workspace: string; baseDir: string; route: Route; runner: AgentRunner; signal?: AbortSignal; memory: boolean; progress?: (event: Progress) => void;
 }) {
   const store = new PaceStore(baseDir), session = newSession(workspace, 'manual'); session.route = route;
   session.activeTask = { id: randomUUID(), originalRequest: prompt.slice(0, 8000), instructions: [] }; ensureTask(session, 'single', 'user');

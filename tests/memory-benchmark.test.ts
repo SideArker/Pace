@@ -15,7 +15,7 @@ import { checkMemoryIsolation, isolatedCommand, isolatedAppServer } from '../src
 import { preflight } from '../src/benchmark/preflight.js';
 import { hash, inventory } from '../src/benchmark/storage.js';
 import { familyComparisons, memorySummary } from '../src/benchmark/results.js';
-import type { CodexRunner } from '../src/integrations/codex-types.js';
+import type { AgentRunner } from "../src/core/agent.js";
 
 const backend = vi.hoisted(() => new Map<string, Map<string, string>>());
 vi.mock('../src/integrations/basic-memory.js', async original => ({ ...await original<typeof import('../src/integrations/basic-memory.js')>(),
@@ -48,7 +48,7 @@ it('freezes and imports sources into a fresh namespace, preserving relations and
   const sourcePath = join(root, 'source'), targetPath = join(root, 'target'); await mkdir(sourcePath); await mkdir(targetPath);
   const sourceConfig = await candidateMemory(sourcePath, join(root, 'source-notes'), '/mock/basic-memory', join(root, 'source-store'));
   const store = new PaceStore(join(root, 'source-store')), session = newSession(sourcePath, 'manual'), attemptId = randomUUID();
-  session.attempts = [{ id: attemptId, taskId: 'history', generation: 1, role: 'main', stage: 'final', status: 'completed', route: {}, observations: [], startedAt: '2026-01-01T00:00:00.000Z' }]; await store.save(session);
+  session.attempts = [{ id: attemptId, taskId: 'history', generation: 1, role: 'main', stage: 'final', status: 'completed', route: { agent: "codex", backend: "app-server" }, observations: [], startedAt: '2026-01-01T00:00:00.000Z' }]; await store.save(session);
   const scope = { config: sourceConfig, baseDir: store.baseDir, sessionId: session.id, taskId: 'history', attemptId, role: 'main' as const, startedAt: session.attempts[0]!.startedAt, branch: 'main' };
   const access = new MemoryAccess(scope);
   const first = await access.remember({ key: 'first', type: 'observation', content: 'Earlier fictional module observation' }); await finishMemoryAttempt(scope, true);
@@ -90,7 +90,7 @@ it.skipIf(process.platform !== 'linux')('blocks host, Git and network leakage an
   // Runs real command/exec probes (no model): host, auth, symlink, network denial and workspace writes.
   const launch = await isolatedAppServer(workspace, join(root, 'agent-probe')); expect(launch.cwd).toBe(workspace);
   const modes: boolean[] = [], usage = { input_tokens: 100, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 };
-  const fake: CodexRunner = { run: vi.fn(async (prompt, cwd, route, _thread, progress, _signal, _mode, _folders, _approval, _artifacts, memory) => {
+  const fake: AgentRunner = { run: vi.fn(async (prompt, cwd, route, _thread, progress, _signal, _mode, _folders, _approval, _artifacts, memory) => {
     modes.push(!!memory?.scope); await progress({ kind: 'prompt', threadId: randomUUID(), input: [{ type: 'text', text: prompt }] });
     await writeFile(join(cwd, 'src/queue.mjs'), "export async function deliver(tasks,retries=0){const r=[];for(const task of tasks){let a=0;for(;;){try{r.push(await task());break}catch(e){if(a++>=retries)throw e}}}return r}");
     return { threadId: randomUUID(), completed: true, route, usage, result: 'Fixed independent retry counts' };

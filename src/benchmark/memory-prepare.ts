@@ -41,8 +41,8 @@ export async function prepareMemoryDataset(executable: string, signal?: AbortSig
       const launch = await isolatedAppServer(workspace, join(root, `agent-${i}`));
       const runner = new AppServerRunner((message, exit) => new AppServer(message, exit, false, launch), undefined, false, 'pace-memory-history');
       const callStart = performance.now();
-      const result = await runMemoryAgent({ prompt: suite.preparation[i]!, workspace, baseDir: base, route: suite.route, runner, memory: true, signal });
-      const call = redactTrace({ prompt: suite.preparation[i], ...result.execution, durationMs: Math.round(performance.now() - callStart), costUsd: costForUsage(suite.route, result.execution.usage) ?? null });
+      const result = await runMemoryAgent({ prompt: suite.preparation[i]!, workspace, baseDir: base, route: { agent: "codex", backend: "app-server", ...suite.route }, runner, memory: true, signal });
+      const call = redactTrace({ prompt: suite.preparation[i], ...result.execution, durationMs: Math.round(performance.now() - callStart), costUsd: costForUsage({ agent: "codex", backend: "app-server", ...suite.route }, result.execution.usage) ?? null });
       calls.push(call); await atomicJson(join(repository, 'history', `${i + 1}.json`), call);
       const changes = (await fixture.git('status', '--porcelain')).trim();
       if (changes) {

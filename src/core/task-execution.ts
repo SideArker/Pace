@@ -1,9 +1,12 @@
+import { contextKey } from "./context.js";
+import { effectiveAgentRoute, prepareAgentSession, rememberAgentSession } from "./agent-context.js";
+import { sameAgent } from "../shared/config.js";
 import { recordPublicProgress, publicText, publicFailure, finishPublic } from "./public-transcript.js";
 import { taskCriteria } from "./task-assessment.js";
 import { randomUUID } from "node:crypto";
 import type { AgentRole, Session, StageAttempt, WorkflowShape } from "../shared/types.js";
-import type { CodexRunner, Execution, Progress } from "../integrations/codex-types.js";
-import { CodexRunError } from "../integrations/codex-types.js";
+import type { AgentRunner, Execution, Progress } from "./agent.js";
+import { AgentRunError } from "./agent.js";
 import { registerActiveAttempt, type PaceStore } from "./sessions.js";
 import { costForUsage, PRICE_SNAPSHOT } from "./routing/pricing.js";
 import { updateAgentTasks } from "./tasks.js";
@@ -29,15 +32,36 @@ export function ensureTask(session: Session, shape: WorkflowShape, source: "vex"
 }
 /** Every model invocation has a durable start and terminal record, independent of visible history. */
 export function durableRunner(
-  runner: CodexRunner, store: PaceStore, session: Session, role: AgentRole, stage: string,
+  runner: AgentRunner, store: PaceStore, session: Session, role: AgentRole, stage: string,
   activate: boolean | (() => boolean), after?: (attemptId: string) => Promise<void>,
   created?: (attemptId: string) => void,
   resolvedMemory?: ResolvedMemory,
   publicRequest?: StageAttempt["publicRequest"],
   publicBefore?: import("../shared/types.js").PublicEntry[],
-): CodexRunner {
+): AgentRunner {
   return { async run(...args) {
-    const [, , route, threadId, output, signal] = args;
+    const [, , selectedRoute, requestedId, output, signal] = args;
+    const route = effectiveAgentRoute(session, role, selectedRoute);
+    args[2] = route;
+    if (runner.identity && !sameAgent(runner.identity, route)) throw new Error("Selected route belongs to another agent/backend");
+    if (route.selection === "vex") throw new Error("Resolve delegated settings before starting an attempt");
+    if (role === "status" && requestedId && session.agentSession?.id === requestedId && !sameAgent(session.agentSession, route))
+      throw new Error("Native session belongs to another agent/backend");
+    const prepared = role === "status" ? { threadId: requestedId, handoff: "" } : prepareAgentSession(session, role, route, requestedId);
+    const threadId = prepared.threadId;
+    args[3] = threadId;
+    const evidence = `Full public evidence and artifact paths: ${store.sessionDir(session.projectPath)}/${session.id}.json`;
+    if (prepared.handoff) args[0] = `${prepared.handoff}${evidence}\n\n${args[0]}`;
+    else if (!threadId && session.turns.length) args[0] += `\n\n${evidence}`;
+    if (role === "main") {
+      session.route = structuredClone(route);
+      session.threadId = threadId;
+      session.agentSession = threadId ? { agent: route.agent, backend: route.backend, id: threadId } : undefined;
+    }
+    if (role === "verifier" && session.verifier) {
+      session.verifier.threadId = threadId;
+      session.verifier.agentSession = threadId ? { agent: route.agent, backend: route.backend, id: threadId } : undefined;
+    }
     const started = performance.now();
     const id = randomUUID();
     let memoryScope: MemoryScope | undefined;
@@ -48,7 +72,8 @@ export function durableRunner(
       taskCriteria: structuredClone(taskCriteria(session.activeTask)),
       pricing: structuredClone(PRICE_SNAPSHOT),
       id, taskId, generation: session.activeTask?.workflow?.generation ?? 0, role, stage,
-      status: "running", route: { ...route }, threadId, startedAt: new Date().toISOString(), observations: [],
+      agentSession: threadId ? { agent: route.agent, backend: route.backend, id: threadId } : undefined,
+      status: "running", route: structuredClone(route), threadId, startedAt: new Date().toISOString(), observations: [],
     };
     session.attempts = [...(session.attempts ?? []), record];
     const releaseAttempt = registerActiveAttempt(session, id);
@@ -92,11 +117,18 @@ export function durableRunner(
         throw error;
       }
     };
+    let acceptingProgress = true;
     const progress = (raw: Progress) => {
+      if (!acceptingProgress) return;
       const event = recordPublicProgress(session, current(), raw);
       const attempt = current();
       if (event.kind === "process") return lease.registerChild(event.pid).then(async () => { attempt.owner = structuredClone(lease.owner); await saveProgress(); });
-      if (event.kind === "thread") attempt.threadId = event.text;
+      if (event.kind === "thread") {
+        attempt.threadId = event.text;
+        attempt.agentSession = rememberAgentSession(session, role, route, event.text, false);
+        if (role === "main") { session.agentSession = attempt.agentSession; session.threadId = event.text; }
+        if (role === "verifier" && session.verifier) { session.verifier.agentSession = attempt.agentSession; session.verifier.threadId = event.text; }
+      }
       if (event.kind === "activity") {
         const index = activityObservations.get(event.id) ?? attempt.observations.length;
         activityObservations.set(event.id, index);
@@ -138,39 +170,49 @@ export function durableRunner(
         }
       }
       try {
-        execution = await runner.run(...[...args.slice(0, 4), progress, ...args.slice(5)] as Parameters<CodexRunner["run"]>);
-        if (!execution.completed) throw new CodexRunError("Codex invocation did not complete", execution.usage, execution.context,
+        execution = await runner.run(...[...args.slice(0, 4), progress, ...args.slice(5)] as Parameters<AgentRunner["run"]>);
+        if (!execution.completed) throw new AgentRunError("Agent invocation did not complete", execution.usage, execution.context,
           { threadId: execution.threadId, turnId: execution.turnId, route: execution.route ?? route, knownUsage: execution.knownUsage, usageComplete: execution.usageComplete ?? !!execution.usage });
       } catch (error) {
+        acceptingProgress = false;
         error = publicFailure(session, error);
         const attempt = current();
         attempt.status = signal?.aborted ? "cancelled" : "failed";
         attempt.error = publicText(session, String(error));
         finishPublic(attempt);
-        if (error instanceof CodexRunError) {
+        if (error instanceof AgentRunError) {
           attempt.usage = error.usage; attempt.knownUsage = error.accounting?.knownUsage ?? error.usage;
           attempt.usageComplete = error.accounting?.usageComplete ?? !!error.usage;
           attempt.threadId = error.accounting?.threadId ?? attempt.threadId; attempt.turnId = error.accounting?.turnId;
         }
+        attempt.agentSession = rememberAgentSession(session, role, route, attempt.threadId, false);
+        if (role === "main") { session.agentSession = attempt.agentSession; session.threadId = attempt.threadId; }
+        if (role === "verifier" && session.verifier) { session.verifier.agentSession = attempt.agentSession; session.verifier.threadId = attempt.threadId; }
         finish(attempt, started);
         setStageStatus(attempt.status);
         await persistResult();
-        if (memoryScope) await finishMemoryAttempt(memoryScope, false).catch(error => progress({ kind: 'system', text: `Memory capture degraded: ${String(error)}` }));
+        if (memoryScope) await finishMemoryAttempt(memoryScope, false).catch(error => output({ kind: "system", text: `Memory capture degraded: ${publicText(session, String(error))}`, taskId, role, attemptId: id }));
         throw error;
       }
+      acceptingProgress = false;
       const attempt = current();
       attempt.status = signal?.aborted ? "cancelled" : execution.completed ? "completed" : "failed";
-      execution = { ...execution, result: publicText(session, execution.result) };
+      execution = { ...execution, route: execution.route ?? route, result: publicText(session, execution.result) };
       finishPublic(attempt, execution.result);
       attempt.result = execution.result; attempt.threadId = execution.threadId ?? attempt.threadId; attempt.turnId = execution.turnId;
       attempt.usage = execution.usage; attempt.knownUsage = execution.knownUsage ?? execution.usage;
       attempt.usageComplete = execution.usageComplete ?? !!execution.usage;
       if (lastMessageObservation === undefined || attempt.observations[lastMessageObservation]?.text !== execution.result)
         attempt.observations.push({ kind: "answer", text: execution.result });
+      attempt.agentSession = rememberAgentSession(session, role, route, attempt.threadId, true);
+      execution.agentSession = attempt.agentSession;
+      if (role === "main") session.agentSession = attempt.agentSession;
+      if (role === "verifier" && session.verifier) { session.verifier.agentSession = attempt.agentSession; session.verifier.threadId = attempt.threadId; }
+      if (role === "main" && session.activeTask?.workflow) session.activeTask.workflow.mainAgentSession = attempt.agentSession;
       finish(attempt, started);
       setStageStatus(attempt.status);
       await persistResult();
-      if (memoryScope) await finishMemoryAttempt(memoryScope, true).catch(error => progress({ kind: 'system', text: `Memory capture degraded: ${String(error)}` }));
+      if (memoryScope) await finishMemoryAttempt(memoryScope, true).catch(error => output({ kind: "system", text: `Memory capture degraded: ${publicText(session, String(error))}`, taskId, role, attemptId: id }));
       await after?.(id);
       return execution;
     } finally {
@@ -196,16 +238,16 @@ export function taskAccounting(session: Session, taskId?: string) {
 /** Manual compaction changes context, but its inference cost belongs to the same ledger. */
 async function compactSessionUnlocked(
   store: PaceStore, session: Session,
-  runner: Pick<import("../integrations/app-server-runner.js").AppServerRunner, "compact">,
+  runner: { compact: NonNullable<AgentRunner["compact"]> },
   progress: (event: Progress) => void | Promise<void>, signal?: AbortSignal,
   activate: boolean | (() => boolean) = true,
 ) {
-  if (!session.threadId) throw new Error("No Codex thread to compact");
+  if (!session.threadId) throw new Error("No agent session to compact");
   const threadId = session.threadId;
   const route = { ...session.route };
   let result: Awaited<ReturnType<typeof runner.compact>> | undefined;
   let attemptId: string | undefined;
-  const adapter: CodexRunner = { run: async (_prompt, project, selected, _thread, callback) => {
+  const adapter: AgentRunner = { run: async (_prompt, project, selected, _thread, callback) => {
     result = await runner.compact(threadId, project, selected, callback, signal);
     return { ...result, result: result.error ?? `Compaction ${result.outcome}`, completed: result.outcome === "completed" };
   } };
@@ -216,11 +258,11 @@ async function compactSessionUnlocked(
   }
   const attempt = session.attempts!.find(item => item.id === attemptId)!;
   session.compactions = [...(session.compactions ?? []), {
-    at: attempt.finishedAt!, attemptId, threadId, route, durationMs: result!.durationMs, outcome: result!.outcome,
+    at: attempt.finishedAt!, attemptId, threadId, agentSession: attempt.agentSession, route, durationMs: result!.durationMs, outcome: result!.outcome,
     usage: attempt.usage, knownUsage: attempt.knownUsage, usageComplete: attempt.usageComplete,
     estimatedCostUsd: attempt.estimatedCostUsd, knownCostUsd: attempt.knownCostUsd, error: result!.error,
   }].slice(-50);
-  if (session.contextByThread) delete session.contextByThread[threadId];
+  if (session.contextByThread) delete session.contextByThread[contextKey(route, threadId)];
   await requiredSave(store, session, activate);
   return result!;
 }

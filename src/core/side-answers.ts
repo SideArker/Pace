@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Config, Session } from "../shared/types.js";
-import type { Progress } from "../integrations/codex-types.js";
+import type { Progress } from "./agent.js";
 import type { Orchestrator, TurnOutcome, RoutingRecord } from "./orchestrator.js";
 import { loadRoutingPrompts } from "./routing/routing-prompts.js";
 import { stageRequest } from "./vex/requests.js";
@@ -106,7 +106,7 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
     }
     route = enabled.some(model => model.model === config.defaultRoute.model && model.efforts.includes(config.defaultRoute.effort!))
       ? config.defaultRoute : enabled.some(model => model.model === session.route.model && model.efforts.includes(session.route.effort!))
-        ? session.route : { model: enabled[0]!.model, effort: enabled[0]!.efforts[0]! };
+        ? session.route : { agent: enabled[0]!.agent, backend: enabled[0]!.backend, model: enabled[0]!.model, effort: enabled[0]!.efforts[0]! };
     session.controlDecisions.push({ id: randomUUID(), source: "policy", contextAction: "continue", choice: `${route.model}:${route.effort}`, confidence: 0, probabilities: {}, requests: 0, durationMs: 0, objective: prompts.side.objective, role: "aside", stage: "aside", taskId: session.activeTask?.id, at: snapshotAt });
     progress({ kind: "system", text: `Vex unavailable for side answer; using ${route.model} at ${route.effort} reasoning.` });
     await requiredSave(orchestrator.store, session, activate);
@@ -121,8 +121,9 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
       buildAsidePrompt(question, session, prompts.side.instruction, snapshotAt),
       session.projectPath, route, undefined, progress, signal, "side", [], config.approvalMode,
     );
+    route = execution.route ?? route;
     const attempt = session.attempts!.find(item => item.id === asideAttemptId)!;
-    session.sideAnswers = [...(session.sideAnswers ?? []), { id, taskId: session.activeTask?.id, attemptId: attempt.id, question, snapshotAt, route, result: execution.result, threadId: execution.threadId }];
+    session.sideAnswers = [...(session.sideAnswers ?? []), { id, taskId: session.activeTask?.id, attemptId: attempt.id, question, snapshotAt, route, result: execution.result, threadId: execution.threadId, agentSession: execution.agentSession }];
     await requiredSave(orchestrator.store, session, activate);
     // Refresh the caller through its concrete changes, preserving any main work
     // made while this isolated snapshot was running.
@@ -131,7 +132,7 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
   } catch (error) {
     if (error instanceof TransitionSaveError) throw error;
     const attempt = session.attempts!.find(item => item.id === asideAttemptId);
-    if (attempt) { session.sideAnswers = [...(session.sideAnswers ?? []), { id, taskId: session.activeTask?.id, attemptId: attempt.id, question, snapshotAt, route, error: String(error), threadId: attempt.threadId }]; await requiredSave(orchestrator.store, session, activate); await requiredSave(orchestrator.store, source, activate); }
+    if (attempt) { session.sideAnswers = [...(session.sideAnswers ?? []), { id, taskId: session.activeTask?.id, attemptId: attempt.id, question, snapshotAt, route, error: String(error), threadId: attempt.threadId, agentSession: attempt.agentSession }]; await requiredSave(orchestrator.store, session, activate); await requiredSave(orchestrator.store, source, activate); }
     throw error;
   }
 }

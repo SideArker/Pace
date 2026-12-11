@@ -28,7 +28,7 @@ it("creates an editable routing file and applies changes to Vex requests", async
   edited.modelCapabilities["gpt-6-sol"] = "Custom Sol description";
   await writeFile(path, JSON.stringify(edited));
   const prompts = loadRoutingPrompts(dir);
-  const models: Config["models"] = [{ model: "gpt-6-sol", efforts: ["high"] }];
+  const models: Config["models"] = [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }];
   const shape = shapeRequest("work", [], models, prompts);
   const stage = stageRequest("work", [], models, "complete", undefined, models, prompts);
   expect(shape.question).toBe("Choose my workflow");
@@ -168,7 +168,7 @@ it("passes customized routing and handoff instructions through a turn", async ()
       ? JSON.stringify({ summary: "Found files", findings: [], nextSteps: [], checks: [], risks: [] })
       : "done", completed: true };
   } };
-  const config: Config = { routingMode: "auto", defaultRoute: { model: "gpt-6.1-sol", effort: "medium" }, models: [{ model: "gpt-6-luna", efforts: ["low"] }, { model: "gpt-6.1-sol", efforts: ["medium"] }] };
+  const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-luna", efforts: ["low"] }, { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium"] }] };
   await new Orchestrator(new PaceStore(dir), runner, vex).turn("work", newSession(dir, "auto"), config, () => {});
   expect(requests[0]?.question).toBe("Custom workflow question");
   expect(requests[1]?.context.stageObjective).toBe("Custom scout stage");

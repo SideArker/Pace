@@ -1,6 +1,6 @@
 import { questionDraft, clearQuestionDraft } from "../question-draft.js";
-import type { ApprovalDecision, Progress } from "../../integrations/codex.js";
-import type { UserAnswers } from "../../integrations/codex-types.js";
+import type { ApprovalDecision, Progress } from "../../core/agent.js";
+import type { UserAnswers } from "../../core/agent.js";
 import type { PendingApproval, PendingQuestion } from "../turn-runner.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { AppState } from "./useAppState.js";

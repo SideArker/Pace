@@ -7,7 +7,7 @@ import { singleVex } from "./routing-fixture.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
 import { PaceStore, newSession, retryableTurn } from "../src/core/sessions.js";
-import type { CodexRunner } from "../src/integrations/codex.js";
+import type { AgentRunner } from "../src/core/agent.js";
 import type { Config } from "../src/shared/types.js";
 
 let dir: string;
@@ -17,12 +17,12 @@ it("saves a usage-limited request, holds queued prompts, and resumes safely", as
   dir = await mkdtemp(join(tmpdir(), "pace-retry-"));
   const session = newSession("/example/project", "manual");
   session.title = "CSV export";
-  session.route = { model: "gpt-6-sol", effort: "high" };
-  const config: Config = { routingMode: "manual", defaultRoute: session.route, models: [{ model: "gpt-6-sol", efforts: ["high"] }] };
+  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }] };
   const queue = new PromptQueue();
   queue.add(session.id, "Follow-up request");
   const calls: string[] = [];
-  const runner: CodexRunner = { async run(prompt) {
+  const runner: AgentRunner = { async run(prompt) {
     calls.push(prompt);
     if (calls.length === 1) throw new Error("You've hit your usage limit. Try again at 8:21 PM.");
     return { threadId: "thread-1", result: "Finished", completed: true };
@@ -58,15 +58,15 @@ it("retries a failed turn after reload without losing its thread, history, or fi
   dir = await mkdtemp(join(tmpdir(), "pace-retry-"));
   const session = newSession(dir, "manual");
   session.title = "Feature";
-  session.route = { model: "gpt-6-sol", effort: "high" };
+  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
   session.threadId = "thread-1";
   session.turns.push({ prompt: "Earlier request", result: "Earlier result", at: new Date().toISOString() });
-  const config: Config = { routingMode: "manual", defaultRoute: session.route, models: [{ model: "gpt-6-sol", efforts: ["high"] }] };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }] };
   const calls: { prompt: string; threadId: string | undefined }[] = [];
   const queue = new PromptQueue();
   queue.add(session.id, "Queued follow-up");
   const file = join(dir, "feature.txt");
-  const runner: CodexRunner = { async run(prompt, _project, _route, threadId) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, threadId) {
     calls.push({ prompt, threadId });
     if (calls.length === 1) {
       await writeFile(file, "partial work");
@@ -121,11 +121,11 @@ it("retries a failed turn after reload without losing its thread, history, or fi
 it("restores completed conversation when a connection fails before a thread starts", async () => {
   dir = await mkdtemp(join(tmpdir(), "pace-retry-"));
   const session = newSession(dir, "manual");
-  session.route = { model: "gpt-6-sol", effort: "high" };
+  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
   session.turns.push({ prompt: "Earlier request", result: "Earlier result", at: new Date().toISOString() });
-  const config: Config = { routingMode: "manual", defaultRoute: session.route, models: [{ model: "gpt-6-sol", efforts: ["high"] }] };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }] };
   const calls: string[] = [];
-  const runner: CodexRunner = { async run(prompt, _project, _route, threadId) {
+  const runner: AgentRunner = { async run(prompt, _project, _route, threadId) {
     expect(threadId).toBeUndefined();
     calls.push(prompt);
     if (calls.length === 1) throw new Error("internet connection down");
@@ -145,9 +145,9 @@ it("restores completed conversation when a connection fails before a thread star
 it("adds intermediate and final agent messages to the transcript in chronological order", async () => {
   dir = await mkdtemp(join(tmpdir(), "pace-turn-messages-"));
   const session = newSession(dir, "manual");
-  session.route = { model: "gpt-6-sol", effort: "high" };
-  const config: Config = { routingMode: "manual", defaultRoute: session.route, models: [{ model: "gpt-6-sol", efforts: ["high"] }] };
-  const runner: CodexRunner = { async run(_prompt, _project, _route, _threadId, onProgress) {
+  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["high"] }] };
+  const runner: AgentRunner = { async run(_prompt, _project, _route, _threadId, onProgress) {
     await onProgress({ kind: "message", text: "Checking directory first." });
     await onProgress({ kind: "activity", id: "cmd-1", category: "command", title: "Ran: ls", completed: true });
     await onProgress({ kind: "message", text: "Finished analysis." });

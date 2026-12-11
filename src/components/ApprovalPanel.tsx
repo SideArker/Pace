@@ -1,6 +1,6 @@
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
-import type { Progress } from "../integrations/codex.js";
+import type { Progress } from "../core/agent.js";
 import { displayCommand } from "./shell-runner.js";
 
 export function ApprovalPanel({ approval }: { approval: Extract<Progress, { kind: "approval" }> }) {

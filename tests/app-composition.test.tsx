@@ -161,7 +161,7 @@ for (const menu of [false, true]) it(`selects manual routing through ${menu ? "t
     }
     const session = ui.save.mock.calls[0]![0];
     expect(await isolated.load(session.projectPath, session.id)).toMatchObject({ routingMode: "manual", turns: [],
-      ...(menu ? { manualWorkflow: { shape: "single", routes: { final: { model: "gpt-6.2-sol", effort: "high" } } } } : { route: { model: "gpt-6.2-sol", effort: "high" } }),
+      ...(menu ? { manualWorkflow: { shape: "single", routes: { final: { agent: "codex", backend: "app-server", model: "gpt-6.2-sol", effort: "high" } } } } : { route: { agent: "codex", backend: "app-server", model: "gpt-6.2-sol", effort: "high" } }),
     });
     expect(turn).not.toHaveBeenCalled();
   } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true }); }
@@ -904,7 +904,7 @@ it('suspends an explicit menu for a new question and restores it after the answe
 it('retains pending question drafts and confirmations across conversation switches and a foreground approval', async () => {
   const ui = await mount();
   vi.spyOn(PaceStore.prototype, 'activate').mockResolvedValue();
-  const callbacks = new Map<string, (event: import('../src/integrations/codex-types.js').Progress) => void>();
+  const callbacks = new Map<string, (event: import("../src/core/agent.js").Progress) => void>();
   const answers: Record<string, unknown> = {};
   vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (prompt, session, _config, progress) => {
     if (prompt === 'seed') { session.turns.push({ prompt, result: 'Seed completed', at: new Date().toISOString() }); return { session, result: 'Seed completed', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] }; }
@@ -936,7 +936,7 @@ it('retains pending question drafts and confirmations across conversation switch
 it.each([{ columns: 40, rows: 10 }, { columns: 80, rows: 24 }])('prints every message to native scrollback behind a running tool at $columns × $rows', async dimensions => {
   const ui = await mount(dimensions);
   let finish!: () => void;
-  let progress!: (event: import('../src/integrations/codex-types.js').Progress) => void;
+  let progress!: (event: import("../src/core/agent.js").Progress) => void;
   vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, output) => {
     progress = output;
     output({ kind: 'activity', id: 'tool', category: 'tool', title: 'Long-running fixture tool', completed: false });

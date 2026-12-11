@@ -1,7 +1,7 @@
 import type { ApprovalMode, Route, Usage } from "../shared/types.js";
 import { turnImageInput } from "./image-input.js";
 import { isRecord } from "../shared/config.js";
-import type { RunnerMode } from "./codex-types.js";
+import type { RunnerMode } from "../core/agent.js";
 export function appUsage(value: unknown): Usage | undefined {
   if (!isRecord(value)) return undefined;
   const last = isRecord(value.last) ? value.last : value;

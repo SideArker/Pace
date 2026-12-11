@@ -22,7 +22,7 @@ describe("large complete scout reports", () => {
     expect(handoff.length).toBeGreaterThan(20_000);
     expect(JSON.parse(handoff)).toEqual(report());
     const session = newSession("/project", "manual");
-    session.turns = [false, true].map(failed => ({ prompt: "Inspect", result: failed ? "Interrupted" : "Done", at: "2026-10-27", failed, scoutHandoff: handoff, stages: [{ objective: "Scout", route: {}, durationMs: 1, handoff }] }));
+    session.turns = [false, true].map(failed => ({ prompt: "Inspect", result: failed ? "Interrupted" : "Done", at: "2026-10-27", failed, scoutHandoff: handoff, stages: [{ objective: "Scout", route: { agent: "codex", backend: "app-server" }, durationMs: 1, handoff }] }));
     const loaded = parseSession(JSON.parse(JSON.stringify(session)), "/project")!;
     const { lines } = linesFromSession(loaded, 1, x => x);
     expect(lines.filter(line => line.role === "handoff").map(line => line.text)).toEqual([handoff, handoff]);
@@ -73,7 +73,7 @@ it("reserves room for a pending question or approval without reducing the queued
 
 it("keeps positive/negative workflow examples protected within the Vex budget", () => {
   for (const request of ["Inspect routing, persistence and UI, then implement fixes", "Capture app screenshots using Argent and compare navigation", "Review this focused diff for correctness"]) {
-    const shape = shapeRequest(request, [], [{ model: "gpt-6.1-sol", efforts: ["medium"] }]);
+    const shape = shapeRequest(request, [], [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium"] }]);
     const result = projectVexRequest(shape);
     expect(result.request.options).toEqual(shape.options);
     expect(result.projection.requiredEvidenceOmitted).toBe(false);
@@ -118,7 +118,7 @@ it("captures final transport input separately from Vex and redacts secret values
     await progress({ kind: "prompt", threadId: "new-thread", input: [{ type: "text", text: "Actual input with artifact instruction" }] });
     return { completed: true, result: "done", threadId: "new-thread" };
   } }, trace);
-  await runner.run("Assembled input", "/project", {}, undefined, () => {});
+  await runner.run("Assembled input", "/project", { agent: "codex", backend: "app-server" }, undefined, () => {});
   const session = newSession("/project", "manual");
   session.turns = [{ prompt: "User", result: "done", at: "now", promptTrace: trace }];
   expect(trace.calls[0]?.input).toEqual([{ type: "text", text: "Actual input with artifact instruction" }]);
@@ -133,8 +133,8 @@ it("passes available app skill guidance to the scout and the entire large valida
   const { DEFAULT_ROUTING_PROMPTS } = await import('../src/core/routing/routing-prompts.js');
   const { prepareTurnPrompt } = await import('../src/core/orchestrator-prompts.js');
   let received = '';
-  const handoff = await runPlanningStage({ request: 'Inspect the app and capture requested screenshots with Argent', routingTurns: [], enabled: [{ model: "fixture", efforts: ["low"] }], prompts: DEFAULT_ROUTING_PROMPTS,
-    choose: async () => { throw Error('Fixed route'); }, routeOverride: { model: 'fixture', effort: 'low' },
+  const handoff = await runPlanningStage({ request: 'Inspect the app and capture requested screenshots with Argent', routingTurns: [], enabled: [{ agent: "codex", backend: "app-server", model: "fixture", efforts: ["low"] }], prompts: DEFAULT_ROUTING_PROMPTS,
+    choose: async () => { throw Error('Fixed route'); }, routeOverride: { agent: "codex", backend: "app-server", model: 'fixture', effort: 'low' },
     runner: { run: async prompt => { received = prompt; return { completed: true, result: JSON.stringify(report()) }; } },
     session: { projectPath: '/project' }, onProgress: () => {}, stages: [],
     skills: [{ name: 'argent-device-interact', description: 'App screenshots and inspection', path: '/skills/argent-device-interact/SKILL.md' }],

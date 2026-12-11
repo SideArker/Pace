@@ -1,10 +1,11 @@
+import { EFFORTS } from "../shared/config.js";
 import type { ApprovalMode, Route } from "../shared/types.js";
 import { PACE_VERSION } from "../shared/version.js";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Usage } from "../shared/types.js";
-import { CodexRunError, type ApprovalDecision, type CodexRunner, type Execution, type Progress, type RunnerMode, type UserAnswers } from "./codex-types.js";
+import { AgentRunError, type ApprovalDecision, type AgentRunner, type Execution, type Progress, type RunnerMode, type UserAnswers } from "../core/agent.js";
 import { AppServer, isRecord, type AppServerConnection, type JsonRecord } from "./app-server-process.js";
 import { appServerThreadParams, appServerTurnParams } from "./app-server-protocol.js";
 import { fileChangeProgress } from "./codex-events.js";
@@ -17,23 +18,16 @@ import { globalMemoryPrompt } from '../core/memory/global.js';
 import { MEMORY_POLICY } from '../core/memory/config.js';
 
 type RpcMessage = { id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { message?: string } };
-export type CompactionResult = {
-  threadId: string;
-  outcome: "completed" | "failed" | "cancelled";
-  durationMs: number;
-  usage?: Usage;
-  error?: string;
-  turnId?: string;
-  route: Route;
-  knownUsage?: Usage;
-  usageComplete: boolean;
-};
+export type { CompactionResult } from "../core/agent.js";
+import type { CompactionResult } from "../core/agent.js";
 
 function eventTurnId(params: JsonRecord): unknown {
   return isRecord(params.turn) ? params.turn.id : params.turnId;
 }
 
-export class AppServerRunner implements CodexRunner {
+export class AppServerRunner implements AgentRunner {
+  readonly identity = { agent: "codex", backend: "app-server" };
+  readonly capabilities = Object.fromEntries(["streaming", "resume", "questions", "approvals", "images", "steering", "compaction", "memory"].map(feature => [feature, { status: "available" as const }]));
   constructor(
     private readonly createServer?: (
       onMessage: (message: RpcMessage) => void,
@@ -43,6 +37,14 @@ export class AppServerRunner implements CodexRunner {
     private readonly includeVex = true,
     private readonly permissionsProfile?: string,
   ) {}
+
+  private checkRoute(route: Route): void {
+    if (route.agent !== this.identity.agent || route.backend !== this.identity.backend || route.selection === "vex")
+      throw new Error("This adapter only executes concrete codex/app-server routes");
+    if (route.effort && !EFFORTS.includes(route.effort)) throw new Error("Unsupported Codex reasoning effort");
+    if (route.settings?.modeId || Object.keys(route.settings?.options ?? {}).length)
+      throw new Error("This native Codex adapter supports profileId and effort; other settings are unavailable");
+  }
 
   private server(onMessage: (message: RpcMessage) => void, onExit: (error: Error) => void): AppServerConnection {
     return this.createServer?.(onMessage, onExit) ?? new AppServer(onMessage, onExit, this.includeVex);
@@ -55,6 +57,7 @@ export class AppServerRunner implements CodexRunner {
     onProgress: (progress: Progress) => void | Promise<void>,
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
+    this.checkRoute(route);
     const started = performance.now();
     const accounting = new TurnUsage();
     const sourceRoute = { ...route };
@@ -137,7 +140,10 @@ export class AppServerRunner implements CodexRunner {
         capabilities: { experimentalApi: true },
       }));
       server.notify("initialized", {});
-      const response = await race(server.request("thread/resume", appServerThreadParams(cwd, route, threadId, "main")));
+      const params: Record<string, unknown> = appServerThreadParams(cwd, route, threadId, "main");
+      const profile = this.permissionsProfile ?? route.settings?.profileId;
+      if (profile) { delete params.sandbox; params.permissions = profile; }
+      const response = await race(server.request("thread/resume", params));
       const resumed = isRecord(response) && isRecord(response.thread) ? response.thread.id : undefined;
       if (resumed !== threadId) throw new Error("Codex resumed a different thread");
       if (isRecord(response) && isRecord(response.thread) && Array.isArray(response.thread.turns)) {
@@ -176,7 +182,7 @@ export class AppServerRunner implements CodexRunner {
     artifactWritableRoots: string[] = [],
     approvalMode: ApprovalMode = "request-approval",
     artifactDirectory?: string,
-    memoryOptions?: Parameters<CodexRunner['run']>[10],
+    memoryOptions?: Parameters<AgentRunner['run']>[10],
   ): Promise<Execution> {
     if (signal?.aborted) throw new Error("Turn cancelled");
     const memory = memoryOptions?.scope && !memoryOptions.disabled ? new MemoryAccess(memoryOptions.scope, undefined, signal) : undefined;
@@ -188,6 +194,7 @@ export class AppServerRunner implements CodexRunner {
     signal?.throwIfAborted();
     let result = "";
     const accounting = new TurnUsage();
+    this.checkRoute(route);
     const sourceRoute = { ...route };
     let activeThreadId: string | undefined;
     let activeTurnId: string | undefined;
@@ -333,7 +340,7 @@ export class AppServerRunner implements CodexRunner {
         if (parts.length) prompt += `\n\n${parts.join('\n\n')}`;
       }
       const threadParams: Record<string, unknown> = appServerThreadParams(cwd, route, threadId, mode, approvalMode);
-      if (this.permissionsProfile) { delete threadParams.sandbox; threadParams.permissions = this.permissionsProfile; }
+      if (this.permissionsProfile ?? route.settings?.profileId) { delete threadParams.sandbox; threadParams.permissions = this.permissionsProfile ?? route.settings?.profileId; }
       const threadResult = await awaitAbort(server.request(
         threadId ? "thread/resume" : "thread/start",
         { ...threadParams,
@@ -361,7 +368,7 @@ export class AppServerRunner implements CodexRunner {
         const turnParams: ReturnType<typeof appServerTurnParams> & { permissions?: string } = appServerTurnParams(prompt, cwd, route, id, mode, artifactWritableRoots, approvalMode, artifactDirectory);
         turnParams.input = await boundedInput(turnParams.input);
         signal?.throwIfAborted();
-        if (this.permissionsProfile) { delete (turnParams as { sandboxPolicy?: unknown }).sandboxPolicy; turnParams.permissions = this.permissionsProfile; }
+        if (this.permissionsProfile ?? route.settings?.profileId) { delete (turnParams as { sandboxPolicy?: unknown }).sandboxPolicy; turnParams.permissions = this.permissionsProfile ?? route.settings?.profileId; }
         await onProgress({ kind: "prompt", threadId: id, input: turnParams.input });
         const turnResponse = await awaitAbort(server.request("turn/start", turnParams));
         const responseTurn = isRecord(turnResponse) && isRecord(turnResponse.turn) ? turnResponse.turn : {};
@@ -389,13 +396,13 @@ export class AppServerRunner implements CodexRunner {
       } finally { signal?.removeEventListener("abort", abortTurn); }
       if (failure) throw new Error(failure);
       if (!completed) throw new Error("Codex stream ended without turn.completed");
-      return { threadId: id, turnId: activeTurnId, route: sourceRoute,
+      return { agentSession: { ...this.identity, id }, threadId: id, turnId: activeTurnId, route: sourceRoute,
         result: result || "Codex completed without a final message.", completed,
         usage: accounting.usage, knownUsage: accounting.knownUsage, usageComplete: accounting.usageComplete,
         context: accounting.context };
     } catch (error) {
-      throw new CodexRunError(error instanceof Error ? error.message : String(error), accounting.usage, accounting.context,
-        { threadId: activeThreadId, turnId: activeTurnId, route: sourceRoute,
+      throw new AgentRunError(error instanceof Error ? error.message : String(error), accounting.usage, accounting.context,
+        { agentSession: activeThreadId ? { ...this.identity, id: activeThreadId } : undefined, threadId: activeThreadId, turnId: activeTurnId, route: sourceRoute,
           knownUsage: accounting.knownUsage, usageComplete: !!activeTurnId && accounting.usageComplete });
     } finally {
       acceptingSteers = false;

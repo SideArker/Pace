@@ -10,7 +10,7 @@ import { AppServerRunner } from '../src/integrations/app-server-runner.js';
 import { parseFreshSuite } from '../src/benchmark/drivers/fresh-completion.js';
 import { inventory } from '../src/benchmark/storage.js';
 import type { RunManifest } from '../src/benchmark/types.js';
-import type { CodexRunner } from '../src/integrations/codex-types.js';
+import type { AgentRunner } from "../src/core/agent.js";
 
 const roots: string[] = [];
 afterEach(async () => { configureControl(undefined); vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -19,7 +19,7 @@ const report = JSON.stringify({ summary: 'Inspected module and tests', findings:
 
 it('runs matched stages through the shared worker preserving prompts, threads, fixture resets and accounting', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pace-fresh-smoke-')); roots.push(root);
-  const calls: Parameters<CodexRunner['run']>[] = []; let nextThread = 0;
+  const calls: Parameters<AgentRunner['run']>[] = []; let nextThread = 0;
   vi.spyOn(AppServerRunner.prototype, 'run').mockImplementation(async (...args) => {
     calls.push(args);
     const [prompt, cwd, route, thread, progress] = args, threadId = thread ?? `thread-${++nextThread}`;
@@ -62,5 +62,5 @@ it('enforces configured limits before inference and records failed shared setup'
 
 it('rejects unsafe fixture paths and invalid suite shapes', () => {
   expect(() => parseFreshSuite({ version: 1, cases: [] })).toThrow();
-  expect(() => parseFreshSuite({ version: 1, scout: { model: 'm', effort: 'low' }, completion: { model: 'm', effort: 'low' }, cases: [{ id: 'x', prompt: 'x', history: 'x', verification: 'x', rubric: 'x', files: { '../outside': 'bad' } }, { id: 'y' }] })).toThrow();
+  expect(() => parseFreshSuite({ version: 1, scout: { agent: "codex", backend: "app-server", model: 'm', effort: 'low' }, completion: { agent: "codex", backend: "app-server", model: 'm', effort: 'low' }, cases: [{ id: 'x', prompt: 'x', history: 'x', verification: 'x', rubric: 'x', files: { '../outside': 'bad' } }, { id: 'y' }] })).toThrow();
 });

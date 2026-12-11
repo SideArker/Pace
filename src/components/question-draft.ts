@@ -1,4 +1,4 @@
-import type { UserQuestion } from '../integrations/codex-types.js';
+import type { UserQuestion } from "../core/agent.js";
 export type QuestionDraft = {
   index: number; submitted: boolean; notice?: string;
   items: Record<string, { text: string; selected: number; confirmed: boolean; offset: number }>;

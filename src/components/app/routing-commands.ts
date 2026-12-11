@@ -96,7 +96,7 @@ export async function configureRouting(command: string, parts: string[], {
       return;
     }
     try {
-      await saveRouting(session, { model: matched.model, effort });
+      await saveRouting(session, { agent: matched.agent, backend: matched.backend, model: matched.model, effort });
       const name = matched.model.replace(
         /^gpt-(\d+)-(.+)$/,
         (_match: string, ver: string, n: string) =>

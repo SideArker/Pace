@@ -1,4 +1,4 @@
-import type { Progress } from "./codex-types.js";
+import type { Progress } from "../core/agent.js";
 import { isRecord, type JsonRecord } from "./app-server-process.js";
 import { appItemProgress, appPlanProgress, reasoningSummaryParts } from "./codex-events.js";
 

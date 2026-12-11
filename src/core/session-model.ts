@@ -1,3 +1,4 @@
+import { invalidateAgentSessions } from "./agent-context.js";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { Session, TurnSummary } from "../shared/types.js";
@@ -17,13 +18,14 @@ export function newSession(
 ): Session {
   const now = new Date().toISOString();
   return {
+    schemaVersion: 2,
     id: randomUUID(),
     ...(kind ? { kind } : {}),
     projectPath: normalizeProject(projectPath),
     createdAt: now,
     updatedAt: now,
     routingMode: mode,
-    route: {},
+    route: { agent: "codex", backend: "app-server" },
     activeSkills: [],
     ...(autoLaunchSkills ? { autoLaunchSkills: [...autoLaunchSkills] } : {}),
     skillOptions: {},
@@ -52,6 +54,7 @@ export function rewindConversation(session: Session, index: number): TurnSummary
   setSteeringHistoryActive(session, session.turns.slice(index), false);
   session.turns = session.turns.slice(0, index);
   session.undoneTurns = undefined;
+  invalidateAgentSessions(session);
   session.threadId = undefined;
   session.threadTurnCount = undefined;
   session.checkpoint = undefined;
@@ -64,6 +67,7 @@ export function deleteConversationTurn(session: Session, index: number): void {
   setSteeringHistoryActive(session, session.turns.slice(index, index + 1), false);
   session.turns.splice(index, 1);
   session.undoneTurns = undefined;
+  invalidateAgentSessions(session);
   session.threadId = undefined;
   session.threadTurnCount = undefined;
   session.checkpoint = undefined;
@@ -72,7 +76,7 @@ export function deleteConversationTurn(session: Session, index: number): void {
 }
 export function undoConversationTurn(session: Session): TurnSummary | undefined {
   const turn = session.turns.pop();
-  if (turn) { setSteeringHistoryActive(session, [turn], false); session.threadId = undefined; session.threadTurnCount = undefined; session.checkpoint = undefined; if (session.activeTask) { session.activeTask.assessment = "unknown"; if (session.activeTask.workflow) session.activeTask.workflow.needsAssessment = true; } session.deferredTurn = undefined; }
+  if (turn) { setSteeringHistoryActive(session, [turn], false); invalidateAgentSessions(session); session.threadId = undefined; session.threadTurnCount = undefined; session.checkpoint = undefined; if (session.activeTask) { session.activeTask.assessment = "unknown"; if (session.activeTask.workflow) session.activeTask.workflow.needsAssessment = true; } session.deferredTurn = undefined; }
   return turn;
 }
 

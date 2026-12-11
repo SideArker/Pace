@@ -33,7 +33,7 @@ it('loads global-only settings in either repo without starting a backend and fre
   const connect = vi.spyOn(backend, 'connectBasicMemory');
   for (const path of [project, other]) {
     const session = newSession(path, 'manual'), runner = { run: vi.fn().mockResolvedValue({ completed: true, result: 'done' }) };
-    await durableRunner(runner, new PaceStore(base), session, 'main', 'final', false).run('Task', path, {}, undefined, () => {}, undefined, 'main', [], 'limited', undefined, { recallQuery: 'Task' });
+    await durableRunner(runner, new PaceStore(base), session, 'main', 'final', false).run('Task', path, { agent: "codex", backend: "app-server" }, undefined, () => {}, undefined, 'main', [], 'limited', undefined, { recallQuery: 'Task' });
     expect(runner.run.mock.calls[0]![10]).toMatchObject({ global: config });
     expect(runner.run.mock.calls[0]![10].scope).toBeUndefined();
   }
@@ -57,17 +57,17 @@ it('injects bounded global preferences once, preserves them on repo failure and 
       return {};
     },
   }));
-  await runner.run('New task', base, {}, undefined, () => {}, undefined, 'main', [], 'limited', undefined, { global });
+  await runner.run('New task', base, { agent: "codex", backend: "app-server" }, undefined, () => {}, undefined, 'main', [], 'limited', undefined, { global });
   expect(JSON.stringify(inputs[0])).toContain('Prefer Polish.');
   expect(Buffer.byteLength(JSON.stringify(inputs[0]))).toBeLessThan(MEMORY_POLICY.recallBytes);
-  await runner.run('Continue', base, {}, 'thread', () => {}, undefined, 'main', [], 'limited', undefined, { global });
+  await runner.run('Continue', base, { agent: "codex", backend: "app-server" }, 'thread', () => {}, undefined, 'main', [], 'limited', undefined, { global });
   expect(JSON.stringify(inputs[1])).not.toContain('Prefer Polish.');
-  await runner.run('Disabled', base, {}, undefined, () => {}, undefined, 'main', [], 'limited', undefined, { global, recallQuery: 'Task', disabled: true });
+  await runner.run('Disabled', base, { agent: "codex", backend: "app-server" }, undefined, () => {}, undefined, 'main', [], 'limited', undefined, { global, recallQuery: 'Task', disabled: true });
   expect(JSON.stringify(inputs[2])).not.toContain('Prefer Polish.');
   const executable = join(base, 'missing-backend');
   const scope = { config: { version: 1 as const, id: randomUUID(), canonicalPath: base, backend: 'basic-memory' as const, backendVersion: '0.24.1' as const, backendProject: `pace-${randomUUID()}`, executable, configDirectory: join(base, 'backend'), dataDirectory: base, enabled: true, revision: randomUUID(), setup: 'ready' as const }, baseDir: base, sessionId: randomUUID(), taskId: 'task', attemptId: randomUUID(), role: 'main' as const, startedAt: new Date().toISOString() };
   vi.spyOn(backend, 'connectBasicMemory').mockRejectedValue(Error('backend down'));
   const progress = vi.fn();
-  await runner.run('Repo failed', base, {}, undefined, progress, undefined, 'main', [], 'limited', undefined, { global, scope, recallQuery: 'Task' });
+  await runner.run('Repo failed', base, { agent: "codex", backend: "app-server" }, undefined, progress, undefined, 'main', [], 'limited', undefined, { global, scope, recallQuery: 'Task' });
   expect(JSON.stringify(inputs[3])).toContain('Prefer Polish.'); expect(progress).toHaveBeenCalledWith(expect.objectContaining({ kind: 'system', text: expect.stringContaining('degraded') }));
 });

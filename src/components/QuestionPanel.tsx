@@ -1,7 +1,7 @@
 import { useTheme } from '../shared/colors.js';
 import { useRef, useState } from 'react';
 import { Box, Text, useInput, usePaste } from 'ink';
-import type { UserAnswers, UserQuestion } from '../integrations/codex-types.js';
+import type { UserAnswers, UserQuestion } from "../core/agent.js";
 import { isNewlineKey } from './composer-editing.js';
 import { questionDraft, type QuestionDraft } from './question-draft.js';
 import { wrapDisplayText } from './display-wrap.js';

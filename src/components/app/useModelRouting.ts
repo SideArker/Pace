@@ -114,6 +114,7 @@ export function useModelRouting({
       : [
           ...config.models,
           {
+            agent: "codex", backend: "app-server",
             model: name,
             efforts: [discovered?.defaultEffort ?? "medium"],
             defaultEffort: discovered?.defaultEffort ?? "medium",
@@ -151,6 +152,7 @@ export function useModelRouting({
       : [
           ...config.models,
           {
+            agent: "codex", backend: "app-server",
             model: menuModel,
             efforts: [effort],
             defaultEffort: effort,
@@ -183,10 +185,10 @@ export function useModelRouting({
           ? config.models.map((model) => model.model === menuModel
             ? { ...model, enabled: true, efforts: model.efforts.includes(effort) ? model.efforts : [...model.efforts, effort] }
             : model)
-          : [...config.models, { model: menuModel, efforts: [effort], defaultEffort: effort, enabled: true }];
+          : [...config.models, { agent: "codex", backend: "app-server", model: menuModel, efforts: [effort], defaultEffort: effort, enabled: true }];
         const updatedConfig = withModels(config, models);
         await store.saveConfig(updatedConfig);
-        await saveRouting(session, { model: menuModel, effort });
+        await saveRouting(session, { agent: "codex", backend: "app-server", model: menuModel, effort });
         setConfig(updatedConfig);
         setModelMenu(undefined);
         add("info", `Manual route: ${menuModel} ${effort}.${modelRates(menuModel) ? " Use /auto to return to Vex routing." : " This model has no verified auto-routing price; disable it before using /auto."}`);
@@ -216,7 +218,7 @@ export function useModelRouting({
   };
   const enabledModels = (config?.models ?? []).filter((m) => m.enabled !== false);
   const manualRoutes: Route[] = enabledModels.flatMap((m) =>
-    m.efforts.map((e) => ({ model: m.model, effort: e })),
+    m.efforts.map((e) => ({ agent: m.agent, backend: m.backend, model: m.model, effort: e })),
   );
   const availableWorkflows = workflowChoices.filter(choice =>
     !["scout", "scout_plan"].includes(choice.shape) || enabledModels.some(model => model.efforts.length > 0));
@@ -225,7 +227,7 @@ export function useModelRouting({
     ? ["Delegate choice to Vex", ...availableWorkflows.map(choice => choice.label)]
     : manualWizard.step === "model"
       ? ["Delegate choice to Vex", ...enabledModels.filter(m => m.efforts.length > 0).map(m => m.model)]
-      : ["Delegate choice to Vex", ...(enabledModels.find(m => m.model === manualWizard.model)?.efforts ?? [])];
+      : ["Delegate choice to Vex", ...(enabledModels.find(m => m.model === manualWizard.model)?.efforts ?? []), "Use native defaults"];
   const saveWorkflow = async (shape: WorkflowShape, routes: ManualWorkflow["routes"]) => {
     if (!session) return;
     try {
@@ -270,7 +272,7 @@ export function useModelRouting({
     } else {
       if (!manualWizard.model) return;
       const effort = manualOptions[index];
-      void finishManualStage(index === 0 ? { model: manualWizard.model } : { model: manualWizard.model, effort: effort as Route["effort"] });
+      void finishManualStage(index === manualOptions.length - 1 ? { agent: "codex", backend: "app-server", model: manualWizard.model } : index === 0 ? { selection: "vex", agent: "codex", backend: "app-server", model: manualWizard.model } : { agent: "codex", backend: "app-server", model: manualWizard.model, effort: effort as Route["effort"] });
     }
     setMenuIndex(0);
   };

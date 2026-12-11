@@ -17,8 +17,8 @@ async function setup() {
   await store.save(session);
   return { root, store, session };
 }
-const attempt = (id: string): StageAttempt => ({ id, taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: {}, startedAt: "now", observations: [] });
-const side = (id: string): SideAnswer => ({ id, attemptId: id, question: "Question", snapshotAt: "now", route: {}, result: "Answer" });
+const attempt = (id: string): StageAttempt => ({ id, taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations: [] });
+const side = (id: string): SideAnswer => ({ id, attemptId: id, question: "Question", snapshotAt: "now", route: { agent: "codex", backend: "app-server" }, result: "Answer" });
 
 it("merges JSON objects without mutating inputs or sharing untouched object branches", () => {
   const base = { nested: { main: "before", side: "before", removed: "old" }, stable: { text: "large output" } };
@@ -45,7 +45,7 @@ for (const sideFirst of [false, true]) it(`preserves independent main and side r
   const secondStore = new PaceStore(root);
   const main = (await store.load(session.projectPath, session.id))!;
   const aside = (await secondStore.load(session.projectPath, session.id))!;
-  main.route = { model: "main-model", effort: "high" }; main.threadId = "main-thread";
+  main.route = { agent: "codex", backend: "app-server", model: "main-model", effort: "high" }; main.threadId = "main-thread";
   main.attempts = [attempt("main")];
   aside.sideAnswers = [side("side")]; aside.attempts = [{ ...attempt("side"), role: "aside" }];
   const first = sideFirst ? () => secondStore.saveChanges(aside) : () => store.saveChanges(main);
@@ -245,7 +245,7 @@ it("keeps unseen attempts when the caller mutates during an in-flight write", as
 
 it("does not mistake undefined nested fields for concurrent history edits", async () => {
   const { store, session } = await setup();
-  session.turns.push({ prompt: "Task", result: "Done", at: "2026-10-22T10:00:00.000Z", stages: [{ objective: "main", route: {}, durationMs: 1 }] });
+  session.turns.push({ prompt: "Task", result: "Done", at: "2026-10-22T10:00:00.000Z", stages: [{ objective: "main", route: { agent: "codex", backend: "app-server" }, durationMs: 1 }] });
   await requiredSave(store, session);
   const display = (await store.load(session.projectPath, session.id))!;
   session.turns[0]!.stages![0]!.estimatedCostUsd = undefined;
@@ -286,7 +286,7 @@ it("retains conflict detection for local edits made during a write that merged u
   const writing = new Promise<void>(resolve => { entered = resolve; });
   const gate = new Promise<void>(resolve => { release = resolve; });
   vi.spyOn(store, "activate").mockImplementationOnce(async () => { entered(); await gate; });
-  session.route = { model: "main" };
+  session.route = { agent: "codex", backend: "app-server", model: "main"  };
   const save = requiredSave(store, session);
   await writing;
   session.title = "Local edit";

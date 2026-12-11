@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { AppServerRunner } from "../src/integrations/codex.js";
 
-const route = { model: "gpt-6-luna", effort: "low" } as const;
+const route = { agent: "codex", backend: "app-server", model: "gpt-6-luna", effort: "low" } as const;
 
 it("waits for the compaction item and completed turn, and accounts for its model calls", async () => {
   let emit!: (message: { method: string; params: unknown }) => void;

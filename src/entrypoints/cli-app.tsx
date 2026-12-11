@@ -113,7 +113,7 @@ else if (args[0] === "doctor") {
     }
   }
 } else if (args[0] === "remote") {
-  const store = new PaceStore();
+  const store = new PaceStore(undefined, message => console.error(message));
   const action = args[1] ?? "start";
   if (action === "status") {
     try { const release = await remoteLock(store.baseDir); await release(); console.log("Remote host stopped."); }

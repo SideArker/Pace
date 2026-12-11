@@ -47,12 +47,13 @@ export function handoffPrompt(
   turns: TurnSummary[],
   prompts: RoutingPrompts,
   priorHandoff?: string,
+  task?: Session["activeTask"],
 ): string {
   const objective = prompts.handoff.scoutObjective;
   const conversation = turns
     .slice(-10)
-    .map((turn) => ({ user: turn.prompt.slice(0, 1000), assistant: turn.result.slice(0, 1000) }));
-  return `${objective} ${prompts.handoff.instructions}\n\n${prompts.handoff.recentConversationLabel}\n${JSON.stringify(conversation)}\n\n${prompts.handoff.originalRequestLabel}\n${request}${priorHandoff ? `\n\nVerified scout report to use when planning:\n${priorHandoff}` : ""}`;
+    .map((turn) => ({ user: turn.prompt.slice(0, 1000), route: turn.route, artifacts: turn.artifacts, assistant: turn.result.slice(0, 1000) }));
+  return `${objective} ${prompts.handoff.instructions}\n\n${prompts.handoff.recentConversationLabel}\n${JSON.stringify(conversation)}\n\nTask goal and constraints:\n${JSON.stringify(task ? { goal: task.originalRequest, instructions: task.instructions, constraints: task.constraints, latestOutcome: task.latestOutcome, criteria: task.criteria } : undefined)}\n\n${prompts.handoff.originalRequestLabel}\n${request}${priorHandoff ? `\n\nVerified scout report to use when planning:\n${priorHandoff}` : ""}`;
 }
 export function retainedConversationPrompt(prompt: string, session: Session, role: "main" | "verifier" = "main"): string {
   if (session.threadId) return prompt;
@@ -68,10 +69,10 @@ export function retainedConversationPrompt(prompt: string, session: Session, rol
       record?.state === "delivered" && !record.inactive && record.role === role && record.taskId === session.activeTask?.id,
     ).map(record => record!.text);
     const prompts = linked ?? turn.steeringPrompts;
-    return { user: turn.prompt, ...(prompts?.length ? { steering: prompts } : {}), assistant: turn.result };
+    return { route: turn.route, artifacts: turn.artifacts, user: turn.prompt.slice(0, 2000), ...(prompts?.length ? { steering: prompts } : {}), assistant: turn.result.slice(0, 3000) };
   });
   if (!turns.length && !steering.length) return prompt;
-  return `Continue this conversation using only the retained exchanges below. The current user request follows the history.\n\nRetained conversation:\n${JSON.stringify(turns)}${steering.length ? `\n\nDelivered steering for the active task:\n${JSON.stringify(steering)}` : ""}\n\nCurrent user request:\n${prompt}`;
+  return `Continue this conversation using only the retained exchanges below. The current user request follows the history.\n\nTask goal and constraints:\n${JSON.stringify(session.activeTask)}\nOlder or excess text is omitted; read referenced artifacts and saved public evidence when needed.\n\nRetained conversation:\n${JSON.stringify(turns)}${steering.length ? `\n\nDelivered steering for the active task:\n${JSON.stringify(steering)}` : ""}\n\nCurrent user request:\n${prompt}`;
 }
 export function structuredHandoff(result: string): string {
   const cleaned = result

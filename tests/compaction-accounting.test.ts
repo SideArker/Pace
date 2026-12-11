@@ -10,7 +10,7 @@ const usage = { input_tokens: 100, cached_input_tokens: 20, cache_write_input_to
 for (const outcome of ["completed", "failed", "cancelled"] as const) it(`retains ${outcome} compaction subtotal while placeholder leaves full task cost unknown`, async () => {
   const root = await mkdtemp(join(tmpdir(), "pace-compaction-ledger-")); roots.push(root);
   const store = new PaceStore(root); const session = newSession("/example/project", "manual");
-  session.route = { model: "gpt-6.1-sol", effort: "medium" }; session.threadId = "main";
+  session.route = { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }; session.threadId = "main";
   const controller = new AbortController();
   const result = await compactSession(store, session, { compact: async () => {
     if (outcome === "cancelled") controller.abort();
@@ -31,6 +31,6 @@ it("legacy turns keep full historical cost unknown after new measured attempts",
   session.turns = [{ prompt: "Earlier", result: "Done", at: "before ledger" }];
   await store.save(session);
   expect(session.accountingIncomplete).toBe(true);
-  session.attempts = [{ id: "measured", taskId: "task", generation: 1, role: "main", stage: "final", status: "completed", route: {}, startedAt: "now", observations: [], usage, usageComplete: true, estimatedCostUsd: 1 }];
+  session.attempts = [{ id: "measured", taskId: "task", generation: 1, role: "main", stage: "final", status: "completed", route: { agent: "codex", backend: "app-server" }, startedAt: "now", observations: [], usage, usageComplete: true, estimatedCostUsd: 1 }];
   expect(taskAccounting(session)).toMatchObject({ complete: false, knownSubtotalUsd: 1, totalUsd: undefined });
 });

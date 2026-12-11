@@ -1,6 +1,6 @@
 import type { ModelOption, Route, Session, TurnSummary } from "../shared/types.js";
-import type { CodexRunner, Progress } from "../integrations/codex.js";
-import { CodexRunError } from "../integrations/codex-types.js";
+import type { AgentRunner, Progress } from "./agent.js";
+import { AgentRunError } from "./agent.js";
 import type { RoutingDecision } from "./routing/router.js";
 import { stageRequest, type RoutingState, type VexRequest } from "./vex/client.js";
 import type { RoutingPrompts } from "./routing/routing-prompts.js";
@@ -20,8 +20,8 @@ export async function runPlanningStage({
   prompts: RoutingPrompts;
   routingState?: RoutingState;
   choose: (request: VexRequest, objective: string) => Promise<RoutingDecision>;
-  runner: CodexRunner;
-  session: Pick<Session, "projectPath">;
+  runner: AgentRunner;
+  session: Pick<Session, "projectPath" | "activeTask">;
   signal?: AbortSignal;
   onProgress: (progress: Progress) => void;
   stages: StageRecord[];
@@ -31,12 +31,12 @@ export async function runPlanningStage({
 }): Promise<string> {
   let handoff = "";
   const objective = prompts.objectives.scout;
-  const stageModels = enabled.filter(model => model.enabled !== false && model.efforts.length > 0);
-  const available = routeOverride && routeOverride !== "vex" && routeOverride.model && !routeOverride.effort
-    ? stageModels.filter(model => model.model === routeOverride.model) : stageModels;
+  const stageModels = enabled.filter(model => model.enabled !== false);
+  const available = routeOverride && routeOverride !== "vex" && routeOverride.model && routeOverride.selection === "vex"
+    ? stageModels.filter(model => model.agent === routeOverride.agent && model.backend === routeOverride.backend && model.model === routeOverride.model) : stageModels;
   if (!available.length)
     throw new Error("No allowed route is available for the read-only scout");
-  const sideRoute = routeOverride && routeOverride !== "vex" && routeOverride.effort ? routeOverride : chosenRoute(
+  let sideRoute = routeOverride && routeOverride !== "vex" && routeOverride.selection !== "vex" ? routeOverride : chosenRoute(
     (
       await choose(
         stageRequest(
@@ -54,9 +54,10 @@ export async function runPlanningStage({
     ).choice,
     available,
   );
+  if (routeOverride && routeOverride !== "vex" && routeOverride.settings) sideRoute = { ...sideRoute, settings: routeOverride.settings };
   signal?.throwIfAborted();
   onProgress({ kind: "route", route: sideRoute });
-  if (!routeOverride || routeOverride === "vex" || !routeOverride.effort) {
+  if (!routeOverride || routeOverride === "vex" || routeOverride.selection === "vex") {
     onProgress({
       kind: "system",
       text: `Vex routed to ${sideRoute.model ?? "Codex default"} at ${sideRoute.effort ?? "default"} reasoning`,
@@ -66,7 +67,7 @@ export async function runPlanningStage({
     kind: "status",
     text: `${objective}: ${sideRoute.model} · ${sideRoute.effort}`,
   });
-  const basePrompt = skillPrompt(handoffPrompt(request, routingTurns, prompts, priorHandoff), skills);
+  const basePrompt = skillPrompt(handoffPrompt(request, routingTurns, prompts, priorHandoff, session.activeTask), skills);
   let previousResult: string | undefined;
   let handoffError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -88,7 +89,7 @@ export async function runPlanningStage({
         "side",
       );
     } catch (error) {
-      const stageUsage = error instanceof CodexRunError ? error.usage ?? error.accounting?.knownUsage : undefined;
+      const stageUsage = error instanceof AgentRunError ? error.usage ?? error.accounting?.knownUsage : undefined;
       if (stageUsage) stages.push({
         objective,
         route: sideRoute,
@@ -98,6 +99,7 @@ export async function runPlanningStage({
       });
       throw error;
     }
+    sideRoute = side.route ?? sideRoute;
     const sideStage: StageRecord = {
       objective,
       route: sideRoute,

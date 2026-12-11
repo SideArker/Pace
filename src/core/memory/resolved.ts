@@ -1,3 +1,4 @@
+import { invalidateAgentSessions } from "../agent-context.js";
 import { loadMemory, type MemoryConfig } from './config.js';
 import { loadGlobalMemory, type GlobalMemory } from './global.js';
 import type { Session } from '../../shared/types.js';
@@ -17,6 +18,7 @@ export function initializeMemory(session: Session, resolved: ResolvedMemory): st
   const reset = hasThread && (known || resolved.project?.enabled || resolved.global?.enabled);
   session.memoryRevision = resolved.revision;
   if (!reset) return;
+  invalidateAgentSessions(session);
   session.threadId = undefined; session.threadTurnCount = undefined;
   session.verifierThreadId = undefined; session.checkpoint = undefined; session.autoLaunchThreadId = undefined;
   if (session.verifier) { session.verifier.threadId = undefined; session.verifier.threadTurnCount = undefined; session.verifier.context = undefined; }

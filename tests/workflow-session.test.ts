@@ -14,13 +14,13 @@ function sample(): Session {
   const session = newSession("/example/project", "auto");
   session.revision = 4;
   session.activeTask = { id: "task", originalRequest: "Finish implementation", instructions: ["Keep public API"], latestOutcome: "Tests remain", assessment: "partial", workflow: {
-    version: 1, generation: 1, shape: "scout_plan", stage: "plan", mainRoute: { model: "gpt-6-sol", effort: "high" }, mainThreadId: "main-thread", scoutHandoff: "Verified findings", source: "vex", needsAssessment: false,
+    version: 1, generation: 1, shape: "scout_plan", stage: "plan", mainRoute: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" }, mainThreadId: "main-thread", scoutHandoff: "Verified findings", source: "vex", needsAssessment: false,
   } };
   const usage = { input_tokens: 100, cached_input_tokens: 50, cache_write_input_tokens: 0, output_tokens: 20, reasoning_output_tokens: 10 };
-  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "plan", role: "main", status: "completed", route: { model: "gpt-6-sol", effort: "high" }, threadId: "main-thread", turnId: "turn", startedAt: "start", finishedAt: "finish", durationMs: 500, result: "Draft", usage, knownUsage: usage, usageComplete: true, estimatedCostUsd: 0.001, knownCostUsd: 0.001, observations: [{ kind: "activity", text: "Read files" }, { kind: "tasks", items: [{ text: "Verify", completed: false }] }, { kind: "answer", text: "Draft" }, { kind: "artifacts", paths: ["artifacts/plan.md"] }], assessment: { value: "partial", evidence: 4, decisionId: "decision" } }];
+  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "plan", role: "main", status: "completed", route: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" }, threadId: "main-thread", turnId: "turn", startedAt: "start", finishedAt: "finish", durationMs: 500, result: "Draft", usage, knownUsage: usage, usageComplete: true, estimatedCostUsd: 0.001, knownCostUsd: 0.001, observations: [{ kind: "activity", text: "Read files" }, { kind: "tasks", items: [{ text: "Verify", completed: false }] }, { kind: "answer", text: "Draft" }, { kind: "artifacts", paths: ["artifacts/plan.md"] }], assessment: { value: "partial", evidence: 4, decisionId: "decision" } }];
   session.controlDecisions = [{ id: "decision", taskId: "task", attemptId: "attempt", stage: "plan", role: "main", objective: "completion", choice: "partial", confidence: 0.8, probabilities: { partial: 0.8, closed: 0.2 }, durationMs: 20, at: "now", source: "vex", contextAction: "continue" }];
-  session.sideAnswers = [{ id: "side", taskId: "task", attemptId: "side-attempt", question: "Explain", snapshotAt: "now", result: "Answer", route: { model: "gpt-6-luna", effort: "medium" }, threadId: "side-thread", adopted: true }];
-  session.verifier = { route: { model: "gpt-6-sol", effort: "medium" }, threadId: "verifier-thread", threadTurnCount: 2, context: { tokens: 500, windowTokens: 1000, model: "gpt-6-sol" }, tasks: [{ id: "v", text: "Review plan", completed: false, source: "agent" }] };
+  session.sideAnswers = [{ id: "side", taskId: "task", attemptId: "side-attempt", question: "Explain", snapshotAt: "now", result: "Answer", route: { agent: "codex", backend: "app-server", model: "gpt-6-luna", effort: "medium" }, threadId: "side-thread", adopted: true }];
+  session.verifier = { route: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "medium" }, threadId: "verifier-thread", threadTurnCount: 2, context: { tokens: 500, windowTokens: 1000, model: "gpt-6-sol" }, tasks: [{ id: "v", text: "Review plan", completed: false, source: "agent" }] };
   session.executionSource = { sessionId: randomUUID(), taskId: "source-task", artifact: "artifacts/source.pace-plan.md", plan: "Full source plan" };
   session.queuedPrompts = [{ id: randomUUID(), text: "Use finding", intent: "adopt_side", sessionId: session.id, taskId: "task", role: "main", sourceSideId: "side" }];
   session.deferredTurn = { prompt: "Use finding", retryAt: "2026-10-22T12:00:00Z", attempt: 1, reason: "network", intent: "adopt_side", displayPrompt: "Forward finding" };
@@ -38,8 +38,10 @@ it("round-trips workflow, all attempts, assessment evidence, role and source met
   const summary = (await store.listSummaries(session.projectPath))[0]!;
   for (const key of ["revision", "queuedPrompts", "deferredTurn"] as const)
     expect(summary[key]).toEqual(session[key]);
-  for (const key of ["activeTask", "attempts", "controlDecisions", "sideAnswers", "verifier", "executionSource"] as const)
+  for (const key of ["attempts", "controlDecisions", "sideAnswers", "executionSource"] as const)
     expect(summary[key]).toBeUndefined();
+  expect(summary.activeTask).toEqual(session.activeTask);
+  expect(summary.verifier?.route).toEqual(session.verifier?.route);
 });
 
 it("normalizes legacy queue strings without interpreting command-looking text", () => {
@@ -90,7 +92,7 @@ const corruptions: [string, (session: Session) => void][] = [
   ["fractional revision", session => { session.revision = 1.5; }],
   ["workflow version", session => { (session.activeTask!.workflow as unknown as { version: number }).version = 2; }],
   ["workflow shape", session => { Object.assign(session.activeTask!.workflow!, { shape: "unknown" }); }],
-  ["workflow route", session => { Object.assign(session.activeTask!.workflow!.mainRoute!, { effort: "invalid" }); }],
+  ["workflow route", session => { Object.assign(session.activeTask!.workflow!.mainRoute!, { effort: 42 }); }],
   ["assessment", session => { Object.assign(session.activeTask!, { assessment: "complete" }); }],
   ["attempt role", session => { Object.assign(session.attempts![0]!, { role: "planner" }); }],
   ["attempt status", session => { Object.assign(session.attempts![0]!, { status: "unknown" }); }],
@@ -103,7 +105,7 @@ const corruptions: [string, (session: Session) => void][] = [
   ["control probability", session => { session.controlDecisions![0]!.probabilities.closed = 1.1; }],
   ["control context", session => { Object.assign(session.controlDecisions![0]!, { contextAction: "fresh" }); }],
   ["side attempt reference", session => { session.sideAnswers![0]!.attemptId = ""; }],
-  ["side route", session => { Object.assign(session.sideAnswers![0]!.route, { effort: "invalid" }); }],
+  ["side route", session => { Object.assign(session.sideAnswers![0]!.route, { effort: 42 }); }],
   ["verifier context", session => { session.verifier!.context!.windowTokens = 0; }],
   ["verifier task", session => { Object.assign(session.verifier!.tasks![0]!, { completed: "yes" }); }],
   ["execution plan", session => { Object.assign(session.executionSource!, { plan: 3 }); }],

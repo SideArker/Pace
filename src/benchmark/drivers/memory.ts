@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppServer } from '../../integrations/app-server-process.js';
-import { AppServerRunner, type CodexRunner } from '../transports.js';
+import { AppServerRunner, type AgentRunner } from '../transports.js';
 import { isolatedAppServer, isolatedCommand } from '../isolation.js';
 import { datasetProject, fetchMemoryDataset, memoryInputs } from '../memory-dataset.js';
 import { runMemoryAgent } from '../memory-agent.js';
@@ -17,7 +17,7 @@ import { PaceStore } from '../../core/sessions.js';
 import { costForUsage } from '../../core/routing/pricing.js';
 import type { Preview } from '../types.js';
 
-export async function memoryRunner(workspace: string, root: string): Promise<CodexRunner> {
+export async function memoryRunner(workspace: string, root: string): Promise<AgentRunner> {
   const launch = await isolatedAppServer(workspace, root);
   return new AppServerRunner((message, exit) => new AppServer(message, exit, false, launch), undefined, false, 'pace-memory');
 }
@@ -56,8 +56,8 @@ export async function runMemoryBenchmark({ preview, out, signal, runnerFactory =
           for (let stage = 0; stage < suite.preparation.length; stage++) {
             checkControl();
             const runner = await runnerFactory(workspace, join(root, `${arm}-preparation-${stage}`)), started = performance.now();
-            const result = await runMemoryAgent({ prompt: suite.preparation[stage]!, workspace, baseDir, route: suite.route, runner, memory: arm === 'memory', signal });
-            preparation.push({ arm, stage, ...result.execution, prompt: suite.preparation[stage], durationMs: Math.round(performance.now() - started), costUsd: costForUsage(suite.route, result.execution.usage) ?? null });
+            const result = await runMemoryAgent({ prompt: suite.preparation[stage]!, workspace, baseDir, route: { agent: "codex", backend: "app-server", ...suite.route }, runner, memory: arm === 'memory', signal });
+            preparation.push({ arm, stage, ...result.execution, prompt: suite.preparation[stage], durationMs: Math.round(performance.now() - started), costUsd: costForUsage({ agent: "codex", backend: "app-server", ...suite.route }, result.execution.usage) ?? null });
             const calls = preparation.filter(call => call.arm === arm);
             cyclePreparation[arm] = { calls: calls.length, modelCostUsd: calls.every(call => call.costUsd !== null) ? calls.reduce((sum, call) => sum + call.costUsd!, 0) : null, durationMs: calls.reduce((sum, call) => sum + call.durationMs, 0) };
             await atomicJson(join(out, `preparation-${repetition}.json`), preparation);
@@ -81,7 +81,7 @@ export async function runMemoryBenchmark({ preview, out, signal, runnerFactory =
             const started = performance.now();
             const record: Record<string, any> = { version: 1, benchmark: 'memory', pairId, id: task.id, repetition, arm, group: task.group, language: task.language, stage: task.stage, experiment: cycle ? 'full-cycle' : 'seeded',
               datasetCommit: pin.commit, seedSha256: pin.seedSha256, policy: MEMORY_POLICY, fixtureSha256: hash(JSON.stringify(files)), commit: fixture.commit, originalPromptSha256: hash(task.prompt), verificationSha256: hash(task.verification),
-              route: suite.route, rubric: task.rubric, severity: task.severity, backendVersion: arm === 'memory' ? '0.24.1' : null, preparationCostUsd: downloaded.snapshot.preparation.costUsd,
+              route: { agent: "codex", backend: "app-server", ...suite.route }, rubric: task.rubric, severity: task.severity, backendVersion: arm === 'memory' ? '0.24.1' : null, preparationCostUsd: downloaded.snapshot.preparation.costUsd,
               importDurationMs: 0, backendCostUsd: null, qualityRegressionAllowed: 0, ...(cycle ? { cyclePreparation } : {}) };
             try {
               let config = cycle && arm === 'memory' ? cycleConfig : undefined;
@@ -92,8 +92,8 @@ export async function runMemoryBenchmark({ preview, out, signal, runnerFactory =
                 record.importDurationMs = Math.round(performance.now() - importStart);
               }
               const runner = await runnerFactory(workspace, join(armRoot, 'agent'));
-              const result = await runMemoryAgent({ prompt: task.prompt, workspace, baseDir, route: suite.route, runner, signal, memory: arm === 'memory', progress: event => { if (event.kind === 'prompt') record.input = event.input; } });
-              Object.assign(record, result.execution, { prompt: result.prompt, estimatedCostUsd: costForUsage(suite.route, result.execution.usage) });
+              const result = await runMemoryAgent({ prompt: task.prompt, workspace, baseDir, route: { agent: "codex", backend: "app-server", ...suite.route }, runner, signal, memory: arm === 'memory', progress: event => { if (event.kind === 'prompt') record.input = event.input; } });
+              Object.assign(record, result.execution, { prompt: result.prompt, estimatedCostUsd: costForUsage({ agent: "codex", backend: "app-server", ...suite.route }, result.execution.usage) });
               if (config) {
                 const telemetry = await readFile(join(config.configDirectory, 'pace-events.jsonl'), 'utf8').catch(() => '');
                 record.memoryTelemetry = telemetry.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(event => result.session.attempts?.some(attempt => attempt.id === event.attemptId));

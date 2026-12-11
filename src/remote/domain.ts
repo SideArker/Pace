@@ -1,3 +1,4 @@
+import { contextKey } from "../core/context.js";
 import { createHash, randomUUID } from "node:crypto";
 import { open, realpath, stat, readdir, readFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -280,7 +281,7 @@ export class RemoteDomain {
       turns: s.turns.slice(turnOffset, turnOffset + 1).map(t => ({ prompt: "", ...(t.displayPrompt !== undefined ? { displayPrompt: "" } : {}), result: "", at: t.at, ...(t.fileEdits ? { fileEdits: t.fileEdits } : {}), ...(t.artifacts ? { artifacts: t.artifacts.filter(p => /^(?:artifacts|\.pace\/artifacts)\/[^/\\]+\.md$/.test(p)) } : {}), ...(t.failed ? { failed: true } : {}), ...(t.cancelled ? { cancelled: true } : {}), ...(t.route ? { route: this.wireRoute(t.route) } : {}), ...(t.durationMs ? { durationMs: t.durationMs } : {}), ...(t.usage ? { usage: { input_tokens: t.usage.input_tokens, output_tokens: t.usage.output_tokens } } : {}) })),
       ...(s.queuedPrompts?.length ? { queuedPrompts: s.queuedPrompts.map(item => typeof item === "string" ? item : item.text), queuedOperations: s.queuedPrompts.map(item => operation(item, s.id, s.activeTask?.id)) } : {}),
       ...(turnOffset === 0 && s.sideAnswers?.length ? { sideAnswers: s.sideAnswers.slice(-5).map(item => ({ id: item.id, taskId: item.taskId, attemptId: item.attemptId, snapshotAt: item.snapshotAt, error: item.error?.slice(0, 2000), adopted: item.adopted, question: item.question.slice(0, 2000), result: item.result?.slice(0, 2000), route: this.wireRoute(item.route) })) } : {}),
-      ...(s.tasks ? { tasks: s.tasks.map(t => ({ ...t })) } : {}), ...(s.threadId ? { threadId: s.threadId } : {}), ...(s.threadId && s.contextByThread?.[s.threadId] ? { contextByThread: { [s.threadId]: s.contextByThread[s.threadId]! } } : {}) };
+      ...(s.tasks ? { tasks: s.tasks.map(t => ({ ...t })) } : {}), ...(s.threadId ? { threadId: s.threadId } : {}), ...(s.threadId && s.contextByThread?.[contextKey(s.route, s.threadId)] ? { contextByThread: { [s.threadId]: s.contextByThread[contextKey(s.route, s.threadId)]! } } : {}) };
   }
   private wireRoute(route: PaceSession["route"]): RemoteSession["route"] { return wireRoute(route); }
   private liveActivities(sessionId: string) { return [...(this.active.get(sessionId)?.events.values() ?? [])]; }
@@ -361,8 +362,8 @@ export class RemoteDomain {
   }
   private async routing(projectId: string, sessionId: string, mode: "auto" | "manual", route: Route) {
     const session = await this.session(projectId, sessionId); if (this.active.has(sessionId) || this.bridge?.busy(sessionId)) throw new Error("Wait for active turn before changing routing.");
-    const config = await this.store.loadConfig(); if (mode === "manual" && !validRoute(route, config.models)) throw new Error("Choose model and effort available in Pace settings.");
-    const updated = await saveRoutingSelection(this.store, session, mode === "manual" ? route : "auto");
+    const config = await this.store.loadConfig(); if (mode === "manual" && !validRoute({ agent: "codex", backend: "app-server", ...route }, config.models)) throw new Error("Choose model and effort available in Pace settings.");
+    const updated = await saveRoutingSelection(this.store, session, mode === "manual" ? { agent: "codex", backend: "app-server", ...route } : "auto");
     this.sessions.set(updated.id, updated); this.bridge?.changed(updated); this.emit(updated); return { routingMode: mode, route: updated.route };
   }
   private async artifacts(projectId: string, sessionId: string) {
@@ -372,7 +373,7 @@ export class RemoteDomain {
   private async reader(projectId: string, sessionId: string, requested: string, offset: number) {
     const s = await this.session(projectId, sessionId); if (!requested.toLowerCase().endsWith(".md") || PRIVATE.test(requested)) throw new Error("Only approved Markdown files can be read.");
     const root = resolve(s.projectPath); const candidate = /^(?:artifacts|\.pace\/artifacts)\/[^/\\]+\.md$/.test(requested) ? artifactPath(this.store, s, requested) : resolve(root, requested);
-    const actual = await realpath(candidate); const relativePath = relative(root, actual); const privateArtifacts = actual.startsWith(resolve(this.store.baseDir, "sessions", projectKey(root)) + sep);
+    const actual = await realpath(candidate); const relativePath = relative(root, actual); const privateArtifacts = actual.startsWith(resolve(this.store.sessionDir(root)) + sep);
     if ((!privateArtifacts && (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath))) || PRIVATE.test(relativePath) || !(await stat(actual)).isFile()) throw new Error("File is outside approved Markdown locations.");
     const info = await stat(actual); if (info.size > MAX_FILE) throw new Error("Markdown file exceeds 1 MiB.");
     const handle = await open(actual, "r"); let text: string; try { text = await handle.readFile({ encoding: "utf8" }); } finally { await handle.close(); }

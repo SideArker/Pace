@@ -3,8 +3,7 @@ import { appendFile, mkdir, readFile, realpath, rmdir, stat, unlink } from 'node
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { MemoryBackend } from '../../integrations/basic-memory.js';
-import { atomicJson } from '../sessions.js';
-import { projectKey } from '../session-model.js';
+import { atomicJson, PaceStore } from '../sessions.js';
 import { MEMORY_POLICY, type MemoryConfig } from './config.js';
 import type { AgentRole, Session } from '../../shared/types.js';
 import { memoryPathsSchema, pathsInMemoryQuery, relatedMemoryPath } from './paths.js';
@@ -103,8 +102,8 @@ async function validSource(scope: MemoryScope, record: MemoryRecord): Promise<bo
   if (record.projectId !== scope.config.id) return false;
   if (record.source.branch && record.source.branch !== scope.branch) return false;
   try {
-    const session = JSON.parse(await readFile(join(scope.baseDir, 'sessions', projectKey(record.source.projectPath ?? scope.config.canonicalPath), `${record.source.sessionId}.json`), 'utf8')) as Session;
-    return await realpath(session.projectPath) === scope.config.canonicalPath && !session.memoryRetractedAttempts?.includes(record.source.attemptId) &&
+    const session = JSON.parse(await readFile(join(new PaceStore(scope.baseDir).sessionDir(record.source.projectPath ?? scope.config.canonicalPath), `${record.source.sessionId}.json`), 'utf8')) as Session;
+    return session.schemaVersion === 2 && await realpath(session.projectPath) === scope.config.canonicalPath && !session.memoryRetractedAttempts?.includes(record.source.attemptId) &&
       !!session.attempts?.some(attempt => attempt.id === record.source.attemptId && attempt.taskId === record.source.taskId && attempt.role === 'main' && attempt.status === 'completed');
   } catch { return false; }
 }

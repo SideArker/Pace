@@ -1,9 +1,20 @@
-import type { Usage } from "../shared/types.js";
+import type { ContextMeasurement, Usage } from "../shared/types.js";
 import { sumUsage } from "../shared/usage.js";
-import type { Execution } from "./codex-types.js";
+import type { Execution } from "../core/agent.js";
 import { isRecord } from "./app-server-process.js";
 import { appUsage } from "./app-server-protocol.js";
-import { contextMeasurement } from "../core/context.js";
+
+/** App Server thread/tokenUsage/updated reports the last model request separately
+ * from cumulative thread usage. Only the former describes occupied context. */
+export function contextMeasurement(value: unknown, model?: string): ContextMeasurement | undefined {
+  if (!isRecord(value) || !isRecord(value.last)) return undefined;
+  const tokens = value.last.totalTokens;
+  const windowTokens = value.modelContextWindow;
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0 ||
+      typeof windowTokens !== "number" || !Number.isFinite(windowTokens) || windowTokens <= 0)
+    return undefined;
+  return { tokens, windowTokens, ...(model ? { model } : {}) };
+}
 
 /** A cumulative total identifies one model request within an identified turn.
  * Repeated readings update that request; they are not additional inference. */

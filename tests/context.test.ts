@@ -1,5 +1,7 @@
+import { contextMeasurement } from "../src/integrations/app-server-usage.js";
+import { contextKey } from "../src/core/context.js";
 import { expect, it } from "vitest";
-import { contextMeasurement, contextPercent, measuredContext } from "../src/core/context.js";
+import { contextPercent, measuredContext } from "../src/core/context.js";
 import { contextLabel } from "../src/components/ComposerFrame.js";
 import { newSession } from "../src/core/sessions.js";
 
@@ -18,11 +20,11 @@ it("shows unknown when either measured value is unavailable or the selected mode
   expect(contextMeasurement({ total: { totalTokens: 42 }, modelContextWindow: 100 })).toBeUndefined();
   const session = newSession(process.cwd(), "manual");
   session.threadId = "thread-1";
-  session.route = { model: "gpt-6-sol", effort: "high" };
-  session.contextByThread = { "thread-1": { tokens: 130, windowTokens: 250, model: "gpt-6-sol" } };
+  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
+  session.contextByThread = { [contextKey(session.route, "thread-1")]: { tokens: 130, windowTokens: 250, model: "gpt-6-sol" } };
   expect(measuredContext(session)?.tokens).toBe(130);
   expect(contextLabel(session)).toBe("◕ Context 52%");
-  session.route = { model: "gpt-6-luna", effort: "low" };
+  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-luna", effort: "low" };
   expect(contextLabel(session)).toBe("○ Context ?");
   session.threadId = "thread-2";
   expect(contextLabel(session)).toBe("○ Context ?");

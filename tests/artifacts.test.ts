@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,11 @@ import { Orchestrator } from "../src/core/orchestrator.js";
 import type { VexRequest } from "../src/core/vex/client.js";
 import type { Config } from "../src/shared/types.js";
 import { decision, singleVex } from './routing-fixture.js';
+
+vi.mock("../src/core/routing/pricing.js", async original => {
+  const module = await original<typeof import("../src/core/routing/pricing.js")>();
+  return { ...module, refreshVersionManifest: async () => module.currentVersionManifest() };
+});
 
 let root: string | undefined;
 afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); root = undefined; });
@@ -24,7 +29,7 @@ it("records a Markdown artifact created during a coding turn and finds it later"
   const store = new PaceStore(join(root, "store"));
   const session = newSession(project, "auto");
   const directory = artifactDirectory(store, session);
-  const config: Config = { routingMode: "auto", models: [{ model: "gpt-6-sol", efforts: ["medium"] }], defaultRoute: { model: "gpt-6-sol", effort: "medium" } };
+  const config: Config = { schemaVersion: 2, routingMode: "auto", models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["medium"] }], defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "medium" } };
   const runner = { async run(_prompt: string, _project: string, _route: unknown, _thread: unknown, _progress: unknown, _signal: unknown, _mode: unknown, trustedFolders: string[], _approval: unknown, artifactRoot: string) {
     expect(artifactRoot).toBe(directory);
     expect(trustedFolders).toContain(directory);
@@ -45,7 +50,7 @@ it("uses one editable plan file while questions remain in chat", async () => {
   const project = join(root, "project");
   await mkdir(project);
   const store = new PaceStore(join(root, "store"));
-  const config: Config = { routingMode: "auto", models: [{ model: "gpt-6-sol", efforts: ["medium"] }], defaultRoute: { model: "gpt-6-sol", effort: "medium" } };
+  const config: Config = { schemaVersion: 2, routingMode: "auto", models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["medium"] }], defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "medium" } };
   const fullPlan = "# Improve plans\n\n## Task description\n\nMake plans clearer.\n\n## Implementation steps\n\n1. Save plan.\n\n## Verification\n\n- Read the file.\n";
   const revisedPlan = fullPlan.replace("Make plans clearer.", "Make plans clearer and shorter.");
   const calls: { mode?: string; path?: string; prompt: string }[] = [];
@@ -93,7 +98,7 @@ it("keeps an unsaved plan path through questions and a session reload without hi
   const project = join(root, "project");
   await mkdir(project);
   const store = new PaceStore(join(root, "store"));
-  const config: Config = { routingMode: "auto", models: [{ model: "gpt-6-sol", efforts: ["medium"] }], defaultRoute: { model: "gpt-6-sol", effort: "medium" } };
+  const config: Config = { schemaVersion: 2, routingMode: "auto", models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["medium"] }], defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "medium" } };
   const paths: string[] = [];
   const runner = { async run(runPrompt: string) {
     const path = runPrompt.match(/The saved plan path is (\/[^\n]+?\.pace-plan\.md)/)?.[1];
@@ -128,7 +133,7 @@ it("does not copy the old plan into an unwritten separate plan during a question
   await mkdir(project);
   const store = new PaceStore(join(root, "store"));
   const session = newSession(project, "auto", "planning");
-  const config: Config = { routingMode: "auto", models: [{ model: "gpt-6-sol", efforts: ["medium"] }], defaultRoute: { model: "gpt-6-sol", effort: "medium" } };
+  const config: Config = { schemaVersion: 2, routingMode: "auto", models: [{ agent: "codex", backend: "app-server", model: "gpt-6-sol", efforts: ["medium"] }], defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "medium" } };
   session.plan = "# Original\n";
   session.planArtifact = "artifacts/original.pace-plan.md";
   const originalPath = artifactPath(store, session, session.planArtifact);

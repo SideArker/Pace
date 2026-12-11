@@ -1,9 +1,11 @@
+import { effectiveAgentRoute } from "./agent-context.js";
+import { contextKey } from "./context.js";
 import { transferPublic, publicText, publicFailure, publicAt } from "./public-transcript.js";
 import { tracedRunner, redactTrace, promptChange, type PromptTrace } from "./prompt-trace.js";
 import { randomUUID } from "node:crypto";
 import type { Config, Route, Session, AgentRole, OperationIntent, QueuedOperation, WorkflowShape, Usage } from "../shared/types.js";
-import type { CodexRunner, Progress } from "../integrations/codex.js";
-import { CodexRunError, type UserAnswers } from "../integrations/codex-types.js";
+import type { AgentRunner, Progress } from "./agent.js";
+import { AgentRunError, type UserAnswers } from "./agent.js";
 import {
   VexRouter,
   shapeRequest,
@@ -69,7 +71,7 @@ export type TurnOutcome = {
 export class Orchestrator {
   constructor(
     readonly store: PaceStore,
-    readonly runner: CodexRunner,
+    readonly runner: AgentRunner,
     readonly vex: Pick<VexRouter, "choose"> &
       Partial<Pick<VexRouter, "verify">> = new VexRouter(),
   ) {}
@@ -237,8 +239,8 @@ export class Orchestrator {
     };
     let auto = session.routingMode === "auto" || intent === "verify_plan" || intent === "revise_plan";
     let workflowSource: "user" | "vex" | "policy" = auto ? "vex" : "user";
-    const manualWorkflow = !auto && intent !== "verify_plan" && intent !== "revise_plan" ? session.manualWorkflow : undefined;
-    const delegated = !!manualWorkflow && Object.values(manualWorkflow.routes).some(value => value === "vex" || (value !== undefined && !value.effort));
+    const manualWorkflow = !auto && intent !== "verify_plan" && intent !== "revise_plan" ? session.manualWorkflow ?? (session.route.selection === "vex" ? { shape: "single" as const, routes: { final: session.route } } : undefined) : undefined;
+    const delegated = !!manualWorkflow && Object.values(manualWorkflow.routes).some(value => value === "vex" || (value !== undefined && value.selection === "vex"));
     if (!auto) {
       taskRelation = priorTask ? "continue" : "replace";
       relationResolved = true;
@@ -399,12 +401,12 @@ export class Orchestrator {
             ? "Revise the saved implementation plan using the user's accepted verification findings. Inspect the repository and save the complete revised plan."
           : session.kind === "planning" ? prompts.objectives.plan : completionObjective(shape, prompts);
         const selected = manualWorkflow?.routes.final ?? (shape === "plan" ? manualWorkflow?.routes.plan : undefined);
-        if (!auto && selected && selected !== "vex" && selected.effort) route = selected;
+        if (!auto && selected && selected !== "vex" && selected.selection !== "vex") route = selected;
         else {
           const candidates = session.kind === "planning" || verifierTurn ? enabled
             : enabled.map(model => model.model === "gpt-6-luna" ? { ...model, efforts: model.efforts.filter(effort => effort !== "low") } : model).filter(model => model.efforts.length);
           const available = selected && selected !== "vex" && selected.model
-            ? candidates.filter(model => model.model === selected.model) : candidates;
+            ? candidates.filter(model => model.agent === selected.agent && model.backend === selected.backend && model.model === selected.model) : candidates;
           if (!available.length) throw new Error("No eligible completion route is enabled. Choose another model or raise Luna above low in /models.");
           route = chosenRoute(
             (
@@ -415,7 +417,8 @@ export class Orchestrator {
             ).choice,
             available,
           );
-          if (!usedFallback && (auto || (selected && (selected === "vex" || !selected.effort)))) {
+          if (selected && selected !== "vex" && selected.settings) route = { ...route, settings: selected.settings };
+          if (!usedFallback && (auto || (selected && (selected === "vex" || selected.selection === "vex")))) {
             systemMessage(`Vex routed to ${route.model ?? "Codex default"} at ${route.effort ?? "default"} reasoning`);
           }
         }
@@ -425,6 +428,7 @@ export class Orchestrator {
       if (preserveRoute) note = "Vex retained the task stage and lead route";
       if (!planningTurn && !verifierTurn && route.model === "gpt-6-luna" && route.effort === "low")
         throw new Error("Luna low cannot run a completion turn. Select Sol or Luna at medium or higher reasoning.");
+      route = effectiveAgentRoute(session, verifierTurn ? "verifier" : "main", route);
       if (intent !== "verify_plan" && intent !== "revise_plan" && intent !== "continue_verify") session.route = route;
       if (verifierTurn) session.verifier = { ...(session.verifier ?? {}), route: { ...route } };
       else if (session.activeTask?.workflow) { session.activeTask.workflow.mainRoute = { ...route }; session.activeTask.workflow.needsAssessment = false; }
@@ -490,7 +494,7 @@ export class Orchestrator {
           { resolved: effectiveMemory, recallQuery: taskRelation === 'replace' || !runThreadId ? prompt : undefined },
         );
       } catch (error) {
-        if (error instanceof CodexRunError) {
+        if (error instanceof AgentRunError) {
           const stageUsage = error.usage ?? error.accounting?.knownUsage;
           if (stageUsage) stages.push({
             objective: stageObjective,
@@ -508,7 +512,7 @@ export class Orchestrator {
             if (threadId && hadTurn) session.threadTurnCount = runThreadId && threadId === runThreadId ? (session.threadTurnCount ?? session.turns.length) + 1 : 1;
             if (threadId && error.context) {
               session.contextByThread ??= {};
-              session.contextByThread[threadId] = error.context;
+              session.contextByThread[contextKey(route, threadId)] = error.context;
             }
             if (session.activeTask?.workflow && session.threadId) session.activeTask.workflow.mainThreadId = session.threadId;
           }
@@ -542,8 +546,8 @@ export class Orchestrator {
         session.threadTurnCount = runThreadId && session.threadId === runThreadId ? (session.threadTurnCount ?? session.turns.length) + 1 : 1;
         if (session.threadId) {
           session.contextByThread ??= {};
-          if (execution.context) session.contextByThread[session.threadId] = execution.context;
-          else delete session.contextByThread[session.threadId];
+          if (execution.context) session.contextByThread[contextKey(route, session.threadId)] = execution.context;
+          else delete session.contextByThread[contextKey(route, session.threadId)];
         }
         if (session.activeTask?.workflow) session.activeTask.workflow.mainThreadId = session.threadId;
       }

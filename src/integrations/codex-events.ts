@@ -1,4 +1,4 @@
-import type { Progress } from "./codex-types.js";
+import type { Progress } from "../core/agent.js";
 import { isRecord } from "../shared/config.js";
 import { isAbsolute, relative } from "node:path";
 

@@ -1,3 +1,4 @@
+import { wireRoute } from "../src/remote/session-projection.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -9,7 +10,7 @@ import { Orchestrator } from "../src/core/orchestrator.js";
 import { newSession, PaceStore, projectKey } from "../src/core/sessions.js";
 import { operation } from "../src/core/operations.js";
 import type { Config, QueuedOperation, Session } from "../src/shared/types.js";
-import type { CodexRunner } from "../src/integrations/codex-types.js";
+import type { AgentRunner } from "../src/core/agent.js";
 import { decision } from "./routing-fixture.js";
 
 vi.mock("../src/core/routing/pricing.js", async original => {
@@ -18,7 +19,7 @@ vi.mock("../src/core/routing/pricing.js", async original => {
 });
 const roots: string[] = [], domains: RemoteDomain[] = [];
 afterEach(async () => { await Promise.all(domains.splice(0).map(domain => domain.close())); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
-const config: Config = { routingMode: "auto", defaultRoute: { model: "gpt-6.1-sol", effort: "medium" }, models: [{ model: "gpt-6.1-sol", efforts: ["medium"] }], skillFolder: null };
+const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium"] }], skillFolder: null };
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "pace-remote-domain-")); roots.push(root);
   const store = new PaceStore(join(root, "storage")); await store.saveConfig(config);
@@ -26,9 +27,9 @@ async function fixture() {
   session.plan = "# Original plan\nImplement all three requirements.";
   session.activeTask = { id: "plan-task", originalRequest: "Plan feature", instructions: [] };
   await store.save(session);
-  const calls: Parameters<CodexRunner["run"]>[] = [];
+  const calls: Parameters<AgentRunner["run"]>[] = [];
   let hold: (() => Promise<void>) | undefined;
-  const runner: CodexRunner = { run: async (...args) => {
+  const runner: AgentRunner = { run: async (...args) => {
     calls.push(args); await hold?.();
     return { result: "All requested work and checks recorded", completed: true, threadId: `thread-${calls.length}` };
   } };
@@ -156,7 +157,7 @@ it("routing.set applies intent to latest storage and publishes the saved snapsho
     session.manualWorkflow = { shape: "scout_plan", routes: { scout: "vex", final: "vex" } };
     session.turns = [{ prompt: "Plan", result: "Current plan", at: "now" }];
   });
-  await env.request(domain, "routing.set", { mode: "manual", route: config.defaultRoute });
+  await env.request(domain, "routing.set", { mode: "manual", route: wireRoute(config.defaultRoute) });
   expect(changed).toHaveBeenCalledTimes(1);
   expect(displayed).toEqual(await env.store.load(env.root, env.session.id));
   expect(displayed.activeTask?.workflow).toEqual({ ...latest.activeTask!.workflow, source: "user", mainRoute: config.defaultRoute });

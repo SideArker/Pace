@@ -1,9 +1,11 @@
+import { invalidateAgentSessions } from "./agent-context.js";
 import { setSteeringHistoryActive } from "./session-model.js";
 import type { FileReviewRecord, Session, TurnSummary } from "../shared/types.js";
 import { FileEdits, fileTurnActive } from "./file-edits.js";
 import { type PaceStore, undoConversationTurn } from "./sessions.js";
 
 function invalidateThread(session: Session) {
+  invalidateAgentSessions(session);
   session.threadId = undefined;
   session.threadTurnCount = undefined;
   session.checkpoint = undefined;

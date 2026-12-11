@@ -1,3 +1,4 @@
+import { contextKey } from "../src/core/context.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ import { PromptQueue } from "../src/core/prompt-queue.js";
 import { operation } from "../src/core/operations.js";
 import { steerQueuedPrompt } from "../src/components/queue-steering.js";
 import { retainedConversationPrompt } from "../src/core/orchestrator-helpers.js";
-import { CodexRunError, type CodexRunner } from "../src/integrations/codex-types.js";
+import { AgentRunError, type AgentRunner } from "../src/core/agent.js";
 import { linesFromSession } from "../src/components/session-transcript.js";
 import type { Config, Session } from "../src/shared/types.js";
 import { decision } from "./routing-fixture.js";
@@ -22,16 +23,16 @@ afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "pace-ui-workflow-")); roots.push(root);
   const store = new PaceStore(join(root, "storage")); const source = newSession(root, "manual", "planning");
-  const config: Config = { routingMode: "manual", models: [{ model: "gpt-6.1-sol", efforts: ["medium"] }], defaultRoute: { model: "gpt-6.1-sol", effort: "medium" }, skillFolder: null };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", models: [{ agent: "codex", backend: "app-server", model: "gpt-6.1-sol", efforts: ["medium"] }], defaultRoute: { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, skillFolder: null };
   source.route = config.defaultRoute; source.plan = "# Full current plan\nImplement all requirements."; source.title = "Plan";
   source.activeTask = { id: "task", originalRequest: "Plan full feature", instructions: [], assessment: "partial", workflow: { version: 1, generation: 1, shape: "plan", stage: "plan", mainRoute: config.defaultRoute, mainThreadId: "main-thread", source: "user" } };
   source.threadId = "main-thread"; source.threadTurnCount = 16;
   source.tasks = [{ id: "main-task", text: "Keep main task", completed: false, source: "agent" }];
   source.turns = [{ prompt: "Plan", result: "Full plan saved", at: "earlier" }];
-  source.contextByThread = { "main-thread": { tokens: 900, windowTokens: 1000, model: config.defaultRoute.model } };
+  source.contextByThread = { [contextKey(config.defaultRoute, "main-thread")]: { tokens: 900, windowTokens: 1000, model: config.defaultRoute.model } };
   await store.save(source);
-  const calls: Parameters<CodexRunner["run"]>[] = [];
-  const runner: CodexRunner = { run: async (...args) => {
+  const calls: Parameters<AgentRunner["run"]>[] = [];
+  const runner: AgentRunner = { run: async (...args) => {
     calls.push(args); await args[4]({ kind: "tasks", items: [{ text: "Auxiliary task", completed: true }] });
     await args[4]({ kind: "thread", text: `thread-${calls.length}` });
     return { result: "Result", completed: true, threadId: `thread-${calls.length}`, context: { tokens: 200, windowTokens: 1000 } };
@@ -292,7 +293,7 @@ it("records turn usage, cost, thread turn count, and measured context when a tur
   env.source.threadTurnCount = 3;
   env.runner.run = async (...args) => {
     await args[4]({ kind: "thread", text: "main-thread" });
-    throw new CodexRunError("You’ve hit your usage limit.", usage, context, {
+    throw new AgentRunError("You’ve hit your usage limit.", usage, context, {
       threadId: "main-thread", turnId: "turn-4", route: env.config.defaultRoute, knownUsage: usage, usageComplete: true,
     });
   };
@@ -302,7 +303,7 @@ it("records turn usage, cost, thread turn count, and measured context when a tur
   expect(lastTurn.usage).toEqual(usage);
   expect(lastTurn.estimatedCostUsd).toBeGreaterThan(0);
   expect(env.source.threadTurnCount).toBe(4);
-  expect(env.source.contextByThread?.["main-thread"]).toEqual(context);
+  expect(env.source.contextByThread?.[contextKey(env.source.route, "main-thread")]).toEqual(context);
   expect(env.lines.some(line => line.role === "meta" && line.text.includes("~$"))).toBe(true);
   const restored = linesFromSession(env.source, 1, x => x).lines;
   expect(restored.some(line => line.role === "meta" && line.text.includes("~$"))).toBe(true);

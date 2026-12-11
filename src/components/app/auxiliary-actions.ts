@@ -1,7 +1,7 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { Config, Session } from "../../shared/types.js";
 import type { Orchestrator } from "../../core/orchestrator.js";
-import type { Progress } from "../../integrations/codex.js";
+import type { Progress } from "../../core/agent.js";
 import { modelName } from "../turn-format.js";
 import type { Line } from "../Transcript.js";
 

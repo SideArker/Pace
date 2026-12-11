@@ -7,7 +7,7 @@ import { AppServerRunner } from "../src/integrations/app-server-runner.js";
 import { durableRunner } from "../src/core/task-execution.js";
 import { newSession, PaceStore } from "../src/core/sessions.js";
 import { taskSummary } from "../src/core/tasks.js";
-import type { CodexRunner, Progress } from "../src/integrations/codex-types.js";
+import type { AgentRunner, Progress } from "../src/core/agent.js";
 import { serverArgs } from "../src/integrations/app-server-process.js";
 import { PACE_VERSION } from "../src/shared/version.js";
 
@@ -37,7 +37,7 @@ it("planning retains native plan events and interactive questions inside the art
       return {};
     },
   }));
-  await runner.run("Write a plan", process.cwd(), { model: "gpt-6.1-sol", effort: "medium" }, undefined, event => {
+  await runner.run("Write a plan", process.cwd(), { agent: "codex", backend: "app-server", model: "gpt-6.1-sol", effort: "medium" }, undefined, event => {
     progress.push(event);
     if (event.kind === "question") event.respond({ scope: { answers: ["Local"] } });
   }, undefined, "planning", [process.cwd()], "full-access", root);
@@ -117,7 +117,7 @@ it("forwards buffered streaming events only for the active turn and returns the 
       return {};
     },
   }));
-  const result = await runner.run("Work", process.cwd(), {}, undefined, event => { progress.push(event); });
+  const result = await runner.run("Work", process.cwd(), { agent: "codex", backend: "app-server" }, undefined, event => { progress.push(event); });
   expect(result.result).toBe("Final");
   expect(progress.filter(event => event.kind === "message")).toEqual([
     { kind: "message", id: "message", text: "Partial", completed: false },
@@ -132,7 +132,7 @@ for (const role of ["main", "verifier"] as const) it(`persists coalesced progres
   session.tasks = [{ id: "old", text: "Main plan", completed: false, source: "agent" }];
   const store = new PaceStore(join(root, "storage"));
   const events = new AppServerProgress(root);
-  const runner: CodexRunner = { async run(_prompt, _project, _route, _thread, output) {
+  const runner: AgentRunner = { async run(_prompt, _project, _route, _thread, output) {
     const send = async (method: string, params: object) => {
       const event = events.observe(method, params);
       if (event) await output(event);
@@ -148,7 +148,7 @@ for (const role of ["main", "verifier"] as const) it(`persists coalesced progres
     await send("turn/plan/updated", { plan: [{ step: "Build", status: "completed" }] });
     return { completed: true, result: "Done" };
   } };
-  await durableRunner(runner, store, session, role, "final", false).run("Work", root, {}, undefined, () => {});
+  await durableRunner(runner, store, session, role, "final", false).run("Work", root, { agent: "codex", backend: "app-server" }, undefined, () => {});
   const loaded = (await new PaceStore(store.baseDir).load(root, session.id))!;
   expect(loaded.attempts![0]!.observations).toEqual([
     { kind: "activity", text: "command: Ran: build (exit 0)\nBuild passed\nOutcome: success" },
@@ -163,12 +163,12 @@ for (const role of ["main", "verifier"] as const) it(`persists coalesced progres
 it("retains the latest partial answer in a failed attempt", async () => {
   const root = await mkdtemp(join(tmpdir(), "pace-partial-record-")); roots.push(root);
   const store = new PaceStore(join(root, "storage")); const session = newSession(root, "manual");
-  const runner: CodexRunner = { async run(_prompt, _project, _route, _thread, output) {
+  const runner: AgentRunner = { async run(_prompt, _project, _route, _thread, output) {
     await output({ kind: "message", id: "message", text: "Partial", completed: false });
     await output({ kind: "message", id: "message", text: "Partial answer", completed: false });
     throw new Error("Stream interrupted");
   } };
-  await expect(durableRunner(runner, store, session, "main", "final", false).run("Work", root, {}, undefined, () => {})).rejects.toThrow("Stream interrupted");
+  await expect(durableRunner(runner, store, session, "main", "final", false).run("Work", root, { agent: "codex", backend: "app-server" }, undefined, () => {})).rejects.toThrow("Stream interrupted");
   const loaded = (await store.load(root, session.id))!;
   expect(loaded.attempts![0]).toMatchObject({ status: "failed", observations: [{ kind: "answer", text: "Partial answer" }] });
 });

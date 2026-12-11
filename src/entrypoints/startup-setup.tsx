@@ -10,7 +10,7 @@ import { interactiveInkOptions } from "./terminal-options.js";
 export async function needsStartupSetup(baseDir: string): Promise<boolean> {
   for (const path of ["config.json", "sessions"]) {
     try {
-      await access(join(baseDir, path));
+      await access(join(new PaceStore(baseDir).dataDir, path));
       return false;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

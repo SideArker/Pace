@@ -469,7 +469,7 @@ it("keeps both composer hints on one footer row in wide terminals", () => {
 
 it("keeps context visible below input in narrow terminals", () => {
   const session = newSession(process.cwd(), "manual");
-  session.route = { model: "gpt-6-sol", effort: "high" };
+  session.route = { agent: "codex", backend: "app-server", model: "gpt-6-sol", effort: "high" };
   const output = renderToString(React.createElement(ComposerFrame, {
     width: 30, session, shellMode: false, children: React.createElement(Text, null, "Input"),
   }), { columns: 30 });

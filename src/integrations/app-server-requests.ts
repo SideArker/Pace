@@ -1,5 +1,5 @@
 import { commandRisk } from "../core/command-protection.js";
-import type { ApprovalDecision, Progress, RunnerMode, UserAnswers, UserQuestion } from "./codex-types.js";
+import type { ApprovalDecision, Progress, RunnerMode, UserAnswers, UserQuestion } from "../core/agent.js";
 import { isRecord, type AppServerConnection } from "./app-server-process.js";
 
 export function registerAppServerRequests(

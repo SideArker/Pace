@@ -38,6 +38,19 @@ function turnBranch(base: unknown[], branch: unknown[]): { turns: Map<string, Re
 export function reapplyChanges(base: unknown, desired: unknown, latest: unknown, field: string): unknown {
   if (isDeepStrictEqual(base, desired)) return structuredClone(latest);
   if (isDeepStrictEqual(base, latest) || isDeepStrictEqual(desired, latest)) return structuredClone(desired);
+  if (field === "agentSessions" && base === undefined && isRecord(desired) && isRecord(latest))
+    return reapplyChanges({}, desired, latest, field);
+  if (/^agentSessions\.[a-z]+$/.test(field) && (base === undefined || Array.isArray(base)) && Array.isArray(desired) && Array.isArray(latest)) {
+    const byHarness = (items: unknown[]) => {
+      const entries = items.map(item => {
+        if (!isRecord(item) || !isRecord(item.ref)) throw new SessionConflictError(field);
+        return [JSON.stringify([item.ref.agent, item.ref.backend]), item] as const;
+      });
+      if (new Set(entries.map(([key]) => key)).size !== entries.length) throw new SessionConflictError(field);
+      return Object.fromEntries(entries);
+    };
+    return Object.values(reapplyChanges(byHarness(base ?? []), byHarness(desired), byHarness(latest), field) as Record<string, unknown>);
+  }
   if (field === "turns" && Array.isArray(base) && Array.isArray(desired) && Array.isArray(latest)) {
     const desiredBranch = turnBranch(base, desired), latestBranch = turnBranch(base, latest);
     if (desiredBranch && latestBranch) {
