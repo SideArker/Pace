@@ -44,10 +44,12 @@ export class AgentRunError extends Error {
     this.name = "Error";
   }
 }
+export class SteeringNotInjectedError extends Error {}
 export type RunnerMode = "main" | "side" | "planning";
 export interface AgentRunner {
   readonly identity?: import("../shared/types.js").AgentIdentity;
   readonly capabilities?: AgentCapabilities;
+  resumeReference?(ref: import("../shared/types.js").AgentSessionRef, route: Route): import("../shared/types.js").AgentSessionRef | undefined;
   compact?(threadId: string, project: string, route: Route, onProgress: (progress: Progress) => void | Promise<void>, signal?: AbortSignal): Promise<CompactionResult>;
   run(
     prompt: string,

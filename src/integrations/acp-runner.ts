@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
 import type { ClientConnection, PromptResponse, SessionConfigOption, SessionModeState, SessionConfigSelectOption, McpServer } from "@agentclientprotocol/sdk/unstable";
 import type { AgentRunner, Execution, Progress, RunnerMode, UserAnswers, UserQuestion, ApprovalDecision, CompactionResult } from "../core/agent.js";
-import { AgentRunError } from "../core/agent.js";
+import { AgentRunError, SteeringNotInjectedError } from "../core/agent.js";
 import type { AgentIdentity, Route, Usage } from "../shared/types.js";
 import { isRecord } from "../shared/config.js";
 import { artifactPrompt } from "../core/system/artifacts.js";
@@ -35,7 +35,7 @@ export class AcpRunner implements AgentRunner {
     this.identity = { agent, backend: "acp" };
     this.capabilities = {
       streaming: { status: "available" }, resume: { status: "available" }, questions: { status: "available" },
-      approvals: { status: "available" }, images: { status: "available" }, steering: { status: "partial", detail: agent === "codex" ? "Pinned _session/steering extension" : "Concurrent session/prompt; completion race is unconfirmed" },
+      approvals: { status: "available" }, images: { status: "available" }, steering: { status: agent === "codex" ? "available" : "partial", detail: agent === "codex" ? "Pinned _session/steering extension" : "Concurrent native prompt; extra prompt accounting stays incomplete" },
       compaction: { status: agent === "codex" ? "available" : "unknown", detail: "Only an explicit completed lifecycle confirms native compaction" },
       memory: { status: "partial", detail: "Attempt-scoped MCP; availability depends on the configured Basic Memory backend" },
       usage: { status: "partial", detail: "Pinned prompt usage extension; missing or interrupted billing stays unknown" },
@@ -74,6 +74,9 @@ export class AcpRunner implements AgentRunner {
     let usage: Usage | undefined;
     let context: Execution["context"];
     let failure: unknown;
+    let promptEnded = false;
+    let agySteered = false;
+    const steering = new Set<Promise<void>>();
     let updateChain = Promise.resolve();
     const turnId = randomUUID();
     const messages = new Map<string, string>();
@@ -209,7 +212,7 @@ export class AcpRunner implements AgentRunner {
         activeSessionId = state.sessionId;
       }
       if (!activeSessionId) throw new Error("ACP agent did not return a session ID");
-      const modeId = route.settings?.modeId ?? route.settings?.profileId;
+      const modeId = route.settings?.modeId ?? (route.settings?.profileId && this.identity.agent === "codex" ? `permission-profile:${route.settings.profileId}` : route.settings?.profileId);
       if (modeId) {
         if (!state.modes?.availableModes.some(item => item.id === modeId)) throw new Error(`ACP mode is unavailable: ${modeId}`);
         await request(agent.request(methods.agent.session.setMode, { sessionId: activeSessionId, modeId }));
@@ -235,15 +238,26 @@ export class AcpRunner implements AgentRunner {
       const images = mode === "main" ? [...new Set([...current.matchAll(/\[Pace image: ([^\]\n]+\.(?:png|jpe?g|gif|webp))\]/g)].map(match => match[1]!))] : [];
       if (images.length && !init.agentCapabilities?.promptCapabilities?.image) throw new Error("This agent does not support image input");
       const content = [{ type: "text" as const, text: artifactPrompt(prompt, artifactDirectory) }, ...await Promise.all(images.map(async path => ({ type: "image" as const, data: (await readFile(path)).toString("base64"), mimeType: ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" }[extname(path).toLowerCase()] ?? "application/octet-stream") })))];
+      await onProgress({ kind: "prompt", threadId: activeSessionId, input: content });
       phase = "live";
       emit({ kind: "thread", text: activeSessionId }); emit({ kind: "route", route });
       if (this.identity.agent === "codex") emit({ kind: "steering", steer: async value => {
-        if (phase !== "live") throw new Error("Turn ended; instruction remains queued");
+        if (phase !== "live" || promptEnded) throw new SteeringNotInjectedError("Turn ended; instruction remains queued");
         const result = await request(agent.request("_session/steering", { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }], _meta: { steering: { idleBehavior: "promptRequired" } } })) as { outcome?: string };
-        if (result.outcome !== "injected") throw new Error("Steering was not injected; instruction remains queued");
+        if (result.outcome !== "injected") throw new SteeringNotInjectedError("Steering was not injected; instruction remains queued");
       } });
-      // AGY's concurrent prompt can start a new turn on an idle race, so Pace keeps queued ownership.
+      if (this.identity.agent === "agy") emit({ kind: "steering", steer: async value => {
+        if (phase !== "live" || promptEnded) throw new SteeringNotInjectedError("Turn ended; instruction remains queued");
+        agySteered = true;
+        const delivered = request(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }] }), this.promptTimeout).then(response => {
+          if (response.stopReason !== "end_turn") throw new Error("AGY did not confirm the steering prompt");
+        });
+        steering.add(delivered);
+        try { await delivered; } finally { steering.delete(delivered); }
+      } });
       const result = await request(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId, prompt: content }), this.promptTimeout) as PromptResponse;
+      promptEnded = true;
+      await Promise.allSettled([...steering]);
       usage = acpUsage(result.usage);
       if (usage) emit({ kind: "usage", usage });
       await updateChain;
@@ -251,7 +265,7 @@ export class AcpRunner implements AgentRunner {
       if (failure) throw failure;
       if (result.stopReason !== "end_turn") throw new Error(`ACP prompt stopped: ${result.stopReason}`);
       if (isRecord(result._meta) && result._meta.error) throw new Error("ACP agent reported a failed turn");
-      return { result: [...messages.values()].join("\n\n"), completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, route, usage, knownUsage: usage, usageComplete: !!usage, context };
+      return { result: [...messages.values()].join("\n\n"), completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, route, usage: agySteered ? undefined : usage, knownUsage: usage, usageComplete: !!usage && !agySteered, context };
     } catch (error) {
       throw new AgentRunError(String(error instanceof Error ? error.message : error), usage, context, { agentSession: activeSessionId ? ref(activeSessionId) : undefined, threadId: activeSessionId, turnId, route, knownUsage: usage, usageComplete: false });
     } finally {

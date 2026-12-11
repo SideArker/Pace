@@ -47,6 +47,9 @@ export function durableRunner(
     if (route.selection === "vex") throw new Error("Resolve delegated settings before starting an attempt");
     if (role === "status" && requestedId && session.agentSession?.id === requestedId && !sameAgent(session.agentSession, route))
       throw new Error("Native session belongs to another agent/backend");
+    const currentRef = role === "verifier" ? session.verifier?.agentSession : role === "main" ? session.agentSession : undefined;
+    const bridge = currentRef && runner.resumeReference?.(currentRef, route);
+    if (bridge && !session.agentSessions?.[role]?.some(state => sameAgent(state.ref, route))) rememberAgentSession(session, role, route, bridge.id, true);
     const prepared = role === "status" ? { threadId: requestedId, handoff: "" } : prepareAgentSession(session, role, route, requestedId);
     const threadId = prepared.threadId;
     args[3] = threadId;
@@ -186,7 +189,10 @@ export function durableRunner(
           attempt.threadId = error.accounting?.threadId ?? attempt.threadId; attempt.turnId = error.accounting?.turnId;
         }
         attempt.agentSession = rememberAgentSession(session, role, route, attempt.threadId, false);
-        if (role === "main") { session.agentSession = attempt.agentSession; session.threadId = attempt.threadId; }
+        if (role === "main") {
+          session.agentSession = attempt.agentSession; session.threadId = attempt.threadId;
+          if (session.activeTask?.workflow) { session.activeTask.workflow.mainAgentSession = attempt.agentSession; session.activeTask.workflow.mainThreadId = attempt.threadId; }
+        }
         if (role === "verifier" && session.verifier) { session.verifier.agentSession = attempt.agentSession; session.verifier.threadId = attempt.threadId; }
         finish(attempt, started);
         setStageStatus(attempt.status);
@@ -206,9 +212,9 @@ export function durableRunner(
         attempt.observations.push({ kind: "answer", text: execution.result });
       attempt.agentSession = rememberAgentSession(session, role, route, attempt.threadId, true);
       execution.agentSession = attempt.agentSession;
-      if (role === "main") session.agentSession = attempt.agentSession;
+      if (role === "main") { session.agentSession = attempt.agentSession; session.threadId = attempt.threadId; }
       if (role === "verifier" && session.verifier) { session.verifier.agentSession = attempt.agentSession; session.verifier.threadId = attempt.threadId; }
-      if (role === "main" && session.activeTask?.workflow) session.activeTask.workflow.mainAgentSession = attempt.agentSession;
+      if (role === "main" && session.activeTask?.workflow) { session.activeTask.workflow.mainAgentSession = attempt.agentSession; session.activeTask.workflow.mainThreadId = attempt.threadId; }
       finish(attempt, started);
       setStageStatus(attempt.status);
       await persistResult();

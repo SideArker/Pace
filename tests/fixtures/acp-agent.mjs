@@ -1,7 +1,8 @@
 import { createInterface } from 'node:readline';
 const scenario = process.argv[2];
 let promptId;
-let sessionId = 'native-session';
+let sessionId = process.argv[3] || 'native-session';
+let mcpServers = [];
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const reply = (id, result) => send({ id, result });
 const update = update => send({ method: 'session/update', params: { sessionId, update } });
@@ -24,8 +25,18 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (scenario === 'timeout') return;
     if (scenario === 'exit') { process.exit(9); }
     if (scenario === 'malformed') { process.stdout.write('not json\n'); return; }
-    reply(request.id, { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
-  } else if (request.method === 'session/new') reply(request.id, { sessionId, configOptions: options, modes: { currentModeId: 'native', availableModes: [{ id: 'native', name: 'Native', description: 'Native mode' }] } });
+    reply(request.id, {
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: { image: scenario !== 'no-images' },
+        ...(scenario === 'mcp' ? { mcpCapabilities: { http: true } } : {}),
+      },
+    });
+  } else if (request.method === 'session/new') {
+    mcpServers = request.params.mcpServers ?? [];
+    reply(request.id, { sessionId, configOptions: options, modes: { currentModeId: 'native', availableModes: [{ id: 'native', name: 'Native', description: 'Native mode' }] } });
+  }
   else if (request.method === 'session/load') {
     sessionId = request.params.sessionId;
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD REPLAY' } });
@@ -38,12 +49,35 @@ createInterface({ input: process.stdin }).on('line', line => {
   else if (request.method === '_session/steering') reply(request.id, { outcome: request.params._meta?.steering?.idleBehavior === 'promptRequired' ? 'promptRequired' : 'startedNewTurn' });
   else if (request.method === 'session/cancel') reply(promptId, { stopReason: 'cancelled' });
   else if (request.method === 'session/prompt') {
+    if (scenario === 'agy-steer') {
+      if (promptId === undefined) { promptId = request.id; update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started' } }); return; }
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' steered' } });
+      reply(promptId, { stopReason: 'end_turn', usage }); reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
     promptId = request.id;
     if (scenario === 'cancel' || scenario === 'steer') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started' } }); return; }
     if (scenario === 'permission') {
       send({ id: 'permission', method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 'cmd', title: 'Run command', status: 'pending' }, options: [{ optionId: 'once-native', name: 'This command', kind: 'allow_once' }, { optionId: 'always-native', name: 'Always', kind: 'allow_always' }, { optionId: 'no-native', name: 'Reject', kind: 'reject_once' }] } }); return;
     }
     if (scenario === 'question') { send({ id: 'question', method: 'elicitation/create', params: { sessionId, mode: 'form', message: 'Choose', requestedSchema: { type: 'object', properties: { color: { type: 'string', title: 'Color' } }, required: ['color'] } } }); return; }
+    if (scenario === 'slow') {
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: `Slow ${sessionId}` } });
+      setTimeout(() => reply(request.id, { stopReason: 'end_turn', usage }), 180);
+      return;
+    }
+    if (scenario === 'mcp') {
+      const server = mcpServers[0];
+      const header = Object.fromEntries((server?.headers ?? []).map(item => [item.name, item.value]));
+      fetch(server.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...header },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      }).then(res => res.json()).then(body => {
+        update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: JSON.stringify({ serverName: server.name, tools: body.result?.tools?.map(t => t.name) }) } });
+        reply(request.id, { stopReason: 'end_turn', usage });
+      });
+      return;
+    }
     if (request.params.prompt[0]?.text === '/compact') update({ sessionUpdate: 'compaction_update', compactionId: 'compact-1', status: 'completed' });
     update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: 'Fresh ' } });
     update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: scenario === 'images' ? JSON.stringify(request.params.prompt.map(item => item.type)) : 'answer' } });

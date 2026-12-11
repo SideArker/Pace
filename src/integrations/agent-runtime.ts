@@ -8,6 +8,11 @@ export class AgentRuntime implements AgentRunner {
   private readonly codex = new AppServerRunner();
   private readonly acp = new Map<string, AcpRunner>();
 
+  resumeReference(ref: import("../shared/types.js").AgentSessionRef, route: Route) {
+    if (ref.agent === "codex" && route.agent === "codex" && ref.backend === "app-server" && route.backend === "acp") return { agent: route.agent, backend: route.backend, id: ref.id };
+    return undefined;
+  }
+
   private forRoute(route: Route): AgentRunner {
     if (route.agent === "codex" && route.backend === "app-server") return this.codex;
     if ((route.agent === "codex" || route.agent === "agy") && route.backend === "acp") {

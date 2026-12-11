@@ -313,6 +313,7 @@ function agentFields(value: Record<string, unknown>): boolean {
       const route = key === "mainAgentSession" ? item.mainRoute : item.route;
       if (!current && isRecord(route) && isRecord(ref) && (route.agent !== ref.agent || route.backend !== ref.backend)) return false;
       if (key === "agentSession" && item.threadId !== undefined && isRecord(ref) && item.threadId !== ref.id) return false;
+      if (key === "mainAgentSession" && item.mainThreadId !== undefined && isRecord(ref) && item.mainThreadId !== ref.id) return false;
     }
     return true;
   };
@@ -321,8 +322,8 @@ function agentFields(value: Record<string, unknown>): boolean {
     if (value[key] !== undefined && (!Array.isArray(value[key]) || !(value[key] as unknown[]).every(item => row(item)))) return false;
   for (const turn of [...(Array.isArray(value.turns) ? value.turns : []), ...(Array.isArray(value.undoneTurns) ? value.undoneTurns : [])])
     if (isRecord(turn) && Array.isArray(turn.stages) && !turn.stages.every(item => row(item))) return false;
-  if (value.verifier !== undefined && !row(value.verifier) || value.checkpoint !== undefined && !row(value.checkpoint)) return false;
-  if (isRecord(value.activeTask) && value.activeTask.workflow !== undefined && !row(value.activeTask.workflow)) return false;
+  if (value.verifier !== undefined && !row(value.verifier, true) || value.checkpoint !== undefined && !row(value.checkpoint)) return false;
+  if (isRecord(value.activeTask) && value.activeTask.workflow !== undefined && !row(value.activeTask.workflow, true)) return false;
   if (isRecord(value.manualWorkflow) && isRecord(value.manualWorkflow.routes) &&
       !Object.values(value.manualWorkflow.routes).every(route => route === "vex" || isRoute(route))) return false;
   if (value.agentSessions !== undefined) {

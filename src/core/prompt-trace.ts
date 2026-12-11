@@ -40,7 +40,7 @@ export function promptChange(source: string, before: string, after: string): Pro
 }
 
 export function tracedRunner(runner: AgentRunner, trace: PromptTrace): AgentRunner {
-  return { identity: runner.identity, capabilities: runner.capabilities, async run(...args) {
+  return { identity: runner.identity, capabilities: runner.capabilities, resumeReference: runner.resumeReference?.bind(runner), compact: runner.compact?.bind(runner), async run(...args) {
     const call: PromptTrace["calls"][number] = redactTrace({ mode: args[6] ?? "main", route: args[2], assembledPrompt: args[0], resumedThreadId: args[3] });
     trace.calls.push(call);
     const output = args[4];
