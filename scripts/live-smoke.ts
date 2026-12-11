@@ -11,6 +11,9 @@ import { isolatedAppServer } from '../src/benchmark/isolation.js';
 import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
 import type { Progress } from "../src/core/agent.js";
 
+if (process.argv.includes("--acp")) {
+  await import("./acp-live-smoke.js");
+} else {
 // Deliberately separate from Vitest/default tests and release gates. No model output is stubbed.
 const selected = process.argv.slice(2);
 const report: Record<string, unknown> = { suite: 'opt-in live inference', status: 'unavailable', cases: [], accounting: 'Only observed usage; missing usage is unknown' };
@@ -92,4 +95,6 @@ try {
   await router?.close();
   if (root) await rm(root, { recursive: true, force: true });
   console.log(JSON.stringify(report, null, 2));
+}
+
 }

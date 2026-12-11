@@ -10,18 +10,18 @@ Pace is a terminal coding client that coordinates complete coding agents. The co
 - `PaceStore` saves configuration, conversation history, task state and artifacts locally, organized by project and conversation.
 - Vex recommends model/settings routes and workflows. The selected agent executes the task; Vex does not replace the harness with a raw model API call.
 
-The current working backend is Codex App Server over JSON-RPC on standard input and output. ACP is the target communication protocol for Codex and AGY. The neutral runner contract and agent-qualified session state already exist; ACP and AGY are not selectable product backends yet. App Server also supplies the native benchmark transport.
+`AgentRuntime` dispatches concrete routes to their native harness without cross-agent failover. Codex App Server over JSON-RPC stdio remains the default backend, the Stage 2 automatic routing pool, and the native benchmark transport. Codex ACP (`@agentclientprotocol/codex-acp`) and AGY ACP (`agy acp --stdio --process-per-session`) are manually selectable product runtimes across the TUI, `pace exec` and the remote host.
 
 ```mermaid
 flowchart TD
-  UI["TUI / pace exec / remote host"] --> Core["Workflow orchestrator"]
+  UI["TUI / pace exec / remote host v2"] --> Core["Workflow orchestrator"]
   Core --> Store["Pace conversations, tasks and artifacts"]
   Core --> Vex["Vex: workflow and route selection"]
-  Core --> Runner["AgentRunner"]
-  Runner --> Native["Codex App Server: available backend"]
-  Runner -. "target transport" .-> ACP["ACP"]
-  ACP --> Codex["Codex harness"]
-  ACP --> AGY["AGY harness"]
+  Core --> Runner["AgentRuntime / AgentRunner"]
+  Runner --> Native["Codex App Server: default & auto pool"]
+  Runner --> ACP["ACP runtime"]
+  ACP --> Codex["codex-acp harness"]
+  ACP --> AGY["agy acp harness"]
 ```
 
 ## Tasks and agent sessions
@@ -38,7 +38,7 @@ Undo and history changes invalidate native context that no longer matches the co
 
 Each agent uses its official login and keeps its own tools, MCP configuration and native security modes. Pace does not proxy model credentials or share one provider's permissions with another. A workflow role such as scout or verifier describes responsibility; it is not an OS sandbox policy.
 
-The target ACP integration presents the options and native mode/profile IDs offered by the selected agent. Different agents' modes are not assumed to provide equivalent filesystem or network isolation. Native approval requests and questions are distinct interactions. Pace's own Bash permissions remain separate from the coding agent's settings.
+The ACP integration presents the options and native mode/profile IDs offered by the selected agent through `/models` (**Functions**) and `/approval <modeId>`. Different agents' modes are not assumed to provide equivalent filesystem or network isolation. Native approval requests and questions are distinct interactions, and ACP permission responses return exact agent `optionId` selections or cancellation without expanding binary approvals. Project memory (`pace_memory`) is exposed per attempt over authenticated loopback HTTP MCP while preserving `MemoryAccess` role scopes. Pace's own Bash permissions (`/approval bash ...`) remain separate from the coding agent's settings.
 
 Optional features such as quota, memory, compaction and detailed usage depend on the adapter. Missing information is reported as unavailable; incomplete usage stays incomplete. An optional feature failure should not make the conversation unusable. A failed agent turn remains a turn error, without silently switching providers or changing security modes.
 
@@ -59,10 +59,10 @@ The old configuration is kept but not imported; the new configuration starts wit
 
 ## Routing and runtime boundaries
 
-The target ACP runtime selects a full agent harness and its native settings. Automatic cross-provider routing requires verified integration capabilities and authorization for the actual account/context transfer. It is not enabled by merely adding an agent to a model catalog. There is no automatic failover between providers.
+`AgentRuntime` selects a full agent harness and its native settings. During Stage 2, global automatic routing (`auto`, auto `/execute`, scout/planning delegation, verification and `/btw` auto selection) remains restricted to native Codex, while an explicit manual route (including no-effort routes using native defaults) is preserved across `/execute`, verify/revise and `/btw` without contacting Vex. Imported older Codex conversations can also bridge their saved native thread ID to Codex ACP when manually switched. Automatic cross-provider routing requires Stage 3 Vex pool expansion and resolved account/ToS terms for cross-provider context transfer. There is no automatic failover between providers.
 
-Pricing should be an optional API list-price estimate with a stated source, separate from token usage, subscription billing and quota. The current native routing implementation still uses its existing priced Codex pool; this is a current limitation, not the intended shared routing contract.
+Pricing is an optional API list-price estimate for Codex models with a stated source and check date, separate from token usage, subscription billing and quota. Missing or unknown pricing does not block model discovery, manual selection or automatic routing, and Vex prompts (`routing-prompts.v2.json`) do not optimize dollar cost or load legacy v1 cost-minimizing overrides.
 
-The remote host exposes Pace's domain to a separate client. Its current protocol remains the native Codex contract; an agent-aware ACP host contract and matching remote client are not available yet. The VS Code extension reads Markdown plans and artifacts and does not execute turns.
+The remote host speaks protocol `v2` (`pace-remote-v2`) and rejects `v1` clients with `426 Upgrade Required`. It projects agent/backend/settings routes, agent capabilities and native modes, and requires `attemptId`, `requestId` and native `optionId` outcomes when answering ACP permission prompts. Updating the separate `Pace-remote` client UI is outside this repository. The VS Code extension reads Markdown plans and artifacts and does not execute turns.
 
 See [task workflows](task-workflows.md), [rules and memory](rules.md) and [testing](testing.md) for user workflows and verification commands.

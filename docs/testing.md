@@ -19,9 +19,16 @@ Live calls are excluded from `npm test` and release gates:
 ```bash
 npm run test:live -- --codex
 npm run test:live -- --vex
+npm run test:live -- --acp --agent=codex
+npm run test:live -- --acp --agent=agy
+npm run test:live -- --acp --agent=codex --imported
+npm run test:live -- --acp --agent=codex --features
+npm run test:live -- --acp --agent=agy --features
 ```
 
-Select one path per run. Codex uses the configured default model (`PACE_LIVE_MODEL` and `PACE_LIVE_EFFORT` can explicitly override the native route), production AppServerRunner/PaceStore/Orchestrator and manual routing. It makes at most three invocations: a tool-written fixture plus a real question, a follow-up on the returned thread after reloading the v2 session with a new store, and cancellation of an active command. It also checks the metadata identity and undo/save/reload without additional inference. Each invocation has a 60-second timeout; the suite has a 180-second timeout. The existing Linux isolation helper verifies the filesystem sandbox and uses disposable fixture, profile and storage directories. It copies authentication only and removes the disposable directories afterward. It never writes the user's Codex/Pace configuration. Missing authentication, isolation or model access is unavailable evidence, not a pass. Output records observed IDs, status and usage; absent accounting stays unknown. It does not assert exact response prose.
+Select one path per run. Native `--codex` uses the configured default model (`PACE_LIVE_MODEL` and `PACE_LIVE_EFFORT` can explicitly override the route), production `AppServerRunner`/`PaceStore`/`Orchestrator` and manual routing. It makes at most three invocations: a tool-written fixture plus a real question, a follow-up on the returned thread after reloading the v2 session with a new store, and cancellation of an active command. It also checks metadata identity and undo/save/reload without additional inference. The existing Linux isolation helper verifies the filesystem sandbox and uses disposable fixture, profile and storage directories.
+
+The `--acp` paths exercise production `Orchestrator`/`PaceStore`/`AgentRuntime`/`AcpRunner` against the pinned `codex-acp` adapter or local `agy acp` binary (`--mode=<modeId>` can override the native mode). The default `--acp` run verifies a project file write and structured question, session reload and native resume without duplicate replay, and cancellation of an active command verified past its original deadline. `--imported` creates a v1 Codex App Server conversation, imports it on demand into v2, switches the route to Codex ACP, and verifies native thread continuation with unchanged source bytes. `--features` verifies PNG image input, mid-turn steering (`_session/steering` on Codex; concurrent prompt with incomplete accounting on AGY), and on Codex ACP native `/compact` lifecycle completion followed by marker recall. Missing authentication, quota or model access is unavailable evidence, not a pass.
 
 The Vex path requires an explicitly configured provider, makes one bounded decision with a 45-second timeout, and checks its contract and membership in the supplied choices. Usage/billing are unknown because its contract does not expose them. No subjective routing-quality assertion is made.
 
@@ -33,16 +40,17 @@ Keyboard, Markdown/Unicode rendering, viewport, and cross-process ownership regr
 
 Manual terminal checks should cover Ctrl+J and modified Enter, Ctrl+Left/Right question navigation, Shift+Tab conversation switching, approval priority, Ctrl+O inline entry expansion with the composer and dock still available, native terminal scrollback, resize, and narrow Unicode tables. Use 40×10, 80×24 and 120×40. Record platform, terminal, gesture and observed behavior separately from automated test results. A Linux PTY exercise is real TTY input/render evidence, but is not physical Windows/macOS terminal evidence.
 
-## Agent contract and persistence
+## Agent contract, ACP runtime and persistence
 
-Codex App Server is the working backend. Native tests do not establish ACP parity.
-For runner, persistence, older-conversation compatibility and workflow changes, run:
+Codex App Server remains the default backend and automatic routing pool in Stage 2; Codex ACP and AGY ACP are manually selectable. Native App Server tests do not establish ACP parity.
+For runner, ACP protocol/replay/ownership, remote host v2, persistence, older-conversation compatibility and workflow changes, run:
 
 ```bash
 npm run build
 npm run benchmark:check
 npm test -- tests/sessions.test.ts tests/session-revisions.test.ts tests/workflow-session.test.ts tests/durable-workflow.test.ts tests/conversation-metadata.test.ts tests/legacy-conversations.test.ts
 npm test -- tests/router.test.ts tests/routing-selection.test.ts tests/execution.test.ts tests/app-server-progress.test.ts tests/app-server-steering.test.ts tests/compact.test.ts tests/usage-attribution.test.ts tests/models.test.ts tests/agent-format.test.ts
+npm test -- tests/acp-runner.test.ts tests/acp-routing.test.ts tests/pace-memory-mcp.test.ts tests/functions-menu.test.tsx tests/exec-cli.test.ts tests/planning.test.ts tests/checkpoint.test.ts tests/compaction-accounting.test.ts tests/question-interactions.test.tsx tests/global-memory.test.ts tests/remote-domain.test.ts tests/remote-host.test.ts tests/remote-projection.test.ts tests/session-ownership.test.ts tests/routing-prompts.test.ts tests/manifest.test.ts
 ```
 
 The format and metadata tests cover explicit delegation/native defaults, schema
