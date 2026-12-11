@@ -1,3 +1,5 @@
+import { messageHistoryAgent } from './fixtures/acp-message-agent.js';
+import { AcpRunner } from '../src/integrations/acp-runner.js';
 import { fixtureRunner, acpRoute } from './acp-fixture.js';
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -158,19 +160,20 @@ it("hydrates saved history before background execution creates its first display
   expect(restored.filter(text => text === 'Background final')).toHaveLength(1);
 });
 
-it('removes streamed working prose on success and restores only the authoritative answer', async () => {
+it('keeps settled commentary and the final answer in live and restored history', async () => {
   const env = await fixture();
   env.runner.run = async (_prompt, _project, _route, _thread, output) => {
     await output({ kind: 'message', id: 'comment', text: 'Checking files', completed: false });
     expect(linesFromSession(env.session, 1, p => p).lines.find(line => line.text === 'Checking files')?.streaming).toBe(true);
+    await output({ kind: 'message', id: 'comment', text: 'Checking files', completed: true });
     await output({ kind: 'message', id: 'final', text: 'Done.', completed: false });
     await output({ kind: 'message', id: 'final', text: 'Done.', completed: true });
     return { completed: true, result: 'Done.' };
   };
   expect(await env.runTurn('Work', env.session, env.config)).toBe(true);
-  expect(env.lines().filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Done.']);
+  expect(env.lines().filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Checking files', 'Done.']);
   const loaded = (await env.store.load(env.root, env.session.id))!;
-  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Done.']);
+  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Checking files', 'Done.']);
 });
 
 it('repairs display of saved concatenated ACP results without changing persisted history', async () => {
@@ -183,7 +186,7 @@ it('repairs display of saved concatenated ACP results without changing persisted
   env.session.turns = [turn];
   const original = JSON.stringify(env.session);
   const lines = linesFromSession(env.session, 1, p => p).lines;
-  expect(lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Final answer']);
+  expect(lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Checking files', 'Final answer']);
   expect(JSON.stringify(env.session)).toBe(original);
 });
 
@@ -195,8 +198,24 @@ it('runs actual ACP chunks through the TUI and persisted history without draft d
   const acp = fixtureRunner('progress');
   env.runner.run = (...args) => acp.run(...args);
   expect(await env.runTurn('Work', env.session, env.config)).toBe(true);
-  expect(env.lines().filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Second answer']);
+  expect(env.lines().filter(line => line.role === 'codex').map(line => line.text)).toEqual(['First answer', 'Second answer']);
   const loaded = (await env.store.load(env.root, env.session.id))!;
   expect(loaded.turns.at(-1)?.result).toBe('Second answer');
-  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['Second answer']);
+  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'codex').map(line => line.text)).toEqual(['First answer', 'Second answer']);
+});
+
+it('preserves ACP commentary before commands in both the current and reloaded chat', async () => {
+  const env = await fixture();
+  const route = { agent: 'codex', backend: 'acp', model: 'test' };
+  env.session.route = route; env.config.defaultRoute = route; env.config.models = [{ ...route, efforts: [] }];
+  const acp = new AcpRunner('codex', () => messageHistoryAgent());
+  const history = new TranscriptHistory();
+  env.runner.run = (...args) => acp.run(...args);
+  // The actual turn runner receives ACP events and upserts the same rows the view renders.
+  expect(await env.runTurn('Work', env.session, env.config)).toBe(true);
+  const expected = ['Checking files.', 'Run check', 'Final answer.'];
+  expect(history.update(env.lines()).history.flat().filter(line => line.role === 'codex' || line.role === 'activity').map(line => line.text)).toEqual(expected);
+  const loaded = (await env.store.load(env.root, env.session.id))!;
+  expect(loaded.turns.at(-1)?.result).toBe('Final answer.');
+  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'codex' || line.role === 'activity').map(line => line.text)).toEqual(expected);
 });

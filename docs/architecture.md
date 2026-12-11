@@ -74,6 +74,6 @@ See [task workflows](task-workflows.md), [rules and memory](rules.md) and [testi
 
 ## Transcript streaming
 
-ACP text chunks remain mutable drafts until the prompt completes. On success the final assistant message becomes the turn result; working prose stays in public evidence but is omitted from the completed chat view. Failed or cancelled turns retain partial text. Saved results produced by the earlier ACP concatenation bug are normalized for display only when the public entries prove the exact concatenation; source files are not rewritten.
+ACP text chunks remain mutable drafts until a new message or tool call starts, or the prompt completes. Each settled message enters chat history before subsequent tool output. On success the final assistant message becomes the turn result; earlier commentary remains visible in live and restored chat history. Failed or cancelled turns retain partial text. Saved results produced by the earlier ACP concatenation bug are normalized for display only when the public entries prove the exact concatenation; source files are not rewritten.
 
 Ink Static receives only settled rows. Pending tools stay in the live region, and partial ACP tool updates preserve omitted status/output fields, so a detail update cannot revive a completed command.

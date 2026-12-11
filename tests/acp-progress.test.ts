@@ -16,11 +16,12 @@ it('retains streamed partial evidence and native identity when the agent process
   expect(events).toContainEqual(expect.objectContaining({ kind: 'message', text: 'Second answer' }));
 });
 
-it('marks chunks as drafts, commits only the last answer and keeps omitted tool status/detail', async () => {
+it('settles messages at boundaries and keeps omitted tool status/detail', async () => {
   const events: Progress[] = [];
   await fixtureRunner('progress').run('Inspect', process.cwd(), acpRoute, undefined, e => { events.push(e); });
   const messages = events.filter(e => e.kind === 'message');
-  expect(messages.slice(0, -1).every(e => e.completed === false)).toBe(true);
+  expect(messages.filter(e => e.completed).map(e => e.text)).toEqual(['First answer', 'Second answer']);
+  expect(messages.filter(e => e.completed === false).length).toBeGreaterThan(0);
   expect(messages.at(-1)).toMatchObject({ text: 'Second answer', completed: true });
   const tools: Progress[] = [];
   await fixtureRunner('tool-status').run('Inspect', process.cwd(), acpRoute, undefined, e => { tools.push(e); });

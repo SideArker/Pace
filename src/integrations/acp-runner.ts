@@ -83,6 +83,7 @@ export class AcpRunner implements AgentRunner {
     const pending = new Set<() => void>();
     let anonymousMessage = 0;
     let lastMessageId: string | undefined;
+    let openMessageId: string | undefined;
     const tools = new Map<string, { completed?: boolean; outcome?: "success" | "failure"; detail?: string; title: string; category: "command" | "files" | "tool" | "search" }>();
     let connection: ClientConnection | undefined;
     let memory: MemoryAccess | undefined;
@@ -91,12 +92,20 @@ export class AcpRunner implements AgentRunner {
       if (phase !== "live") return;
       updateChain = updateChain.then(() => onProgress(event)).then(() => {}).catch(error => { failure ??= error; });
     };
+    const settleMessage = () => {
+      if (openMessageId === undefined) return;
+      const text = messages.get(openMessageId) ?? "";
+      if (text.trim()) emit({ kind: "message", id: openMessageId, text, completed: true });
+      openMessageId = undefined;
+    };
     const clientApp = client({ name: "pace" })
       .onNotification(methods.client.session.update, ({ params }) => {
         if (phase !== "live" || params.sessionId !== activeSessionId) return;
         const update = params.update;
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
           const id = update.messageId ?? `answer-${anonymousMessage}`;
+          if (openMessageId !== id) settleMessage();
+          openMessageId = id;
           lastMessageId = id;
           const value = (messages.get(id) ?? "") + update.content.text;
           messages.set(id, value); emit({ kind: "message", text: value, id, completed: false });
@@ -106,7 +115,11 @@ export class AcpRunner implements AgentRunner {
           const prior = tools.get(update.toolCallId);
           const title = update.title ?? prior?.title ?? "Agent tool";
           const category = update.kind ? update.kind === "execute" ? "command" : ["edit", "delete", "move"].includes(update.kind) ? "files" : ["search", "fetch"].includes(update.kind) ? "search" : "tool" : prior?.category ?? "tool";
-          if (update.sessionUpdate === "tool_call") anonymousMessage++;
+          if (update.sessionUpdate === "tool_call") {
+            // A tool starts after the preceding prose; commit it before printing tool output.
+            settleMessage();
+            anonymousMessage++;
+          }
           const detail = update.content == null ? prior?.detail : update.content.flatMap(item => item.type === "content" && item.content.type === "text" ? [item.content.text] : []).join("\n");
           const completed = update.status === undefined ? prior?.completed ?? false : update.status === "completed" || update.status === "failed";
           const outcome = update.status === undefined ? prior?.outcome : update.status === "failed" ? "failure" as const : update.status === "completed" ? "success" as const : undefined;
@@ -271,7 +284,8 @@ export class AcpRunner implements AgentRunner {
       if (result.stopReason !== "end_turn") throw new Error(`ACP prompt stopped: ${result.stopReason}`);
       if (isRecord(result._meta) && result._meta.error) throw new Error("ACP agent reported a failed turn");
       const final = lastMessageId ? messages.get(lastMessageId) ?? "" : "";
-      if (final.trim()) { emit({ kind: "message", id: lastMessageId, text: final, completed: true }); await updateChain; }
+      settleMessage();
+      await updateChain;
       return { result: final, completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, route, usage: agySteered ? undefined : usage, knownUsage: usage, usageComplete: !!usage && !agySteered, context };
     } catch (error) {
       throw new AgentRunError(String(error instanceof Error ? error.message : error), usage, context, { agentSession: activeSessionId ? ref(activeSessionId) : undefined, threadId: activeSessionId, turnId, route, knownUsage: usage, usageComplete: false });

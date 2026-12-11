@@ -32,9 +32,8 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
     if (turn.publicTranscript) {
       for (const prompt of turn.steeringPrompts ?? []) lines.push({ id: id++, role: "you", text: `Steering: ${prompt}`, spaceBefore: false });
       for (const handoff of handoffsForTurn(turn)) lines.push({ id: id++, role: "handoff", text: handoff, spaceBefore: false });
-      const hasFinal = !turn.failed && !turn.cancelled && turn.publicTranscript.some(entry => entry.kind === 'message' && entry.text === result);
       for (const entry of turn.publicTranscript) {
-        if (hasFinal && entry.kind === 'message' && entry.text !== result) continue;
+        if (result !== turn.result && entry.kind === 'message' && entry.text === turn.result) continue;
         const attempt = targetSession.attempts?.find(item => item.id === entry.attemptId);
         if (entry.kind === 'message' && attempt?.role === 'scout' && entry.text === attempt.result && handoffsForTurn(turn).length) continue;
         appendEntry(entry);

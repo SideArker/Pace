@@ -228,7 +228,7 @@ export function createTurnRunner({
         await store.saveChanges(turnSession, () => activeSessionId.current === sessionId);
       }
       if (activeSessionId.current === sessionId) setSession({ ...outcome.session });
-      // Successful ACP turns commit only the authoritative final prose; drafts stay live until then.
+      // Keep settled commentary in history; discard only unfinished drafts on success.
       const drafts = new Set([...streamingMessages].filter(([, text]) => text !== outcome.result).map(([id]) => id));
       if (drafts.size) {
         sessionLines.current.set(sessionId, (sessionLines.current.get(sessionId) ?? []).filter(line => !line.sourceId || !drafts.has(line.sourceId)));
