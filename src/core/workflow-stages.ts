@@ -1,3 +1,4 @@
+import { automaticModels } from "../shared/config.js";
 import type { ModelOption, Route, Session, TurnSummary } from "../shared/types.js";
 import type { AgentRunner, Progress } from "./agent.js";
 import { AgentRunError } from "./agent.js";
@@ -33,7 +34,7 @@ export async function runPlanningStage({
   const objective = prompts.objectives.scout;
   const stageModels = enabled.filter(model => model.enabled !== false);
   const available = routeOverride && routeOverride !== "vex" && routeOverride.model && routeOverride.selection === "vex"
-    ? stageModels.filter(model => model.agent === routeOverride.agent && model.backend === routeOverride.backend && model.model === routeOverride.model) : stageModels;
+    ? stageModels.filter(model => model.agent === routeOverride.agent && model.backend === routeOverride.backend && model.model === routeOverride.model) : routeOverride && routeOverride !== "vex" ? stageModels : automaticModels(stageModels);
   if (!available.length)
     throw new Error("No allowed route is available for the read-only scout");
   let sideRoute = routeOverride && routeOverride !== "vex" && routeOverride.selection !== "vex" ? routeOverride : chosenRoute(

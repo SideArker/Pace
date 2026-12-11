@@ -1,3 +1,4 @@
+import { automaticModels } from "../shared/config.js";
 import { effectiveAgentRoute } from "./agent-context.js";
 import { contextKey } from "./context.js";
 import { transferPublic, publicText, publicFailure, publicAt } from "./public-transcript.js";
@@ -146,7 +147,7 @@ export class Orchestrator {
     if ("outcome" in preparedSkills) return preparedSkills.outcome;
     const { skills, routingTurns } = preparedSkills;
     let { request } = preparedSkills;
-    const enabled = config.models.filter((model) => model.enabled !== false);
+    const enabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
     const savedTask = retainedTask(session);
     // Legacy data supplies evidence, never a guessed workflow or completed scout.
     if (!session.activeTask && savedTask) session.activeTask = savedTask;
@@ -237,9 +238,10 @@ export class Orchestrator {
         fileEdits = recorded.id ?? (recorded.skipped ? undefined : "none");
       } catch (error) { systemMessage(`File undo unavailable: ${String(error)}`); }
     };
-    let auto = session.routingMode === "auto" || intent === "verify_plan" || intent === "revise_plan";
+    let auto = session.routingMode === "auto";
     let workflowSource: "user" | "vex" | "policy" = auto ? "vex" : "user";
-    const manualWorkflow = !auto && intent !== "verify_plan" && intent !== "revise_plan" ? session.manualWorkflow ?? (session.route.selection === "vex" ? { shape: "single" as const, routes: { final: session.route } } : undefined) : undefined;
+    const manualWorkflow: Session["manualWorkflow"] = !auto ? session.manualWorkflow ? { ...session.manualWorkflow, routes: { scout: session.route, final: session.route, ...session.manualWorkflow.routes } } : session.route.selection === "vex" ? { shape: "single" as const, routes: { final: session.route } } : undefined : undefined;
+    if (!auto && (verifierTurn || intent === "revise_plan")) route = verifierTurn && session.verifier ? session.verifier.route : session.route;
     const delegated = !!manualWorkflow && Object.values(manualWorkflow.routes).some(value => value === "vex" || (value !== undefined && value.selection === "vex"));
     if (!auto) {
       taskRelation = priorTask ? "continue" : "replace";
@@ -282,13 +284,13 @@ export class Orchestrator {
             throw new Error("A manual workflow route is no longer enabled. Reopen /manual.");
         }
         if (delegated) {
-          if (Object.values(manualWorkflow.routes).includes("vex") && enabled.reduce((count, model) => count + model.efforts.length, 0) > 12)
+          if (Object.values(manualWorkflow.routes).includes("vex") && automaticModels(enabled).reduce((count, model) => count + Math.max(1, model.efforts.length), 0) > 12)
             throw new Error("Vex routing supports at most 12 model and effort pairs. Narrow /models.");
         }
       }
       if (auto) {
         const choices = enabled.reduce(
-          (count, model) => count + model.efforts.length,
+          (count, model) => count + Math.max(1, model.efforts.length),
           0,
         );
         if (choices > 12)
@@ -399,8 +401,9 @@ export class Orchestrator {
         const selected = manualWorkflow?.routes.final ?? (shape === "plan" ? manualWorkflow?.routes.plan : undefined);
         if (!auto && selected && selected !== "vex" && selected.selection !== "vex") route = selected;
         else {
-          const candidates = session.kind === "planning" || verifierTurn ? enabled
-            : enabled.map(model => model.model === "gpt-6-luna" ? { ...model, efforts: model.efforts.filter(effort => effort !== "low") } : model).filter(model => model.efforts.length);
+          const eligible = selected && selected !== "vex" ? enabled : automaticModels(enabled);
+          const candidates = session.kind === "planning" || verifierTurn ? eligible
+            : eligible.map(model => model.model === "gpt-6-luna" ? { ...model, efforts: model.efforts.filter(effort => effort !== "low") } : model).filter(model => model.efforts.length);
           const available = selected && selected !== "vex" && selected.model
             ? candidates.filter(model => model.agent === selected.agent && model.backend === selected.backend && model.model === selected.model) : candidates;
           if (!available.length) throw new Error("No eligible completion route is enabled. Choose another model or raise Luna above low in /models.");

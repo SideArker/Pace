@@ -1,3 +1,4 @@
+import { automaticModels, validRoute } from "../shared/config.js";
 import { randomUUID } from "node:crypto";
 import type { Config, Session } from "../shared/types.js";
 import type { Progress } from "./agent.js";
@@ -81,12 +82,12 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
   const session = structuredClone(source);
   const snapshotAt = new Date().toISOString();
   const prompts = loadRoutingPrompts(orchestrator.store.baseDir);
-  const enabled = config.models.filter(model => model.enabled !== false && model.efforts.length);
+  const enabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
   if (!enabled.length) throw new Error("No allowed route is available for a side answer.");
   const request = stageRequest(question, session.turns, enabled, prompts.side.objective, undefined, enabled, prompts, { activeTask: session.activeTask, previousRoute: session.route, hasCodexThread: !!session.threadId });
   const started = performance.now();
   const routing: RoutingRecord[] = [];
-  const selected = await chooseDecision({
+  const selected = session.routingMode === "manual" ? { ok: true as const, value: session.route } : await chooseDecision({
     vex: orchestrator.vex, request, signal, prompts,
     accept: async (decision, attempt, details) => {
       const route = chosenRoute(decision.choice, enabled);
@@ -96,6 +97,7 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
       return route;
     },
   });
+  if (session.routingMode === "manual" && (session.route.selection === "vex" || !validRoute(session.route, enabled))) throw new Error("Choose a concrete enabled manual route before /btw");
   let route;
   if (!selected.ok) {
     session.controlDecisions = [...(session.controlDecisions ?? []), { ...decisionAudit(started, selected.details.requestAttempts.length, undefined, selected.failure, selected.details), taskId: session.activeTask?.id, role: "aside", stage: "aside", objective: prompts.side.objective, at: snapshotAt }];
@@ -104,8 +106,8 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
       await requiredSave(orchestrator.store, source, activate);
       throw new Error(`Vex could not choose a side route after two attempts: ${String(selected.failure)}`);
     }
-    route = enabled.some(model => model.model === config.defaultRoute.model && model.efforts.includes(config.defaultRoute.effort!))
-      ? config.defaultRoute : enabled.some(model => model.model === session.route.model && model.efforts.includes(session.route.effort!))
+    route = validRoute(config.defaultRoute, enabled)
+      ? config.defaultRoute : validRoute(session.route, enabled)
         ? session.route : { agent: enabled[0]!.agent, backend: enabled[0]!.backend, model: enabled[0]!.model, effort: enabled[0]!.efforts[0]! };
     session.controlDecisions.push({ id: randomUUID(), source: "policy", contextAction: "continue", choice: `${route.model}:${route.effort}`, confidence: 0, probabilities: {}, requests: 0, durationMs: 0, objective: prompts.side.objective, role: "aside", stage: "aside", taskId: session.activeTask?.id, at: snapshotAt });
     progress({ kind: "system", text: `Vex unavailable for side answer; using ${route.model} at ${route.effort} reasoning.` });

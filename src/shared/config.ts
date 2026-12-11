@@ -149,3 +149,8 @@ export function parseConfig(value: unknown): Config {
     autoLaunchSkills: value.autoLaunchSkills as string[] | undefined,
   };
 }
+
+/** Stage 2 keeps global automatic routing on the existing Codex transport. */
+export function automaticModels(models: ModelOption[]): ModelOption[] {
+  return models.filter(model => model.enabled !== false && model.agent === "codex" && model.backend === "app-server");
+}

@@ -204,7 +204,7 @@ it('continues a saved task when Vex would otherwise ask for the deliverable agai
   expect(requests[0]?.context.conversationState).toMatchObject({ activeTask: { originalRequest: 'Implement CSV export and tests' } });
   expect(JSON.stringify(requests)).toContain('Usage limit before completion');
   expect(JSON.stringify(requests)).toContain('"assistant":"Usage limit"');
-  expect(executionPrompt).toContain("Use this Codex thread's earlier conversation and tool history");
+  expect(executionPrompt).toContain("Use this agent session's earlier conversation and tool history");
   expect(executionPrompt).not.toContain("Pace's saved task brief");
   expect(outcome.result).toBe('Implemented CSV export and tests');
   expect(session.activeTask?.originalRequest).toBe('Implement CSV export and tests');
@@ -232,7 +232,7 @@ it('routes a continuation into the Codex thread when Pace lacks the original tas
   expect(requests[0]?.options.map(option => option.id)).toEqual(['continue', 'reroute', 'replan', 'replace', 'clarify']);
   expect(requests[1]?.options.map(option => option.id)).toEqual(['single', 'plan', 'scout_plan']);
   expect(sentThread).toBe('thread-with-history');
-  expect(sentPrompt).toContain("Use this Codex thread's earlier conversation and tool history");
+  expect(sentPrompt).toContain("Use this agent session's earlier conversation and tool history");
   expect(outcome.result).toBe('Continued original work');
   expect(session.activeTask?.assessment).toBe('unknown');
 });

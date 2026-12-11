@@ -103,7 +103,8 @@ export async function preparePlanExecution(store: PaceStore, source: Session, co
   }
   if (plan === undefined) plan = await currentPlan(store, source);
   if (!plan?.trim()) throw new Error("No plan found to execute. Provide a plan file or create one with /plan.");
-  const session = newSession(source.projectPath, "auto", "normal", config.autoLaunchSkills);
+  const session = newSession(source.projectPath, source.routingMode, "normal", config.autoLaunchSkills);
+  if (source.routingMode === "manual") { session.route = structuredClone(source.route); session.manualWorkflow = source.manualWorkflow ? { shape: source.manualWorkflow.shape === "scout" || source.manualWorkflow.shape === "scout_plan" ? "scout" : "single", routes: structuredClone(source.manualWorkflow.routes) } : undefined; }
   session.title = artifact ? `Exec: ${basename(artifact)}` : `Exec: ${source.title ?? "Plan Execution"}`;
   const prompt = executePlanPrompt(plan) + (extra ? `\n\nAdditional user instructions:\n${extra}` : "");
   session.executionSource = { sessionId: source.id, taskId: source.activeTask?.id, artifact, plan, prompt, ...(operationId ? { operationId } : {}) };

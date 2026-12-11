@@ -1,0 +1,33 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PaceStore, newSession } from '../src/core/sessions.js';
+import { DEFAULT_CONFIG, automaticModels } from '../src/shared/config.js';
+import { preparePlanExecution } from '../src/core/operations.js';
+import { Orchestrator } from '../src/core/orchestrator.js';
+import type { AgentRunner } from '../src/core/agent.js';
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+it('preserves a no-effort manual AGY route through execute, verify, revise and aside without Vex', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pace-acp-routing-')); roots.push(root);
+  const store = new PaceStore(root);
+  const route = { agent: 'agy', backend: 'acp', model: 'same-model', settings: { modeId: 'native-mode' } };
+  const config = { ...structuredClone(DEFAULT_CONFIG), models: [{ agent: 'agy', backend: 'acp', model: 'same-model', efforts: [] }], defaultRoute: route };
+  const vex = { decide: vi.fn(() => { throw new Error('Vex must not be used'); }), verify: vi.fn() };
+  const run = vi.fn<AgentRunner['run']>(async (_p, _cwd, selected, _id, progress) => { expect(selected).toEqual(route); await progress({ kind: 'thread', text: 'native-agy' }); return { result: 'Done', completed: true, threadId: 'native-agy', route: selected }; });
+  const orchestrator = new Orchestrator(store, { run }, vex);
+  const source = newSession(root, 'manual', 'planning'); source.route = route; source.plan = '# Plan\nImplement';
+  await store.save(source);
+  const execution = await preparePlanExecution(store, source, config);
+  expect(execution.session).toMatchObject({ routingMode: 'manual', route });
+  await orchestrator.turn(execution.prompt, execution.session, config, () => {}, undefined, true, 'execute_plan');
+  await orchestrator.turn('Verify read-only', source, config, () => {}, undefined, true, 'verify_plan');
+  await orchestrator.turn('Revise accepted findings', source, config, () => {}, undefined, true, 'revise_plan');
+  await orchestrator.aside('Explain the result', source, config, () => {});
+  expect(run).toHaveBeenCalledTimes(4); expect(vex.decide).not.toHaveBeenCalled(); expect(vex.verify).not.toHaveBeenCalled();
+});
+it('keeps global auto native Codex-only, regardless of enabled catalogs and unknown pricing', () => {
+  const native = { agent: 'codex', backend: 'app-server', model: 'unpriced', efforts: [] };
+  expect(automaticModels([native, { ...native, backend: 'acp' }, { ...native, agent: 'agy', backend: 'acp' }])).toEqual([native]);
+});
