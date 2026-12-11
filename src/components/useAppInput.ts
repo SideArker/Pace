@@ -2,7 +2,6 @@ import { foregroundPanel, consumePanelInput } from "./foreground-panel.js";
 import { useInput } from "ink";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { Progress } from "../core/agent.js";
-import { EFFORTS } from "../shared/config.js";
 import type { ApprovalMode, Route, Session } from "../shared/types.js";
 import { PaceStore, rewindConversation, deleteConversationTurn } from "../core/sessions.js";
 import type { PromptQueue } from "../core/prompt-queue.js";
@@ -38,24 +37,26 @@ export function useAppInput(options: {
   outputsExpanded: boolean;
   setOutputsExpanded: Dispatch<SetStateAction<boolean>>;
   redrawTranscript: () => void;
-  modelMenu: "models" | "efforts" | undefined;
+  modelMenu: "models" | "efforts" | "functions" | undefined;
   approvalMenu: boolean;
   setApprovalMenu: Dispatch<SetStateAction<boolean>>;
   selectApprovalMode: (mode: ApprovalMode) => Promise<void>;
   manualMenu?: boolean;
   setManualMenu?: Dispatch<SetStateAction<boolean>>;
   manualRoutes?: Route[];
-  selectManualRoute?: (route: Route | (typeof EFFORTS)[number]) => Promise<void>;
+  selectManualRoute?: (route: Route | string) => Promise<void>;
   manualOptions?: string[];
   selectManualOption?: (index: number) => void;
-  setModelMenu: Dispatch<SetStateAction<"models" | "efforts" | undefined>>;
+  setModelMenu: Dispatch<SetStateAction<"models" | "efforts" | "functions" | undefined>>;
+  nativeModes?: { id: string }[];
+  selectNativeMode?: (id: string) => Promise<void>;
   menuModels: string[];
-  menuEfforts: readonly (typeof EFFORTS)[number][];
+  menuEfforts: readonly string[];
   menuIndex: number;
   setMenuIndex: Dispatch<SetStateAction<number>>;
   setMenuModel: Dispatch<SetStateAction<string>>;
   toggleModel: (name: string) => void;
-  toggleEffort: (effort: (typeof EFFORTS)[number]) => void;
+  toggleEffort: (effort: string) => void;
   resumeMenu: boolean;
   setResumeMenu: Dispatch<SetStateAction<boolean>>;
   resumeChoices: Session[];
@@ -199,7 +200,12 @@ export function useAppInput(options: {
     if (approval) {
       if (key.downArrow && focusPicker()) return;
       const pending = activeSessionId.current ? pendingApprovals.current.get(activeSessionId.current) : undefined;
-      if (input.toLowerCase() === "y") pending?.respond("accept");
+      if (approval.options) {
+        const index = Number(input) - 1;
+        const option = /^\d$/.test(input) ? approval.options[index] : undefined;
+        if (option) pending?.respond({ outcome: "selected", optionId: option.optionId });
+        else if (input.toLowerCase() === "n") pending?.respond({ outcome: "cancelled" });
+      } else if (input.toLowerCase() === "y") pending?.respond("accept");
       else if (input.toLowerCase() === "n") pending?.respond("decline");
       else if (key.escape) handleCancelEscape();
       return;
@@ -217,10 +223,17 @@ export function useAppInput(options: {
       if (handleCancelEscape()) return;
     }
     if (modelMenu) {
-      const size = modelMenu === "models" ? menuModels.length : menuEfforts.length;
+      const size = Math.max(1, modelMenu === "models" ? menuModels.length : modelMenu === "functions" ? options.nativeModes?.length ?? 0 : menuEfforts.length);
       if (key.escape) {
-        setModelMenu(modelMenu === "efforts" ? "models" : undefined);
+        setModelMenu(modelMenu === "models" ? undefined : "models");
         setMenuIndex(0);
+      } else if (input.toLowerCase() === "f" && modelMenu !== "functions") {
+        if (modelMenu === "models" && menuModels[menuIndex]) setMenuModel(menuModels[menuIndex]!);
+        setModelMenu("functions");
+        setMenuIndex(0);
+      }
+      else if (key.return && modelMenu === "functions") {
+        const mode = options.nativeModes?.[menuIndex]; if (mode) void options.selectNativeMode?.(mode.id);
       } else if (key.upArrow || key.downArrow || key.tab)
         setMenuIndex((value) => (value + (key.upArrow ? -1 : 1) + size) % size);
       else if (key.return && modelMenu === "models") {
@@ -229,7 +242,7 @@ export function useAppInput(options: {
         setMenuIndex(0);
       } else if (input === " " || (key.return && modelMenu === "efforts")) {
         if (modelMenu === "models") toggleModel(menuModels[menuIndex]!);
-        else toggleEffort(menuEfforts[menuIndex]!);
+        else if (modelMenu === "efforts") toggleEffort(menuEfforts[menuIndex]!);
       } else if (input.toLowerCase() === "m" && modelMenu === "efforts") {
         void selectManualRoute?.(menuEfforts[menuIndex]!);
       }

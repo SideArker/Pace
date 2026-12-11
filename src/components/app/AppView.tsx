@@ -27,6 +27,7 @@ import { Transcript, type Line } from "../Transcript.js";
 import { TranscriptHistory } from "../transcript-history.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { WorkingStatus } from "../WorkingStatus.js";
+import { modelKey } from "../../integrations/models.js";
 import type { AppController } from './useAppController.js';
 import { store, project } from './runtime.js';
 
@@ -149,7 +150,7 @@ export function AppView({ model }: { model: AppController }) {
         {passive && liveLines.length ? <Text dimColor>Live update · Ctrl+O {outputsExpanded ? "collapse" : "expand"} details</Text> : null}
         {showChat ? <Transcript tick={tick} lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} /> : null}
       </Box>
-      {foreground === "model" ? <ModelMenu mode={modelMenu!} models={menuModels} availableModels={availableModels.map(model => model.model)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
+      {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
       {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} currentMode={config?.approvalMode ?? "request-approval"} /> : null}
       {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
       {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}

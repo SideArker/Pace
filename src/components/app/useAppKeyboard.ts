@@ -50,7 +50,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     openSessions: sortedSessions, activateSession, approval, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, sideAbort, outputsExpanded, setOutputsExpanded,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
-    modelMenu, setModelMenu, menuModels, menuEfforts,
+    modelMenu, setModelMenu, menuModels, menuEfforts, nativeModes: routing.nativeModes, selectNativeMode: routing.selectNativeMode,
     approvalMenu, setApprovalMenu, selectApprovalMode: async (mode: ApprovalMode) => {
       try {
         const updated = { ...latestConfig.current!, approvalMode: mode };

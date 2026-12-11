@@ -92,7 +92,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       return;
     }
     if (/^\/memory(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/memory') add('error', 'Type /memory without arguments.'); else state.setMemoryOpen(true); return; }
-    if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else state.setRulesOpen(true); return; }
+    if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') add('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.'); else state.setRulesOpen(true); return; }
     if (/^\/benchmark(?:\s|$)/.test(text)) { setDraft(""); if (text !== "/benchmark") add("error", "Type /benchmark without arguments."); else setBenchmarkOpen(true); return; }
     if (text === "/btw" || text.startsWith("/btw ")) {
       setDraft("");
@@ -205,14 +205,25 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         } catch (error) { add("error", `Could not save color scheme: ${String(error)}`); }
         return;
       }
+      if (command === "/approval" && session.route.backend === "acp" && parts[0] !== "bash") {
+        if (jobs.current.has(session.id)) { add("error", "Wait for the active turn before changing its mode."); return; }
+        if (parts[0]) {
+          const setup = routing.agentSetups.find(item => item.agent === session.route.agent);
+          if (!setup?.modes.some(item => item.id === parts[0]) || parts.length !== 1) { add("error", "Choose a native mode ID shown in /models Functions."); return; }
+          await routing.saveRouting(session, { ...session.route, settings: { ...session.route.settings, modeId: parts[0] } });
+          add("info", `${session.route.agent} mode: ${parts[0]}.`);
+        } else { routing.setMenuModel(JSON.stringify([session.route.agent, session.route.backend, session.route.model])); setModelMenu("functions"); setMenuIndex(0); }
+        return;
+      }
       if (command === "/approval") {
-        const mode = parts[0] as ApprovalMode | undefined;
+        const approvalParts = parts[0] === "bash" ? parts.slice(1) : parts;
+        const mode = approvalParts[0] as ApprovalMode | undefined;
         if (!mode) {
           setApprovalMenu(true);
           setMenuIndex(["request-approval", "limited", "full-access"].indexOf(config.approvalMode ?? "request-approval"));
           return;
         }
-        if (parts.length !== 1 || !["full-access", "request-approval", "limited"].includes(mode)) { add("error", "Use /approval full-access, /approval request-approval, or /approval limited."); return; }
+        if (approvalParts.length !== 1 || !["full-access", "request-approval", "limited"].includes(mode)) { add("error", "Use /approval full-access, /approval request-approval, or /approval limited."); return; }
         try {
           const updated = { ...config, approvalMode: mode };
           await store.saveConfig(updated);
@@ -224,7 +235,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       }
       if (command === "/compact") {
         if (parts.length) { add("error", "Type /compact without arguments."); return; }
-        if (!session.threadId) { add("error", "This conversation has no Codex thread to compact."); return; }
+        if (!session.threadId) { add("error", "This conversation has no agent session to compact."); return; }
         if (jobs.current.has(session.id)) { add("error", "Wait for this conversation to finish before compacting."); return; }
         compact();
         return;

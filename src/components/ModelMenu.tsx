@@ -1,47 +1,60 @@
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
-import { EFFORTS } from "../shared/config.js";
 import type { Config } from "../shared/types.js";
+import { modelFromKey, modelKey, modelLabel } from "../integrations/models.js";
 import { menuWindow } from "./ConversationMenus.js";
 
 export function ModelMenu({
   mode,
+  agentSetup,
+  nativeModes = [],
   models,
   availableModels = [],
-  efforts = EFFORTS,
+  efforts = [],
   catalogStatus,
   selectedModel,
   selectedIndex,
   config,
 }: {
-  mode: "models" | "efforts";
+  mode: "models" | "efforts" | "functions";
+  agentSetup?: import("../integrations/models.js").AgentSetup;
+  nativeModes?: { id: string; name: string; description?: string }[];
   models: string[];
   availableModels?: string[];
-  efforts?: readonly (typeof EFFORTS)[number][];
+  efforts?: readonly string[];
   catalogStatus?: "loading" | "ready" | "unavailable";
   selectedModel: string;
   selectedIndex: number;
   config?: Config;
 }) {
   const theme = useTheme();
+  if (mode === "functions") return <Box flexDirection="column" borderStyle="round" paddingX={1}>
+    <Text bold>Functions · {agentSetup?.agent ?? "Codex native"}</Text>
+    <Text>{agentSetup?.detail ?? "Native Codex App Server. ACP Functions are available after selecting an ACP model."}</Text>
+    {Object.entries(agentSetup?.capabilities ?? {}).map(([name, value]) => <Text key={name}>{name}: {value.status}{value.detail ? ` · ${value.detail}` : ""}</Text>)}
+    <Text bold>Native modes</Text>
+    {nativeModes.map((item, index) => <Text key={item.id} color={index === selectedIndex ? theme.primary : undefined}>{index === selectedIndex ? "❯" : " "} {item.id} · {item.description ?? item.name}</Text>)}
+    <Text dimColor>↑/↓ choose · Enter apply mode · Esc back. Agent modes have their own semantics.</Text>
+  </Box>;
   const items = mode === "models" ? models : efforts;
   const { start, end } = menuWindow(items.length, selectedIndex);
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.success} paddingX={1} marginBottom={1}>
       <Text color={theme.secondary} bold>
-        ◈ {mode === "models" ? "Codex Models" : `${selectedModel} Reasoning Levels`}
+        ◈ {mode === "models" ? "Agent Models" : `${modelFromKey(selectedModel)?.model ? modelLabel({ agent: modelFromKey(selectedModel)!.agent, backend: modelFromKey(selectedModel)!.backend, model: modelFromKey(selectedModel)!.model! }) : selectedModel} Settings`}
       </Text>
-      {mode === "models" && catalogStatus === "loading" ? <Text color={theme.dim}>Refreshing Codex models…</Text> : null}
-      {mode === "models" && catalogStatus === "unavailable" ? <Text color={theme.warning}>Codex model list unavailable; showing saved and priced models.</Text> : null}
+      {mode === "models" && catalogStatus === "loading" ? <Text color={theme.dim}>Refreshing native agent catalogs…</Text> : null}
+      {mode === "models" && catalogStatus === "unavailable" ? <Text color={theme.warning}>Agent catalogs unavailable; showing saved models.</Text> : null}
       {items.slice(start, end).map((item, offset) => {
         const index = start + offset;
+        const modelRoute = mode === "models" ? modelFromKey(item) : modelFromKey(selectedModel);
         const configured = config?.models.find(
-          (model) => model.model === (mode === "models" ? item : selectedModel),
+          (model) => !!modelRoute?.model && modelKey(model) === modelKey({ agent: modelRoute.agent, backend: modelRoute.backend, model: modelRoute.model }),
         );
         const enabled =
           mode === "models"
             ? !!configured && configured.enabled !== false
-            : !!configured?.efforts.includes(item as (typeof EFFORTS)[number]);
+            : item === "Use native defaults" ? !!configured && configured.enabled !== false : !!configured?.efforts.includes(item);
         const selected = index === selectedIndex;
         return (
           <Box key={item} gap={1}>
@@ -52,10 +65,10 @@ export function ModelMenu({
               {enabled ? "●" : "○"}
             </Text>
             <Text color={selected ? undefined : undefined} bold={selected}>
-              {item}
+              {mode === "models" ? (modelRoute?.model ? modelLabel({ agent: modelRoute.agent, backend: modelRoute.backend, model: modelRoute.model }) : item) : item}
             </Text>
             {mode === "models" && configured ? (
-              <Text color={theme.dim}>({configured.efforts.join(", ")})</Text>
+              <Text color={theme.dim}>({configured.efforts.length ? configured.efforts.join(", ") : "native defaults"})</Text>
             ) : null}
             {mode === "models" && catalogStatus === "ready" && !availableModels.includes(item) ? (
               <Text color={theme.warning}>(access unverified)</Text>
@@ -67,8 +80,8 @@ export function ModelMenu({
       <Box marginTop={1}>
         <Text color={theme.dim}>
           {mode === "models"
-            ? "↑/↓ or Tab select · Space toggle · Enter edit reasoning · Esc close"
-            : "↑/↓ or Tab select · Space/Enter toggle · M use manually · Esc back"}
+            ? "↑/↓ or Tab select · Space toggle · Enter settings · F Functions · Esc close"
+            : "↑/↓ or Tab select · Space/Enter toggle · M use manually · F Functions · Esc back"}
         </Text>
       </Box>
     </Box>

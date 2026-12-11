@@ -59,6 +59,7 @@ async function mount(dimensions?: { columns: number; rows: number }, saved: Sess
   vi.spyOn(VexRouter.prototype, "close").mockResolvedValue();
   vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
   vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
+  vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({ agent, status: "ready", detail: "", login: `${agent} login`, models: [], modes: [], capabilities: {} }));
   vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
@@ -933,12 +934,12 @@ it('suspends an explicit menu for a new question and restores it after the answe
     return { session, result: 'Menu fixture done', route: session.route, note: 'Mock', durationMs: 1, stages: [], routing: [], artifacts: [] };
   });
   await ui.submit('work'); await vi.waitFor(() => expect(ask).toBeTypeOf('function'));
-  await ui.submit('/models'); await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Codex Models'));
+  await ui.submit('/models'); await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Agent Models'));
   ui.stdout.writes.length = 0; ask(); await ui.instance.waitUntilRenderFlush();
   await new Promise(resolve => setImmediate(resolve));
-  expect(ui.stdout.writes.join('')).toContain('Choose fixture scope'); expect(ui.stdout.writes.at(-1)).not.toContain('Codex Models');
+  expect(ui.stdout.writes.join('')).toContain('Choose fixture scope'); expect(ui.stdout.writes.at(-1)).not.toContain('Agent Models');
   ui.stdout.writes.length = 0; ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Codex Models'));
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Agent Models'));
 });
 
 it('retains pending question drafts and confirmations across conversation switches and a foreground approval', async () => {

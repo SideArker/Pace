@@ -73,10 +73,12 @@ export async function configureRouting(command: string, parts: string[], {
       return;
     }
     const query = parts[0]!.toLowerCase();
-    const matched = enabled.find((m) => {
+    const matches = enabled.filter((m) => {
       const lower = m.model.toLowerCase();
-      return lower === query || lower.endsWith("-" + query) || lower.includes(query);
+      return `${m.agent}/${m.backend}/${lower}` === query || lower === query || lower.endsWith("-" + query) || lower.includes(query);
     });
+    if (matches.length > 1) { add("error", `Ambiguous model. Choose ${matches.map(m => `${m.agent}/${m.backend}/${m.model}`).join(", ")}.`); return; }
+    const matched = matches[0];
     if (!matched) {
       add(
         "error",
@@ -88,7 +90,7 @@ export async function configureRouting(command: string, parts: string[], {
     const effort = effortArg
       ? (matched.efforts.find((e) => e.toLowerCase() === effortArg) as Route["effort"])
       : (matched.defaultEffort ?? matched.efforts[0]);
-    if (!effort || !matched.efforts.includes(effort)) {
+    if (effortArg && (!effort || !matched.efforts.includes(effort))) {
       add(
         "error",
         `Invalid effort '${parts[1]}' for ${matched.model}. Available: ${matched.efforts.join(", ")}.`,
@@ -102,7 +104,7 @@ export async function configureRouting(command: string, parts: string[], {
         (_match: string, ver: string, n: string) =>
           `GPT-${ver} ${n[0]!.toUpperCase()}${n.slice(1)}`,
       );
-      add("info", `Manual routing enabled: ${name} ${effort[0]!.toUpperCase()}${effort.slice(1)}.`);
+      add("info", `Manual routing enabled: ${name} ${effort ? effort[0]!.toUpperCase() + effort.slice(1) : "native defaults"}.`);
     } catch (error) {
       add("error", `Could not save manual route: ${String(error)}`);
     }
