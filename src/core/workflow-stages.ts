@@ -1,5 +1,6 @@
 import { modelLabel } from "../shared/agents.js";
 import { automaticModels } from "../shared/config.js";
+import { filterModelsByUsage, type AgentUsage } from "../integrations/usage.js";
 import type { ModelOption, Route, Session, TurnSummary } from "../shared/types.js";
 import type { AgentRunner, Progress } from "./agent.js";
 import { AgentRunError } from "./agent.js";
@@ -14,7 +15,7 @@ import { skillPrompt, type Skill } from "./system/skills.js";
 export async function runPlanningStage({
   request, routingTurns, enabled, prompts, routingState, choose, runner, session,
   signal, onProgress, stages, priorHandoff,
-  routeOverride, skills = [],
+  routeOverride, skills = [], usageProviders,
 }: {
   request: string;
   routingTurns: TurnSummary[];
@@ -30,6 +31,7 @@ export async function runPlanningStage({
   priorHandoff?: string;
   routeOverride?: Route | "vex";
   skills?: Skill[];
+  usageProviders?: readonly AgentUsage[];
 }): Promise<string> {
   let handoff = "";
   const objective = prompts.objectives.scout;
@@ -38,23 +40,27 @@ export async function runPlanningStage({
     ? stageModels.filter(model => model.agent === routeOverride.agent && model.backend === routeOverride.backend && model.model === routeOverride.model) : routeOverride && routeOverride !== "vex" ? stageModels : automaticModels(stageModels);
   if (!available.length)
     throw new Error("No allowed route is available for the read-only scout");
+  const { models: usageAvailable } = !routeOverride || routeOverride === "vex" || routeOverride.selection === "vex"
+    ? filterModelsByUsage(available, usageProviders)
+    : { models: available };
   let sideRoute = routeOverride && routeOverride !== "vex" && routeOverride.selection !== "vex" ? routeOverride : chosenRoute(
     (
       await choose(
         stageRequest(
           request,
           routingTurns,
-          available,
+          usageAvailable,
           objective,
           priorHandoff,
-          enabled,
+          usageAvailable,
           prompts,
           routingState,
+          usageProviders,
         ),
         objective,
       )
     ).choice,
-    available,
+    usageAvailable,
   );
   if (routeOverride && routeOverride !== "vex" && routeOverride.settings) sideRoute = { ...sideRoute, settings: routeOverride.settings };
   signal?.throwIfAborted();

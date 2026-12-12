@@ -1,5 +1,7 @@
 import { foregroundPanel } from "../foreground-panel.js";
+import { useRef } from "react";
 import { useApp } from "ink";
+import type { AgentUsage } from "../../integrations/usage.js";
 import type { ColorScheme } from "../../shared/colors.js";
 import type { UsageDisplayConfig } from "../../shared/types.js";
 import { artifactPath } from "../../core/system/artifacts.js";
@@ -56,6 +58,9 @@ export function useAppController(onClear: () => void) {
     state, transcript, rememberSession: conversations.rememberSession,
   });
   const usage = useAppLifecycle({ state, transcript, queue });
+  const latestUsage = useRef<AgentUsage[] | undefined>(undefined);
+  latestUsage.current = usage.usageProviders;
+  const getUsage = () => latestUsage.current;
   const sessions = useSessionActions({
     state, transcript, queue, conversations, onClear, exit,
     setStatusFor: interactions.setStatusFor,
@@ -99,6 +104,7 @@ export function useAppController(onClear: () => void) {
     state, transcript, queue, interactions,
     rememberSession: conversations.rememberSession,
     refreshUsage: usage.refreshUsage,
+    getUsage,
   });
   const remote = useRemoteHost({ state, promptQueue: queue.promptQueue,
     rememberSession: conversations.rememberSession, add: transcript.add });
@@ -108,6 +114,7 @@ export function useAppController(onClear: () => void) {
     rememberSession: conversations.rememberSession,
     activity: transcript.activity,
     add: transcript.add,
+    getUsage,
   });
   const { submit, submitReviewComment } = createSubmit({
     state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay,

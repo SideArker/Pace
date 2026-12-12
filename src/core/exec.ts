@@ -2,6 +2,7 @@ import { PaceStore, newSession } from "./sessions.js";
 import { Orchestrator } from "./orchestrator.js";
 import { AgentRuntime } from "../integrations/agent-runtime.js";
 import { VexRouter } from "./vex/client.js";
+import { createCachedUsageReader } from "../integrations/usage.js";
 
 export async function execTurn(prompt: string, project = process.cwd()): Promise<number> {
   if (!prompt.trim()) {
@@ -17,7 +18,7 @@ export async function execTurn(prompt: string, project = process.cwd()): Promise
   try {
     const config = await store.loadConfig();
     const session = await store.latest(project) ?? newSession(project, config.routingMode, undefined, config.autoLaunchSkills);
-    const outcome = await new Orchestrator(store, new AgentRuntime(), vex).turn(prompt, session, config, progress => {
+    const outcome = await new Orchestrator(store, new AgentRuntime(), vex, createCachedUsageReader()).turn(prompt, session, config, progress => {
       if (progress.kind === "error") {
         lastProgressError = progress.text;
         console.error(progress.text);

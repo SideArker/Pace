@@ -4,18 +4,20 @@ import { createShellRunner } from "../shell-runner.js";
 import { compactSession } from "../../core/task-execution.js";
 import { store, runner, orchestrator, project } from "./runtime.js";
 import type { Session } from "../../shared/types.js";
+import type { AgentUsage } from "../../integrations/usage.js";
 import type { createInteractionActions } from "./interaction-actions.js";
 import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 
-export function createExecutionActions({ state, transcript, queue, interactions, rememberSession, refreshUsage }: {
+export function createExecutionActions({ state, transcript, queue, interactions, rememberSession, refreshUsage, getUsage }: {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
   interactions: ReturnType<typeof createInteractionActions>;
   rememberSession: (session: Session) => void;
   refreshUsage: () => void;
+  getUsage?: () => readonly AgentUsage[] | undefined;
 }) {
   const { session, config, turnSequence, activeSessionId, jobs, titleAborts, pendingApprovals,
     pendingQuestions, unreadCompletions, sessionLines, thisPaceIds, lastReasoningTokens, setRunningIds,
@@ -37,7 +39,7 @@ export function createExecutionActions({ state, transcript, queue, interactions,
         durationMs: line.activity!.durationMs, tokens: line.activity!.tokens,
       })),
     setStatusFor, showApproval, showQuestion, dismissQuestion, setSession, setVexState, refreshUsage, setQueueVersion,
-    setProcesses, setLiveUsage, getConfig: () => latestConfig.current ?? config!,
+    setProcesses, setLiveUsage, getConfig: () => latestConfig.current ?? config!, getUsage,
   });
   runTurnRef.current = runTurn;
   const shell = createShellRunner({

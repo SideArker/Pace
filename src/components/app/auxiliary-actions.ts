@@ -2,6 +2,7 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { Config, Session } from "../../shared/types.js";
 import type { Orchestrator } from "../../core/orchestrator.js";
 import type { Progress } from "../../core/agent.js";
+import type { AgentUsage } from "../../integrations/usage.js";
 import { modelName } from "../turn-format.js";
 import type { Line } from "../Transcript.js";
 
@@ -19,10 +20,11 @@ type AuxiliaryOptions = {
   rememberSession: (session: Session) => void;
   activity: (progress: Extract<Progress, { kind: "activity" }>) => void;
   add: (role: Line["role"], text: string) => void;
+  getUsage?: () => readonly AgentUsage[] | undefined;
 };
 
 export function createAuxiliaryActions({
-  session, config, orchestrator, sideBusy, sideAbort, turnSequence, activeSessionId, handleRemote, setSideBusy, setSession, rememberSession, activity, add
+  session, config, orchestrator, sideBusy, sideAbort, turnSequence, activeSessionId, handleRemote, setSideBusy, setSession, rememberSession, activity, add, getUsage
 }: AuxiliaryOptions) {
   const askBtw = async (question: string) => {
     if (!session || !config) return;
@@ -38,7 +40,7 @@ export function createAuxiliaryActions({
         if (sideAbort.current !== controller) return;
         if (progress.kind === "activity") activity({ ...progress, id: `side-${sideId}-${progress.id}` });
         if (progress.kind === "error") add("error", progress.text);
-      }, controller.signal, () => activeSessionId.current === session.id);
+      }, controller.signal, () => activeSessionId.current === session.id, getUsage?.());
       rememberSession(result.session);
       if (activeSessionId.current === session.id) setSession({ ...session });
       if (sideAbort.current === controller) {

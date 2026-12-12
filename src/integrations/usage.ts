@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { agentLabel } from '../shared/agents.js';
-import type { Route, Session, UsageDisplayConfig } from '../shared/types.js';
+import type { ModelOption, Route, Session, UsageDisplayConfig } from '../shared/types.js';
 import { readCodexStatus } from './agent-status.js';
 import { inspectAgentInstallation } from './agent-login.js';
 import type { AcpAgent } from './acp-process.js';
@@ -117,6 +117,132 @@ export function activeUsageTarget(route?: Pick<Route, "agent" | "model">): { age
     return { agent: "agy", group };
   }
   return undefined;
+}
+
+export function usagePoolId(route?: Pick<Route, "agent" | "model">): string | undefined {
+  const target = activeUsageTarget(route);
+  return target ? `${target.agent}:${target.group || "default"}` : undefined;
+}
+
+export function usageLimitsForRoute(limits: UsageLimits | undefined, route?: Pick<Route, "agent" | "model">): UsageLimits | undefined {
+  const target = activeUsageTarget(route);
+  if (!limits || !target) return limits;
+  const all = limits.windows?.length ? limits.windows : [limits.primary, limits.secondary].filter((item): item is UsageWindow => !!item);
+  const matching = all.filter(window => (window.group ?? "") === target.group);
+  return matching.length ? { primary: matching[0], secondary: matching[1], windows: matching } : limits;
+}
+
+export function usagePoolWindows(
+  providers: readonly AgentUsage[] | undefined,
+  route: Pick<Route, "agent" | "model">,
+): { pool: string; agent: AcpAgent; label: string; windows: UsageWindow[]; error?: string } | undefined {
+  const target = activeUsageTarget(route);
+  if (!target || !providers?.length) return undefined;
+  const reading = providers.find(item => item.agent === target.agent);
+  if (!reading) return undefined;
+  const scoped = usageLimitsForRoute(reading.limits, route);
+  const windows = scoped?.windows ?? [];
+  return {
+    pool: `${target.agent}:${target.group || "default"}`,
+    agent: target.agent,
+    label: usageGroupLabel(target.agent, target.group || undefined),
+    windows,
+    ...(reading.error ? { error: reading.error } : {}),
+  };
+}
+
+export function isWindowExhausted(window: UsageWindow, nowMs = Date.now()): boolean {
+  if (window.usedPercent < 99.9) return false;
+  if (window.resetsAt !== undefined && Number.isFinite(window.resetsAt) && window.resetsAt * 1000 <= nowMs) return false;
+  return true;
+}
+
+export function isPoolExhausted(windows: readonly UsageWindow[], nowMs = Date.now()): boolean {
+  return windows.some(window => isWindowExhausted(window, nowMs));
+}
+
+export function filterModelsByUsage<T extends Pick<ModelOption, "agent" | "model">>(
+  models: readonly T[],
+  providers?: readonly AgentUsage[],
+  nowMs = Date.now(),
+): { models: T[]; excludedExhaustedPools: string[] } {
+  if (!providers?.length) return { models: [...models], excludedExhaustedPools: [] };
+  const exhaustedPools = new Set<string>();
+  const available = models.filter(model => {
+    const pool = usagePoolWindows(providers, model);
+    if (pool && pool.windows.length > 0 && isPoolExhausted(pool.windows, nowMs)) {
+      exhaustedPools.add(pool.pool);
+      return false;
+    }
+    return true;
+  });
+  if (!available.length) return { models: [...models], excludedExhaustedPools: [] };
+  return { models: available, excludedExhaustedPools: [...exhaustedPools] };
+}
+
+export type UsagePoolStatus = "ok" | "low" | "critical" | "exhausted" | "error";
+export type UsageQuotaWindowSummary = { window: string; remainingPercent: number; usedPercent: number; reset?: string };
+export type UsagePoolSummary = {
+  pool: string;
+  agent: AcpAgent;
+  label: string;
+  status: UsagePoolStatus;
+  windows: UsageQuotaWindowSummary[];
+  stale?: boolean;
+  error?: string;
+};
+
+export function summarizeUsageForVex(
+  providers?: readonly AgentUsage[],
+  nowMs = Date.now(),
+): UsagePoolSummary[] {
+  if (!providers?.length) return [];
+  const round = (value: number) => Math.round(Math.max(0, Math.min(100, value)) * 10) / 10;
+  const summaries: UsagePoolSummary[] = [];
+  for (const reading of providers) {
+    const groups = usageGroups(reading.limits);
+    if (!groups.length) {
+      if (reading.error) {
+        summaries.push({
+          pool: `${reading.agent}:default`,
+          agent: reading.agent,
+          label: usageGroupLabel(reading.agent),
+          status: "error",
+          windows: [],
+          error: reading.error,
+        });
+      }
+      continue;
+    }
+    for (const [group, windows] of groups) {
+      const remaining = windows.map(w => Math.max(0, Math.min(100, 100 - w.usedPercent)));
+      const minRemaining = remaining.length ? Math.min(...remaining) : 100;
+      const status: UsagePoolStatus = isPoolExhausted(windows, nowMs)
+        ? "exhausted"
+        : minRemaining < 10
+          ? "critical"
+          : minRemaining < LOW_QUOTA_THRESHOLD
+            ? "low"
+            : "ok";
+      summaries.push({
+        pool: `${reading.agent}:${group || "default"}`,
+        agent: reading.agent,
+        label: usageGroupLabel(reading.agent, group || undefined),
+        status,
+        windows: windows.map(w => {
+          const reset = formatCompactReset(w, nowMs);
+          return {
+            window: usageWindowShortLabel(w),
+            remainingPercent: round(100 - w.usedPercent),
+            usedPercent: round(w.usedPercent),
+            ...(reset ? { reset } : {}),
+          };
+        }),
+        ...(reading.error ? { stale: true, error: reading.error } : {}),
+      });
+    }
+  }
+  return summaries;
 }
 
 export type SelectedUsageBars = {
@@ -346,4 +472,30 @@ export async function readInstalledUsage(project = process.cwd()): Promise<Agent
     } catch { return { agent, error: 'Account limits unavailable; check /agents' }; }
   }));
   return readings.filter((item): item is NonNullable<typeof item> => !!item);
+}
+
+export function createCachedUsageReader(ttlMs = 60_000, timeoutMs = 6_000): (project?: string) => Promise<AgentUsage[]> {
+  const cache = new Map<string, { at: number; value: AgentUsage[] }>();
+  const inflight = new Map<string, Promise<AgentUsage[]>>();
+  return async (project = process.cwd()) => {
+    const cached = cache.get(project);
+    if (cached && Date.now() - cached.at < ttlMs) return cached.value;
+    const pending = inflight.get(project);
+    if (pending) return pending;
+    let timer: NodeJS.Timeout | undefined;
+    const run = Promise.race([
+      readInstalledUsage(project).then(result => {
+        cache.set(project, { at: Date.now(), value: result });
+        return result;
+      }),
+      new Promise<AgentUsage[]>(resolve => {
+        timer = setTimeout(() => resolve(cached?.value ?? []), timeoutMs);
+      }),
+    ]).catch(() => cached?.value ?? []).finally(() => {
+      if (timer) clearTimeout(timer);
+      inflight.delete(project);
+    });
+    inflight.set(project, run);
+    return run;
+  };
 }

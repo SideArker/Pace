@@ -13,7 +13,9 @@ import { captureCheckpoint } from '../core/memory/checkpoint.js';
 import { formatLiveUsage, formatTurnFooter, modelName } from "./turn-format.js";
 import type { Line } from "./Transcript.js";
 import { formatCommandStatus } from "./shell-runner.js";
-import { readUsageLimits, type UsageLimits } from "../integrations/usage.js";
+import { readUsageLimits, usageLimitsForRoute, type AgentUsage, type UsageLimits } from "../integrations/usage.js";
+import { agentLabel } from "../shared/agents.js";
+import type { AcpAgent } from "../integrations/acp-process.js";
 import { isUsageLimitError, transientRetryAt, transientRetryReason, usageRetryAt } from "../core/usage-retry.js";
 import type { RunningProcess } from "./RunningProcesses.js";
 
@@ -40,7 +42,7 @@ export function createTurnRunner({
   sessionLines,
   runner, orchestrator, store, rememberSession, onTurnStart, setRunningIds, addFor, activityFor, recordThoughtUsage, resetThoughtUsage, getTurnActivities, setStatusFor,
   finishTurnActivities = () => {}, restoreTranscript,
-  showApproval, showQuestion, dismissQuestion, setSession, setVexState, refreshUsage, setQueueVersion, setProcesses, setLiveUsage, getConfig,
+  showApproval, showQuestion, dismissQuestion, setSession, setVexState, refreshUsage, setQueueVersion, setProcesses, setLiveUsage, getConfig, getUsage,
   readLimits = readUsageLimits,
 }: {
   turnSequence: MutableRefObject<number>;
@@ -76,7 +78,8 @@ export function createTurnRunner({
   setProcesses: Dispatch<SetStateAction<RunningProcess[]>>;
   setLiveUsage: Dispatch<SetStateAction<Record<string, string>>>;
   getConfig: () => Config;
-  readLimits?: () => Promise<UsageLimits | undefined>;
+  getUsage?: () => readonly AgentUsage[] | undefined;
+  readLimits?: (agent?: AcpAgent) => Promise<UsageLimits | undefined>;
 }) {
   const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation): Promise<boolean> => {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
@@ -222,6 +225,7 @@ export function createTurnRunner({
         intent,
         displayPrompt,
         queuedOperation,
+        getUsage?.(),
       );
       succeeded = outcome.note !== "Vex requested clarification";
       if (turnSession.deferredTurn?.prompt === text) {
@@ -305,8 +309,11 @@ export function createTurnRunner({
       } else if (retryReason) {
         const reason = retryReason;
         const attempt = (turnSession.deferredTurn?.prompt === text ? turnSession.deferredTurn.attempt : 0) + 1;
+        const limits = reason === "usage" && (activeRoute.agent === "codex" || activeRoute.agent === "agy")
+          ? usageLimitsForRoute(await readLimits(activeRoute.agent).catch(() => undefined), activeRoute)
+          : undefined;
         const retryAt = reason === "usage"
-          ? usageRetryAt(error, turnSession.route.agent === "codex" ? await readLimits().catch(() => undefined) : undefined)
+          ? usageRetryAt(error, limits)
           : transientRetryAt(reason, attempt);
         turnSession.deferredTurn = { prompt: text, retryAt: retryAt.toISOString(), attempt, reason, intent, displayPrompt, ...(queuedOperation ? { operation: queuedOperation } : {}) };
         try {
@@ -317,7 +324,7 @@ export function createTurnRunner({
           addFor(sessionId, "error", String(error));
           const label = reason === "usage" ? "Usage limit reached" : reason === "network" ? "Connection unavailable" : "Model capacity reached";
           addFor(sessionId, "meta", `${label}. Pace saved this request and will retry ${reason === "network" ? "when the connection returns" : `after ${retryAt.toLocaleString()}`} while open, or on next launch. Press Esc to cancel. Existing changes remain; the resumed agent will inspect them before continuing.`);
-          setStatusFor(sessionId, reason === "usage" ? "Waiting for Codex usage reset" : reason === "network" ? "Waiting for connection" : "Waiting for model capacity");
+          setStatusFor(sessionId, reason === "usage" ? `Waiting for ${agentLabel(activeRoute.agent)} usage reset` : reason === "network" ? "Waiting for connection" : "Waiting for model capacity");
         } catch (saveError) {
           addFor(sessionId, "error", `Could not save automatic retry: ${String(saveError)}`);
           setStatusFor(sessionId, "Failed");

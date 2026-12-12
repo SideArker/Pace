@@ -1,4 +1,5 @@
 import { automaticModels, validRoute } from "../shared/config.js";
+import { filterModelsByUsage, type AgentUsage } from "../integrations/usage.js";
 import { randomUUID } from "node:crypto";
 import type { Config, Session } from "../shared/types.js";
 import type { Progress } from "./agent.js";
@@ -76,7 +77,7 @@ export function buildAsidePrompt(question: string, session: Session, instruction
 }
 
 /** Separate read-only context snapshot; never transfers ownership of the main task. */
-export async function runAside(orchestrator: Orchestrator, question: string, source: Session, config: Config, progress: (event: Progress) => void, signal?: AbortSignal, activate: boolean | (() => boolean) = true): Promise<TurnOutcome> {
+export async function runAside(orchestrator: Orchestrator, question: string, source: Session, config: Config, progress: (event: Progress) => void, signal?: AbortSignal, activate: boolean | (() => boolean) = true, usageProviders?: readonly AgentUsage[]): Promise<TurnOutcome> {
   if (!question.trim()) throw new Error("Type /btw <question> to ask a side question.");
   await requiredSave(orchestrator.store, source, activate);
   const session = structuredClone(source);
@@ -84,13 +85,16 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
   const prompts = loadRoutingPrompts(orchestrator.store.baseDir);
   const enabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
   if (!enabled.length) throw new Error("No allowed route is available for a side answer.");
-  const request = stageRequest(question, session.turns, enabled, prompts.side.objective, undefined, enabled, prompts, { activeTask: session.activeTask, previousRoute: session.route, hasCodexThread: !!session.threadId });
+  const { models: available } = session.routingMode === "auto"
+    ? filterModelsByUsage(enabled, usageProviders)
+    : { models: enabled };
+  const request = stageRequest(question, session.turns, available, prompts.side.objective, undefined, available, prompts, { activeTask: session.activeTask, previousRoute: session.route, hasCodexThread: !!session.threadId }, usageProviders);
   const started = performance.now();
   const routing: RoutingRecord[] = [];
   const selected = session.routingMode === "manual" ? { ok: true as const, value: session.route } : await chooseDecision({
     vex: orchestrator.vex, request, signal, prompts,
     accept: async (decision, attempt, details) => {
-      const route = chosenRoute(decision.choice, enabled);
+      const route = chosenRoute(decision.choice, available);
       routing.push({ objective: prompts.side.objective, ...decision, attempts: attempt });
       session.controlDecisions = [...(session.controlDecisions ?? []), { ...decisionAudit(started, attempt, decision, undefined, details), taskId: session.activeTask?.id, role: "aside", stage: "aside", objective: prompts.side.objective, at: snapshotAt }];
       await requiredSave(orchestrator.store, session, activate);

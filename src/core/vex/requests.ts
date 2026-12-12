@@ -1,6 +1,7 @@
 import { assessmentEvidence, taskCriteria } from "../task-assessment.js";
 import type { ModelOption, Route, Session, TurnSummary } from "../../shared/types.js";
 import { routeChoices, type RoutingChoice } from "../routing/router.js";
+import { summarizeUsageForVex, usagePoolId, type AgentUsage } from "../../integrations/usage.js";
 import { PROJECTION_CONSTRAINT } from "./context.js";
 import {
   DEFAULT_ROUTING_PROMPTS,
@@ -72,23 +73,30 @@ function taskContext(
   models: ModelOption[],
   prompts: RoutingPrompts,
   state?: RoutingState,
+  usageProviders?: readonly AgentUsage[],
 ) {
+  const usageQuotas = summarizeUsageForVex(usageProviders);
   return {
     originalRequest: excerpt(prompt, 12000),
     recentConversation: recentConversation(turns),
     ...(state ? { conversationState: compactState(state) } : {}),
-    availableModels: models.map((model) => ({
-      agent: model.agent, backend: model.backend, settings: model.settings, runtimeCapabilities: model.capabilities ?? "unknown",
-      id: model.model,
-      capability:
-        prompts.modelCapabilities[model.model] ??
-        prompts.unknownModelCapability,
-      supportedEfforts: model.efforts.map((effort) => ({
-        id: effort,
+    ...(usageQuotas.length ? { usageQuotas } : {}),
+    availableModels: models.map((model) => {
+      const quotaPool = usageQuotas.length ? usagePoolId(model) : undefined;
+      return {
+        agent: model.agent, backend: model.backend, settings: model.settings, runtimeCapabilities: model.capabilities ?? "unknown",
+        id: model.model,
+        ...(quotaPool ? { quotaPool } : {}),
         capability:
-          prompts.effortCapabilities[effort] ?? prompts.unknownEffortCapability,
-      })),
-    })),
+          prompts.modelCapabilities[model.model] ??
+          prompts.unknownModelCapability,
+        supportedEfforts: model.efforts.map((effort) => ({
+          id: effort,
+          capability:
+            prompts.effortCapabilities[effort] ?? prompts.unknownEffortCapability,
+        })),
+      };
+    }),
   };
 }
 export function shapeRequest(
@@ -97,6 +105,7 @@ export function shapeRequest(
   models: ModelOption[],
   prompts = DEFAULT_ROUTING_PROMPTS,
   state?: RoutingState,
+  usageProviders?: readonly AgentUsage[],
 ): VexRequest {
   const configuredChoices = Object.entries(prompts.workflow.choices).map(
     ([id, description]) => ({ id, description }),
@@ -104,7 +113,7 @@ export function shapeRequest(
   const options = models.some(model => model.enabled !== false) ? configuredChoices : configuredChoices.filter(choice => !["scout", "scout_plan"].includes(choice.id));
   return {
     question: prompts.workflow.question,
-    context: taskContext(prompt, turns, models, prompts, state),
+    context: taskContext(prompt, turns, models, prompts, state, usageProviders),
     options,
     decisionType: "routing",
     constraints: `${prompts.workflow.constraints}\n\n${prompts.routingRules.workflowResolution}\n\nPlan and scout_plan stop after saving a plan in conversation artifacts. Project files remain read-only in planning mode. Only /execute may start implementation from that plan. Retired plan_execute, scout_plan_execute, and plan_verify choices are unavailable.`,
@@ -119,12 +128,13 @@ export function stageRequest(
   availableModels = models,
   prompts = DEFAULT_ROUTING_PROMPTS,
   state?: RoutingState,
+  usageProviders?: readonly AgentUsage[],
 ): VexRequest {
   const options = routeChoices(models);
   return {
     question: prompts.stage.question,
     context: {
-      ...taskContext(prompt, turns, availableModels, prompts, state),
+      ...taskContext(prompt, turns, availableModels, prompts, state, usageProviders),
       stageObjective: objective,
       ...(handoff ? { priorStageHandoff: handoff } : {}),
     },
@@ -134,10 +144,17 @@ export function stageRequest(
   };
 }
 
-export function controlRequest(prompt: string, session: Session, prompts = DEFAULT_ROUTING_PROMPTS): VexRequest {
+export function controlRequest(
+  prompt: string,
+  session: Session,
+  prompts = DEFAULT_ROUTING_PROMPTS,
+  usageProviders?: readonly AgentUsage[],
+): VexRequest {
   const choices = Object.entries(prompts.control.choices).filter(([id]) => id !== "adopt_side");
+  const usageQuotas = summarizeUsageForVex(usageProviders);
+  const currentRouteQuotaPool = usageQuotas.length ? usagePoolId(session.route) : undefined;
   return { question: prompts.control.question, decisionType: "routing", options: choices.map(([id, description]) => ({ id, description })), constraints: `${prompts.control.constraints}\n\n${PROJECTION_CONSTRAINT}`,
-    context: { latestRequest: excerpt(prompt, 4_000), recentConversation: recentConversation(session.turns).slice(-5), attempts: (session.attempts ?? []).filter(item => item.taskId === session.activeTask?.id && ["main", "scout"].includes(item.role)).slice(-4).map(compactAttempt), conversationState: compactState({ previousRoute: session.route, activeTask: session.activeTask, hasCodexThread: !!session.threadId }) } };
+    context: { latestRequest: excerpt(prompt, 4_000), recentConversation: recentConversation(session.turns).slice(-5), attempts: (session.attempts ?? []).filter(item => item.taskId === session.activeTask?.id && ["main", "scout"].includes(item.role)).slice(-4).map(compactAttempt), conversationState: compactState({ previousRoute: session.route, activeTask: session.activeTask, hasCodexThread: !!session.threadId }), ...(usageQuotas.length ? { usageQuotas } : {}), ...(currentRouteQuotaPool ? { currentRouteQuotaPool } : {}) } };
 }
 export function assessmentRequest(session: Session, attemptId: string, prompts = DEFAULT_ROUTING_PROMPTS): VexRequest {
   const attempt = session.attempts?.find(item => item.id === attemptId && ["main", "scout", "verifier"].includes(item.role));

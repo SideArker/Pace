@@ -1,5 +1,6 @@
 import { modelLabel } from "../shared/agents.js";
 import { automaticModels } from "../shared/config.js";
+import { filterModelsByUsage, usagePoolId, type AgentUsage } from "../integrations/usage.js";
 import { effectiveAgentRoute } from "./agent-context.js";
 import { contextKey } from "./context.js";
 import { transferPublic, publicText, publicFailure, publicAt } from "./public-transcript.js";
@@ -76,9 +77,21 @@ export class Orchestrator {
     readonly runner: AgentRunner,
     readonly vex: Pick<VexRouter, "choose"> &
       Partial<Pick<VexRouter, "verify">> = new VexRouter(),
+    readonly readUsage?: (project: string) => Promise<readonly AgentUsage[]>,
   ) {}
-  async aside(question: string, session: Session, config: Config, onProgress: (progress: Progress) => void, signal?: AbortSignal, activate: boolean | (() => boolean) = true): Promise<TurnOutcome> {
-    return runAside(this, question, session, config, onProgress, signal, activate);
+  private async resolveUsage(project: string, provided?: readonly AgentUsage[], signal?: AbortSignal): Promise<readonly AgentUsage[] | undefined> {
+    signal?.throwIfAborted();
+    if (provided !== undefined) return provided;
+    if (!this.readUsage) return undefined;
+    try { return await awaitRouting(this.readUsage(project), signal); }
+    catch (error) {
+      if (signal?.aborted) throw error;
+      return undefined;
+    }
+  }
+  async aside(question: string, session: Session, config: Config, onProgress: (progress: Progress) => void, signal?: AbortSignal, activate: boolean | (() => boolean) = true, usageProviders?: readonly AgentUsage[]): Promise<TurnOutcome> {
+    const resolvedUsage = await this.resolveUsage(session.projectPath, usageProviders, signal);
+    return runAside(this, question, session, config, onProgress, signal, activate, resolvedUsage);
   }
   async turn(
     prompt: string,
@@ -90,16 +103,17 @@ export class Orchestrator {
     intent?: OperationIntent,
     displayPrompt?: string,
     queuedOperation?: QueuedOperation,
+    usageProviders?: readonly AgentUsage[],
   ): Promise<TurnOutcome> {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt, intent });
     if (retired) throw new Error(retired);
-    if (intent === "aside" || (!intent && !queuedOperation && /^\/btw(?:\s|$)/.test(prompt))) return this.aside(prompt.replace(/^\/btw\s*/, ""), session, config, onProgress, signal, activateOnSave);
-    return this.store.withExecution(session, () => this.executeTurn(prompt, session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation));
+    if (intent === "aside" || (!intent && !queuedOperation && /^\/btw(?:\s|$)/.test(prompt))) return this.aside(prompt.replace(/^\/btw\s*/, ""), session, config, onProgress, signal, activateOnSave, usageProviders);
+    return this.store.withExecution(session, () => this.executeTurn(prompt, session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation, usageProviders));
   }
   private async executeTurn(
     prompt: string, session: Session, config: Config, onProgress: (progress: Progress) => void,
     signal?: AbortSignal, activateOnSave: boolean | (() => boolean) = true, intent?: OperationIntent,
-    displayPrompt?: string, queuedOperation?: QueuedOperation,
+    displayPrompt?: string, queuedOperation?: QueuedOperation, usageProviders?: readonly AgentUsage[],
   ): Promise<TurnOutcome> {
     const startedAt = performance.now();
     const publicRequest = { id: randomUUID(), text: displayPrompt ?? prompt, display: !!displayPrompt };
@@ -125,7 +139,7 @@ export class Orchestrator {
     if (intent === "execute_plan" && !session.executionSource && (session.kind === "planning" || session.plan || session.planArtifact)) {
       const argument = (queuedOperation?.text ?? prompt).replace(/^\/(?:execute|run-plan)(?:\s+|$)/, "").trim();
       const execution = await preparePlanExecution(this.store, session, config, argument || undefined, queuedOperation?.id);
-      return this.turn(execution.prompt, execution.session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation);
+      return this.turn(execution.prompt, execution.session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation, usageProviders);
     }
     if (intent === "verify_plan" && queuedOperation?.text.startsWith("/verify")) {
       const argument = queuedOperation.text.replace(/^\/verify(?:\s+|$)/, "").trim();
@@ -246,7 +260,11 @@ export class Orchestrator {
       taskRelation = priorTask ? "continue" : "replace";
       relationResolved = true;
     }
+    let resolvedUsage = usageProviders;
     try {
+      const usagePromise = (auto || delegated) && resolvedUsage === undefined
+        ? this.resolveUsage(session.projectPath, undefined, signal)
+        : undefined;
       if (auto || delegated) {
         try {
           await awaitRouting(Promise.resolve(this.vex.verify?.()), signal);
@@ -262,6 +280,7 @@ export class Orchestrator {
           systemMessage(`Vex connection unavailable; using the configured route where needed.`);
         }
       }
+      if (usagePromise) resolvedUsage = await usagePromise;
       if (!enabled.length)
         throw new Error(
           "No models enabled. Open /models and enable one before running a turn.",
@@ -287,8 +306,11 @@ export class Orchestrator {
             throw new Error("Vex routing supports at most 64 model and effort pairs. Narrow /models.");
         }
       }
+      const { models: usageEligible, excludedExhaustedPools } = (auto || delegated) && vexAvailable
+        ? filterModelsByUsage(enabled, resolvedUsage)
+        : { models: enabled, excludedExhaustedPools: [] as string[] };
       if (auto) {
-        const choices = enabled.reduce(
+        const choices = usageEligible.reduce(
           (count, model) => count + Math.max(1, model.efforts.length),
           0,
         );
@@ -296,22 +318,29 @@ export class Orchestrator {
           throw new Error(
             "Auto routing supports at most 64 model and effort pairs. Narrow /models.",
           );
+        if (excludedExhaustedPools.length) {
+          systemMessage(`Quota exhausted for ${excludedExhaustedPools.join(", ")}; routing with remaining enabled models.`);
+        }
         if (!verifierTurn && intent !== "revise_plan" && (priorTask || session.turns.length) && intent !== "execute_plan") {
-          control = (await chooseWithFallback(controlRequest(request, session, prompts), "task control")).choice;
+          control = (await chooseWithFallback(controlRequest(request, session, prompts, resolvedUsage), "task control")).choice;
           taskRelation = control === "replace" ? "replace" : "continue";
           relationResolved = true;
           preserveWorkflow = ["continue", "reroute"].includes(control) && !!session.activeTask?.workflow;
           const savedRoute = session.activeTask?.workflow?.mainRoute;
           const lowLunaCompletion = savedRoute?.model === "gpt-6-luna" && savedRoute.effort === "low" && session.kind !== "planning";
-          preserveRoute = control === "continue" && !!savedRoute && validRoute(savedRoute, enabled) && !lowLunaCompletion;
+          const savedRoutePool = savedRoute ? usagePoolId(savedRoute) : undefined;
+          const savedRouteExhausted = !!savedRoutePool && excludedExhaustedPools.includes(savedRoutePool);
+          preserveRoute = control === "continue" && !!savedRoute && validRoute(savedRoute, enabled) && !lowLunaCompletion && !savedRouteExhausted;
           if (control === "continue" && savedRoute && !validRoute(savedRoute, enabled))
             systemMessage(`Saved task route ${savedRoute.model ?? "Codex default"} is unavailable; choosing an enabled route for this turn.`);
+          else if (control === "continue" && savedRoute && savedRouteExhausted)
+            systemMessage(`Saved task route ${modelLabel(savedRoute)} quota is exhausted; choosing an available route for this turn.`);
           if (preserveWorkflow) { shape = session.activeTask!.workflow!.shape; route = session.activeTask!.workflow!.mainRoute ?? session.route; }
           if (control === "clarify") shape = "clarify";
         }
         if (!verifierTurn && intent !== "revise_plan" && !preserveWorkflow && control !== "clarify") {
           onProgress({ kind: "status", text: "Choosing workflow..." });
-          const workflowRequest = shapeRequest(request, routingTurns, enabled, prompts, routingState);
+          const workflowRequest = shapeRequest(request, routingTurns, usageEligible, prompts, routingState, resolvedUsage);
           if (intent === "execute_plan") {
             workflowRequest.options = workflowRequest.options.filter(option => ["single", "scout"].includes(option.id));
             workflowRequest.constraints += "\n\nThe user invoked /execute on a saved plan. Implementation is authorized; select a completion route.";
@@ -384,6 +413,7 @@ export class Orchestrator {
           request, routingTurns, enabled, prompts, routingState, choose: chooseWithFallback, runner: durableRunner(runner, this.store, session, "scout", "scout", activateOnSave, async id => { scoutAttemptId = id; }, undefined, effectiveMemory, publicRequest, publicSystems),
           session, signal, onProgress: stageProgress, stages, skills,
           routeOverride: manualWorkflow?.routes.scout,
+          usageProviders: vexAvailable ? resolvedUsage : undefined,
         });
         handoff = firstHandoff;
         if (session.activeTask?.workflow) { session.activeTask.workflow.scoutHandoff = handoff; session.activeTask.workflow.stage = shape === "scout_plan" ? "plan" : "final"; session.activeTask.workflow.status = "pending"; }
@@ -406,14 +436,20 @@ export class Orchestrator {
           const available = selected && selected !== "vex" && selected.model
             ? candidates.filter(model => model.agent === selected.agent && model.backend === selected.backend && model.model === selected.model) : candidates;
           if (!available.length) throw new Error("No eligible completion route is enabled. Choose another model or raise Luna above low in /models.");
+          const { models: usageAvailable, excludedExhaustedPools: stageExcluded } = vexAvailable
+            ? filterModelsByUsage(available, resolvedUsage)
+            : { models: available, excludedExhaustedPools: [] as string[] };
+          if (!auto && stageExcluded.length) {
+            systemMessage(`Quota exhausted for ${stageExcluded.join(", ")}; routing with remaining enabled models.`);
+          }
           route = chosenRoute(
             (
               await chooseWithFallback(
-                stageRequest(request, routingTurns, available, objective, handoff, available, prompts, routingState),
+                stageRequest(request, routingTurns, usageAvailable, objective, handoff, usageAvailable, prompts, routingState, resolvedUsage),
                 objective,
               )
             ).choice,
-            available,
+            usageAvailable,
           );
           if (selected && selected !== "vex" && selected.settings) route = { ...route, settings: selected.settings };
           if (!usedFallback && (auto || (selected && (selected === "vex" || selected.selection === "vex")))) {
