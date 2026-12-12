@@ -80,9 +80,9 @@ export class Orchestrator {
     readonly readUsage?: (project: string) => Promise<readonly AgentUsage[]>,
   ) {}
   private async resolveUsage(project: string, provided?: readonly AgentUsage[], signal?: AbortSignal): Promise<readonly AgentUsage[] | undefined> {
-    signal?.throwIfAborted();
     if (provided !== undefined) return provided;
     if (!this.readUsage) return undefined;
+    signal?.throwIfAborted();
     try { return await awaitRouting(this.readUsage(project), signal); }
     catch (error) {
       if (signal?.aborted) throw error;
@@ -322,7 +322,7 @@ export class Orchestrator {
           systemMessage(`Quota exhausted for ${excludedExhaustedPools.join(", ")}; routing with remaining enabled models.`);
         }
         if (!verifierTurn && intent !== "revise_plan" && (priorTask || session.turns.length) && intent !== "execute_plan") {
-          control = (await chooseWithFallback(controlRequest(request, session, prompts, resolvedUsage), "task control")).choice;
+          control = (await chooseWithFallback(controlRequest(request, session, prompts), "task control")).choice;
           taskRelation = control === "replace" ? "replace" : "continue";
           relationResolved = true;
           preserveWorkflow = ["continue", "reroute"].includes(control) && !!session.activeTask?.workflow;
@@ -340,7 +340,7 @@ export class Orchestrator {
         }
         if (!verifierTurn && intent !== "revise_plan" && !preserveWorkflow && control !== "clarify") {
           onProgress({ kind: "status", text: "Choosing workflow..." });
-          const workflowRequest = shapeRequest(request, routingTurns, usageEligible, prompts, routingState, resolvedUsage);
+          const workflowRequest = shapeRequest(request, routingTurns, usageEligible, prompts, routingState);
           if (intent === "execute_plan") {
             workflowRequest.options = workflowRequest.options.filter(option => ["single", "scout"].includes(option.id));
             workflowRequest.constraints += "\n\nThe user invoked /execute on a saved plan. Implementation is authorized; select a completion route.";
@@ -445,7 +445,7 @@ export class Orchestrator {
           route = chosenRoute(
             (
               await chooseWithFallback(
-                stageRequest(request, routingTurns, usageAvailable, objective, handoff, usageAvailable, prompts, routingState, resolvedUsage),
+                stageRequest(request, routingTurns, usageAvailable, objective, handoff, usageAvailable, prompts, routingState),
                 objective,
               )
             ).choice,

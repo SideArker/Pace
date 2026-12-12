@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { PaceStore, newSession } from "../src/core/sessions.js";
 import { controlRequest, shapeRequest, stageRequest, type VexRequest } from "../src/core/vex/requests.js";
-import { projectVexRequest } from "../src/core/vex/context.js";
-import { filterModelsByUsage, summarizeUsageForVex, usageLimitsForRoute, usagePoolId, type AgentUsage } from "../src/integrations/usage.js";
+import { createCachedUsageReader, filterModelsByUsage, usageLimitsForRoute, usagePoolId, usagePoolWindows, type AgentUsage } from "../src/integrations/usage.js";
 import { createTurnRunner } from "../src/components/turn-runner.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
 import type { AgentRunner } from "../src/core/agent.js";
@@ -59,19 +58,12 @@ function makeProviders({ codexUsed = 94, agyGeminiUsed = 1, agyClaudeUsed = 0, c
   ];
 }
 
-it("maps routes to quota pools, summarizes pool status, and excludes exhausted pools unless all are exhausted", () => {
+it("maps routes to quota pools, isolates missing pools, and excludes exhausted pools unless all are exhausted", () => {
   expect(usagePoolId({ agent: "codex", model: "gpt-6.1-sol" })).toBe("codex:default");
   expect(usagePoolId({ agent: "agy", model: "gemini-4-hydrogen" })).toBe("agy:default");
   expect(usagePoolId({ agent: "agy", model: "claude-opus-5-5" })).toBe("agy:Claude");
 
   const providers = makeProviders({ codexUsed: 100, agyGeminiUsed: 20, agyClaudeUsed: 80 });
-  const summary = summarizeUsageForVex(providers);
-  expect(summary).toEqual([
-    expect.objectContaining({ pool: "codex:default", status: "exhausted" }),
-    expect.objectContaining({ pool: "agy:default", status: "ok" }),
-    expect.objectContaining({ pool: "agy:Claude", status: "low" }),
-  ]);
-
   const filtered = filterModelsByUsage(mixedModels, providers);
   expect(filtered.excludedExhaustedPools).toEqual(["codex:default"]);
   expect(filtered.models.map(item => item.model)).toEqual(["gemini-4-hydrogen", "claude-opus-5-5"]);
@@ -81,29 +73,57 @@ it("maps routes to quota pools, summarizes pool status, and excludes exhausted p
 
   const pastReset = makeProviders({ codexUsed: 100, codexResetAt: Math.floor(Date.now() / 1000) - 60 });
   expect(filterModelsByUsage(mixedModels, pastReset).models).toEqual(mixedModels);
+
+  // Missing Claude group in Agy response must never inherit exhausted Gemini windows
+  const geminiOnlyExhausted: AgentUsage[] = [
+    { agent: "agy", limits: { windows: [{ usedPercent: 100, windowDurationMins: 300 }] } },
+  ];
+  expect(usageLimitsForRoute(geminiOnlyExhausted[0]!.limits, { agent: "agy", model: "claude-opus-5-5" })).toBeUndefined();
+  expect(usagePoolWindows(geminiOnlyExhausted, { agent: "agy", model: "claude-opus-5-5" })?.windows).toEqual([]);
+  const claudePreserved = filterModelsByUsage(mixedModels.filter(m => m.agent === "agy"), geminiOnlyExhausted);
+  expect(claudePreserved.excludedExhaustedPools).toEqual(["agy:default"]);
+  expect(claudePreserved.models.map(item => item.model)).toEqual(["claude-opus-5-5"]);
 });
 
-it("includes usageQuotas and quotaPool in shape, stage, and control Vex requests within budget", () => {
-  const providers = makeProviders({ codexUsed: 94, agyGeminiUsed: 1, agyClaudeUsed: 0 });
+it("does not send usage percentages or quota fields to Vex requests", () => {
   const session = newSession("/project", "auto");
   session.route = { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" };
 
-  const shape = shapeRequest("Fix bug", [], mixedModels, undefined, undefined, providers);
-  const stage = stageRequest("Fix bug", [], mixedModels, "complete", undefined, mixedModels, undefined, undefined, providers);
-  const control = controlRequest("Continue", session, undefined, providers);
+  const shape = shapeRequest("Fix bug", [], mixedModels);
+  const stage = stageRequest("Fix bug", [], mixedModels, "complete");
+  const control = controlRequest("Continue", session);
 
-  expect(shape.context.usageQuotas).toHaveLength(3);
-  expect((stage.context.availableModels as { id: string; quotaPool?: string }[]).map(item => [item.id, item.quotaPool])).toEqual([
-    ["gpt-6.1-sol", "codex:default"],
-    ["gemini-4-hydrogen", "agy:default"],
-    ["claude-opus-5-5", "agy:Claude"],
-  ]);
-  expect(control.context.currentRouteQuotaPool).toBe("codex:default");
-  expect(control.context.usageQuotas).toEqual(stage.context.usageQuotas);
-  expect(projectVexRequest(stage).projection.truncated).toBe(false);
+  for (const request of [shape, stage, control]) {
+    expect(request.context).not.toHaveProperty("usageQuotas");
+    expect(request.context).not.toHaveProperty("currentRouteQuotaPool");
+    expect(JSON.stringify(request.context)).not.toContain("quotaPool");
+  }
 });
 
-it("excludes exhausted pools in Orchestrator, overrides stale exhausted saved routes, and supports usage-driven reroute and /btw", async () => {
+it("deduplicates slow probes in createCachedUsageReader and suppresses post-timeout rejections", async () => {
+  let rejectProbe!: (error: Error) => void;
+  const reader = vi.fn(() => new Promise<AgentUsage[]>((_, reject) => { rejectProbe = reject; }));
+  const cached = createCachedUsageReader(60_000, 20, reader);
+
+  // First call hits timeout (returns []), second concurrent call shares the same probe without spawning another
+  const first = await cached("/proj");
+  expect(first).toEqual([]);
+  const second = await cached("/proj");
+  expect(second).toEqual([]);
+  expect(reader).toHaveBeenCalledTimes(1);
+
+  // Rejecting after timeout must not cause an unhandled rejection, and once settled a new probe can run
+  rejectProbe(new Error("probe failed after timeout"));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  reader.mockResolvedValueOnce(makeProviders({ codexUsed: 10 }));
+  expect(await cached("/proj")).toHaveLength(2);
+  expect(reader).toHaveBeenCalledTimes(2);
+  // Fresh TTL cache returns immediately without invoking reader again
+  expect(await cached("/proj")).toHaveLength(2);
+  expect(reader).toHaveBeenCalledTimes(2);
+});
+
+it("filters exhausted pools locally in Orchestrator and overrides stale exhausted saved routes without exposing usage to Vex", async () => {
   const root = await mkdtemp(join(tmpdir(), "pace-usage-routing-"));
   roots.push(root);
   const store = new PaceStore(root);
@@ -112,17 +132,14 @@ it("excludes exhausted pools in Orchestrator, overrides stale exhausted saved ro
   const calls: { agent: string; model?: string; prompt: string }[] = [];
 
   let currentProviders = makeProviders({ codexUsed: 94, agyGeminiUsed: 1, agyClaudeUsed: 0 });
-  let controlChoice = "continue";
-
   const vex = {
     choose: async (request: VexRequest) => {
       requests.push(structuredClone(request));
-      if (request.options.some(item => item.id === "reroute")) return decision(request, controlChoice);
+      if (request.options.some(item => item.id === "reroute")) return decision(request, "continue");
       if (request.options.some(item => item.id === "single")) return decision(request, "single");
       const codexOpt = request.options.find(item => item.description.includes("Codex/"));
       const agyOpt = request.options.find(item => item.description.includes("Agy/gemini-4-hydrogen"));
-      const preferAgy = controlChoice === "reroute" && agyOpt;
-      return decision(request, (preferAgy ? agyOpt : (codexOpt ?? agyOpt ?? request.options[0]!)).id);
+      return decision(request, (codexOpt ?? agyOpt ?? request.options[0]!).id);
     },
   };
   const runner: AgentRunner = {
@@ -135,49 +152,28 @@ it("excludes exhausted pools in Orchestrator, overrides stale exhausted saved ro
 
   const orchestrator = new Orchestrator(store, runner, vex, async () => currentProviders);
 
-  // Turn 1: Codex has 6% left (not exhausted), Vex chooses Codex; usageQuotas is visible in requests
+  // Turn 1: Codex has 6% left (not exhausted) -> Codex remains eligible; Vex sees no usageQuotas
   const t1 = await orchestrator.turn("Initial task", session, mixedConfig, () => {});
   expect(t1.route.agent).toBe("codex");
-  expect(requests[0]?.context.usageQuotas).toBeDefined();
+  expect(requests.every(req => !("usageQuotas" in req.context))).toBe(true);
 
-  // Turn 2: Codex is still low (6% left), Vex control picks reroute and stage moves to Agy with public handoff
-  controlChoice = "reroute";
-  requests.length = 0;
-  const loaded = (await store.load(root, session.id))!;
-  const t2 = await orchestrator.turn("Continue on healthier quota", loaded, mixedConfig, () => {});
-  expect(requests[0]?.context.currentRouteQuotaPool).toBe("codex:default");
-  expect(requests.some(req => req.context.stageObjective)).toBe(true);
-  expect(t2.route.agent).toBe("agy");
-  expect(t2.route.model).toBe("gemini-4-hydrogen");
-  expect(calls.at(-1)?.prompt).toContain("Pace task handoff");
-
-  // Turn 3: Switch back to a Codex saved route, then Codex hits 100% used (0% left).
-  // Even if control says "continue", Pace excludes codex:default and switches to Agy!
-  const loadedForExhausted = (await store.load(root, session.id))!;
-  loadedForExhausted.route = { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" };
-  loadedForExhausted.activeTask!.workflow!.mainRoute = { ...loadedForExhausted.route };
-  await store.saveChanges(loadedForExhausted);
+  // Turn 2: Codex hits 100% used (0% left). Even when control says "continue", Pace excludes codex:default locally and routes to Agy with handoff.
   currentProviders = makeProviders({ codexUsed: 100, agyGeminiUsed: 1, agyClaudeUsed: 0 });
-  controlChoice = "continue";
   requests.length = 0;
   const systemNotices: string[] = [];
-  const loaded2 = (await store.load(root, session.id))!;
-  const t3 = await orchestrator.turn("Finish task", loaded2, mixedConfig, event => {
+  const loaded = (await store.load(root, session.id))!;
+  const t2 = await orchestrator.turn("Finish task", loaded, mixedConfig, event => {
     if (event.kind === "system") systemNotices.push(event.text);
   });
-  expect(t3.route.agent).toBe("agy");
-  expect(t3.route.model).toBe("gemini-4-hydrogen");
+  expect(t2.route.agent).toBe("agy");
+  expect(t2.route.model).toBe("gemini-4-hydrogen");
   expect(requests.at(-1)?.options.every(option => !option.description.includes("Codex/"))).toBe(true);
+  expect(requests.every(req => !("usageQuotas" in req.context))).toBe(true);
   expect(systemNotices.some(text => text.includes("Quota exhausted for codex:default"))).toBe(true);
-
-  // /btw also excludes exhausted Codex pool
-  requests.length = 0;
-  const aside = await orchestrator.aside("Quick question", loaded2, mixedConfig, () => {});
-  expect(aside.route.agent).toBe("agy");
-  expect(requests[0]?.options.every(option => !option.description.includes("Codex/"))).toBe(true);
+  expect(calls.at(-1)?.prompt).toContain("Pace task handoff");
 });
 
-it("excludes exhausted pools from scout stage routing in runPlanningStage", async () => {
+it("excludes exhausted pools locally from scout stage routing in runPlanningStage", async () => {
   const root = await mkdtemp(join(tmpdir(), "pace-usage-scout-"));
   roots.push(root);
   const store = new PaceStore(root);
@@ -206,7 +202,7 @@ it("excludes exhausted pools from scout stage routing in runPlanningStage", asyn
   expect(outcome.stages.map(stage => stage.route.agent)).toEqual(["agy", "agy"]);
   const scoutReq = requests.find(req => req.context.stageObjective === "Read-only repository scout");
   expect(scoutReq?.options.every(option => !option.description.includes("Codex/"))).toBe(true);
-  expect(scoutReq?.context.usageQuotas).toHaveLength(3);
+  expect(scoutReq?.context).not.toHaveProperty("usageQuotas");
 });
 
 it("does not block turns if reading usage fails", async () => {
@@ -241,6 +237,7 @@ it("scopes usage-limit retry timing to the active Agy pool in turn-runner", asyn
   expect(usageLimitsForRoute(agyLimits, session.route)?.windows?.map(w => w.resetsAt)).toEqual([geminiResetSec]);
 
   const statuses: string[] = [];
+  const readLimits = vi.fn(async (agent?: string) => agent === "agy" ? agyLimits : undefined);
   const runTurn = createTurnRunner({
     turnSequence: { current: 0 }, activeSessionId: { current: session.id }, jobs: { current: new Map() }, sessionLines: { current: new Map() },
     promptQueue: { current: new PromptQueue() }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() },
@@ -251,10 +248,11 @@ it("scopes usage-limit retry timing to the active Agy pool in turn-runner", asyn
     addFor: () => {}, activityFor: () => {}, recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [],
     setStatusFor: (_id, status) => statuses.push(status), showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {},
     setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, setQueueVersion: () => {}, setProcesses: () => {},
-    setLiveUsage: () => {}, getConfig: () => config, readLimits: async agent => agent === "agy" ? agyLimits : undefined,
+    setLiveUsage: () => {}, getConfig: () => config, readLimits,
   });
 
   await runTurn("Run on Agy", session, config);
+  expect(readLimits).toHaveBeenCalledWith("agy", root);
   expect(session.deferredTurn?.reason).toBe("usage");
   expect(Date.parse(session.deferredTurn!.retryAt)).toBe((geminiResetSec + 5) * 1000);
   expect(statuses.at(-1)).toBe("Waiting for Agy usage reset");

@@ -55,7 +55,6 @@ export async function runPlanningStage({
           usageAvailable,
           prompts,
           routingState,
-          usageProviders,
         ),
         objective,
       )

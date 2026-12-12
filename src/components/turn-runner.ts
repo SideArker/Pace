@@ -79,7 +79,7 @@ export function createTurnRunner({
   setLiveUsage: Dispatch<SetStateAction<Record<string, string>>>;
   getConfig: () => Config;
   getUsage?: () => readonly AgentUsage[] | undefined;
-  readLimits?: (agent?: AcpAgent) => Promise<UsageLimits | undefined>;
+  readLimits?: (agent?: AcpAgent, project?: string) => Promise<UsageLimits | undefined>;
 }) {
   const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation): Promise<boolean> => {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
@@ -310,7 +310,7 @@ export function createTurnRunner({
         const reason = retryReason;
         const attempt = (turnSession.deferredTurn?.prompt === text ? turnSession.deferredTurn.attempt : 0) + 1;
         const limits = reason === "usage" && (activeRoute.agent === "codex" || activeRoute.agent === "agy")
-          ? usageLimitsForRoute(await readLimits(activeRoute.agent).catch(() => undefined), activeRoute)
+          ? usageLimitsForRoute(await readLimits(activeRoute.agent, turnSession.projectPath).catch(() => undefined), activeRoute)
           : undefined;
         const retryAt = reason === "usage"
           ? usageRetryAt(error, limits)

@@ -87,7 +87,7 @@ export function projectVexRequest(request: VexRequest): { request: VexRequest; p
   const protectedKeys = ["originalRequest", "latestRequest", "request", "stageObjective", "criteria", "constraints", "taskStateUpdates", "activeTask", "goal", "conversationState"];
   const minimal = Object.fromEntries(Object.entries(projectContext(request.context, 80, 1)).filter(([key]) => protectedKeys.includes(key)));
   const omitted = Object.keys(request.context).filter(key => key !== "projection" && JSON.stringify(minimal[key]) !== JSON.stringify(request.context[key]));
-  const knownClasses = ["recentConversation", "priorStageHandoff", "priorAttempts", "attempts", "availableModels", "usageQuotas", "priceSnapshot", "attempt", "evidence", ...protectedKeys];
+  const knownClasses = ["recentConversation", "priorStageHandoff", "priorAttempts", "attempts", "availableModels", "priceSnapshot", "attempt", "evidence", ...protectedKeys];
   projection.omittedClasses = [...new Set(omitted.map(key => knownClasses.includes(key) ? key : "otherContext"))];
   projection.requiredEvidenceOmitted = true;
   const candidate: VexRequest = { ...request, context: { ...minimal,

@@ -32,7 +32,8 @@ export function isUsageLimitError(error: unknown): boolean {
 
 export function usageRetryAt(error: unknown, limits: UsageLimits | undefined, now = new Date()): Date {
   const minimum = now.getTime() + 15_000;
-  const fullWindows = [limits?.primary, limits?.secondary]
+  const candidates = limits?.windows?.length ? limits.windows : [limits?.primary, limits?.secondary];
+  const fullWindows = candidates
     .filter(window => window && window.usedPercent >= 99.9 && window.resetsAt && window.resetsAt > 0)
     .map(window => window!.resetsAt! > 1_000_000_000_000 ? window!.resetsAt! : window!.resetsAt! * 1000)
     .filter(value => value > minimum && value < now.getTime() + 8 * 24 * 60 * 60_000);

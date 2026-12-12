@@ -58,7 +58,7 @@ The old configuration is kept but not imported; the new configuration starts wit
 
 ## Routing and runtime boundaries
 
-Vex selects among up to 64 enabled model/effort combinations across both ACP harnesses. Route descriptions and catalogs identify agent/backend/model, native defaults, supported settings and known capabilities. When native quota readings are available in auto mode, Pace supplies per-pool `usageQuotas` to Vex (including `control`, `workflow`, `stage`, and `/btw`) and excludes pools with 0% remaining quota while other enabled pools have headroom. Unknown price or optional quota/compaction does not disqualify an ordinary route. Explicit manual routes retain their settings through `/execute`, verify/revise and `/btw` without calling Vex.
+Vex selects among up to 64 enabled model/effort combinations across both ACP harnesses. Route descriptions and catalogs identify agent/backend/model, native defaults, supported settings and known capabilities. When native quota readings are available in auto mode, Pace checks them locally and excludes pools with 0% remaining quota while other enabled pools have headroom, without sending usage percentages to Vex. Unknown price or optional quota/compaction does not disqualify an ordinary route. Explicit manual routes retain their settings through `/execute`, verify/revise and `/btw` without calling Vex.
 
 Automatic and manual routing share public conversation context (public task/history/steering/results, approved artifact references and enabled memory) across enabled providers. The configured Vex receiver receives bounded routing/control/assessment evidence in auto mode. Native tools retain their own filesystem access. Pace no longer appends a raw session JSON path to agent prompts.
 

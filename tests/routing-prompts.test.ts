@@ -196,7 +196,7 @@ it("fingerprints parsed effective profiles independently of object key order and
   expect(routingPromptProfile(loadRoutingPrompts(dir))).toEqual(original);
 });
 
-it("provides distinct capability descriptions for Agy models and usage-aware routing constraints", () => {
+it("provides distinct capability descriptions for Agy models without sending usage percentages in prompts", () => {
   const agyIds = [
     "gemini-4-carbon",
     "gemini-4-neon",
@@ -212,6 +212,7 @@ it("provides distinct capability descriptions for Agy models and usage-aware rou
   const capabilities = (stage.context.availableModels as { id: string; capability: string }[]).map(item => item.capability);
   expect(capabilities.every(text => text && text !== DEFAULT_ROUTING_PROMPTS.unknownModelCapability)).toBe(true);
   expect(new Set(capabilities).size).toBe(agyIds.length);
-  expect(stage.constraints).toContain("usageQuotas");
-  expect(DEFAULT_ROUTING_PROMPTS.control.constraints).toContain("usageQuotas");
+  expect(stage.constraints).toContain("Gemini 4 Hydrogen");
+  expect(stage.constraints).not.toContain("usageQuotas");
+  expect(DEFAULT_ROUTING_PROMPTS.control.constraints).not.toContain("usageQuotas");
 });

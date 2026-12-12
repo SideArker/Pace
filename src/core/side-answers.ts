@@ -88,7 +88,7 @@ export async function runAside(orchestrator: Orchestrator, question: string, sou
   const { models: available } = session.routingMode === "auto"
     ? filterModelsByUsage(enabled, usageProviders)
     : { models: enabled };
-  const request = stageRequest(question, session.turns, available, prompts.side.objective, undefined, available, prompts, { activeTask: session.activeTask, previousRoute: session.route, hasCodexThread: !!session.threadId }, usageProviders);
+  const request = stageRequest(question, session.turns, available, prompts.side.objective, undefined, available, prompts, { activeTask: session.activeTask, previousRoute: session.route, hasCodexThread: !!session.threadId });
   const started = performance.now();
   const routing: RoutingRecord[] = [];
   const selected = session.routingMode === "manual" ? { ok: true as const, value: session.route } : await chooseDecision({
