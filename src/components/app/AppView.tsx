@@ -104,15 +104,15 @@ export function AppView({ model }: { model: AppController }) {
     onClose={() => { model.setRemoteOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
   if (model.benchmarkOpen) return <BenchmarkManager width={terminalColumns} height={Math.max(1, terminalRows - 1)}
-    canStart={() => model.jobs.current.size || model.sideAbort.current || model.titleAborts.current.size || model.shells.current.size || model.remoteHost.current || model.remoteStatus === 'Starting…' || [...model.sessionRecords.current.values()].some(record => record.deferredTurn || record.queuedPrompts?.length || model.promptQueue.current.operations(record.id).length)
-      ? "Wait for main/side jobs, title jobs, shells, remote host and queued/deferred work to finish before Start. Results remain available." : undefined}
+    canStart={() => model.jobs.current.size || model.titleAborts.current.size || model.shells.current.size || model.remoteHost.current || model.remoteStatus === 'Starting…' || [...model.sessionRecords.current.values()].some(record => record.deferredTurn || record.queuedPrompts?.length || model.promptQueue.current.operations(record.id).length)
+      ? "Wait for main jobs, title jobs, shells, remote host and queued/deferred work to finish before Start. Results remain available." : undefined}
     onClose={() => { model.setBenchmarkOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
   if (diffOpen && session) return <FileDiffPanel store={store} session={session} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
     onClose={() => { setDiffOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
     onChange={updated => { setSession({ ...updated }); rememberSession(updated); }}
     onBusyChange={value => { model.historyBusy.current = value; model.setHistoryChanging(value); }}
-    isActive={() => [...model.jobs.current.values()].some(job => job.session.projectPath === session.projectPath) || !!model.sideAbort.current || !!shellJobs}
+    isActive={() => [...model.jobs.current.values()].some(job => job.session.projectPath === session.projectPath) || !!shellJobs}
     onComment={model.submitReviewComment} />;
 
   if (model.planReaderTarget && session) return <PlanReaderPanel

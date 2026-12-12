@@ -17,7 +17,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
 }) {
-  const { runningIds, sideBusy, shellJobs, processes, lines, setTick, remoteHost, pendingApprovals,
+  const { runningIds, shellJobs, processes, lines, setTick, remoteHost, pendingApprovals,
     pendingQuestions, jobs, titleAborts, shells, setVexState, setConfig, latestConfig, setSkills,
     sessionRecords, thisPaceIds, activeSessionId, sessionLines, hydratedTranscripts, preSessionLines, setSession,
     setOpenSessions, setMissingProjectPaths, setStatus } = state;
@@ -36,11 +36,11 @@ export function useAppLifecycle({ state, transcript, queue }: {
     return () => { active = false; };
   }, []);
   useEffect(() => {
-    if (!runningIds.length && !sideBusy && shellJobs === 0 && !processes.length && !activeThinking) return;
+    if (!runningIds.length && !shellJobs && !processes.length && !activeThinking) return;
     if (!animate && !shellJobs && !processes.length && !activeThinking && !waitingForCodex) return;
     const timer = setInterval(() => setTick((value) => value + 1), activeThinking ? 100 : animate && !waitingForCodex ? 40 : 1000);
     return () => clearInterval(timer);
-  }, [runningIds.length, sideBusy, shellJobs, processes.length, animate, activeThinking, waitingForCodex]);
+  }, [runningIds.length, shellJobs, processes.length, animate, activeThinking, waitingForCodex]);
   useEffect(
     () => () => {
       void remoteHost.current?.close();

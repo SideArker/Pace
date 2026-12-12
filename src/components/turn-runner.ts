@@ -257,7 +257,7 @@ export function createTurnRunner({
       );
       for (const artifact of outcome.artifacts) addFor(sessionId, "artifact", artifactLabel(store, outcome.session, artifact));
       addFor(sessionId, "divider", "");
-      if (!turnSession.deferredTurn && outcome.role !== "aside" && outcome.role !== "verifier" && intent !== "verify_plan" && intent !== "continue_verify" && intent !== "aside" && outcome.session.id === sessionId && checkpointDue(turnSession)) {
+      if (!turnSession.deferredTurn && outcome.role !== "verifier" && intent !== "verify_plan" && intent !== "continue_verify" && outcome.session.id === sessionId && checkpointDue(turnSession)) {
         try {
           await store.withExecution(turnSession, async () => {
           const checkpoint = await createCheckpointIfDue(turnSession, durableRunner(runner, store, turnSession, "status", "checkpoint", () => activeSessionId.current === sessionId), progress => {
@@ -282,7 +282,6 @@ export function createTurnRunner({
       const assessment = outcome.session.activeTask?.assessment;
       setStatusFor(sessionId, outcome.note === "Vex requested clarification" ? "Waiting for clarification"
         : !succeeded ? "Workflow paused after persistence failure"
-        : outcome.role === "aside" ? "Side answer complete; main task retained"
         : outcome.role === "verifier" ? "Verification complete; planner retained"
         : assessment === "partial" ? "Task has remaining work"
         : assessment === "unknown" ? "Turn complete" : "Done");

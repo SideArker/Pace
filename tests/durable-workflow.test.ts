@@ -12,7 +12,6 @@ import type { AgentRunner } from "../src/core/agent.js";
 import { AgentRunError } from "../src/core/agent.js";
 import type { VexRequest } from "../src/core/vex/requests.js";
 import { decision } from "./routing-fixture.js";
-import { buildAsidePrompt } from "../src/core/side-answers.js";
 
 vi.mock("../src/core/routing/pricing.js", async original => {
   const module = await original<typeof import("../src/core/routing/pricing.js")>();
@@ -24,33 +23,6 @@ const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { 
 const usage = { input_tokens: 100, cached_input_tokens: 20, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 };
 const report = JSON.stringify({ summary: "Located code; implementation remains", findings: [], checks: [], risks: [], nextSteps: ["Implement"] });
 
-it("bounds the model-facing aside snapshot while retaining recent evidence and the full Pace record", () => {
-  const session = newSession(process.cwd(), "auto");
-  session.activeTask = { id: "task", originalRequest: "Inspect the feature", instructions: [], latestOutcome: "Still investigating" };
-  const observations = Array.from({ length: 434 }, (_, index) => ({ kind: "activity" as const, text: `${index}: ${"x".repeat(2_600)}` }));
-  session.attempts = [{ id: "attempt", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "acp" }, startedAt: "now", observations, result: "Main attempt complete" }];
-  const fullLength = JSON.stringify(session.attempts[0]!.observations).length;
-
-  const prompt = buildAsidePrompt("Summarize the work so far", session, "Answer the side question", "now");
-
-  expect(prompt.length).toBeLessThan(100_000);
-  expect(prompt).toContain("Summarize the work so far");
-  expect(prompt).toContain("433:");
-  expect(prompt).toContain("Older or excess context omitted");
-  expect(JSON.stringify(session.attempts[0]!.observations)).toHaveLength(fullLength);
-});
-
-it("finds relevant saved command output outside the recent observation window", () => {
-  const session = newSession(process.cwd(), "auto");
-  session.activeTask = { id: "task", originalRequest: "Implement checkout", instructions: [] };
-  session.attempts = [{ id: "old", taskId: "task", generation: 1, stage: "final", role: "main", status: "completed", route: { agent: "codex", backend: "acp" }, startedAt: "now", observations: [
-    { kind: "activity", text: "command: npm run build\nCheckout validator failed on duplicate SKU" },
-    ...Array.from({ length: 12 }, (_, index) => ({ kind: "activity" as const, text: `Unrelated output ${index}` })),
-  ] }];
-  const prompt = buildAsidePrompt("Why did checkout build fail?", session, "Answer", "now");
-  expect(prompt).toContain("Checkout validator failed on duplicate SKU");
-  expect(prompt).toContain('"relevantActivity"');
-});
 async function setup(shape = "single") {
   const root = await mkdtemp(join(tmpdir(), "pace-workflow-")); roots.push(root);
   const store = new PaceStore(join(root, "storage")); const session = newSession(root, "auto");
@@ -106,16 +78,16 @@ for (const action of ["continue", "reroute", "replace", "clarify"]) it(`executes
   if (action === "clarify") expect(outcome.session.activeTask?.workflow?.shape).toBe("single");
 });
 
-it("removes automatic aside from task control while preserving explicit /btw", async () => {
+it("removes automatic aside from task control and rejects /btw while side answers are removed", async () => {
   const env = await setup();
   await env.orchestrator.turn("Implement the feature", env.session, config, () => {});
   await env.orchestrator.turn("Continue the feature", env.session, config, () => {});
   const control = env.requests.find(request => request.question === DEFAULT_ROUTING_PROMPTS.control.question)!;
   expect(control.options.map(option => option.id)).not.toContain("aside");
 
-  const outcome = await env.orchestrator.turn("/btw Explain this detail", env.session, config, () => {});
-  expect(outcome.role).toBe("aside");
-  expect(env.session.sideAnswers).toHaveLength(1);
+  const calls = env.calls.length;
+  await expect(env.orchestrator.turn("/btw Explain this detail", env.session, config, () => {})).rejects.toThrow("Unsupported command: /btw");
+  expect(env.calls).toHaveLength(calls);
 });
 
 it("does not start a stage if its mandatory start save fails", async () => {
@@ -241,16 +213,16 @@ it("isolates verifier tasks, thread, route, count, context, checkpoint and task 
   expect(env.session.verifier?.threadTurnCount).toBe(2); expect(env.session.verifier?.tasks?.[0]?.text).toBe("side task");
 });
 
-it("persists isolated side results and rejects retired adoption without invoking a model", async () => {
+it("rejects retired adoption against saved historical sideAnswers without invoking a model", async () => {
   const env = await setup(); await env.orchestrator.turn("Implement", env.session, config, () => {});
-  const main = structuredClone(env.session.activeTask); const lead = env.session.threadId;
-  const side = await env.orchestrator.aside("Explain known fact", env.session, config, () => {});
-  expect(side.session.activeTask).toEqual(main); expect(side.session.threadId).toBe(lead); expect(env.calls.at(-1)?.[3]).toBeUndefined();
+  env.session.sideAnswers = [{ id: "side-1", taskId: env.session.activeTask?.id, attemptId: "side-attempt", question: "Explain known fact", snapshotAt: new Date().toISOString(), route: config.defaultRoute, result: "Fact" }];
+  await env.store.saveChanges(env.session);
   const loaded = (await env.store.load(env.root, env.session.id))!;
   const id = loaded.sideAnswers![0]!.id;
   const transfer = { ...operation("Use finding", loaded.id, loaded.activeTask?.id), intent: "adopt_side" as const, sourceSideId: id };
   const calls = env.calls.length;
   await expect(env.orchestrator.turn("Use finding", loaded, config, () => {}, undefined, true, "adopt_side", undefined, transfer)).rejects.toThrow("retired");
+  expect(retiredOperation("/adopt " + id)).toContain("retired");
   expect(env.calls).toHaveLength(calls); expect(loaded.sideAnswers?.[0]?.adopted).toBeUndefined();
 });
 
@@ -316,13 +288,6 @@ it("legacy command-looking queue strings remain plain prompts when drained", asy
   expect(env.calls[0]?.[6]).toBe("main");
 });
 
-it("side result refreshes the calling snapshot while adoption stays retired", async () => {
-  const env = await setup(); await env.orchestrator.turn("Implement", env.session, config, () => {});
-  await env.orchestrator.aside("Explain", env.session, config, () => {});
-  expect(env.session.sideAnswers![0]!.result).toBeTruthy();
-  expect(retiredOperation("/adopt " + env.session.sideAnswers![0]!.id)).toContain("retired");
-});
-
 it("explicit manual workflow changes are recorded and take effect on the existing task", async () => {
   const env = await setup(); await env.orchestrator.turn("Implement", env.session, config, () => {});
   const { manualSelection } = await import("../src/core/operations.js");
@@ -361,24 +326,6 @@ it("saves a manual workflow from the UI snapshot emitted before the turn's final
   expect(env.calls.map(item => item[6])).toEqual(["main", "side", "main"]);
 });
 
-it("a concurrent side completion cannot receive the main answer's assessment or artifacts", async () => {
-  const env = await setup(); await env.orchestrator.turn("Implement", env.session, config, () => {});
-  let release!: () => void;
-  const wait = new Promise<void>(resolve => { release = resolve; });
-  const original = env.runner.run;
-  env.runner.run = async (...args) => { if (args[6] === "main") await wait; return original(...args); };
-  const main = env.orchestrator.turn("Continue", env.session, config, () => {});
-  await vi.waitFor(() => expect(env.session.attempts?.at(-1)?.status).toBe("running"));
-  await env.orchestrator.aside("Independent fact", env.session, config, () => {});
-  release(); await main;
-  const attempts = (await env.store.load(env.root, env.session.id))!.attempts!;
-  const completion = attempts.filter(item => item.role === "main").at(-1)!;
-  const side = attempts.find(item => item.role === "aside")!;
-  expect(completion.assessment).toBeUndefined();
-  expect(completion.observations.at(-1)?.kind).toBe("artifacts");
-  expect(side.observations.some(item => item.kind === "artifacts")).toBe(false);
-});
-
 it("all repeated failed attempts survive visible-error deduplication and retain unknown full cost", async () => {
   const env = await setup(); let invocation = 0;
   const original = env.runner.run;
@@ -392,16 +339,6 @@ it("all repeated failed attempts survive visible-error deduplication and retain 
   expect(env.session.attempts).toHaveLength(25);
   expect(taskAccounting(env.session).knownSubtotalUsd).toBeGreaterThan(subtotal);
   expect(taskAccounting(env.session).totalUsd).toBeUndefined();
-});
-
-it("a failed side answer records its usage and error without failing or altering the main task", async () => {
-  const env = await setup(); await env.orchestrator.turn("Implement", env.session, config, () => {});
-  const before = structuredClone({ task: env.session.activeTask, route: env.session.route, thread: env.session.threadId, count: env.session.threadTurnCount, context: env.session.contextByThread, checkpoint: env.session.checkpoint, tasks: env.session.tasks });
-  env.runner.run = async () => { throw new AgentRunError("side inference failed", usage); };
-  await expect(env.orchestrator.aside("Explain", env.session, config, () => {})).rejects.toThrow("side inference failed");
-  expect({ task: env.session.activeTask, route: env.session.route, thread: env.session.threadId, count: env.session.threadTurnCount, context: env.session.contextByThread, checkpoint: env.session.checkpoint, tasks: env.session.tasks }).toEqual(before);
-  expect(env.session.sideAnswers?.[0]?.error).toContain("side inference failed");
-  expect(env.session.attempts?.find(item => item.role === "aside")).toMatchObject({ status: "failed", usage });
 });
 
 it("manual delegation chooses a lead once and retains it on the next ordinary stage continuation", async () => {
@@ -462,45 +399,11 @@ it("Vex clarification defaults to a single agent without opening a workflow dial
   expect(questions).toBe(0);
 });
 
-it("a first-message side answer persists and refreshes a previously unsaved session", async () => {
-  const env = await setup();
-  await env.orchestrator.aside("Explain this known fact", env.session, config, () => {});
-  expect(env.session.sideAnswers).toHaveLength(1);
-  expect(env.session.activeTask).toBeUndefined();
-  expect(env.session.threadId).toBeUndefined();
-  expect((await env.store.load(env.root, env.session.id))?.attempts?.[0]?.role).toBe("aside");
-});
-
-it("keeps a side answer available when Vex returns HTTP 403", async () => {
-  const env = await setup();
-  env.vex.choose = async () => { throw new Error("Vex decision tool failed (HTTP 403)"); };
-  const outcome = await env.orchestrator.aside("Explain this detail", env.session, config, () => {});
-  expect(outcome.role).toBe("aside");
-  expect(outcome.route).toEqual(config.defaultRoute);
-  expect(env.session.sideAnswers).toHaveLength(1);
-  expect(env.session.controlDecisions).toEqual(expect.arrayContaining([
-    expect.objectContaining({ source: "vex", failed: true, requests: 1 }),
-    expect.objectContaining({ source: "policy", role: "aside", requests: 0 }),
-  ]));
-});
-
 it("invalid Vex responses retain retry count and latency without a guessed action or model call", async () => {
   const env = await setup(); env.vex.choose = async () => ({ choice: "invalid" }) as never;
   await expect(env.orchestrator.turn("Implement", env.session, config, () => {})).rejects.toThrow("Invalid Vex routing decision");
   expect(env.calls).toHaveLength(0);
   expect(env.session.controlDecisions?.at(-1)).toMatchObject({ requests: 2, failed: true, choice: "unavailable", source: "vex" });
-});
-
-it("concurrent side snapshots attach each result to its own durable attempt", async () => {
-  const env = await setup(); await env.store.save(env.session);
-  env.runner.run = async prompt => ({ result: prompt.endsWith("Question A") ? "Answer A" : "Answer B", completed: true, usage });
-  await Promise.all([
-    env.orchestrator.aside("Question A", env.session, config, () => {}),
-    env.orchestrator.aside("Question B", env.session, config, () => {}),
-  ]);
-  const saved = (await env.store.load(env.root, env.session.id))!;
-  expect(saved.sideAnswers).toHaveLength(2);
-  for (const answer of saved.sideAnswers!) expect(saved.attempts!.find(item => item.id === answer.attemptId)?.result).toBe(answer.result);
 });
 
 // Freeze request ordering and lead ownership before durability/projection changes.

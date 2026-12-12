@@ -10,8 +10,7 @@ Control and completion-assessment contexts have a 24,000-byte serialized JSON bu
 
 - `/manual` selects an allowed workflow or route. Explicit selections are recorded as user actions. Delegating a stage to Vex uses the same editable profiles as automatic routing. Scouts, verifiers, and side answers can use any enabled permitted route; Luna is not required.
 - `/execute [plan-file] [instructions]` reads the current complete plan and creates a fresh normal execution session. The session records the source task, session, artifact/path, and exact plan. UI and Remote use the same service. A queued operation keeps its identity when an execution session is created, allowing restart to find that session instead of creating another one.
-- `/btw <question>` asks a read-only agent in a separate thread. Vex selects its route and reasoning depth. Its labelled snapshot includes retained exchanges and selected observations, not the complete tool history. The answer records its author and source attempt; the main task, route, thread, tasks, checkpoint, and context measurement retain their ownership.
-- `/btw` findings remain isolated from the main task. `/adopt` and the Vex adoption choice are retired. Saved adoption operations remain visible and removable, but automatic queues never execute them.
+- `/btw` / `aside` execution is currently removed while side answers are redesigned; historical `sideAnswers` in saved conversations remain readable, and `/adopt` remains retired. Saved retired operations remain visible and removable, but automatic queues never execute them.
 - `/verify` and verifier follow-ups have separate thread, route, tasks, context, and turn count. They do not generate the main checkpoint. Accepted plan revisions return to the planner.
 
 An exec invocation that needs workflow clarification prints the request and exits with status 2. Approvals and interactive tool questions are handled explicitly by its existing noninteractive policy.

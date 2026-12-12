@@ -18,19 +18,13 @@ export function useSessionActions({ state, transcript, queue, conversations, set
 }) {
   const { session, config, jobs, switchingSession, activeSessionId, sessionDrafts, draft,
     thisPaceIds, sessionRecords, unreadCompletions, sessionLines, hydratedTranscripts, pendingApprovals, pendingQuestions,
-    sessionStatuses, shells, lastInterruptAt, sideAbort, setSideBusy, setSession,
+    sessionStatuses, shells, lastInterruptAt, setSession,
     setResumeMenu, setConvoMenu, setPickerFocused, setPickerIndex, setDraft, setShowHeader,
     setLines, setApproval, setQuestion, setHistory, setStatus, setQueueVersion,
     setOpenSessions, setShowConversationsTab } = state;
   const { add, addFor, renderSessionTurns } = transcript;
   const { promptQueue } = queue;
   const { sortedSessions, rememberSession } = conversations;
-  const stopSideQuestion = () => {
-    const pending = sideAbort.current;
-    sideAbort.current = undefined;
-    pending?.abort();
-    setSideBusy(false);
-  };
   const activateSession = async (chosen: Session) => {
     if (switchingSession.current) return;
     switchingSession.current = true;
@@ -49,7 +43,6 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       thisPaceIds.current.add(target.id);
       // Opening counts as activity for both live and persisted conversation order.
       await store.saveChanges(target);
-      stopSideQuestion();
       onClear();
       setSession(target);
       unreadCompletions.current.delete(target.id);
@@ -103,16 +96,15 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     const pendingQuestion = id ? pendingQuestions.current.get(id) : undefined;
     pendingQuestion?.respond({});
     const job = id ? jobs.current.get(id) : undefined;
-    if (job || sideAbort.current) {
-      if (id && job) {
+    if (job) {
+      if (id) {
         const cleared = promptQueue.current.clear(id);
         if (cleared) {
           setQueueVersion(value => value + 1);
           addFor(id, "info", `Cleared ${cleared} queued prompt${cleared === 1 ? "" : "s"}.`);
         }
       }
-      job?.controller.abort();
-      sideAbort.current?.abort();
+      job.controller.abort();
       if (id) setStatusFor(id, "Cancelling…");
     } else if (session?.deferredTurn) {
       void cancelRetry();
@@ -168,7 +160,6 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     activeSessionId.current = fresh.id;
     try {
       await store.saveChanges(fresh);
-      stopSideQuestion();
       onClear();
       activeSessionId.current = fresh.id;
       showFreshSession(fresh, "Ready");
@@ -181,5 +172,5 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     }
   };
 
-  return { stopSideQuestion, showFreshSession, activateSession, cancelRetry, interrupt, startNewConversation };
+  return { showFreshSession, activateSession, cancelRetry, interrupt, startNewConversation };
 }

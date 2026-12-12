@@ -24,7 +24,7 @@ import { createAuxiliaryActions } from "./auxiliary-actions.js";
 import { useRemoteHost } from './useRemoteHost.js';
 import { createSubmit } from "./submit.js";
 import { useDeferredTurns } from "./useDeferredTurns.js";
-import { store, project, orchestrator } from "./runtime.js";
+import { store, project } from "./runtime.js";
 
 export function useAppController(onClear: () => void) {
   const { exit } = useApp();
@@ -68,7 +68,6 @@ export function useAppController(onClear: () => void) {
   const planning = createPlanningActions({
     ...state, store, project, onClear,
     promptQueue: queue.promptQueue,
-    stopSideQuestion: sessions.stopSideQuestion,
     showFreshSession: sessions.showFreshSession,
     rememberSession: conversations.rememberSession,
     add: transcript.add,
@@ -109,12 +108,7 @@ export function useAppController(onClear: () => void) {
   const remote = useRemoteHost({ state, promptQueue: queue.promptQueue,
     rememberSession: conversations.rememberSession, add: transcript.add });
   const auxiliary = createAuxiliaryActions({
-    ...state, orchestrator,
     handleRemote: remote.handleRemote,
-    rememberSession: conversations.rememberSession,
-    activity: transcript.activity,
-    add: transcript.add,
-    getUsage,
   });
   const { submit, submitReviewComment } = createSubmit({
     state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay,

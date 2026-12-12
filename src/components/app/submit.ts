@@ -51,7 +51,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   const { registeredCommands, changeAutoLaunch } = completion;
   const { startNewConversation, cancelRetry } = sessions;
   const { continueVerifier, startOrTogglePlanning, handleExecutePlan, handleVerifyPlan } = planning;
-  const { askBtw, handleRemote } = auxiliary;
+  const { handleRemote } = auxiliary;
   const { runTurn, shell, compact } = execution;
   const { setSkills } = state;
   const submit = async (raw: string, options?: { steer?: boolean }) => {
@@ -98,11 +98,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (/^\/memory(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/memory') add('error', 'Type /memory without arguments.'); else state.setMemoryOpen(true); return; }
     if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') add('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.'); else state.setRulesOpen(true); return; }
     if (/^\/benchmark(?:\s|$)/.test(text)) { setDraft(""); if (text !== "/benchmark") add("error", "Type /benchmark without arguments."); else setBenchmarkOpen(true); return; }
-    if (text === "/btw" || text.startsWith("/btw ")) {
-      setDraft("");
-      void askBtw(text.slice(4).trim());
-      return;
-    }
     if (text === "/remote" || text.startsWith("/remote ")) {
       await handleRemote(text);
       return;

@@ -33,7 +33,6 @@ export function useAppInput(options: {
   pendingApprovals: MutableRefObject<Map<string, PendingApproval>>;
   activeSessionId: MutableRefObject<string | undefined>;
   jobs: MutableRefObject<Map<string, TurnJob>>;
-  sideAbort: MutableRefObject<AbortController | undefined>;
   outputsExpanded: boolean;
   setOutputsExpanded: Dispatch<SetStateAction<boolean>>;
   redrawTranscript: () => void;
@@ -92,7 +91,7 @@ export function useAppInput(options: {
   const {
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
     openSessions, activateSession, approval, question, focusPicker, pendingApprovals,
-    activeSessionId, jobs, sideAbort, setOutputsExpanded, redrawTranscript,
+    activeSessionId, jobs, setOutputsExpanded, redrawTranscript,
     modelMenu, setModelMenu, approvalMenu, setApprovalMenu, selectApprovalMode,
     usageMenu, setUsageMenu, usageMenuLength, selectUsageMenuItem,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,
@@ -115,7 +114,7 @@ export function useAppInput(options: {
   useEffect(() => () => { if (escapeTimer.current) clearTimeout(escapeTimer.current); }, []);
   const handleCancelEscape = () => {
     const id = activeSessionId.current;
-    if (id && !jobs.current.has(id) && !sideAbort.current && !approval && !question && session?.deferredTurn) {
+    if (id && !jobs.current.has(id) && !approval && !question && session?.deferredTurn) {
       cancelRetry();
       return true;
     }
@@ -123,7 +122,7 @@ export function useAppInput(options: {
       interrupt();
       return true;
     }
-    if (!(id && jobs.current.has(id)) && !sideAbort.current && !approval && !question) return false;
+    if (!(id && jobs.current.has(id)) && !approval && !question) return false;
     const sessionId = id ?? "";
     const now = Date.now();
     if (isSecondEscape(lastEscape.current, sessionId, now)) {

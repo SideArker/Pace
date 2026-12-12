@@ -23,7 +23,6 @@ type PlanningOptions = {
   runTurnRef: RefObject<ReturnType<typeof createTurnRunner> | undefined>;
   jobs: RefObject<Map<string, TurnJob>>;
   promptQueue: RefObject<PromptQueue>;
-  stopSideQuestion: () => void;
   onClear: () => void;
   rememberSession: (session: Session) => void;
   showFreshSession: (session: Session, status: string) => void;
@@ -34,7 +33,7 @@ type PlanningOptions = {
 };
 
 export function createPlanningActions({
-  session, config, store, project, thisPaceIds, switchingSession, activeSessionId, sessionDrafts, sessionLines, runTurnRef, jobs, promptQueue, stopSideQuestion, onClear, rememberSession, showFreshSession, add, setSession, setLines, setQueueVersion
+  session, config, store, project, thisPaceIds, switchingSession, activeSessionId, sessionDrafts, sessionLines, runTurnRef, jobs, promptQueue, onClear, rememberSession, showFreshSession, add, setSession, setLines, setQueueVersion
 }: PlanningOptions) {
   const startOrTogglePlanning = async (promptText?: string) => {
     if (!session) return;
@@ -131,7 +130,6 @@ export function createPlanningActions({
     try {
       if (loadedPlan) fresh.planArtifact = await savePlanArtifact(artifactDirectory(store, fresh), fresh.id, "imported plan", loadedPlan);
       await store.saveChanges(fresh);
-      stopSideQuestion();
       onClear();
       showFreshSession(fresh, "Ready");
       if (loadedPlan && planPath) {
@@ -167,7 +165,6 @@ export function createPlanningActions({
     activeSessionId.current = fresh.id;
     try {
       await store.saveChanges(fresh);
-      stopSideQuestion();
       onClear();
       showFreshSession(fresh, "Starting…");
       void runTurnRef.current?.(execution.prompt, fresh, config, "execute_plan", "Executing saved plan in a fresh agent session.");

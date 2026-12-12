@@ -27,7 +27,6 @@ export function useAppState() {
   const [lines, setLines] = useState<Line[]>([]);
   const [status, setStatus] = useState("Loading…");
   const [runningIds, setRunningIds] = useState<string[]>([]);
-  const [sideBusy, setSideBusy] = useState(false);
   const [draft, setDraft] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [outputsExpanded, setOutputsExpanded] = useState(false);
@@ -81,7 +80,6 @@ export function useAppState() {
   const unreadCompletions = useRef(new Set<string>());
   const pendingApprovals = useRef(new Map<string, PendingApproval>());
   const pendingQuestions = useRef(new Map<string, PendingQuestion>());
-  const sideAbort = useRef<AbortController | undefined>(undefined);
   const titleAborts = useRef(new Map<string, AbortController>());
   const shells = useRef(new Set<RunningShell>());
   const shellDirectories = useRef(new Map<string, ShellDirectory>());
@@ -96,8 +94,7 @@ export function useAppState() {
     session, setSession, sessionRef, sessionRecords, openSessions,
     setOpenSessions, thisPaceIds, pickerFocused, setPickerFocused, pickerIndex,
     setPickerIndex, pickerSearch, setPickerSearch, lines, setLines,
-    status, setStatus, runningIds, setRunningIds, sideBusy,
-    setSideBusy, draft, setDraft, history, setHistory,
+    status, setStatus, runningIds, setRunningIds, draft, setDraft, history, setHistory,
     outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
     memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen, remoteOpen, setRemoteOpen,
@@ -111,7 +108,7 @@ export function useAppState() {
     resumeProcessIds, setResumeProcessIds, missingProjectPaths, setMissingProjectPaths, nextId,
     turnSequence, jobs, queueSaves, setQueueVersion, activeSessionId,
     sessionLines, hydratedTranscripts, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
-    unreadCompletions, pendingApprovals, pendingQuestions, sideAbort, titleAborts,
+    unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab,
   };

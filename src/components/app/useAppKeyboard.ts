@@ -27,7 +27,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
 }) {
   const { pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
-    approval, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, sideAbort, outputsExpanded, setOutputsExpanded,
+    approval, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     setTranscriptRevision, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen } = state;
@@ -92,7 +92,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
     pickerSearch, setPickerSearch,
     openSessions: sortedSessions, activateSession, approval, question, focusPicker, pendingApprovals,
-    activeSessionId, jobs, sideAbort, outputsExpanded, setOutputsExpanded,
+    activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
     modelMenu, setModelMenu, menuModels, menuEfforts, nativeModes: routing.nativeModes, selectNativeMode: routing.selectNativeMode,
     approvalMenu, setApprovalMenu, selectApprovalMode: async (mode: ApprovalMode) => {

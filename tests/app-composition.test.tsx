@@ -430,7 +430,7 @@ it('opens benchmark results during a main job and blocks Start without cancellin
  await ui.submit('/benchmark');await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain('Benchmark Center'));
  for(const ready of ['❯ Scout → same / fresh completion thread','❯ quick','❯ Start']){ui.stdin.write('\r');await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain(ready));await ui.instance.waitUntilRenderFlush();}
  ui.stdin.write('\r');await ui.instance.waitUntilRenderFlush();
- await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain('Wait for main/side jobs'));
+ await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain('Wait for main jobs'));
  expect(turn).toHaveBeenCalledOnce();expect(mainSignal?.aborted).toBe(false);complete(undefined);
 });
 

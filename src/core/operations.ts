@@ -117,7 +117,8 @@ export async function preparePlanExecution(store: PaceStore, source: Session, co
 export function retiredOperation(value: string | { text?: string; prompt?: string; intent?: import("../shared/types.js").OperationIntent; sourceSideId?: string; operation?: QueuedOperation } | undefined): string | undefined {
   if (!value) return;
   const text = typeof value === "string" ? value : value.text ?? value.prompt ?? "";
-  if (typeof value !== "string" && (value.intent === "adopt_side" || value.sourceSideId || retiredOperation(value.operation))) return "Unsupported command: /adopt is retired. Remove this blocked operation; /btw remains read-only.";
-  if (/^\s*\/adopt(?:\s|$)/i.test(text)) return "Unsupported command: /adopt is retired. Remove this blocked operation; /btw remains read-only.";
+  if (typeof value !== "string" && (value.intent === "adopt_side" || value.sourceSideId || retiredOperation(value.operation))) return "Unsupported command: /adopt is retired. Remove this blocked operation.";
+  if (/^\s*\/adopt(?:\s|$)/i.test(text)) return "Unsupported command: /adopt is retired.";
+  if ((typeof value !== "string" && value.intent === "aside") || /^\s*\/btw(?:\s|$)/i.test(text)) return "Unsupported command: /btw is currently unavailable while side answers are being redesigned.";
   if (/^\s*\/trust(?:\s|$)/i.test(text)) return "Unsupported command: /trust is retired. Request Approval writes only to the project and conversation artifacts.";
 }

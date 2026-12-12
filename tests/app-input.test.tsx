@@ -42,7 +42,7 @@ function fixture(overrides: Partial<Options> = {}) {
     ...events, pickerFocused: false, pickerIndex: 0, openSessions: [session, second],
     approval: undefined, question: undefined,
     pendingApprovals: { current: new Map() }, activeSessionId: { current: session.id },
-    jobs: { current: new Map() }, sideAbort: { current: undefined },
+    jobs: { current: new Map() },
     outputsExpanded: false, modelMenu: undefined, approvalMenu: false, manualMenu: false,
     manualRoutes: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" }, { agent: "codex", backend: "acp", model: "gpt-6-luna", effort: "low" }],
     menuModels: ["first", "second", "third"], menuEfforts: ["medium", "ultra"], menuIndex: 0,

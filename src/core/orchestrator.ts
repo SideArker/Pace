@@ -29,7 +29,6 @@ export { VexUnavailableError } from "./orchestrator-routing.js";
 import { runPlanningStage } from "./workflow-stages.js";
 import { durableRunner, ensureTask, requiredSave, TransitionSaveError } from "./task-execution.js";
 import { operation, preparePlanExecution, retiredOperation, currentPlan, validateOperationTarget } from "./operations.js";
-import { runAside } from "./side-answers.js";
 import { beginFileEdits } from "./file-edits.js";
 import { artifactSnapshot, changedArtifacts } from "./system/artifacts.js";
 import { validRoute } from "../shared/config.js";
@@ -89,10 +88,6 @@ export class Orchestrator {
       return undefined;
     }
   }
-  async aside(question: string, session: Session, config: Config, onProgress: (progress: Progress) => void, signal?: AbortSignal, activate: boolean | (() => boolean) = true, usageProviders?: readonly AgentUsage[]): Promise<TurnOutcome> {
-    const resolvedUsage = await this.resolveUsage(session.projectPath, usageProviders, signal);
-    return runAside(this, question, session, config, onProgress, signal, activate, resolvedUsage);
-  }
   async turn(
     prompt: string,
     session: Session,
@@ -107,7 +102,6 @@ export class Orchestrator {
   ): Promise<TurnOutcome> {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt, intent });
     if (retired) throw new Error(retired);
-    if (intent === "aside" || (!intent && !queuedOperation && /^\/btw(?:\s|$)/.test(prompt))) return this.aside(prompt.replace(/^\/btw\s*/, ""), session, config, onProgress, signal, activateOnSave, usageProviders);
     return this.store.withExecution(session, () => this.executeTurn(prompt, session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation, usageProviders));
   }
   private async executeTurn(
@@ -129,7 +123,6 @@ export class Orchestrator {
       const completed = session.turns.find(turn => turn.operation?.id === operationId && !turn.failed);
       if (completed) return { session, role: completed.intent === "verify_plan" || completed.intent === "continue_verify" ? "verifier" : "main", result: completed.result, note: "Operation already completed", route: completed.route ?? session.route, durationMs: 0, artifacts: [], stages: [], routing: [] };
     }
-    if (!queuedOperation && !intent && /^\/btw(?:\s|$)/.test(prompt)) return this.aside(prompt.replace(/^\/btw\s*/, ""), session, config, onProgress, signal, activateOnSave);
     if (!queuedOperation && !intent && /^\/(?:execute|run-plan)(?:\s|$)/.test(prompt)) {
       queuedOperation = { ...operation(prompt, session.id, session.activeTask?.id), intent: "execute_plan" }; intent = "execute_plan";
     }
@@ -149,7 +142,6 @@ export class Orchestrator {
       prompt = verifyPlanPrompt(plan, session.activeTask?.originalRequest, file ? parts.slice(1).join(" ") : argument || undefined);
     }
     if (queuedOperation) validateOperationTarget(session, queuedOperation);
-    if (intent === "aside") return this.aside(prompt.replace(/^\/btw(?:\s+|$)/, ""), session, config, onProgress, signal, activateOnSave);
     if (intent === "execute_plan" && session.executionSource) displayPrompt ??= "Executing saved plan in a fresh agent session.";
     const verifierTurn = intent === "verify_plan" || intent === "continue_verify";
     // Recover only attempts whose owners and registered children are no longer live.

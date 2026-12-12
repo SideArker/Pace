@@ -23,7 +23,7 @@ it('returns usage status for an empty script prompt', async () => {
   expect(stderr).toHaveBeenCalledWith('Usage: pace exec "prompt"');
 });
 
-it.each(['/trust /tmp/extra', '/adopt old-side-id'])('rejects retired CLI ingress %s before persistence or inference', async prompt => {
+it.each(['/trust /tmp/extra', '/adopt old-side-id', '/btw quick question'])('rejects retired CLI ingress %s before persistence or inference', async prompt => {
   const { stdout, stderr } = stubServices();
   const run = vi.spyOn(AcpRunner.prototype, 'run').mockRejectedValue(new Error('Unexpected inference'));
   const save = vi.spyOn(PaceStore.prototype, 'saveChanges').mockRejectedValue(new Error('Unexpected persistence'));

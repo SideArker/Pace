@@ -20,7 +20,6 @@ export const commands = [
   "/convo",
   "/retry",
   "/cancelretry",
-  "/btw",
   "/artifacts",
   "/links",
   "/debug",
@@ -52,7 +51,6 @@ export const commandArguments: Record<string, string> = {
   "/approval": "[mode]",
   "/mcp": "[list]",
   "/skills": "[folder|enable|disable|auto|off]",
-  "/btw": "<question>",
   "/links": "[number]",
   "/debug": "[turn-number]",
 };
@@ -79,7 +77,6 @@ export const commandDescriptions: Record<string, string> = {
   "/convo": "Browse and manage conversation turns",
   "/retry": "Retry the latest failed request in this conversation",
   "/cancelretry": "Cancel automatic retry and clear its queue",
-  "/btw": "Ask a read-only side question with a separate agent",
   "/artifacts": "Show generated artifacts",
   "/links": "List transcript links; /links <number> opens a link",
   "/debug": "Inspect local prompt provenance and separate routing decisions",

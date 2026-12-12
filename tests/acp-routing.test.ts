@@ -10,7 +10,7 @@ import { Orchestrator } from '../src/core/orchestrator.js';
 import type { AgentRunner } from '../src/core/agent.js';
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
-it('preserves a no-effort manual AGY route through execute, verify, revise and aside without Vex', async () => {
+it('preserves a no-effort manual AGY route through execute, verify and revise without Vex', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pace-acp-routing-')); roots.push(root);
   const store = new PaceStore(root);
   const route = { agent: 'agy', backend: 'acp', model: 'same-model', settings: { modeId: 'native-mode' } };
@@ -25,8 +25,7 @@ it('preserves a no-effort manual AGY route through execute, verify, revise and a
   await orchestrator.turn(execution.prompt, execution.session, config, () => {}, undefined, true, 'execute_plan');
   await orchestrator.turn('Verify read-only', source, config, () => {}, undefined, true, 'verify_plan');
   await orchestrator.turn('Revise accepted findings', source, config, () => {}, undefined, true, 'revise_plan');
-  await orchestrator.aside('Explain the result', source, config, () => {});
-  expect(run).toHaveBeenCalledTimes(4); expect(vex.decide).not.toHaveBeenCalled(); expect(vex.verify).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledTimes(3); expect(vex.decide).not.toHaveBeenCalled(); expect(vex.verify).not.toHaveBeenCalled();
 });
 it('offers enabled native ACP agents independently of pricing', () => {
   const native = { agent: 'codex', backend: 'acp', model: 'unpriced', efforts: [] };

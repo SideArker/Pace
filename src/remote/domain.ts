@@ -433,9 +433,9 @@ export class RemoteDomain {
       if (busy && (session.queuedPrompts?.length ?? 0) >= 20) throw new Error("Conversation queue is full (20 prompts).");
       const accepted = await this.once(deviceId, key, payload); if (!accepted) return { accepted: true, duplicate: true, sessionId };
       const item = operation(prompt, session.id, session.activeTask?.id);
-      const command = /^\/(verify|execute|run-plan|btw)(?:\s+([\s\S]*))?$/.exec(prompt.trim());
-      item.intent = intent ?? (command?.[1] === "verify" ? "verify_plan" : command?.[1] === "execute" || command?.[1] === "run-plan" ? "execute_plan" : command?.[1] === "btw" ? "aside" : undefined);
-      item.role = item.intent === "verify_plan" ? "verifier" : item.intent === "aside" ? "aside" : "main";
+      const command = /^\/(verify|execute|run-plan)(?:\s+([\s\S]*))?$/.exec(prompt.trim());
+      item.intent = intent ?? (command?.[1] === "verify" ? "verify_plan" : command?.[1] === "execute" || command?.[1] === "run-plan" ? "execute_plan" : undefined);
+      item.role = item.intent === "verify_plan" ? "verifier" : "main";
       if (busy) {
         if (this.bridge) { if (!await this.bridge.queue(session, item)) throw new Error("Conversation queue is full (20 prompts)."); }
         else await this.queue(session, item);
@@ -469,7 +469,7 @@ export class RemoteDomain {
           const plan = file?.content ?? await currentPlan(this.store, source);
           if (!plan?.trim()) throw new Error("Conversation has no saved plan.");
           prompt = verifyPlanPrompt(plan, source.turns[0]?.prompt, file ? parts.slice(1).join(" ") : argument || undefined);
-        } else if (item.intent === "aside") prompt = item.text.replace(/^\/btw(?:\s+|$)/, "").trim();
+        }
         if (this.disposed) throw new Error("Remote host is stopping.");
         if (!alreadyCompleted) {
           if (this.bridge) await this.bridge.submit(prompt, session, item.intent, item);
