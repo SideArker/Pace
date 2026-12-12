@@ -60,7 +60,7 @@ export type RemoteEvent = { v: 2; type: 'changed'; cursor: string; projectId: st
 export type Route = z.infer<typeof routeSchema>;
 export type PendingInteraction = {
   id: string; attemptId: string; requestId: string; options?: { optionId: string; name: string; kind: string }[]; kind: 'approval' | 'question'; command?: string; cwd?: string; reason?: string; network?: boolean;
-  questions?: { id: string; header: string; question: string; options: { label: string; description: string }[]; isOther: boolean; isSecret: boolean }[];
+  message?: string; questions?: { id: string; header: string; question: string; description?: string; required?: boolean; multiple?: boolean; schema?: Record<string, unknown>; options: { label: string; value?: string; description: string }[]; isOther: boolean; isSecret: boolean }[];
 };
 export type Turn = { prompt: string; displayPrompt?: string; result: string; at: string; fileEdits?: string; artifacts?: string[]; failed?: boolean; cancelled?: boolean; route?: Route; durationMs?: number; usage?: Record<string, number> };
 export type Session = {

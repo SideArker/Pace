@@ -9,7 +9,7 @@ export type CompactionResult = {
   outcome: "completed" | "failed" | "cancelled"; durationMs: number;
   usage?: Usage; error?: string; turnId?: string; route: Route; knownUsage?: Usage; usageComplete: boolean;
 };
-export type UserQuestion = { id: string; header: string; question: string; options: { label: string; description: string }[]; isOther: boolean; isSecret: boolean };
+export type UserQuestion = { id: string; header: string; question: string; description?: string; required?: boolean; multiple?: boolean; schema?: Record<string, unknown>; options: { label: string; value?: string; description: string }[]; isOther: boolean; isSecret: boolean };
 export type UserAnswers = Record<string, { answers: string[] }>;
 export type Progress = (
   | { kind: "process"; pid: number; worker?: "acp" }
@@ -22,7 +22,7 @@ export type Progress = (
   | { kind: "usage"; usage: Usage }
   | { kind: "activity"; id: string; category: "thinking" | "command" | "files" | "tool" | "search" | "plan"; title: string; toolKind?: string; detail?: string; completed: boolean; outcome?: "success" | "failure" }
   | { kind: "tasks"; items: Pick<Task, "text" | "completed">[] }
-  | { kind: "question"; id: string; questions: UserQuestion[]; respond: (answers: UserAnswers) => void }
+  | { kind: "question"; id: string; message?: string; questions: UserQuestion[]; respond: (answers: UserAnswers) => void }
   | { kind: "questionResolved"; id: string }
   | { kind: "approval"; id: string; command: string; cwd?: string; reason?: string; network?: boolean; options?: { optionId: string; name: string; kind: string }[]; respond: (decision: ApprovalDecision) => void })
  & { taskId?: string; role?: import("../shared/types.js").AgentRole; attemptId?: string };

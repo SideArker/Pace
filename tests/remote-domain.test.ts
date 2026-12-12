@@ -37,7 +37,7 @@ async function fixture() {
   const orchestrator = new Orchestrator(store, runner, vex);
   const create = (bridge?: RemoteBridge) => { const domain = new RemoteDomain(store, orchestrator, [root], bridge); domains.push(domain); return domain; };
   const request = (domain: RemoteDomain, method: Method, params: Record<string, unknown> = {}) => domain.handle({ v: 2, id: randomUUID(), method, params: { projectId: projectKey(root), sessionId: session.id, ...params } } as Request, "device");
-  return { root, store, session, calls, orchestrator, create, request, hold: (callback?: () => Promise<void>) => { hold = callback; } };
+  return { root, store, session, calls, runner, orchestrator, create, request, hold: (callback?: () => Promise<void>) => { hold = callback; } };
 }
 
 it("standalone plan.run executes the latest complete plan in a fresh normal session from manual planning", async () => {
@@ -195,4 +195,27 @@ it("restart acknowledges an executed operation without launching a second implem
   await vi.waitFor(async () => expect((await env.store.load(env.root, env.session.id))?.queuedPrompts).toEqual([]));
   expect(env.calls).toHaveLength(1);
   expect((await env.store.list(env.root)).filter(session => session.executionSource)).toHaveLength(1);
+});
+
+it('accepts remote omission of optional fields while retaining schema and context', async () => {
+  const env = await fixture();
+  env.session.kind = 'normal'; await env.store.saveChanges(env.session);
+  const respond = vi.fn();
+  vi.spyOn(env.runner, 'run').mockImplementation(async (...args) => {
+    await new Promise<void>(resolve => { void args[4]({ kind: 'question', id: 'form', message: 'Form context', questions: [
+      { id: 'choice', header: 'Choice', question: 'Choose', required: true, isOther: false, isSecret: false, schema: { type: 'string', enum: ['small'] }, options: [{ label: 'Small change', value: 'small', description: '' }] },
+      { id: 'note', header: 'Note', question: 'Any note?', required: false, isOther: true, isSecret: false, options: [] },
+    ], respond: answers => { respond(answers); resolve(); } }); });
+    return { result: 'Done', completed: true };
+  });
+  const domain = env.create();
+  await env.request(domain, 'prompts.send', { prompt: 'Ask', key: randomUUID() });
+  let snapshot: Snapshot;
+  await vi.waitFor(async () => { snapshot = await env.request(domain, 'sessions.snapshot', { turnOffset: 0 }) as Snapshot; expect(snapshot.interactions).toHaveLength(1); });
+  const interaction = snapshot!.interactions[0]!;
+  expect(interaction.message).toBe('Form context');
+  await expect(env.request(domain, 'interaction.answer', { interactionId: interaction.id, attemptId: interaction.attemptId, requestId: interaction.requestId, answers: { choice: { answers: ['Small change'] } } })).rejects.toThrow('invalid');
+  await env.request(domain, 'interaction.answer', { interactionId: interaction.id, attemptId: interaction.attemptId, requestId: interaction.requestId, answers: { choice: { answers: ['small'] } } });
+  expect(respond).toHaveBeenCalledWith({ choice: { answers: ['small'] }, note: { answers: [] } });
+  await vi.waitFor(async () => expect((await env.store.load(env.root, env.session.id))?.turns).toHaveLength(1));
 });

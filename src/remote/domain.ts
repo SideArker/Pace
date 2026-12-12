@@ -1,3 +1,4 @@
+import { questionAnswer } from "../core/user-questions.js";
 import { contextKey } from "../core/context.js";
 import { createHash, randomUUID } from "node:crypto";
 import { open, realpath, stat, readdir, readFile } from "node:fs/promises";
@@ -101,7 +102,7 @@ export class RemoteDomain {
           event = { ...event, respond: (decision: Parameters<typeof respond>[0]) => { respond(decision); this.removeInteraction(value.id, permissionResolution(decision, value.options)); } };
         }
         if (event.kind === "question") {
-          const value = { id: randomUUID(), kind: "question" as const, attemptId: event.attemptId ?? turnKey, requestId: event.id, questions: event.questions.map(question => ({ ...question, question: question.question.slice(0, 4000), options: question.options.slice(0, 20) })) };
+          const value = { id: randomUUID(), kind: "question" as const, attemptId: event.attemptId ?? turnKey, requestId: event.id, message: event.message, questions: event.questions.map(question => ({ ...question, question: question.question.slice(0, 4000), options: question.options.slice(0, 20) })) };
           const respond = event.respond;
           this.addInteraction(session, value, respond);
           event = { ...event, respond: (answers: Parameters<typeof respond>[0]) => { respond(answers); this.removeInteraction(value.id, "answered"); } };
@@ -372,11 +373,11 @@ export class RemoteDomain {
     else {
       if (decision || !answers || !item.public.questions) throw new Error("Question answer required.");
       const questions = new Map(item.public.questions.map(q => [q.id, q]));
-      if (Object.keys(answers).length !== questions.size) throw new Error("Answer every question before submitting.");
+      if ([...questions.values()].some(q => q.required !== false && !answers[q.id])) throw new Error("Answer every required question before submitting.");
       for (const [key, value] of Object.entries(answers)) {
-        const q = questions.get(key); if (!q || value.answers.length < 1 || value.answers.length > 20 || value.answers.some(a => !q.isOther && !q.options.some(o => o.label === a))) throw new Error("Question answer is invalid.");
+        const q = questions.get(key); if (!q || value.answers.length > 20 || questionAnswer(q, value.answers).error) throw new Error("Question answer is invalid.");
       }
-      item.respond(answers);
+      item.respond(Object.fromEntries([...questions.keys()].map(key => [key, answers[key] ?? { answers: [] }])));
     }
     this.removeInteraction(id, item.public.kind === "approval" ? permissionResolution(decision, item.public.options) : "answered"); return { accepted: true };
   }

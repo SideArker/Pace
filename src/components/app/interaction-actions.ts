@@ -83,7 +83,7 @@ export function createInteractionActions({ state, transcript }: InteractionActio
         } else setStatusFor(sessionId, "Question skipped");
         request.respond(answers);
         for (const item of request.questions) {
-          const answer = answers[item.id]?.answers[0];
+          const answer = answers[item.id]?.answers.join(", ");
           if (answer) addFor(sessionId, "question", `${item.isSecret ? "[hidden question]" : item.question}\nYou: ${item.isSecret ? "[hidden]" : answer}`);
         }
       },

@@ -119,3 +119,38 @@ it('wires attempt-scoped HTTP memory MCP when supported and degrades cleanly oth
     expect(events.some(e => e.kind === 'system' && e.text.includes('does not expose HTTP MCP'))).toBe(true);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+it('preserves form context, field text, optionality and titled enum values', async () => {
+  const result = await runner('question-schema').run('Ask', process.cwd(), route, undefined, e => {
+    if (e.kind !== 'question') return;
+    expect(e.message).toBe('Choose how to proceed');
+    expect(e.questions[0]).toMatchObject({ question: 'Which strategy?', description: 'Consider review time', required: true, isOther: false, options: [{ label: 'Small change', value: 'small', description: 'One package' }, { label: 'Everything', value: 'all', description: '' }] });
+    expect(e.questions[1]).toMatchObject({ required: false });
+    e.respond({ strategy: { answers: ['small'] }, note: { answers: [] }, count: { answers: ['2'] }, enabled: { answers: ['false'] }, files: { answers: ['src', 'tests'] } });
+  });
+  expect(JSON.parse(result.result)).toEqual({ action: 'accept', content: { strategy: 'small', count: 2, enabled: false, files: ['src', 'tests'] } });
+});
+
+it.each([
+  [{ color: { answers: [] } }, { action: 'accept', content: {} }],
+  [{}, { action: 'cancel' }],
+])('distinguishes an accepted empty optional form from cancellation', async (answers, expected) => {
+  const result = await runner('question-optional').run('Ask', process.cwd(), route, undefined, e => { if (e.kind === 'question') e.respond(answers); });
+  expect(JSON.parse(result.result)).toEqual(expected);
+});
+
+it('maps Codex ACP header/question/secret metadata and untitled enum options', async () => {
+  const result = await runner('question-codex').run('Ask', process.cwd(), route, undefined, e => {
+    if (e.kind !== 'question') return;
+    expect(e.questions[0]).toMatchObject({
+      id: 'scope', header: 'Scope', question: 'Which files should I update?',
+      description: undefined, isSecret: true, options: [{ label: 'All files', value: 'all', description: '' }],
+    });
+    expect(e.questions[1]).toMatchObject({
+      id: 'mode', header: 'Pick mode', question: 'Pick mode',
+      options: [{ label: 'fast', value: 'fast', description: '' }, { label: 'full', value: 'full', description: '' }],
+    });
+    e.respond({ scope: { answers: ['all'] }, mode: { answers: ['fast'] } });
+  });
+  expect(JSON.parse(result.result)).toEqual({ action: 'accept', content: { scope: 'all', mode: 'fast' } });
+});

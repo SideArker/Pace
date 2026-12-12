@@ -503,7 +503,7 @@ export class Orchestrator {
             } else if (progress.kind === "question") {
               onProgress({ ...progress, respond: (answers: UserAnswers) => {
                 for (const item of progress.questions) {
-                  const answer = answers[item.id]?.answers[0];
+                  const answer = answers[item.id]?.answers.join(", ");
                   if (item.isSecret) secretValues.push(item.question, item.header, ...item.options.flatMap(option => [option.label, option.description]), ...(answers[item.id]?.answers ?? []));
                   Object.assign(trace, redactTrace(trace, secretValues));
                   if (answer) answeredQuestions.push({ question: item.isSecret ? "[hidden]" : item.question, answer: item.isSecret ? "[hidden]" : answer });

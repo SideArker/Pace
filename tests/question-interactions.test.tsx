@@ -214,3 +214,35 @@ it('retains option, Other, text and confirmations through actual unmount/remount
   clearQuestionDraft(state); expect(state.items).toEqual({});
   expect(questionDraft(items).items.secret.text).toBe('');
 });
+
+it('submits blank optional fields without requiring a fabricated answer', async () => {
+  const ui = await panel([{ ...questions[0]!, id: 'note', options: [], required: false }]);
+  await ui.send('\r');
+  expect(ui.onSubmit).toHaveBeenCalledExactlyOnceWith({ note: { answers: [] } });
+});
+
+it('can skip optional choices and submits enum values rather than labels', async () => {
+  const ui = await panel([{ ...questions[0]!, required: false, isOther: false, options: [{ label: 'Small change', value: 'small', description: '' }] }]);
+  await ui.send('\r');
+  expect(ui.onSubmit).toHaveBeenCalledWith({ scope: { answers: [] } });
+  const choice = await panel([{ ...questions[0]!, isOther: false, options: [{ label: 'Small change', value: 'small', description: '' }] }]);
+  await choice.send('\r');
+  expect(choice.onSubmit).toHaveBeenCalledWith({ scope: { answers: ['small'] } });
+});
+
+it('lets users select multiple enum values and validates the selection count', async () => {
+  const ui = await panel([{ ...questions[0]!, multiple: true, isOther: false,
+    schema: { type: 'array', items: { type: 'string', enum: ['Small', 'All'] }, minItems: 2 } }]);
+  await ui.send(' '); await ui.send('\r');
+  expect(ui.onSubmit).not.toHaveBeenCalled();
+  await ui.send('\x1b[B'); await ui.send(' '); await ui.send('\r');
+  expect(ui.onSubmit).toHaveBeenCalledWith({ scope: { answers: ['Small', 'All'] } });
+});
+
+it('keeps invalid scalar input editable and prepopulates schema defaults', async () => {
+  const ui = await panel([{ ...questions[0]!, options: [], schema: { type: 'integer', minimum: 1, maximum: 3, default: 2 } }]);
+  await ui.send('\x7f'); await ui.send('2.5'); await ui.send('\r');
+  expect(ui.onSubmit).not.toHaveBeenCalled();
+  await ui.send('\x7f'); await ui.send('\x7f'); await ui.send('\r');
+  expect(ui.onSubmit).toHaveBeenCalledWith({ scope: { answers: ['2'] } });
+});

@@ -59,3 +59,35 @@ it("sends selected and typed answers for consecutive questions", async () => {
   } finally { instance.unmount(); }
   expect(result).toEqual({ scope: { answers: ["All"] }, note: { answers: ["Please keep tests"] } });
 });
+
+it('places form context, field title, description and option description in separate rows', () => {
+  const output = renderToString(<QuestionPanel message="Form context" questions={[{
+    id: 'strategy', header: 'Strategy', question: 'Which strategy?', description: 'Field explanation', required: false,
+    options: [{ label: 'Conservative', value: 'small', description: 'Option explanation' }], isOther: false, isSecret: false,
+  }]} onSubmit={() => {}} width={76} height={20} />, { columns: 80 });
+  const rows = output.split('\n');
+  const positions = ['Form context', 'Which strategy?', 'Field explanation', 'Conservative', 'Option explanation'].map(text => rows.findIndex(row => row.includes(text)));
+  expect(positions.every(at => at >= 0)).toBe(true);
+  expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  expect(output).toContain('Skip (optional)');
+  expect(output).not.toContain('Other:');
+});
+
+it('keeps long question text out of the truncated header bar and preserves option indentation', () => {
+  const fullQuestion = 'Specyfikacja wymaga wymiarowego Valence-Arousal, ale obecny emotion-va ma licencję niekomercyjną CC BY-NC-SA 4.0. Co wolisz?';
+  const output = renderToString(<QuestionPanel message="The agent has a question." questions={[{
+    id: 'q1', header: fullQuestion, question: fullQuestion, required: false, multiple: false,
+    options: [
+      { label: 'Pierwsza bardzo długa opcja która zawinie się w wąskim panelu', value: 'a', description: 'Opis pierwszej opcji' },
+      { label: 'Druga opcja', value: 'b', description: 'Opis drugiej opcji' },
+    ],
+    isOther: false, isSecret: false,
+  }]} onSubmit={() => {}} width={64} height={20} />, { columns: 64 });
+  const rows = output.split('\n');
+  const headerRow = rows.find(row => row.includes('Agent question 1/1'))!;
+  expect(headerRow).toContain('· optional');
+  expect(headerRow).not.toContain('Specyfikacja');
+  expect(output.replace(/[│╭╮╰╯─]/g, ' ').replace(/\s+/g, ' ')).toContain(fullQuestion);
+  expect(rows.some(row => row.includes('│   Druga opcja'))).toBe(true);
+  expect(rows.some(row => row.includes('│   Opis pierwszej opcji'))).toBe(true);
+});

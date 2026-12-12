@@ -3,11 +3,12 @@ import { useRef, useState } from 'react';
 import { Box, Text, useInput, usePaste } from 'ink';
 import type { UserAnswers, UserQuestion } from "../core/agent.js";
 import { isNewlineKey } from './composer-editing.js';
+import { questionAnswer } from '../core/user-questions.js';
 import { questionDraft, type QuestionDraft } from './question-draft.js';
 import { wrapDisplayText } from './display-wrap.js';
 
-export function QuestionPanel({ questions, onSubmit, isActive = true, draftState, acceptInput, width = 76, height = 20 }: {
-  questions: UserQuestion[]; onSubmit: (answers: UserAnswers) => void; isActive?: boolean;
+export function QuestionPanel({ questions, message, onSubmit, isActive = true, draftState, acceptInput, width = 76, height = 20 }: {
+  questions: UserQuestion[]; message?: string; onSubmit: (answers: UserAnswers) => void; isActive?: boolean;
   draftState?: QuestionDraft; width?: number; height?: number; acceptInput?: () => boolean;
 }) {
   const theme = useTheme();
@@ -18,19 +19,34 @@ export function QuestionPanel({ questions, onSubmit, isActive = true, draftState
   const redraw = () => render(value => value + 1);
   const question = questions[state.index];
   const current = question && state.items[question.id];
-  const allowsText = !!question && (!question.options.length || question.isOther);
+  const allowsText = !!question && (!question.options.length || question.isOther) && !question.multiple;
   const bodyWidth = Math.max(2, width - 4);
   const hints = width < 50 ? 'Ctrl+←/→ question · PgUp/Dn scroll\nCtrl+J newline · Enter send\nEsc twice cancel · Shift+Tab pick' : 'Ctrl+←/→ questions · ↑/↓/Tab select · PgUp/PgDn scroll\nCtrl+J newline · Enter send · Esc twice cancel · Shift+Tab conversations';
   const hintRows = hints.split('\n').flatMap(line => wrapDisplayText(line, bodyWidth)).length;
   const viewportRows = Math.max(1, height - 4 - hintRows - (allowsText ? 1 : 0));
+  const optionRows: number[] = [];
   const body: { text: string; selected?: boolean; dim?: boolean }[] = [];
-  const addBody = (text: string, extra = {}) => body.push(...wrapDisplayText(text, bodyWidth).map(text => ({ text, ...extra })));
+  const addBody = (text: string, extra: { selected?: boolean; dim?: boolean; prefix?: string; indent?: string } = {}) => {
+    const prefix = extra.prefix ?? '';
+    const indent = extra.indent ?? prefix;
+    const room = Math.max(1, bodyWidth - Math.max(prefix.length, indent.length));
+    const wrapped = wrapDisplayText(text, room, { allowOverflow: true });
+    for (let i = 0; i < wrapped.length; i++) {
+      body.push({ text: `${i === 0 ? prefix : indent}${wrapped[i]!}`, selected: extra.selected, dim: extra.dim });
+    }
+  };
   if (question && current) {
+    if (message && message !== question.question) addBody(message, { dim: true });
     addBody(question.question);
+    if (question.description && question.description !== question.question) addBody(question.description, { dim: true });
     question.options.forEach((option, at) => {
-      addBody(`${current.selected === at ? '❯ ' : '  '}${option.label}`, { selected: current.selected === at });
-      if (option.description) addBody(`  ${option.description}`, { dim: true, selected: current.selected === at });
+      optionRows.push(body.length);
+      const marker = current.selected === at ? '❯ ' : '  ';
+      const box = question.multiple ? (current.chosen?.includes(at) ? '[x] ' : '[ ] ') : '';
+      addBody(option.label, { selected: current.selected === at, prefix: `${marker}${box}`, indent: question.multiple ? '      ' : '  ' });
+      if (option.description) addBody(option.description, { dim: true, selected: current.selected === at, prefix: '  ', indent: '  ' });
     });
+    if (question.required === false && !allowsText) addBody('Skip (optional)', { selected: current.selected === -1, prefix: current.selected === -1 ? '❯ ' : '  ', indent: '  ' });
     current.offset = Math.max(0, Math.min(current.offset, body.length - viewportRows));
   }
   const edit = (text: string) => {
@@ -39,17 +55,24 @@ export function QuestionPanel({ questions, onSubmit, isActive = true, draftState
   };
   const submit = () => {
     if (!question || !current || state.submitted) return;
-    const value = current.selected >= 0 ? question.options[current.selected]?.label : current.text.trim();
-    if (!value) { state.notice = 'Answer required'; redraw(); return; }
+    const valuesFor = (q: UserQuestion) => {
+      const item = state.items[q.id]!;
+      if (q.multiple && item.selected === -1 && q.required === false) return [];
+      if (q.multiple) return (item.chosen ?? []).map(at => q.options[at]!.value ?? q.options[at]!.label);
+      if (item.selected >= 0) return [q.options[item.selected]!.value ?? q.options[item.selected]!.label];
+      return item.text.trim() ? [item.text.trim()] : [];
+    };
+    const result = questionAnswer(question, valuesFor(question));
+    if (result.error) { state.notice = result.error; redraw(); return; }
+    state.notice = undefined;
     current.confirmed = true;
     if (state.index < questions.length - 1) state.index++;
     else {
-      const missing = questions.findIndex(q => !state.items[q.id]?.confirmed);
-      if (missing >= 0) { state.index = missing; state.notice = 'Confirm every answer with Enter'; }
+      const missing = questions.findIndex(q => q.required !== false && !state.items[q.id]?.confirmed);
+      if (missing >= 0) { state.index = missing; state.notice = 'Confirm every required answer with Enter'; }
       else {
         const answers: UserAnswers = Object.fromEntries(questions.map(q => {
-          const item = state.items[q.id]!;
-          return [q.id, { answers: [item.selected >= 0 ? q.options[item.selected]!.label : item.text.trim()] }];
+          return [q.id, { answers: valuesFor(q) }];
         }));
         state.submitted = true; onSubmit(answers);
       }
@@ -65,15 +88,23 @@ export function QuestionPanel({ questions, onSubmit, isActive = true, draftState
     }
     if (key.pageUp || key.pageDown) { current.offset = Math.max(0, Math.min(Math.max(0, body.length - viewportRows), current.offset + (key.pageUp ? -viewportRows : viewportRows))); redraw(); return; }
     if (isNewlineKey(input, key)) { edit(current.text + '\n'); return; }
+    if (question.multiple && input === ' ') {
+      if (current.selected >= 0) {
+        const chosen = current.chosen ??= [];
+        current.chosen = chosen.includes(current.selected) ? chosen.filter(at => at !== current.selected) : [...chosen, current.selected];
+        current.confirmed = false; state.notice = undefined; redraw();
+      }
+      return;
+    }
     if (key.return) { submit(); return; }
     if (key.upArrow || key.downArrow || key.tab) {
-      const count = question.options.length + (allowsText ? 1 : 0);
+      const count = question.options.length + (allowsText || question.required === false ? 1 : 0);
       if (count) {
         const at = current.selected < 0 ? count - 1 : current.selected;
         const next = (at + (key.upArrow ? -1 : 1) + count) % count;
         current.selected = next === question.options.length ? -1 : next; current.confirmed = false;
         const selectedRow = body.findIndex(row => row.text.startsWith('❯ '));
-        const start = question.options.slice(0, next).reduce((sum, option) => sum + wrapDisplayText(`  ${option.label}`, bodyWidth).length + (option.description ? wrapDisplayText(`  ${option.description}`, bodyWidth).length : 0), wrapDisplayText(question.question, bodyWidth).length);
+        const start = optionRows[next] ?? body.length - 1;
         if (selectedRow >= 0 || next < question.options.length) current.offset = Math.max(0, Math.min(start, Math.max(current.offset, start - viewportRows + 1)));
       }
       redraw(); return;
@@ -82,13 +113,15 @@ export function QuestionPanel({ questions, onSubmit, isActive = true, draftState
     if (!key.ctrl && !key.meta && input && !/[\x00-\x1f\x7f]/.test(input) && !/^\[(?:\d|[A-Z])/.test(input)) edit(current.text + input);
   }, { isActive });
   if (!question || !current) return null;
-  const answer = `${current.selected === -1 ? '❯ ' : '  '}${question.options.length ? 'Other: ' : 'Answer: '}${question.isSecret ? '•'.repeat(current.text.length) : current.text}▌`;
+  const answerPrefix = current.selected === -1 ? '❯ ' : '  ';
+  const answerLabel = `${question.options.length ? 'Other: ' : 'Answer: '}${question.isSecret ? '•'.repeat(current.text.length) : current.text}▌`;
   // The editable answer keeps its tail visible independently of the question's scroll offset.
-  const answerRows = allowsText ? wrapDisplayText(answer, bodyWidth) : [];
+  const answerRows = allowsText ? wrapDisplayText(answerLabel, Math.max(1, bodyWidth - answerPrefix.length), { allowOverflow: true }) : [];
+  const headerLabel = question.header && question.header !== question.question ? ` · ${question.header}` : '';
   return <Box flexDirection="column" width={width} flexShrink={0} borderStyle="round" borderColor={theme.accent} paddingX={1}>
-    <Text color={theme.accent} bold wrap="truncate">Agent question {state.index + 1}/{questions.length} · {question.header}</Text>
+    <Text color={theme.accent} bold wrap="truncate">Agent question {state.index + 1}/{questions.length}{headerLabel}{question.required === false ? ' · optional' : ''}{question.multiple ? ' · Space selects' : ''}</Text>
     {body.slice(current.offset, current.offset + viewportRows).map((row, at) => <Text key={at} color={row.selected ? theme.secondary : undefined} dimColor={row.dim}>{row.text || ' '}</Text>)}
-    {allowsText ? <Text color={current.selected === -1 ? theme.secondary : undefined}>{answerRows.at(-1) || ' '}</Text> : null}
+    {allowsText ? <Text color={current.selected === -1 ? theme.secondary : undefined}>{`${answerPrefix}${answerRows.at(-1) || ''}`}</Text> : null}
     {state.notice ? <Text color={theme.warning}>{state.notice}</Text> : null}
     <Text dimColor>{hints}</Text>
   </Box>;

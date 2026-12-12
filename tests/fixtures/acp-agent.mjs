@@ -100,7 +100,22 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (scenario === 'permission') {
       send({ id: 'permission', method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 'cmd', title: 'Run command', status: 'pending' }, options: [{ optionId: 'once-native', name: 'This command', kind: 'allow_once' }, { optionId: 'always-native', name: 'Always', kind: 'allow_always' }, { optionId: 'no-native', name: 'Reject', kind: 'reject_once' }] } }); return;
     }
-    if (scenario === 'question') { send({ id: 'question', method: 'elicitation/create', params: { sessionId, mode: 'form', message: 'Choose', requestedSchema: { type: 'object', properties: { color: { type: 'string', title: 'Color' } }, required: ['color'] } } }); return; }
+    if (scenario === 'question-schema') {
+      send({ id: 'question', method: 'elicitation/create', params: { sessionId, mode: 'form', message: 'Choose how to proceed', requestedSchema: { type: 'object', properties: {
+        strategy: { type: 'string', title: 'Which strategy?', description: 'Consider review time', oneOf: [{ const: 'small', title: 'Small change', description: 'One package' }, { const: 'all', title: 'Everything' }] },
+        note: { type: 'string', title: 'Additional context', description: 'Only if useful' },
+        count: { type: 'integer', minimum: 1, maximum: 3 },
+        enabled: { type: 'boolean' },
+        files: { type: 'array', items: { anyOf: [{ const: 'src', title: 'Source' }, { const: 'tests', title: 'Tests' }] }, minItems: 1 },
+      }, required: ['strategy', 'count', 'enabled', 'files'] } } }); return;
+    }
+    if (scenario === 'question-codex') {
+      send({ id: 'question', method: 'elicitation/create', params: { sessionId, mode: 'form', message: 'Codex needs your input to continue.', requestedSchema: { type: 'object', properties: {
+        scope: { type: 'string', title: 'Which files should I update?', description: 'Scope', oneOf: [{ const: 'all', title: 'All files' }], _meta: { codex: { isOther: false, isSecret: true } } },
+        mode: { type: 'string', title: 'Pick mode', enum: ['fast', 'full'] },
+      }, required: ['scope', 'mode'] } } }); return;
+    }
+    if (scenario === 'question' || scenario === 'question-optional') { send({ id: 'question', method: 'elicitation/create', params: { sessionId, mode: 'form', message: 'Choose', requestedSchema: { type: 'object', properties: { color: { type: 'string', title: 'Color' } }, required: scenario === 'question-optional' ? [] : ['color'] } } }); return; }
     if (scenario === 'slow') {
       update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: `Slow ${sessionId}` } });
       setTimeout(() => reply(request.id, { stopReason: 'end_turn', usage }), 180);

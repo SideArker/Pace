@@ -4,6 +4,7 @@ import { extname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
 import type { ClientConnection, PromptResponse, SessionConfigOption, SessionModeState, SessionConfigSelectOption, McpServer } from "@agentclientprotocol/sdk/unstable";
+import { questionAnswer, questionSchema } from "../core/user-questions.js";
 import type { AgentRunner, Execution, Progress, RunnerMode, UserAnswers, UserQuestion, ApprovalDecision, CompactionResult } from "../core/agent.js";
 import { AgentRunError, SteeringNotInjectedError } from "../core/agent.js";
 import type { AgentIdentity, Route, Usage } from "../shared/types.js";
@@ -157,11 +158,38 @@ export class AcpRunner implements AgentRunner {
         settleMessage();
         anonymousMessage++;
         const properties: Record<string, Record<string, unknown>> = Object.fromEntries(Object.entries(params.requestedSchema.properties).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1])));
-        const questions: UserQuestion[] = Object.entries(properties).map(([id, field]) => ({
-          id, header: typeof field.title === "string" ? field.title : id, question: typeof field.description === "string" ? field.description : params.message,
-          options: "enum" in field && Array.isArray(field.enum) ? field.enum.map(value => ({ label: String(value), description: "" })) : [],
-          isOther: true, isSecret: "format" in field && field.format === "password",
-        }));
+        const required = Array.isArray(params.requestedSchema.required) ? params.requestedSchema.required : [];
+        const questions: UserQuestion[] = Object.entries(properties).map(([id, field]) => {
+          const multiple = field.type === "array";
+          const choices = multiple && isRecord(field.items) ? field.items : field;
+          const titled = Array.isArray(choices.oneOf) ? choices.oneOf : Array.isArray(choices.anyOf) ? choices.anyOf : [];
+          const options = titled.filter(isRecord).flatMap(item => {
+            const raw = "const" in item ? item.const : Array.isArray(item.enum) ? item.enum[0] : undefined;
+            if (raw === undefined) return [];
+            const value = String(raw);
+            return [{ label: typeof item.title === "string" && item.title ? item.title : value, value, description: typeof item.description === "string" ? item.description : "" }];
+          });
+          if (Array.isArray(choices.enum)) {
+            const names = Array.isArray(choices.enumNames) ? choices.enumNames : [];
+            options.push(...choices.enum.map((value, index) => ({
+              label: typeof names[index] === "string" && names[index] ? names[index] : String(value),
+              value: String(value),
+              description: "",
+            })));
+          }
+          if (field.type === "boolean") options.push(...["true", "false"].map(value => ({ label: value, value, description: "" })));
+          const codexMeta = isRecord(field._meta) && isRecord(field._meta.codex) ? field._meta.codex : undefined;
+          const title = typeof field.title === "string" && field.title.trim() ? field.title.trim() : undefined;
+          const rawDescription = typeof field.description === "string" && field.description.trim() ? field.description.trim() : undefined;
+          // Codex ACP puts the short header in description and the full question in title.
+          const question = title ?? rawDescription ?? id;
+          const header = codexMeta && rawDescription ? rawDescription : question;
+          const description = codexMeta ? undefined : title && rawDescription && rawDescription !== title ? rawDescription : undefined;
+          return { id, header, question, description,
+            required: required.includes(id), multiple,
+            schema: questionSchema(field) as Record<string, unknown>, options,
+            isOther: !options.length && !multiple, isSecret: field.format === "password" || codexMeta?.isSecret === true };
+        });
         return new Promise(resolve => {
           const id = `${turnId}:question:${randomUUID()}`;
           const finish = (answers: UserAnswers) => {
@@ -169,20 +197,15 @@ export class AcpRunner implements AgentRunner {
             emit({ kind: "questionResolved", id });
             if (!Object.keys(answers).length) { resolve({ action: "cancel" }); return; }
             const content: Record<string, string | number | boolean | string[]> = {};
-            for (const [name, field] of Object.entries(properties)) {
-              const values = answers[name]?.answers;
-              if (!values?.length) continue;
-              if (field.type === "boolean") content[name] = values[0] === "true";
-              else if (field.type === "number" || field.type === "integer") {
-                if (!Number.isFinite(Number(values[0]))) { resolve({ action: "decline" }); return; }
-                content[name] = Number(values[0]);
-              } else if (field.type === "array") content[name] = values;
-              else content[name] = values[0]!;
+            for (const question of questions) {
+              const answer = questionAnswer(question, answers[question.id]?.answers ?? []);
+              if (answer.error) { resolve({ action: "decline" }); return; }
+              if (answer.value !== undefined) content[question.id] = answer.value;
             }
             resolve({ action: "accept", content });
           };
           const cancel = () => finish({}); pending.add(cancel);
-          emit({ kind: "question", id, questions, respond: finish });
+          emit({ kind: "question", id, message: params.message, questions, respond: finish });
         });
       });
     connection = clientApp.connect(ndJsonStream(Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout!) as unknown as ReadableStream<Uint8Array>));
