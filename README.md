@@ -75,7 +75,7 @@ Use `npm run dev` to run from the checkout. `npm run release:check` runs the bui
 
 Codex ACP is the default and AGY ACP is the second native runtime. Pace no longer ships or launches its own App Server transport, including discovery, quota, benchmarks and smoke scripts. Historical backend identities remain readable; executable Codex routes migrate to ACP. Existing v2 preferences are retained; the legacy v1 config remains unsupported.
 
-Vex Stage 3 supports up to 64 model/effort choices. During development build `../Vex` and explicitly set `VEX_SERVER_PATH=/home/SideArker/Projects/Vex/dist/index.js`. The installed Vex 0.1.3 package still has the old limit; readiness for distribution without this override requires a separately verified Vex dependency and installation test.
+Pace uses `@sidearker/vex-mcp` `0.1.4`, which supports up to 64 model/effort routing choices directly without setting `VEX_SERVER_PATH`. For local Vex development, you can still override the server path with `VEX_SERVER_PATH`.
 
 Enabled native agents share public conversation context (public results, instructions, steering, enabled memory and referenced artifacts) across routes. Native tools retain their own filesystem permissions. Automatic routing sends bounded evidence to the configured Vex provider; explicit manual routes do not call Vex. Pace does not offer cross-provider failover.
 

@@ -147,7 +147,7 @@ export class VexRouter {
   async choose(request: VexRequest): Promise<unknown> {
     const projected = projectVexRequest(request);
     await this.start();
-    if (request.options.length > this.maxChoices) throw new Error(`Selected Vex MCP supports at most ${this.maxChoices} choices. Build the Stage 3 Vex and set VEX_SERVER_PATH to its dist/index.js.`);
+    if (request.options.length > this.maxChoices) throw new Error(`Selected Vex MCP supports at most ${this.maxChoices} choices. Update @sidearker/vex-mcp to 0.1.4 or newer, or set VEX_SERVER_PATH to a compatible dist/index.js.`);
     const result = await this.client!.callTool(
       { name: "vex_choose", arguments: projected.request },
       undefined,

@@ -86,7 +86,7 @@ See [test evidence](testing.md) for deterministic, contract, live and platform b
 
 ## ACP routing
 
-Codex runs through ACP by default. Model/effort decisions support up to 64 candidates with a Stage 3 Vex build across all enabled providers.
+Codex runs through ACP by default. Model/effort decisions support up to 64 candidates with `@sidearker/vex-mcp` 0.1.4+ across all enabled providers.
 
 Public handoff includes goal, constraints, results, steering and artifact references, with bounded excerpts. The raw Pace session JSON is not supplied as an escape hatch. Enabled memory and files readable by native tools remain additional data sources. ACP permissions, workflow roles and Pace Bash approvals are separate; use `/approval <native-mode-id>` for the selected agent and `/approval bash <mode>` for Bash.
 

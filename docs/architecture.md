@@ -64,7 +64,7 @@ Automatic and manual routing share public conversation context (public task/hist
 
 Executable v2 Codex routes and active native references migrate from `app-server` to `acp`; completed attempts retain historical authorship. Imported older conversation sources remain unchanged. The native Codex ID can be resumed through ACP; a failed resume is surfaced without rerouting or dropping history. Metadata cache v3 rebuilds old projections. There is no automatic failover between providers.
 
-Development uses the verified local Vex via explicit `VEX_SERVER_PATH`. The installed 0.1.3 package retains its old 12-option limit; the client checks the selected MCP schema and rejects oversized requests with build guidance. A release must separately verify dependency/lockfile and installation without the override.
+Pace depends on `@sidearker/vex-mcp` `^0.1.4`, which supports up to 64 routing choices directly without `VEX_SERVER_PATH`. The client checks the selected MCP schema and rejects oversized requests if an older Vex server is explicitly selected via `VEX_SERVER_PATH`.
 
 Pricing is an optional API list-price estimate for Codex models with a stated source and check date, separate from token usage, subscription billing and quota. Missing or unknown pricing does not block model discovery, manual selection or automatic routing, and Vex prompts (`routing-prompts.v2.json`) do not optimize dollar cost or load legacy v1 cost-minimizing overrides.
 
