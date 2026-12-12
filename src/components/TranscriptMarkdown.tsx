@@ -9,16 +9,19 @@ type MarkdownRun = { text: string; color?: string; bold?: boolean; italic?: bool
 
 type Table = { header: string[]; rows: string[][]; align: ("left" | "center" | "right")[] };
 
+export function trimBlankLines(source: string): string {
+  return source.replace(/\r\n?/g, "\n").replace(/^(?:[ \t]*\n)+/, "").replace(/(?:\n[ \t]*)+$/, "");
+}
+
 function markdownRuns(source: string, theme?: ThemePalette): MarkdownRun[] {
   const runs: MarkdownRun[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|~~[^~]+~~|"[^"\n]+"|'[^'\n]+'|\[[^\]]+\]\((?:<[^>]+>|(?:[^()]|\([^()]*\))+?)\))/g;
+  const pattern = /(`[^`]+`|\*\*(?!\s)(?:[^*]|\*(?!\*))+?(?<!\s)\*\*|(?<![\p{L}\p{N}_])__(?!\s)(?:[^_]|_(?!_))+?(?<!\s)__(?![\p{L}\p{N}_])|~~(?!\s)(?:[^~]|~(?!~))+?(?<!\s)~~|(?<!\*)\*(?!\*|\s)[^*]+?(?<!\s)\*(?!\*)|(?<![\p{L}\p{N}_])_(?!_|\s)[^_]+?(?<!\s)_(?![\p{L}\p{N}_])|\[[^\]]+\]\((?:<[^>]+>|(?:[^()]|\([^()]*\))+?)\))/gu;
   let offset = 0;
   for (const match of source.matchAll(pattern)) {
     const index = match.index ?? 0;
     if (index > offset) runs.push({ text: source.slice(offset, index) });
     const token = match[0];
     if (token.startsWith("`")) runs.push({ text: token.slice(1, -1), code: true, color: theme?.warning });
-    else if (token.startsWith('"') || token.startsWith("'")) runs.push({ text: token.slice(1, -1), color: theme?.warning });
     else if (token.startsWith("**") || token.startsWith("__")) runs.push({ text: token.slice(2, -2), bold: true });
     else if (token.startsWith("~~")) runs.push({ text: token.slice(2, -2), dimColor: true });
     else if (token.startsWith("*") || token.startsWith("_")) runs.push({ text: token.slice(1, -1), italic: true });
@@ -32,9 +35,18 @@ function markdownRuns(source: string, theme?: ThemePalette): MarkdownRun[] {
   return runs.length ? runs : [{ text: source }];
 }
 
-function Inline({ source, color, bold = false }: { source: string; color?: string; bold?: boolean }) {
+function Inline({ source, color, bold = false, width }: { source: string; color?: string; bold?: boolean; width: number }) {
   const theme = useTheme();
-  return <Text color={color} bold={bold}>{markdownRuns(source, theme).map((run, index) => <Text key={index} color={run.color ?? color} bold={bold || run.bold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{run.code ? <Text backgroundColor={theme.codeBg}>{run.text}</Text> : run.url ? terminalLink(run.text, run.url) : run.text}</Text>)}</Text>;
+  const lines = source
+    ? wrapDisplayRuns(markdownRuns(source.replace(/\t/g, "  "), theme), Math.max(1, width), { allowOverflow: true })
+    : [[]];
+  return (
+    <Box flexDirection="column">
+      {lines.map((runs, index) => (
+        <Runs key={index} runs={runs.length ? runs : [{ text: " " }]} color={color} bold={bold} />
+      ))}
+    </Box>
+  );
 }
 
 function tableCells(line: string): string[] {
@@ -128,7 +140,8 @@ function TableBlock({ table, color, width }: { table: Table; color?: string; wid
 
 export function MarkdownText({ source, color, width = 72 }: { source: string; color?: string; width?: number }) {
   const theme = useTheme();
-  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  const maxWidth = Math.max(1, width);
+  const lines = trimBlankLines(source).split("\n");
   const blocks = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -137,39 +150,73 @@ export function MarkdownText({ source, color, width = 72 }: { source: string; co
       const marker = fence[1]!;
       const code: string[] = [];
       while (++i < lines.length && !new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`).test(lines[i]!)) code.push(lines[i]!);
-      blocks.push(<Box key={i} borderLeft borderStyle="single" borderTop={false} borderRight={false} borderBottom={false} borderColor={theme.border} paddingLeft={1}><Text color={theme.warning}>{code.join("\n") || " "}</Text></Box>);
+      blocks.push(<Box key={i} borderLeft borderStyle="single" borderTop={false} borderRight={false} borderBottom={false} borderColor={theme.border} paddingLeft={1} width={maxWidth}><Text color={theme.warning}>{code.join("\n") || " "}</Text></Box>);
       continue;
     }
     const table = tableAt(lines, i);
     if (table) {
-      blocks.push(<TableBlock key={i} table={table} color={color} width={width} />);
+      blocks.push(<TableBlock key={i} table={table} color={color} width={maxWidth} />);
       i += 1 + table.rows.length;
       continue;
     }
     if (/^ {0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line)) {
-      blocks.push(<ThemedRule key={i} width={Math.max(3, Math.min(width, 56))} />);
+      blocks.push(<ThemedRule key={i} width={Math.max(3, Math.min(maxWidth, 56))} />);
       continue;
     }
     const heading = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/.exec(line);
     if (heading) {
       const level = heading[1]!.length;
-      blocks.push(<Box key={i} flexDirection="row"><Text color={level <= 3 ? theme.secondary : theme.muted} bold>{level === 3 ? "▎ " : level < 3 ? "◆ " : "• "}</Text><Inline source={heading[2]!} color={level <= 3 ? theme.secondary : theme.muted} bold /></Box>);
+      const marker = level === 3 ? "▎ " : level < 3 ? "◆ " : "• ";
+      const headingColor = level <= 3 ? theme.secondary : theme.muted;
+      blocks.push(
+        <Box key={i} flexDirection="row" width={maxWidth}>
+          <Box flexShrink={0}><Text color={headingColor} bold>{marker}</Text></Box>
+          <Box flexGrow={1} flexShrink={1}><Inline source={heading[2]!} color={headingColor} bold width={Math.max(1, maxWidth - stringWidth(marker))} /></Box>
+        </Box>,
+      );
       continue;
     }
     const list = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
     if (list) {
-      const indent = Math.min(12, list[1]!.replace(/\t/g, "  ").length);
+      const indent = Math.min(12, list[1]!.replace(/\t/g, "  ").length, Math.max(0, maxWidth - 4));
       const task = /^\[([ xX])\]\s+(.*)$/.exec(list[3]!);
       const marker = task ? task[1]!.toLowerCase() === "x" ? "☑ " : "☐ " : /^\d/.test(list[2]!) ? `${list[2]} ` : "• ";
-      blocks.push(<Box key={i} marginLeft={indent} flexDirection="row"><Text color={theme.secondary}>{marker}</Text><Box flexGrow={1} flexShrink={1}><Inline source={task?.[2] ?? list[3]!} color={color} /></Box></Box>);
+      const itemWidth = Math.max(1, maxWidth - indent);
+      blocks.push(
+        <Box key={i} marginLeft={indent} flexDirection="row" width={itemWidth}>
+          <Box flexShrink={0}><Text color={theme.secondary}>{marker}</Text></Box>
+          <Box flexGrow={1} flexShrink={1}><Inline source={task?.[2] ?? list[3]!} color={color} width={Math.max(1, itemWidth - stringWidth(marker))} /></Box>
+        </Box>,
+      );
       continue;
     }
     const quote = /^ {0,3}>\s?(.*)$/.exec(line);
     if (quote) {
-      blocks.push(<Box key={i} flexDirection="row"><Text color={theme.dim}>│ </Text><Inline source={quote[1]!} color={theme.muted} /></Box>);
+      const wrapped = wrapDisplayRuns(markdownRuns(quote[1]!.replace(/\t/g, "  "), theme), Math.max(1, maxWidth - 2), { allowOverflow: true });
+      blocks.push(
+        <Box key={i} flexDirection="column" width={maxWidth}>
+          {wrapped.map((runs, lineIndex) => (
+            <Box key={lineIndex} flexDirection="row" width={maxWidth}>
+              <Box flexShrink={0}><Text color={theme.dim}>│ </Text></Box>
+              <Runs runs={runs.length ? runs : [{ text: " " }]} color={theme.muted} />
+            </Box>
+          ))}
+        </Box>,
+      );
       continue;
     }
-    blocks.push(<Inline key={i} source={line || " "} color={color} />);
+    const expandedLine = line.replace(/\t/g, "  ");
+    const leading = expandedLine.trim() ? (/^( +)/.exec(expandedLine)?.[1]!.length ?? 0) : 0;
+    const indent = leading >= 2 ? Math.min(12, leading, Math.max(0, maxWidth - 4)) : 0;
+    if (indent) {
+      blocks.push(
+        <Box key={i} marginLeft={indent} width={Math.max(1, maxWidth - indent)}>
+          <Inline source={expandedLine.slice(leading)} color={color} width={Math.max(1, maxWidth - indent)} />
+        </Box>,
+      );
+    } else {
+      blocks.push(<Inline key={i} source={expandedLine} color={color} width={maxWidth} />);
+    }
   }
   return <Box flexDirection="column">{blocks}</Box>;
 }

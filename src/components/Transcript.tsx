@@ -4,7 +4,8 @@ import { useTheme } from "../shared/colors.js";
 import { ThemedRule } from "./ThemedRule.js";
 import { Box, Text } from "ink";
 import { stripVTControlCharacters } from "node:util";
-import { MarkdownText } from "./TranscriptMarkdown.js";
+import { MarkdownText, trimBlankLines } from "./TranscriptMarkdown.js";
+import { wrapDisplayText } from "./display-wrap.js";
 import { summarizeCommand } from "./shell-runner.js";
 import { parseDiffRows } from "./diff-rows.js";
 export { Header } from "./Header.js";
@@ -180,9 +181,17 @@ export function Transcript({
           {line.role === "plan" || line.role === "handoff" || line.role === "debug" ? (
             <Box flexDirection="column" borderLeft borderStyle="single" borderTop={false} borderRight={false} borderBottom={false} borderColor={theme.accent} paddingLeft={1}>
               <Text color={theme.accent} bold>{expanded ? "▾" : "▸"} {line.role === "plan" ? "Execution plan" : line.role === "handoff" ? "Scout handoff · full report sent to completion" : "Local debug trace"} · Ctrl+O {expanded ? "collapse" : "expand"}</Text>
-              {line.role === "plan" ? <MarkdownText source={expanded ? line.text : line.text.split("\n").slice(0, 9).join("\n")} width={Math.max(10, width - 3)} />
-                : <Text color={theme.muted}>{expanded ? line.text : line.role === "handoff" ? handoffSummary(line.text) : line.text.split("\n")[0]}</Text>}
-              {!expanded && (line.role !== "plan" || line.text.split("\n").length > 9) ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
+              {line.role === "plan" ? (() => {
+                const normalized = trimBlankLines(line.text);
+                const planLines = normalized.split("\n");
+                return <>
+                  <MarkdownText source={expanded ? normalized : planLines.slice(0, 9).join("\n")} width={Math.max(1, width - 2)} />
+                  {!expanded && planLines.length > 9 ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
+                </>;
+              })() : <>
+                <WrappedText text={expanded ? line.text : line.role === "handoff" ? handoffSummary(line.text) : trimBlankLines(line.text).split("\n")[0] ?? ""} width={Math.max(1, width - 2)} color={theme.muted} />
+                {!expanded ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
+              </>}
             </Box>
           ) : line.role === "you" ? (
             <Box gap={1} width={width}>
@@ -192,7 +201,7 @@ export function Transcript({
                 </Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <MarkdownText source={line.text} color={undefined} width={Math.max(10, width - 10)} />
+                <MarkdownText source={line.text} color={undefined} width={Math.max(1, width - 6)} />
               </Box>
             </Box>
           ) : line.role === "verify-actions" ? (
@@ -209,7 +218,7 @@ export function Transcript({
                 </Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <MarkdownText source={line.text} width={Math.max(10, width - 10)} />
+                <MarkdownText source={line.text} width={Math.max(1, width - 7)} />
               </Box>
             </Box>
           ) : line.role === "side" ? (
@@ -220,7 +229,7 @@ export function Transcript({
                 </Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <MarkdownText source={line.text} color={theme.muted} width={Math.max(10, width - 10)} />
+                <MarkdownText source={line.text} color={theme.muted} width={Math.max(1, width - 7)} />
               </Box>
             </Box>
           ) : line.role === "activity" && line.activity?.category === "command" && line.sourceId?.startsWith("shell-") ? (
@@ -268,8 +277,8 @@ export function Transcript({
           ) : line.role === "divider" ? (
             <ThemedRule width={dividerLength} />
           ) : line.role === "meta" ? (
-            <Box marginLeft={1} width={width ? Math.max(10, width - 1) : undefined}>
-              <Text color={theme.dim}>{line.text}</Text>
+            <Box marginLeft={1} width={Math.max(1, width - 1)}>
+              <WrappedText text={line.text} width={Math.max(1, width - 1)} color={theme.dim} />
             </Box>
           ) : line.role === "artifact" ? (
             <Box gap={1} width={width}>
@@ -292,7 +301,7 @@ export function Transcript({
                 </Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <MarkdownText source={line.text} color={theme.error} width={Math.max(10, width - 10)} />
+                <MarkdownText source={line.text} color={theme.error} width={Math.max(1, width - 8)} />
               </Box>
             </Box>
           ) : line.role === "question" || (line.role === "info" && line.text.includes("\nYou:")) ? (
@@ -307,16 +316,16 @@ export function Transcript({
                       <Text color={theme.accent} bold>? Clarification:</Text>
                     </Box>
                     <Box flexGrow={1} flexShrink={1}>
-                      <Text color={theme.muted}>{question}</Text>
+                      <WrappedText text={question} width={Math.max(1, width - 17)} color={theme.muted} />
                     </Box>
                   </Box>
                   {answer ? (
-                    <Box gap={1} marginLeft={2} width={width ? Math.max(10, width - 2) : undefined}>
+                    <Box gap={1} marginLeft={2} width={Math.max(1, width - 2)}>
                       <Box flexShrink={0}>
                         <Text color={theme.primary} bold>❯ You:</Text>
                       </Box>
                       <Box flexGrow={1} flexShrink={1}>
-                        <Text color={undefined}>{answer}</Text>
+                        <WrappedText text={answer} width={Math.max(1, width - 9)} color={undefined} />
                       </Box>
                     </Box>
                   ) : null}
@@ -329,18 +338,23 @@ export function Transcript({
                 <Text color={theme.accent} bold>◆ System</Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <Text color={theme.muted}>{line.text}</Text>
+                <WrappedText text={line.text} width={Math.max(1, width - 9)} color={theme.muted} />
               </Box>
             </Box>
           ) : (
             <Box width={width}>
-              <Text color={theme.dim}>{line.text}</Text>
+              <WrappedText text={line.text} width={Math.max(1, width)} color={theme.dim} />
             </Box>
           )}
         </Box>
       ))}
     </Box>
   );
+}
+
+function WrappedText({ text, width, color }: { text: string; width: number; color?: string }) {
+  const lines = wrapDisplayText(trimBlankLines(text).replace(/\t/g, "  "), Math.max(1, width), { allowOverflow: true });
+  return <Text color={color}>{lines.join("\n") || " "}</Text>;
 }
 
 function handoffSummary(text: string): string {

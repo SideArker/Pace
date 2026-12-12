@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import React from "react";
 import { renderToString } from "ink";
 import { Header, Transcript, type Line } from "../src/components/Transcript.js";
+import { MarkdownText } from "../src/components/TranscriptMarkdown.js";
+import { wrapDisplayRuns } from "../src/components/display-wrap.js";
 
 describe("Header component", () => {
   it("creates React element without error", () => {
@@ -358,5 +360,80 @@ describe("Markdown transcript", () => {
     }
     expect(clean).toContain("❯ You");
     expect(clean).toContain("chatbox display.");
+  });
+
+  it("strips leading/trailing blank lines and aligns wrapped lines at exact width boundaries", () => {
+    const text = "\n\nNagrywam wirtualny mikrofon (próbka angielska LibriSpeech `test-clean`, 27,5 s) w przeglądarce przez `argent`; czekam na pełny zapis ścieżki przed kliknięciem „Zakończ i analizuj”.\n\n";
+    for (const width of [169, 170, 171, 172, 173, 174]) {
+      const rendered = withoutAnsi(renderMarkdown(text, width));
+      const rows = rendered.split("\n");
+      expect(rows[0]).toMatch(/^◆ Pace Nagrywam/);
+      expect(rows.length).toBe(2);
+      expect(rows[1]).toMatch(/^ {7}\S/);
+      for (const row of rows) expect(row.length).toBeLessThanOrEqual(width);
+    }
+  });
+
+  it("does not insert blank lines when wrapped words exactly fill the available width", () => {
+    const rows = withoutAnsi(renderMarkdown("hello world again", 12)).split("\n");
+    expect(rows).toEqual(["◆ Pace hello", "       world", "       again"]);
+  });
+
+  it("preserves heading, list, and blockquote markers without shrinking or misaligning wrapped lines", () => {
+    const heading = withoutAnsi(renderToString(React.createElement(MarkdownText, {
+      source: "## A very long heading that wraps across multiple lines",
+      width: 25,
+    }), { columns: 25 })).split("\n");
+    expect(heading[0]).toMatch(/^◆ A /);
+    for (const row of heading.slice(1)) expect(row).toMatch(/^ {2}\S/);
+
+    const list = withoutAnsi(renderToString(React.createElement(MarkdownText, {
+      source: "12. A very long numbered list item that wraps cleanly",
+      width: 25,
+    }), { columns: 25 })).split("\n");
+    expect(list[0]).toMatch(/^12\. A /);
+    for (const row of list.slice(1)) expect(row).toMatch(/^ {4}\S/);
+
+    const quote = withoutAnsi(renderToString(React.createElement(MarkdownText, {
+      source: "> A very long blockquote that wraps across lines",
+      width: 25,
+    }), { columns: 25 })).split("\n");
+    expect(quote.length).toBeGreaterThan(1);
+    for (const row of quote) expect(row).toMatch(/^│ \S/);
+  });
+
+  it("preserves quotes, contractions, snake_case identifiers, and arithmetic asterisks in prose", () => {
+    const text = "Use foo_bar_baz, a__b__c, don't break it's \"quoted\" text, and 2 * 3 * 4.";
+    expect(withoutAnsi(renderMarkdown(text, 100))).toBe(`◆ Pace ${text}`);
+  });
+
+  it("keeps wrapped terminal hyperlinks valid with ST terminators and no trailing space", () => {
+    const output = renderToString(React.createElement(MarkdownText, {
+      source: "Check [this very long documentation link](https://example.com/docs) now.",
+      width: 30,
+    }), { columns: 30 });
+    expect(output).not.toContain("\u0007");
+    expect(output).toContain("\u001b]8;;https://example.com/docs\u001b\\this very long\u001b]8;;\u001b\\");
+    expect(output).toContain("\u001b]8;;https://example.com/docs\u001b\\documentation link\u001b]8;;\u001b\\");
+  });
+
+  it("keeps styles isolated, attaches punctuation across styled runs, and wraps plain transcript roles cleanly", () => {
+    expect(wrapDisplayRuns([{ text: "bold", bold: true }, { text: " plain" }], 40)).toEqual([
+      [{ text: "bold", bold: true }, { text: " plain" }],
+    ]);
+    expect(wrapDisplayRuns([{ text: "prefix " }, { text: "test-clean", code: true }, { text: ", rest" }], 17)).toEqual([
+      [{ text: "prefix" }],
+      [{ text: "test-clean", code: true }, { text: ", rest" }],
+    ]);
+    const sys = withoutAnsi(renderToString(React.createElement(Transcript, {
+      lines: [{ id: 1, role: "system", text: "\n\nalpha beta gamma delta\n\n", spaceBefore: false }],
+      outputsExpanded: false, detailsExpanded: false, width: 19,
+    }), { columns: 19 })).split("\n");
+    expect(sys).toEqual(["◆ System alpha beta", "         gamma", "         delta"]);
+  });
+
+  it("keeps internal blank lines and indented unfenced lines while stripping outer blank lines", () => {
+    const rows = withoutAnsi(renderMarkdown("\n\nFiles:\n  src/a.ts\n\nDone.\n\n", 40)).split("\n");
+    expect(rows).toEqual(["◆ Pace Files:", "         src/a.ts", "", "       Done."]);
   });
 });
