@@ -195,3 +195,23 @@ it("fingerprints parsed effective profiles independently of object key order and
   await writeFile(join(dir, routingPromptFile), JSON.stringify({ version: 2 }));
   expect(routingPromptProfile(loadRoutingPrompts(dir))).toEqual(original);
 });
+
+it("provides distinct capability descriptions for Agy models and usage-aware routing constraints", () => {
+  const agyIds = [
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator-argon",
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+  ];
+  const models: Config["models"] = agyIds.map(model => ({ agent: "agy", backend: "acp", model, efforts: [] }));
+  const stage = stageRequest("Build feature", [], models, "complete");
+  const capabilities = (stage.context.availableModels as { id: string; capability: string }[]).map(item => item.capability);
+  expect(capabilities.every(text => text && text !== DEFAULT_ROUTING_PROMPTS.unknownModelCapability)).toBe(true);
+  expect(new Set(capabilities).size).toBe(agyIds.length);
+  expect(stage.constraints).toContain("usageQuotas");
+  expect(DEFAULT_ROUTING_PROMPTS.control.constraints).toContain("usageQuotas");
+});
