@@ -343,7 +343,7 @@ describe("Conversation editing and undo logic", () => {
     expect(promptSearch).not.toContain("Build new frontend");
   });
 
-  it("highlights the current conversation row with theme badgeBg/badgeText across schemes", async () => {
+  it("highlights the current conversation in the theme primary color without background fill", async () => {
     const chalk = (await import(createRequire(import.meta.resolve("ink")).resolve("chalk"))).default;
     const oldLevel = chalk.level;
     chalk.level = 3;
@@ -353,7 +353,7 @@ describe("Conversation editing and undo logic", () => {
         { id: "other222-bbbb", prompt: "Other convo", state: "done" as const },
       ];
 
-      // On christmas theme, badgeBg (#991B1B = 153;27;27) + badgeText (#FFFFFF = 255;255;255)
+      // On christmas theme, primary (#F87171 = 248;113;113) stands out clearly from muted (#E2E8F0 = 226;232;240)
       const christmasUnfocused = renderToString(
         React.createElement(
           ColorSchemeContext,
@@ -368,21 +368,16 @@ describe("Conversation editing and undo logic", () => {
         ),
         { columns: 80 },
       );
-      const christmasLines = christmasUnfocused.split("\n");
-      const currentLine = christmasLines.find(line => stripVTControlCharacters(line).includes("curr1111"))!;
-      const otherLine = christmasLines.find(line => stripVTControlCharacters(line).includes("other222"))!;
-      expect(stripVTControlCharacters(currentLine)).toContain("● curr1111 done Current convo");
-      // Single continuous badgeBg span covers marker, ID, state, prompt, and trailing padding
-      const christmasBgSpan = currentLine.match(/\x1b\[48;2;153;27;27m([\s\S]*?)\x1b\[49m/)?.[1] ?? "";
-      expect(stripVTControlCharacters(christmasBgSpan)).toMatch(/^● curr1111 done Current convo +$/);
-      expect(christmasBgSpan).toContain("\x1b[38;2;255;255;255m●");
-      expect(christmasBgSpan).toContain("\x1b[38;2;255;255;255mcurr1111");
-      expect(christmasBgSpan).toContain("\x1b[38;2;255;255;255mCurrent convo");
-      // Non-current row has no background fill and keeps muted color
-      expect(otherLine).not.toMatch(/\x1b\[48;/);
-      expect(otherLine).toMatch(/\x1b\[38;2;226;232;240mother222/);
+      expect(stripVTControlCharacters(christmasUnfocused)).toContain("● curr1111");
+      expect(christmasUnfocused).not.toMatch(/\x1b\[48;/);
+      expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113m●/);
+      expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113mcurr1111/);
+      expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113mCurrent convo/);
+      // Non-current conversation remains in muted color
+      expect(christmasUnfocused).toMatch(/\x1b\[38;2;226;232;240mother222/);
+      expect(christmasUnfocused).toMatch(/\x1b\[38;2;226;232;240mOther convo/);
 
-      // When focused on a different row, current keeps ● + badgeBg (#0369A1 = 3;105;161) while selected gets ▶
+      // When focused on a different row, current keeps ● + primary while selected gets ▶
       const focusedOnOther = renderToString(
         React.createElement(
           ColorSchemeContext,
@@ -397,25 +392,22 @@ describe("Conversation editing and undo logic", () => {
         ),
         { columns: 80 },
       );
-      const focusedLines = focusedOnOther.split("\n");
-      const defaultCurrentLine = focusedLines.find(line => stripVTControlCharacters(line).includes("curr1111"))!;
-      const selectedOtherLine = focusedLines.find(line => stripVTControlCharacters(line).includes("other222"))!;
-      expect(stripVTControlCharacters(defaultCurrentLine)).toContain("● curr1111");
-      expect(stripVTControlCharacters(selectedOtherLine)).toContain("▶ other222");
-      const defaultBgSpan = defaultCurrentLine.match(/\x1b\[48;2;3;105;161m([\s\S]*?)\x1b\[49m/)?.[1] ?? "";
-      expect(stripVTControlCharacters(defaultBgSpan)).toMatch(/^● curr1111 done Current convo +$/);
-      expect(defaultBgSpan).toContain("\x1b[38;2;224;242;254mcurr1111");
-      expect(defaultBgSpan).toContain("\x1b[38;2;224;242;254mCurrent convo");
-      expect(selectedOtherLine).not.toMatch(/\x1b\[48;/);
+      const plainFocused = stripVTControlCharacters(focusedOnOther);
+      expect(plainFocused).toContain("● curr1111");
+      expect(plainFocused).toContain("▶ other222");
+      expect(focusedOnOther).not.toMatch(/\x1b\[48;/);
+      // Default primary is #38BDF8 (56;189;248)
+      expect(focusedOnOther).toMatch(/\x1b\[1m\x1b\[38;2;56;189;248mcurr1111/);
+      expect(focusedOnOther).toMatch(/\x1b\[1m\x1b\[38;2;56;189;248mCurrent convo/);
 
-      // Planning current conversation on default uses planning badgeBg (#581C87 = 88;28;135) + badgeText (#F3E8FF = 243;232;255)
+      // Planning current conversation uses theme accent (#FDE68A = 253;230;138 on christmas)
       const planningCurrent = renderToString(
         React.createElement(
           ColorSchemeContext,
-          { value: "default" },
+          { value: "christmas" },
           React.createElement(ConversationPicker, {
             choices: [
-              { id: "plan1111-aaaa", kind: "planning" as const, prompt: "Active plan", state: "approval" as const },
+              { id: "plan1111-aaaa", kind: "planning" as const, prompt: "Active plan", state: "ready" as const },
               { id: "other222-bbbb", prompt: "Other convo", state: "done" as const },
             ],
             activeId: "plan1111-aaaa",
@@ -426,12 +418,10 @@ describe("Conversation editing and undo logic", () => {
         ),
         { columns: 80 },
       );
-      const planLine = planningCurrent.split("\n").find(line => stripVTControlCharacters(line).includes("plan1111"))!;
-      const planBgSpan = planLine.match(/\x1b\[48;2;88;28;135m([\s\S]*?)\x1b\[49m/)?.[1] ?? "";
-      expect(stripVTControlCharacters(planBgSpan)).toMatch(/^● plan1111 \[plan\] approve Active plan +$/);
-      expect(planBgSpan).toContain("\x1b[38;2;243;232;255mplan1111");
-      expect(planBgSpan).toContain("\x1b[38;2;251;191;36mapprove");
-      expect(planBgSpan).toContain("\x1b[38;2;243;232;255mActive plan");
+      expect(planningCurrent).not.toMatch(/\x1b\[48;/);
+      expect(planningCurrent).toMatch(/\x1b\[1m\x1b\[38;2;253;230;138mplan1111/);
+      expect(planningCurrent).toMatch(/\x1b\[38;2;253;230;138mcurrent/);
+      expect(planningCurrent).toMatch(/\x1b\[1m\x1b\[38;2;253;230;138mActive plan/);
 
       // Mono theme emits no color/background escape sequences while keeping the ● marker
       const mono = renderToString(
