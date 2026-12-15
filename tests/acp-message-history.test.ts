@@ -19,8 +19,7 @@ it.each(['tool', 'message'] as const)('commits commentary before the next %s ins
   const result = await runner.run('Work', '/tmp', { agent: 'codex', backend: 'acp', model: 'test' }, undefined, event => {
     events.push(event);
     if (event.kind === 'message') {
-      expect(event.completed).toBe(true);
-      transcript.addFor('session', 'codex', event.text, { sourceId: event.id });
+      transcript.addFor('session', 'codex', event.text, { sourceId: event.id, streaming: event.completed === false });
     }
     if (event.kind === 'activity' || (event.kind === 'message' && event.text === 'Final answer.')) {
       const state = history.update(lines);

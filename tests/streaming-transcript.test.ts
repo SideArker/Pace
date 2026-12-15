@@ -50,20 +50,20 @@ async function fixture() {
   return { root, session, store, config, runner, runTurn, transcript, jobs, activeSessionId, sessionLines, lines: () => sessionLines.current.get(session.id) ?? [], visible: () => visible };
 }
 
-it("waits for completed assistant messages while preserving live activity and message order", async () => {
+it("renders streamed assistant messages while preserving live activity and message order", async () => {
   const env = await fixture();
   env.runner.run = async (_prompt, _project, _route, _thread, output) => {
     await output({ kind: "message", id: "first", text: "Checking", completed: false });
-    expect(env.lines().filter(line => line.role === "codex")).toEqual([]);
+    expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ streaming: true }]);
     await output({ kind: "message", id: "first", text: "Checking files", completed: false });
-    expect(env.lines().filter(line => line.role === "codex")).toEqual([]);
+    expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ streaming: true }]);
     await output({ kind: "message", id: "first", text: "Checked files.", completed: true });
     expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ text: "Checked files." }]);
     await output({ kind: "activity", id: "command", category: "command", title: "Running: npm test", detail: "One test", completed: false });
     expect(new TranscriptHistory().update(env.lines()).live.some(line => line.activity?.category === "command")).toBe(true);
     await output({ kind: "activity", id: "command", category: "command", title: "Ran: npm test", detail: "All tests passed", completed: true });
     await output({ kind: "message", id: "second", text: "Finishing", completed: false });
-    expect(env.lines().filter(line => line.role === "codex")).toHaveLength(1);
+    expect(env.lines().filter(line => line.role === "codex")).toHaveLength(2);
     await output({ kind: "message", id: "second", text: "Finished.", completed: true });
     expect(env.lines().filter(line => line.role === "codex")).toHaveLength(2);
     return { completed: true, result: "Finished.", threadId: "thread" };
@@ -93,7 +93,7 @@ for (const cancelled of [false, true]) it(`flushes partial text once after ${can
   env.runner.run = async (_prompt, _project, _route, _thread, output) => {
     await output({ kind: "message", id: "partial", text: "Partial", completed: false });
     await output({ kind: "message", id: "partial", text: "Partial answer", completed: false });
-    expect(env.lines().filter(line => line.role === "codex")).toEqual([]);
+    expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ streaming: true }]);
     if (cancelled) env.jobs.current.get(env.session.id)!.controller.abort();
     throw new Error("Stream interrupted");
   };
@@ -162,11 +162,11 @@ it("hydrates saved history before background execution creates its first display
   expect(restored.filter(text => text === 'Background final')).toHaveLength(1);
 });
 
-it('keeps settled commentary and the final answer in live and restored history without streaming drafts', async () => {
+it('keeps settled commentary and the final answer in live and restored history while streaming drafts', async () => {
   const env = await fixture();
   env.runner.run = async (_prompt, _project, _route, _thread, output) => {
     await output({ kind: 'message', id: 'comment', text: 'Checking files', completed: false });
-    expect(env.lines().filter(line => line.role === 'codex')).toEqual([]);
+    expect(env.lines().filter(line => line.role === 'codex')).toMatchObject([{ text: 'Checking files', streaming: true }]);
     await output({ kind: 'message', id: 'comment', text: 'Checking files', completed: true });
     await output({ kind: 'message', id: 'final', text: 'Done.', completed: false });
     await output({ kind: 'message', id: 'final', text: 'Done.', completed: true });
@@ -220,4 +220,19 @@ it('preserves ACP commentary before commands in both the current and reloaded ch
   const loaded = (await env.store.load(env.root, env.session.id))!;
   expect(loaded.turns.at(-1)?.result).toBe('Final answer.');
   expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'codex' || line.role === 'activity').map(line => line.text)).toEqual(expected);
+});
+
+it('keeps streaming rows redrawable and commits their final text once in transcript order', () => {
+  const history = new TranscriptHistory();
+  const draft: Line = { id: 1, role: 'codex', text: 'Partial', spaceBefore: false, streaming: true };
+  expect(history.update([draft])).toEqual({ history: [], live: [draft] });
+  const next = { ...draft, text: 'Partial answer' };
+  expect(history.update([next]).live).toEqual([next]);
+  const tool: Line = { id: 2, role: 'activity', text: 'Tool', spaceBefore: false, activity: { category: 'tool', completed: true } };
+  expect(history.update([next, tool]).history).toEqual([]);
+  const settled = { ...next, streaming: false };
+  const state = history.update([settled, tool]);
+  expect(state.history.flat().map(line => line.text)).toEqual(['Partial answer', 'Tool']);
+  expect(state.live).toEqual([]);
+  expect(history.update([settled, tool]).history.flat()).toHaveLength(2);
 });

@@ -6,6 +6,12 @@
 
 `tests/session-ownership.test.ts` uses real Node processes and IPC barriers before transactions. It checks revision serialization, foreign active attempts, conflicting admission, dead owners, surviving registered child processes and queue mutations. Linux additionally checks process start identity. Other platforms preserve a live or unverifiable PID rather than guessing that its lease expired; unsupported start identity does not disable serialization or dead-owner tests.
 
+## ACP P0 regression coverage
+
+`tests/acp-progress.test.ts` exercises the production runner with a JSON-RPC fixture process: cumulative answer chunks, reasoning lifecycle on completion/cancellation/process exit, tool diffs on initial and partial reports, plans replaced by ID and representation, removal, and replayed task/tool/context state with transcript suppression. `tests/acp-content.test.ts` checks rendered hunk coordinates for edits, additions, deletions and trailing-newline changes.
+
+`tests/streaming-transcript.test.ts` and `tests/acp-message-history.test.ts` cover the runner-to-TUI path, mutable drafts, message boundaries, interruption, session isolation and saved history without duplicate drafts. `tests/acp-tool-presentation.test.ts` verifies diff rendering before and after a store round trip. Native terminal tests protect scrollback behavior while tools remain pending. These are deterministic protocol and Ink tests, not live Codex/AGY inference evidence. P1 updates and P2 history controls are outside this P0 change.
+
 ## Continuous integration
 
 The [CI workflow](../.github/workflows/ci.yml) runs `npm run release:check` (build, benchmark type check, and the full CLI test suite) on Linux with Node.js 22 and 24, and on macOS with Node.js 22. Linux jobs install Bubblewrap for the memory isolation tests; those Linux-only tests are skipped on macOS. Each job also checks CLI startup and the missing-prompt exit status. These checks use mocks, local stubs, and local process probes, without live model credentials.

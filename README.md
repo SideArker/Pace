@@ -73,6 +73,8 @@ Use `npm run dev` to run from the checkout. `npm run release:check` runs the bui
 
 ## ACP migration and release channels
 
+ACP responses stream into the live transcript. Agent-provided reasoning is shown as a Thinking activity; Ctrl+O expands its details. Tool diff blocks are rendered as file diffs, including updates that arrive after a tool starts. Structured plans are replaced by plan ID in the task list, and Markdown plans appear as expandable Plan activities; removing a plan clears its current content. Loading a native session restores its task, tool and context state without printing replayed answers or reasoning again.
+
 Codex ACP is the default and AGY ACP is the second native runtime. Pace no longer ships or launches its own App Server transport, including discovery, quota, benchmarks and smoke scripts. Historical backend identities remain readable; executable Codex routes migrate to ACP. Existing v2 preferences are retained; the legacy v1 config remains unsupported.
 
 Pace uses `@sidearker/vex-mcp` `0.1.4`, which supports up to 64 model/effort routing choices directly without setting `VEX_SERVER_PATH`. For local Vex development, you can still override the server path with `VEX_SERVER_PATH`.

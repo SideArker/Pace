@@ -7,9 +7,11 @@ export class TranscriptHistory {
 
   update(lines: Line[], expanded = false): { history: Line[][]; live: Line[] } {
     const live: Line[] = [];
+    let blocked = false;
     for (const line of lines) {
       const previous = this.printed.get(line.id);
-      if (line.activity && !line.activity.completed) {
+      if (line.streaming) blocked = true;
+      if (line.activity && !line.activity.completed || blocked && !previous) {
         live.push(line);
         continue;
       }

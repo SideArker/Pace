@@ -44,6 +44,16 @@ createInterface({ input: process.stdin }).on('line', line => {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD REPLAY' } });
     update({ sessionUpdate: 'plan', entries: [{ content: 'Old task', status: 'completed', priority: 'medium' }] });
     update({ sessionUpdate: 'usage_update', used: 999, size: 1000 });
+    if (scenario === 'p0-replay') {
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'OLD THOUGHT' } });
+      update({ sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'restored', entries: [{ content: 'Restored task', status: 'pending', priority: 'high' }] } });
+      update({ sessionUpdate: 'tool_call', toolCallId: 'restored-tool', title: 'Restored edit', kind: 'edit', status: 'in_progress', content: [{ type: 'diff', path: '/test.txt', oldText: 'old\n', newText: 'new\n' }] });
+    }
+    if (scenario === 'p0-replay-clear') {
+      update({ sessionUpdate: 'plan', entries: [] });
+      update({ sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'removed', entries: [] } });
+      update({ sessionUpdate: 'plan_removed', planId: 'removed' });
+    }
     if (scenario === 'load-cancel') return;
     reply(request.id, { configOptions: options, modes });
   } else if (request.method === 'session/set_config_option') reply(request.id, { configOptions: options });
@@ -51,6 +61,35 @@ createInterface({ input: process.stdin }).on('line', line => {
   else if (request.method === '_session/steering') reply(request.id, { outcome: request.params._meta?.steering?.idleBehavior === 'promptRequired' ? 'promptRequired' : 'startedNewTurn' });
   else if (request.method === 'session/cancel') reply(promptId, { stopReason: 'cancelled' });
   else if (request.method === 'session/prompt') {
+    if (scenario === 'p0-replay') {
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'restored-tool', status: 'completed' });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Live answer' } });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
+    if (scenario.startsWith('p0-thought')) {
+      promptId = request.id;
+      for (const text of ['Checking ', 'the repository']) update({ sessionUpdate: 'agent_thought_chunk', messageId: 'thought', content: { type: 'text', text } });
+      if (scenario === 'p0-thought-exit') { setTimeout(() => process.exit(9), 20); return; }
+      if (scenario === 'p0-thought-cancel') return;
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
+    if (scenario === 'p0-plans') {
+      const entries = [{ content: 'First task', status: 'pending', priority: 'high' }];
+      update({ sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'first', entries } });
+      update({ sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'second', entries: [{ ...entries[0], content: 'Second task', status: 'completed' }] } });
+      update({ sessionUpdate: 'plan_removed', planId: 'unknown' });
+      update({ sessionUpdate: 'plan_update', plan: { type: 'markdown', planId: 'first', content: '# Plan\nFull plan' } });
+      update({ sessionUpdate: 'plan_update', plan: { type: 'markdown', planId: 'first', content: '# Plan\nRevised plan', path: '/plan.md' } });
+      update({ sessionUpdate: 'plan_removed', planId: 'first' });
+      update({ sessionUpdate: 'plan_removed', planId: 'second' });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
+    if (scenario === 'p0-diffs') {
+      update({ sessionUpdate: 'tool_call', toolCallId: 'edit', kind: 'edit', title: 'Edit file', status: 'in_progress', content: [{ type: 'diff', path: '/test.txt', oldText: 'old\n', newText: 'new\n' }] });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit', content: [{ type: 'content', content: { type: 'text', text: 'Updated file' } }, { type: 'diff', path: '/test.txt', oldText: 'old\n', newText: 'updated\n' }, { type: 'diff', path: '/new.txt', newText: 'created\n' }] });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'completed' });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
     if (scenario === 'echo') {
       update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: JSON.stringify({ prompt: request.params.prompt, mode: selectedMode, mcp: mcpServers.map(server => server.name) }) } });
       reply(request.id, { stopReason: 'end_turn', usage }); return;

@@ -32,7 +32,7 @@ type TurnJob = {
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
 type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
-type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId">) => void;
+type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming">) => void;
 type Status = (sessionId: string, value: string) => void;
 
 export type { TurnJob, PendingApproval, PendingQuestion };
@@ -205,9 +205,10 @@ export function createTurnRunner({
             if (progress.completed === false) {
               setStatusFor(sessionId, "Responding…");
               pendingMessages.set(sourceId, progress.text);
+              if (progress.text.trim()) addFor(sessionId, "codex", progress.text, { sourceId, streaming: true });
             } else if (progress.text.trim()) {
               setStatusFor(sessionId, "Finishing response…");
-              addFor(sessionId, "codex", progress.text, { sourceId });
+              addFor(sessionId, "codex", progress.text, { sourceId, streaming: false });
               completedMessages.add(progress.text);
               pendingMessages.delete(sourceId);
             }
@@ -292,7 +293,7 @@ export function createTurnRunner({
       const conflictError = error instanceof SessionConflictError || error instanceof TransitionSaveError && error.cause instanceof SessionConflictError;
       if (conflictError) pendingMessages.clear();
       else {
-        for (const [sourceId, partial] of pendingMessages) if (partial.trim()) addFor(sessionId, "codex", partial, { sourceId });
+        for (const [sourceId, partial] of pendingMessages) if (partial.trim()) addFor(sessionId, "codex", partial, { sourceId, streaming: false });
         pendingMessages.clear();
       }
       const retryReason = error instanceof VexUnavailableError
