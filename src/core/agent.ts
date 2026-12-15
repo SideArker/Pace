@@ -12,19 +12,20 @@ export type CompactionResult = {
 export type UserQuestion = { id: string; header: string; question: string; description?: string; required?: boolean; multiple?: boolean; schema?: Record<string, unknown>; options: { label: string; value?: string; description: string }[]; isOther: boolean; isSecret: boolean };
 export type UserAnswers = Record<string, { answers: string[] }>;
 export type Progress = (
+  | { kind: "acpState"; sessionId: string; state: import("../integrations/acp-state.js").AcpSessionState }
   | { kind: "process"; pid: number; worker?: "acp" }
   | { kind: "prompt"; threadId: string; input: unknown[] }
   | { kind: "handoff"; text: string }
   | { kind: "steering"; steer?: (prompt: string) => Promise<void> }
   | { kind: "status" | "error" | "thread" | "system"; text: string }
-  | { kind: "message"; text: string; id?: string; completed?: boolean }
+  | { kind: "message"; text: string; id?: string; completed?: boolean; content?: unknown[] }
   | { kind: "route"; route: Route }
   | { kind: "usage"; usage: Usage }
-  | { kind: "activity"; id: string; category: "thinking" | "command" | "files" | "tool" | "search" | "plan"; title: string; toolKind?: string; detail?: string; completed: boolean; outcome?: "success" | "failure" }
+  | { kind: "activity"; id: string; category: "thinking" | "command" | "files" | "tool" | "search" | "plan"; title: string; toolKind?: string; data?: unknown; detail?: string; completed: boolean; outcome?: "success" | "failure" }
   | { kind: "tasks"; items: Pick<Task, "text" | "completed">[] }
   | { kind: "question"; id: string; message?: string; questions: UserQuestion[]; respond: (answers: UserAnswers) => void }
   | { kind: "questionResolved"; id: string }
-  | { kind: "approval"; id: string; command: string; cwd?: string; reason?: string; network?: boolean; options?: { optionId: string; name: string; kind: string }[]; respond: (decision: ApprovalDecision) => void })
+  | { kind: "approval"; id: string; command: string; cwd?: string; reason?: string; toolCall?: unknown; network?: boolean; options?: { optionId: string; name: string; kind: string }[]; respond: (decision: ApprovalDecision) => void })
  & { taskId?: string; role?: import("../shared/types.js").AgentRole; attemptId?: string };
 export type Execution = {
   agentSession?: import("../shared/types.js").AgentSessionRef;

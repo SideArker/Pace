@@ -1,4 +1,4 @@
-import type { Diff, ToolCallContent } from "@agentclientprotocol/sdk/unstable";
+import type { ContentBlock, Diff, ToolCallContent, ToolCallUpdate } from "@agentclientprotocol/sdk/unstable";
 
 /** ACP carries before/after contents. Trim shared edges to render a focused, valid hunk. */
 export function acpDiff(diff: Diff): string {
@@ -15,7 +15,23 @@ export function acpDiff(diff: Diff): string {
       ...render(removed, "-"), ...render(added, "+")] : [])].join("\n");
 }
 
+/** Terminal presentation keeps binary data out of text while retaining a useful reference. */
+export function acpContentText(content: ContentBlock): string {
+  switch (content.type) {
+    case "text": return content.text;
+    case "resource_link": return `[${content.name}](${content.uri})${content.description ? ` — ${content.description}` : ""}`;
+    case "resource": return "text" in content.resource ? `${content.resource.uri}\n${content.resource.text}` : `[Resource: ${content.resource.uri} (${content.resource.mimeType ?? "binary"})]`;
+    case "image": return `[Image: ${content.mimeType}${content.uri ? ` — ${content.uri}` : ""}]`;
+    case "audio": return `[Audio: ${content.mimeType}]`;
+  }
+}
 export function acpToolDetail(content: ToolCallContent[]): string {
-  return content.flatMap(item => item.type === "diff" ? [acpDiff(item)]
-    : item.type === "content" && item.content.type === "text" ? [item.content.text] : []).join("\n");
+  return content.map(item => item.type === "diff" ? acpDiff(item)
+    : item.type === "content" ? acpContentText(item.content)
+    : item.type === "terminal" ? `Terminal: ${item.terminalId}` : `Session: ${item.sessionId}`).join("\n");
+}
+export function acpToolPresentation(tool: ToolCallUpdate): string {
+  return [tool.name ? `Tool: ${tool.name}` : "", ...(tool.locations ?? []).map(location => `${location.path}${location.line == null ? "" : `:${location.line}`}`),
+    tool.rawInput === undefined ? "" : `Input: ${JSON.stringify(tool.rawInput, null, 2)}`,
+    acpToolDetail(tool.content ?? []), tool.rawOutput === undefined ? "" : `Output: ${JSON.stringify(tool.rawOutput, null, 2)}`].filter(Boolean).join("\n");
 }

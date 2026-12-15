@@ -25,7 +25,7 @@ export function createTranscriptActions({
   store, nextId, activeSessionId, sessionLines, hydratedTranscripts, preSessionLines, lastReasoningTokens, setLines, setProcesses
 }: TranscriptOptions) {
   const hydrated = hydratedTranscripts?.current ?? new Set<string>();
-  const addFor = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming">) => {
+  const addFor = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content">) => {
     text = publicText({ id: sessionId }, text);
     const old = sessionLines.current.get(sessionId) ?? [];
     const index = options?.sourceId ? old.findIndex(line => line.sourceId === options.sourceId) : -1;
@@ -54,7 +54,7 @@ export function createTranscriptActions({
     const display = event.category === "command" && !event.toolKind && !sourceId.startsWith("shell-") ? formatCommandActivity(event.title, event.detail) : { title: event.title, detail: event.detail };
     if (event.category === "command" && !sourceId.startsWith("shell-")) setProcesses(old => updateProcesses(old, sessionId, event, Date.now()));
     const update = { text: display.title, activity: {
-      category: event.category, toolKind: event.toolKind, detail: display.detail, completed: event.completed,
+      data: event.data, category: event.category, toolKind: event.toolKind, detail: display.detail, completed: event.completed,
       outcome: event.outcome ?? (event.completed && /^(?:Failed|Failed to edit):?\b/.test(event.title) ? "failure" : undefined),
       startedAt, durationMs: event.completed ? Date.now() - startedAt : undefined,
       tokens: previous?.activity?.tokens,

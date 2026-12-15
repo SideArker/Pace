@@ -31,7 +31,9 @@ export type Line = {
     | "verify-actions";
   text: string;
   spaceBefore: boolean;
+  content?: unknown[];
   activity?: {
+    data?: unknown;
     category: "thinking" | "command" | "files" | "tool" | "search" | "plan";
     toolKind?: string;
     detail?: string;

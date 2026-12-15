@@ -31,12 +31,20 @@ createInterface({ input: process.stdin }).on('line', line => {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: true,
-        promptCapabilities: { image: scenario !== 'no-images' },
+        ...(scenario.startsWith('p1-auth') ? { auth: { status: {} } } : {}),
+        promptCapabilities: { image: scenario !== 'no-images', audio: scenario === 'echo-audio' },
         ...(scenario === 'mcp' ? { mcpCapabilities: { http: true } } : {}),
       },
     });
+  } else if (request.method === 'auth/status') { reply(request.id, { state: scenario === 'p1-auth-required' ? 'unauthenticated' : 'authenticated' });
   } else if (request.method === 'session/new') {
     mcpServers = request.params.mcpServers ?? [];
+    if (scenario === 'p1-initial') {
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Initial thought' } });
+      update({ sessionUpdate: 'session_info_update', title: 'Initial title', _meta: { custom: 1 } });
+      update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'Review changes', input: { hint: '<path>' } }] });
+      update({ sessionUpdate: 'plan', entries: [{ content: 'Initial plan', status: 'pending', priority: 'high' }] });
+    }
     reply(request.id, { sessionId, configOptions: options, modes });
   }
   else if (request.method === 'session/load') {
@@ -61,8 +69,39 @@ createInterface({ input: process.stdin }).on('line', line => {
   else if (request.method === '_session/steering') reply(request.id, { outcome: request.params._meta?.steering?.idleBehavior === 'promptRequired' ? 'promptRequired' : 'startedNewTurn' });
   else if (request.method === 'session/cancel') reply(promptId, { stopReason: 'cancelled' });
   else if (request.method === 'session/prompt') {
+    if (scenario === 'p1-events') {
+      update({ sessionUpdate: 'config_option_update', configOptions: [{ ...options[0], currentValue: 'new-model' }] });
+      update({ sessionUpdate: 'current_mode_update', currentModeId: 'read-only' });
+      update({ sessionUpdate: 'session_info_update', title: 'Changed title', updatedAt: '2026-12-16T00:00:00Z' });
+      update({ sessionUpdate: 'session_info_update', title: null });
+      update({ sessionUpdate: 'available_commands_update', availableCommands: [] });
+      update({ sessionUpdate: 'compaction_update', compactionId: 'c', status: 'in_progress', summary: [{ type: 'text', text: 'First' }] });
+      update({ sessionUpdate: 'compaction_summary_chunk', compactionId: 'c', content: { type: 'text', text: ' second' } });
+      update({ sessionUpdate: 'compaction_update', compactionId: 'c', status: 'completed' });
+      update({ sessionUpdate: 'compaction_update', compactionId: 'failed', status: 'failed', error: 'Compaction failed' });
+      update({ sessionUpdate: 'compaction_update', compactionId: 'cancelled', status: 'cancelled', summary: null });
+      update({ sessionUpdate: 'cursor_update', cursorId: 'cursor', anchor: { type: 'agent_message', messageId: 'answer', position: 'after' }, capabilities: { fork: true } });
+      update({ sessionUpdate: 'subagent_update', sessionId: 'child', title: 'Researcher', description: 'Find evidence' });
+      send({ method: 'session/update', params: { sessionId: 'child', update: { sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: 'Child answer' } } } });
+      send({ method: 'session/update', params: { sessionId: 'child', update: { sessionUpdate: 'tool_call', toolCallId: 'cmd', title: 'Child tool', rawInput: { command: 'pwd' } } } });
+      update({ sessionUpdate: 'session_message_chunk', messageId: 'communication', content: { type: 'text', text: 'Please inspect' } });
+      update({ sessionUpdate: 'session_message', messageId: 'communication', senderSessionId: sessionId, recipientSessionId: 'child' });
+      update({ sessionUpdate: 'session_message_chunk', messageId: 'communication', content: { type: 'text', text: ' this' } });
+      update({ sessionUpdate: 'subagent_update', sessionId: 'child', description: null });
+      update({ sessionUpdate: 'tool_call', toolCallId: 'cmd', title: 'Full tool', name: 'shell', rawInput: { command: 'pwd' }, locations: [{ path: '/test.txt', line: 3 }], content: [{ type: 'terminal', terminalId: 'terminal' }, { type: 'session', sessionId: 'child' }] });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd', rawOutput: { exitCode: 0 }, status: 'completed' });
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' } });
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'audio', data: 'aGVsbG8=', mimeType: 'audio/wav' } });
+      update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'resource_link', name: 'Evidence', uri: 'file:///test.txt' } });
+      send({ method: 'auth/status_update', params: { state: '_future' } });
+      send({ method: 'elicitation/complete', params: { elicitationId: 'url-auth' } });
+      for (const text of ['User ', 'message']) update({ sessionUpdate: 'user_message_chunk', messageId: 'user', content: { type: 'text', text } });
+      update({ sessionUpdate: '_future_event', secret: 'DO_NOT_LOG' });
+      send({ method: '_custom/notification', params: { secret: 'DO_NOT_LOG' } });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
     if (scenario === 'p0-replay') {
-      update({ sessionUpdate: 'tool_call_update', toolCallId: 'restored-tool', status: 'completed' });
+      update({ sessionUpdate: 'tool_call_update' , toolCallId: 'restored-tool', status: 'completed' });
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Live answer' } });
       reply(request.id, { stopReason: 'end_turn', usage }); return;
     }
@@ -90,7 +129,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'completed' });
       reply(request.id, { stopReason: 'end_turn', usage }); return;
     }
-    if (scenario === 'echo') {
+    if (scenario.startsWith('echo')) {
       update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: JSON.stringify({ prompt: request.params.prompt, mode: selectedMode, mcp: mcpServers.map(server => server.name) }) } });
       reply(request.id, { stopReason: 'end_turn', usage }); return;
     }
@@ -136,8 +175,9 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
     promptId = request.id;
     if (scenario === 'cancel' || scenario === 'steer') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started' } }); return; }
-    if (scenario === 'permission') {
-      send({ id: 'permission', method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 'cmd', title: 'Run command', status: 'pending' }, options: [{ optionId: 'once-native', name: 'This command', kind: 'allow_once' }, { optionId: 'always-native', name: 'Always', kind: 'allow_always' }, { optionId: 'no-native', name: 'Reject', kind: 'reject_once' }] } }); return;
+    if (scenario === 'p1-child-permission') update({ sessionUpdate: 'subagent_update', sessionId: 'child', cwd: '/child-workspace' });
+    if (scenario === 'permission' || scenario === 'p1-child-permission') {
+      send({ id: 'permission', method: 'session/request_permission', params: { sessionId: scenario === 'p1-child-permission' ? 'child' : sessionId, toolCall: { toolCallId: 'cmd', title: 'Run command', rawInput: { command: 'pwd' }, status: 'pending' }, options: [{ optionId: 'once-native', name: 'This command', kind: 'allow_once' }, { optionId: 'always-native', name: 'Always', kind: 'allow_always' }, { optionId: 'no-native', name: 'Reject', kind: 'reject_once' }] } }); return;
     }
     if (scenario === 'question-schema') {
       send({ id: 'question', method: 'elicitation/create', params: { sessionId, mode: 'form', message: 'Choose how to proceed', requestedSchema: { type: 'object', properties: {
@@ -172,6 +212,10 @@ createInterface({ input: process.stdin }).on('line', line => {
         reply(request.id, { stopReason: 'end_turn', usage });
       });
       return;
+    }
+    if (scenario.startsWith('p1-compact-') && request.params.prompt[0]?.text === '/compact') {
+      update({ sessionUpdate: 'compaction_update', compactionId: 'compact-1', status: scenario.slice('p1-compact-'.length), error: 'Native lifecycle outcome' });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
     }
     if (scenario !== 'no-compact' && request.params.prompt[0]?.text === '/compact') update({ sessionUpdate: 'compaction_update', compactionId: 'compact-1', status: 'completed' });
     update({ sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: 'Fresh ' } });

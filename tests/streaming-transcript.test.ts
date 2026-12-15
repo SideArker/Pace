@@ -236,3 +236,19 @@ it('keeps streaming rows redrawable and commits their final text once in transcr
   expect(state.live).toEqual([]);
   expect(history.update([settled, tool]).history.flat()).toHaveLength(2);
 });
+
+it('persists ACP session state, full tool data and multimodal content through the real turn path', async () => {
+  const env = await fixture();
+  env.session.route = acpRoute; env.config.defaultRoute = acpRoute; env.config.models = [{ ...acpRoute, efforts: [] }];
+  const acp = fixtureRunner('p1-events');
+  env.runner.run = (...args) => acp.run(...args);
+  expect(await env.runTurn('Work', env.session, env.config)).toBe(true);
+  const loaded = (await env.store.load(env.root, env.session.id))!;
+  expect(loaded.acpSessions?.['native-session']?.subagents.child?.title).toBe('Researcher');
+  expect(loaded.acpSessions?.['native-session']?.currentModeId).toBe('read-only');
+  expect(loaded.acpSessions?.['native-session']?.compactions.c?.summary).toHaveLength(2);
+  const transcript = loaded.turns.at(-1)?.publicTranscript ?? [];
+  expect(transcript.find(entry => entry.text === 'Full tool')?.activity?.data).toMatchObject({ rawInput: { command: 'pwd' }, rawOutput: { exitCode: 0 } });
+  expect(transcript.find(entry => entry.kind === 'message')?.content).toMatchObject([{ type: 'image', data: 'aGVsbG8=' }, { type: 'audio' }, { type: 'resource_link' }]);
+  expect(linesFromSession(loaded, 1, p => p).lines.some(line => line.text.includes('[Image: image/png]'))).toBe(true);
+});

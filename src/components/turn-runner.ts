@@ -32,7 +32,7 @@ type TurnJob = {
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
 type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
-type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming">) => void;
+type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content">) => void;
 type Status = (sessionId: string, value: string) => void;
 
 export type { TurnJob, PendingApproval, PendingQuestion };
@@ -171,6 +171,10 @@ export function createTurnRunner({
               job.steerRole = progress.role;
             }
           }
+          if (progress.kind === "acpState") {
+            rememberSession(turnSession);
+            if (activeSessionId.current === sessionId) setSession({ ...turnSession });
+          }
           if (progress.kind === "status") {
             setStatusFor(sessionId, progress.text);
             if (activeSessionId.current === sessionId) setSession({ ...turnSession });
@@ -205,10 +209,10 @@ export function createTurnRunner({
             if (progress.completed === false) {
               setStatusFor(sessionId, "Responding…");
               pendingMessages.set(sourceId, progress.text);
-              if (progress.text.trim()) addFor(sessionId, "codex", progress.text, { sourceId, streaming: true });
+              if (progress.text.trim()) addFor(sessionId, "codex", progress.text, { sourceId, content: progress.content, streaming: true });
             } else if (progress.text.trim()) {
               setStatusFor(sessionId, "Finishing response…");
-              addFor(sessionId, "codex", progress.text, { sourceId, streaming: false });
+              addFor(sessionId, "codex", progress.text, { sourceId, content: progress.content, streaming: false });
               completedMessages.add(progress.text);
               pendingMessages.delete(sourceId);
             }

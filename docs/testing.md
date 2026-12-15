@@ -96,3 +96,28 @@ Review account/workspace terms, enabled native tools and quota before invoking i
 Pace depends on `@sidearker/vex-mcp` `^0.1.4` (locked to `0.1.4`), so `tests/vex-contract.test.ts` verifies 2/13/24/64 routing choices directly against the installed package without `VEX_SERVER_PATH`. The local development gate does not publish to npm or prove registry tags. Release policy preserves Stable/`latest`, isolates Dev, and keeps Legacy installation available; publication and deprecation are separate tasks.
 
 Manager transitions (Themes, Remote, Rules/Memory and file review) retain a mounted terminal-history `Static` node at the root of AppView. Removing a parent containing Static can leave Ink referencing a freed Yoga node and cause invalid dimensions/OOM. The existing mounted composition and Remote tests exercise repeated open/close/resize transitions without excluding them from the full gate.
+
+### ACP support coverage
+
+The pinned SDK's ACP v1 unstable schema is the source for update fields and patch semantics. The following checks cover the remaining integration work after P0:
+
+| Requested behavior | Evidence |
+| --- | --- |
+| Initial session updates | `acp-state.test.ts`: notifications before the new-session response retain metadata, commands, plans and reasoning. |
+| Unsupported messages | Unknown notification methods and session update variants produce diagnostics; fixture payload secrets are absent from those diagnostics. |
+| Config and mode updates | Snapshot assertions cover replacement options, current mode, and persistence through an actual orchestrator turn. |
+| Tool call data | Full input/output, locations, names, terminal/session references survive partial updates and saved transcript reload. Existing tool/diff regression tests remain applicable. |
+| Available commands | `acp-commands.test.ts`: autocomplete, description, argument hint, removal, and Pace command priority. Native command submission bypasses local command dispatch. |
+| Compaction | Summary chunks, replacement/clear semantics, completed/failed/cancelled lifecycles; `compact.test.ts` also rejects prompt completion without a confirmed lifecycle. |
+| Subagents and communication | Announced child traffic has separate message/tool identities and does not become the main answer; message chunks before participant upserts and nullable child metadata are retained. |
+| Session metadata | Title patches and clears, timestamps, custom metadata, and durable session snapshots. Native titles are bounded to the local session title limit for display. |
+| Multimodal content | Image/audio/resource-link output, embedded text resources, original binary data in saved history, capability-gated audio input and resource-link prompts. |
+| History and authentication events | Cursor snapshots, user-message chunks, auth status checks/notifications and elicitation completion notifications are handled; existing load tests cover replay filtering. |
+
+Run the focused ACP and persistence checks with:
+
+```bash
+npm test -- tests/acp-state.test.ts tests/acp-commands.test.ts tests/acp-content.test.ts tests/acp-progress.test.ts tests/acp-runner.test.ts tests/acp-routing.test.ts tests/acp-message-history.test.ts tests/acp-tool-presentation.test.ts tests/streaming-transcript.test.ts tests/compact.test.ts tests/compaction-accounting.test.ts
+```
+
+These are deterministic protocol fixtures and local persistence checks, not live Codex/AGY inference. They do not prove provider-specific emission of every optional event. The terminal describes media rather than playing audio or rendering image pixels. Native agent sign-in remains responsible for OAuth and credential storage. Client controls for child mutations, cursor navigation, fork/rewind and remote history editing are not added; announced child traffic is observational. ACP v1 has no rewind method. Prompt suggestions are not advertised and unknown extensions are diagnosed rather than interpreted.

@@ -48,7 +48,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   const { promptQueue } = queue;
   const { setKnownModels, enabledModels, availableWorkflows, saveRouting, saveWorkflow,
     setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, setModelMenu, refreshModelCatalog } = routing;
-  const { registeredCommands, changeAutoLaunch } = completion;
+  const { registeredCommands, nativeCommands = [], changeAutoLaunch } = completion;
   const { startNewConversation, cancelRetry } = sessions;
   const { continueVerifier, startOrTogglePlanning, handleExecutePlan, handleVerifyPlan } = planning;
   const { handleRemote } = auxiliary;
@@ -117,7 +117,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       add("info", `Queued operation ${position}: ${text}`); return;
     }
     if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
-      if (isRegisteredCommand(text, registeredCommands) && !skillCommand(text, enabledSkills(skills, config))) {
+      if (isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!) && !skillCommand(text, enabledSkills(skills, config))) {
         add("info", "This conversation is working. Use /new or the conversation picker to switch conversations.");
         return;
       }
@@ -139,7 +139,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     }
     setDraft("");
     setSelection(0);
-    if (text.startsWith("/") && isRegisteredCommand(text, registeredCommands)) {
+    if (text.startsWith("/") && isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!)) {
       const [command, ...parts] = text.split(/\s+/);
       if (command === "/clear" || command === "/new") {
         if (parts.length) {

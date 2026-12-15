@@ -36,8 +36,11 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
     .flatMap(skill => [`/${skill.name}`, `@${skill.name}`])
     .filter(command => !commands.includes(command));
   const selectableAutoSkills = (config ? enabledSkills(skills, config) : []).filter(skill => validSkillName(skill.name));
-  const registeredCommands = [...commands, ...hiddenCommands, ...skillCommands];
+  const agentCommands = session?.threadId ? session.acpSessions?.[session.threadId]?.commands ?? [] : [];
+  const nativeCommands = agentCommands.map(command => `/${command.name}`).filter(command => !commands.includes(command) && !hiddenCommands.includes(command) && !skillCommands.includes(command));
+  const registeredCommands = [...commands, ...hiddenCommands, ...skillCommands, ...nativeCommands];
   const commandDescriptionsWithSkills = Object.fromEntries([
+    ...agentCommands.map(command => [`/${command.name}`, command.description]),
     ...Object.entries(commandDescriptions),
     ...skills.map(skill => [`/skills auto ${skill.name}`, skill.description]),
     ["/skills auto off", "Clear ON-LAUNCH skills for this and future conversations"],
@@ -47,6 +50,7 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
     ] as [string, string][]) : []),
   ]);
   const commandArgsWithSkills: Record<string, string> = {
+    ...Object.fromEntries(agentCommands.map(command => [`/${command.name}`, command.input?.hint ?? ""])),
     ...commandArguments,
     ...(config ? Object.fromEntries(
       enabledSkills(skills, config).flatMap(skill => [
@@ -59,7 +63,7 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
   const token = autoSkillInput ? { start: 0, prefix: draft } : shellMode ? undefined : commandToken(draft);
   const matches = autoSkillInput
     ? [...selectableAutoSkills.map(skill => `/skills auto ${skill.name}`), "/skills auto off"].filter(command => command.startsWith(draft.endsWith(" ") ? draft : `${draft} `) || command === draft)
-    : token ? [...commands, ...skillCommands].filter(command => command.startsWith(token.prefix)) : [];
+    : token ? [...commands, ...skillCommands, ...nativeCommands].filter(command => command.startsWith(token.prefix)) : [];
   const selectedAutoSkill = () => {
     const match = matches[selection];
     if (!match || (!skillCommands.includes(match) && !match.startsWith("/skills auto "))) return undefined;
@@ -83,6 +87,7 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
   };
 
   return {
+    nativeCommands,
     skillCommands,
     registeredCommands,
     commandDescriptionsWithSkills,

@@ -20,7 +20,7 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
   targetSession = publicSnapshot(targetSession, targetSession);
   const lines: Line[] = [];
   const appendEntry = (entry: PublicEntry) => lines.push({ id: id++, role: entry.kind === 'message' ? 'codex' : entry.kind === 'activity' ? 'activity' : entry.kind, text: entry.text,
-    sourceId: entry.id, spaceBefore: false, ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}) });
+    sourceId: entry.id, content: entry.content, spaceBefore: false, ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}) });
   let id = firstId;
   if (targetSession.executionSource) lines.push({ id: id++, role: "plan", text: targetSession.executionSource.plan, spaceBefore: false });
   for (const turn of targetSession.turns) {
@@ -90,7 +90,7 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
     lines.push({ id: id++, role: 'you', text: `/btw ${side.question}`, sourceId: `side:${side.id}:question`, spaceBefore: true });
     const entries = targetSession.attempts?.find(attempt => attempt.id === side.attemptId)?.publicTranscript ?? [];
     for (const entry of entries) {
-      if (entry.kind === 'message') lines.push({ id: id++, role: 'side', text: entry.text, sourceId: entry.id, spaceBefore: false });
+      if (entry.kind === 'message') lines.push({ id: id++, role: 'side', text: entry.text, sourceId: entry.id, content: entry.content, spaceBefore: false });
       else appendEntry(entry);
     }
     const result = side.error ?? side.result ?? '[Side answer interrupted]';

@@ -28,6 +28,7 @@ export type ManualWorkflow = {
 export type ApprovalMode = "full-access" | "request-approval" | "limited";
 export type Task = { id: string; text: string; completed: boolean; source: "user" | "agent" };
 export type TurnActivity = {
+  data?: unknown;
   category: "thinking" | "command" | "files" | "tool" | "search" | "plan";
   toolKind?: string;
   text: string;
@@ -63,7 +64,7 @@ export type Config = {
 export type PublicEntry = {
   id: string; at: string; attemptId?: string; role: AgentRole;
   kind: "message" | "activity" | "question" | "system";
-  text: string; activity?: TurnActivity; streaming?: boolean;
+  text: string; content?: unknown[]; activity?: TurnActivity; streaming?: boolean;
 };
 export type TurnSummary = {
   publicTranscript?: PublicEntry[];
@@ -239,6 +240,7 @@ export type FileReviewRecord = {
   restoredPaths: string[];
 };
 export type Session = {
+  acpSessions?: Record<string, import("../integrations/acp-state.js").AcpSessionState>;
   schemaVersion: 2;
   legacySourceId?: string;
   agentSessions?: Partial<Record<AgentRole, AgentSessionState[]>>;
