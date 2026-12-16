@@ -9,11 +9,9 @@ export type AcpResiliencePolicy = {
   streamIdleTimeoutMs: number;
   /** Silence threshold (no active tool, no pending user prompt) before terminating a blackholed stream. */
   streamStallKillMs: number;
-  /** Faster diagnostic threshold after an observed OS network change before marking a silent stream stalled. */
+  /** Faster diagnostic threshold after a suspected network change before marking a silent stream stalled (warning only; does not terminate). */
   networkChangeIdleTimeoutMs: number;
-  /** Faster kill threshold after an observed OS network change if the stream emits zero progress. */
-  networkChangeStallKillMs: number;
-  /** Faster kill threshold when host network connectivity is confirmed offline and the stream stays silent. */
+  /** Faster kill threshold ONLY for confirmed local link loss (zero routable OS interfaces) when the stream stays silent. */
   networkOfflineKillMs: number;
   /** Extended silence threshold while an agent tool call is in pending/in_progress state. */
   toolIdleTimeoutMs: number;
@@ -31,7 +29,6 @@ export const DEFAULT_ACP_RESILIENCE_POLICY: AcpResiliencePolicy = {
   streamIdleTimeoutMs: 90_000,
   streamStallKillMs: 180_000,
   networkChangeIdleTimeoutMs: 5_000,
-  networkChangeStallKillMs: 15_000,
   networkOfflineKillMs: 10_000,
   toolIdleTimeoutMs: 10 * 60_000,
   maxPrePromptRecoveries: 2,
@@ -53,8 +50,7 @@ export function resolveAcpResiliencePolicy(
   // Keep stream thresholds coherent when callers pass small promptTimeoutMs in tests.
   const kill = Math.min(Math.max(1, base.streamStallKillMs), Math.max(1, base.promptTimeoutMs));
   const idle = Math.min(Math.max(1, base.streamIdleTimeoutMs), kill);
-  const networkChangeKill = Math.min(Math.max(1, base.networkChangeStallKillMs), kill);
-  const networkChangeIdle = Math.min(Math.max(1, base.networkChangeIdleTimeoutMs), networkChangeKill);
+  const networkChangeIdle = Math.min(Math.max(1, base.networkChangeIdleTimeoutMs), idle);
   const networkOfflineKill = Math.min(Math.max(1, base.networkOfflineKillMs), kill);
   const toolIdle = Math.min(Math.max(idle, base.toolIdleTimeoutMs), Math.max(1, base.promptTimeoutMs));
   const backoff = overrides?.recoveryBackoffBaseMs !== undefined
@@ -65,7 +61,6 @@ export function resolveAcpResiliencePolicy(
     streamIdleTimeoutMs: idle,
     streamStallKillMs: kill,
     networkChangeIdleTimeoutMs: networkChangeIdle,
-    networkChangeStallKillMs: networkChangeKill,
     networkOfflineKillMs: networkOfflineKill,
     toolIdleTimeoutMs: toolIdle,
     maxPrePromptRecoveries: Math.max(0, Math.min(5, Math.floor(base.maxPrePromptRecoveries))),

@@ -49,12 +49,17 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
           const saved = full.deferredTurn;
           if (retiredOperation(saved)) return;
           if (Date.parse(saved.retryAt) > Date.now()) return;
-          if (saved.reason === "network" && !await networkMonitor.checkAvailability()) {
-            if (!active || target.deferredTurn !== pending || jobs.current.has(target.id)) return;
-            saved.retryAt = transientRetryAt("network", saved.attempt).toISOString();
-            rememberSession(full);
-            if (activeSessionId.current === full.id) setSession({ ...full });
-            return;
+          if (saved.reason === "network") {
+            await networkMonitor.checkAvailability();
+            // Only confirmed local link loss ("offline") defers automatic retry; inconclusive public probes
+            // must not block otherwise functional ACP providers or proxy configurations.
+            if (networkMonitor.getSnapshot().availability === "offline") {
+              if (!active || target.deferredTurn !== pending || jobs.current.has(target.id)) return;
+              saved.retryAt = transientRetryAt("network", saved.attempt).toISOString();
+              rememberSession(full);
+              if (activeSessionId.current === full.id) setSession({ ...full });
+              return;
+            }
           }
           if (!active || target.deferredTurn !== pending || jobs.current.has(target.id)) return;
           if (!sessionLines.current.has(full.id)) renderSessionTurns(full);

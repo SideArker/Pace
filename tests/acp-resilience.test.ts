@@ -724,49 +724,70 @@ it("preserves explicit protocol removals and null/empty clears during both sessi
   expect(acp?.commands).toEqual([]);
 });
 
-it("adapts stream supervision on network changes without restarting recovering streams, tools, or approvals", async () => {
-  // 1. Interface change while stream recovers -> original worker & stream preserved (spawns === 1).
-  {
+it("prevents false-positive termination during VPN activation, unrelated interface changes, temporary probe failures, tools, and approvals", async () => {
+  // 1. VPN activation + unrelated interface change + temporary/blocked public probe failure during healthy silent reasoning:
+  //    MUST surface fast diagnostic warning, NEVER kill the worker, and complete on the original worker (spawns === 1).
+  for (const scenario of ["vpn_activation", "unrelated_interface", "blocked_public_probe"] as const) {
     let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
+    let probeOk = scenario !== "blocked_public_probe";
     const monitor = new NetworkMonitor({
-      pollIntervalMs: 5_000, debounceMs: 10, readInterfaces: () => ifaces, probe: async () => true,
+      pollIntervalMs: 5_000,
+      debounceMs: 10,
+      activeProbeIntervalMs: 60,
+      readInterfaces: () => ifaces,
+      probe: async () => probeOk,
     });
     let spawns = 0;
     const script = baseMockHeader(`
       if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
-      else if (req.method === "session/new") reply(req.id, { sessionId: "s-net-ok", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/new") reply(req.id, { sessionId: "s-${scenario}", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/prompt") {
-        update("s-net-ok", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before switch. " } });
+        update("s-${scenario}", { sessionUpdate: "agent_thought_chunk", messageId: "th1", content: { type: "text", text: "Thinking..." } });
+        // Silent reasoning lasting 280ms — far longer than networkChangeIdleTimeoutMs (40ms) and networkOfflineKillMs (90ms)!
         setTimeout(() => {
-          update("s-net-ok", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Recovered seamlessly." } });
+          update("s-${scenario}", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Completed after ${scenario}" } });
           reply(req.id, { stopReason: "end_turn" });
-        }, 160);
+        }, 280);
       }
     `);
     const runner = new AcpRunner("codex", () => { spawns++; return spawnMockAgent(script); }, 2000, 10_000, {
-      streamIdleTimeoutMs: 90_000, streamStallKillMs: 180_000, networkChangeIdleTimeoutMs: 70, networkChangeStallKillMs: 350,
+      streamIdleTimeoutMs: 90_000,
+      streamStallKillMs: 180_000,
+      networkChangeIdleTimeoutMs: 40,
+      networkOfflineKillMs: 90,
     }, monitor);
     const events: Progress[] = [];
-    const runPromise = runner.run("Switch Wi-Fi", process.cwd(), route, undefined, event => {
+    let triggered = false;
+    const res = await runner.run("Reason deeply", process.cwd(), route, undefined, event => {
       events.push(event);
-      if (event.kind === "message" && event.text.includes("Before switch") && ifaces.wlan0) {
-        ifaces = { eth0: [netIface("10.0.0.5")] };
-        monitor.poll();
+      if (event.kind === "activity" && event.category === "thinking" && !triggered) {
+        triggered = true;
+        if (scenario === "vpn_activation") {
+          ifaces = { wlan0: [netIface("192.168.1.10")], tun0: [netIface("10.8.0.2")] };
+          monitor.poll();
+        } else if (scenario === "unrelated_interface") {
+          ifaces = { wlan0: [netIface("192.168.1.10")], docker0: [netIface("172.17.0.1")] };
+          monitor.poll();
+        } else {
+          // Public endpoint probe fails (e.g. corporate proxy blocks gstatic/cloudflare) while ACP provider works!
+          probeOk = false;
+          void monitor.checkAvailability({ force: true });
+        }
       }
     });
-    const res = await runPromise;
     expect(res.completed).toBe(true);
-    expect(res.result).toBe("Before switch. Recovered seamlessly.");
+    expect(res.result).toBe(`Completed after ${scenario}`);
     expect(spawns).toBe(1);
     const connEvents = events.filter((e): e is Extract<Progress, { kind: "connection" }> => e.kind === "connection");
-    expect(connEvents.some(e => e.state === "stalled" && e.detail?.includes("Network changed"))).toBe(true);
+    expect(connEvents.some(e => e.state === "stalled")).toBe(true);
     expect(connEvents.some(e => e.state === "connected" && e.detail?.includes("resumed"))).toBe(true);
+    expect(connEvents.some(e => e.state === "interrupted")).toBe(false);
     expect(monitor.subscriberCount).toBe(0);
     monitor.dispose();
   }
 
-  // 2. Network change + outage during active local tool and pending approval -> ZERO false interruption!
+  // 2. Confirmed link drop during active local tool and pending approval -> ZERO false interruption!
   {
     let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
     const monitor = new NetworkMonitor({
@@ -789,11 +810,10 @@ it("adapts stream supervision on network changes without restarting recovering s
     `);
     const runner = new AcpRunner("codex", () => { spawns++; return spawnMockAgent(script); }, 2000, 10_000, {
       streamIdleTimeoutMs: 90_000, streamStallKillMs: 180_000,
-      networkChangeIdleTimeoutMs: 40, networkChangeStallKillMs: 90, networkOfflineKillMs: 80, toolIdleTimeoutMs: 5_000,
+      networkChangeIdleTimeoutMs: 40, networkOfflineKillMs: 80, toolIdleTimeoutMs: 5_000,
     }, monitor);
     const res = await runner.run("Run local build", process.cwd(), route, undefined, event => {
       if (event.kind === "approval") {
-        // Trigger both interface drop and return while approval + local tool are active (> networkOfflineKillMs).
         ifaces = {};
         monitor.poll();
         setTimeout(() => event.respond({ outcome: "selected", optionId: "allow" }), 130);
@@ -807,11 +827,10 @@ it("adapts stream supervision on network changes without restarting recovering s
   }
 });
 
-it("accelerates outage detection on a dead session while keeping a concurrent healthy session alive on one shared monitor", async () => {
+it("accelerates confirmed link-loss detection on a dead session while keeping a concurrent active session alive on one shared monitor", async () => {
   let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
-  let probeOk = true;
   const monitor = new NetworkMonitor({
-    pollIntervalMs: 5_000, debounceMs: 10, readInterfaces: () => ifaces, probe: async () => probeOk,
+    pollIntervalMs: 5_000, debounceMs: 10, readInterfaces: () => ifaces, probe: async () => true,
   });
 
   const deadScript = baseMockHeader(`
@@ -838,10 +857,10 @@ it("accelerates outage detection on a dead session while keeping a concurrent he
     }
   `);
 
-  // Fixed secondary thresholds stay huge (90s / 180s), while adaptive thresholds fire in milliseconds.
+  // Fixed secondary thresholds stay huge (90s / 180s), while confirmed link-loss kills fast at 110ms.
   const policy = {
     streamIdleTimeoutMs: 90_000, streamStallKillMs: 180_000,
-    networkChangeIdleTimeoutMs: 50, networkChangeStallKillMs: 130, networkOfflineKillMs: 110, reconcileTimeoutMs: 1_000,
+    networkChangeIdleTimeoutMs: 50, networkOfflineKillMs: 110, reconcileTimeoutMs: 1_000,
   };
   const deadRunner = new AcpRunner("codex", () => spawnMockAgent(deadScript), 2000, 10_000, policy, monitor);
   const healthyRunner = new AcpRunner("agy", () => spawnMockAgent(healthyScript), 2000, 10_000, policy, monitor);
@@ -854,8 +873,8 @@ it("accelerates outage detection on a dead session while keeping a concurrent he
       peakSubscribers = Math.max(peakSubscribers, monitor.subscriberCount);
       if (event.kind === "message" && !triggered) {
         triggered = true;
-        probeOk = true;
-        ifaces = { eth0: [netIface("10.0.0.99")] };
+        // Confirmed local link loss (zero routable OS interfaces).
+        ifaces = {};
         monitor.poll();
       }
     }),
@@ -881,7 +900,6 @@ it("distinguishes host network availability from adapter-to-provider stalls", as
   const monitor = new NetworkMonitor({
     pollIntervalMs: 5_000, debounceMs: 10, readInterfaces: () => ifaces, probe: async () => true,
   });
-  // Pre-seed host availability as online (no OS interface change occurs).
   expect(await monitor.checkAvailability({ force: true })).toBe(true);
 
   const script = baseMockHeader(`
@@ -901,75 +919,141 @@ it("distinguishes host network availability from adapter-to-provider stalls", as
   monitor.dispose();
 });
 
-it("measures real detection and recovery latency under actual production defaults (90s/180s fixed vs 5s/10s/15s adaptive)", async () => {
+it("verifies production-default detection latency and >15s silent reasoning survival after unrelated interface change", async () => {
   const blackholeScript = baseMockHeader(`
     if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
-    else if (req.method === "session/new") reply(req.id, { sessionId: "s-prod-defaults", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/new") reply(req.id, { sessionId: "s-prod-offline", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/load") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") {
-      update("s-prod-defaults", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Started" } });
+      update("s-prod-offline", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Started" } });
     }
   `);
 
-  // Run connectivity-loss (10s default) and interface-change (5s warn / 15s kill default) concurrently
-  // using exact DEFAULT_ACP_RESILIENCE_POLICY values (no timeout shrinkage!).
-  const measure = async (mode: "offline" | "change") => {
+  const silentReasoningScript = (delayMs: number) => baseMockHeader(`
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    else if (req.method === "session/new") reply(req.id, { sessionId: "s-prod-reason", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/prompt") {
+      update("s-prod-reason", { sessionUpdate: "agent_thought_chunk", messageId: "th1", content: { type: "text", text: "Deep reasoning" } });
+      setTimeout(() => {
+        update("s-prod-reason", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Reasoned answer intact" } });
+        reply(req.id, { stopReason: "end_turn" });
+      }, ${delayMs});
+    }
+  `);
+
+  // Case 1: Confirmed local link loss (ifaces = {}) under exact production defaults -> ~2.4s warn, ~12.5s interrupt & reconcile.
+  const runConfirmedOffline = async () => {
     let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
-    const monitor = new NetworkMonitor({
-      // Production poll (2s) and debounce (400ms) defaults!
-      readInterfaces: () => ifaces,
-      probe: async () => mode === "change",
-    });
+    const monitor = new NetworkMonitor({ readInterfaces: () => ifaces, probe: async () => false });
     const runner = new AcpRunner(
       "codex",
       () => spawnMockAgent(blackholeScript),
       DEFAULT_ACP_RESILIENCE_POLICY.requestTimeoutMs,
       DEFAULT_ACP_RESILIENCE_POLICY.promptTimeoutMs,
-      undefined, // Exact production defaults!
+      undefined,
       monitor,
     );
     let injectedAt = 0;
     let warnLatencyMs = -1;
     let caught: unknown;
     try {
-      await runner.run("Measure production latency", process.cwd(), route, undefined, event => {
-        if (event.kind === "message" && !injectedAt) {
+      await runner.run("Confirmed offline", process.cwd(), route, undefined, event => {
+        if (event.kind === "message" && !injectedAt) { injectedAt = Date.now(); ifaces = {}; }
+        if (event.kind === "connection" && event.state === "stalled" && injectedAt && warnLatencyMs < 0) warnLatencyMs = Date.now() - injectedAt;
+      });
+    } catch (error) { caught = error; } finally { monitor.dispose(); }
+    return { warnLatencyMs, recoverLatencyMs: Date.now() - injectedAt, caught };
+  };
+
+  // Case 2: Healthy silent reasoning lasting 16.5s (> 15s!) after VPN/unrelated interface change under exact production defaults.
+  // MUST warn quickly (~5–8.5s) and MUST NOT terminate at 15s — completes on original worker (spawns === 1)!
+  const runLongReasoningAfterInterfaceChange = async () => {
+    let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
+    const monitor = new NetworkMonitor({ readInterfaces: () => ifaces, probe: async () => true });
+    let spawns = 0;
+    const runner = new AcpRunner(
+      "codex",
+      () => { spawns++; return spawnMockAgent(silentReasoningScript(16_500)); },
+      DEFAULT_ACP_RESILIENCE_POLICY.requestTimeoutMs,
+      DEFAULT_ACP_RESILIENCE_POLICY.promptTimeoutMs,
+      undefined,
+      monitor,
+    );
+    let injectedAt = 0;
+    let warnLatencyMs = -1;
+    try {
+      const result = await runner.run("Long silent reasoning", process.cwd(), route, undefined, event => {
+        if (event.kind === "activity" && event.category === "thinking" && !injectedAt) {
           injectedAt = Date.now();
-          ifaces = mode === "offline" ? {} : { eth0: [netIface("10.0.0.44")] };
+          ifaces = { wlan0: [netIface("192.168.1.10")], tun0: [netIface("10.8.0.5")] };
         }
         if (event.kind === "connection" && event.state === "stalled" && injectedAt && warnLatencyMs < 0) {
           warnLatencyMs = Date.now() - injectedAt;
         }
       });
-    } catch (error) {
-      caught = error;
-    } finally {
-      monitor.dispose();
-    }
-    const recoverLatencyMs = Date.now() - injectedAt;
-    return { warnLatencyMs, recoverLatencyMs, caught };
+      return { warnLatencyMs, totalMs: Date.now() - injectedAt, spawns, result };
+    } finally { monitor.dispose(); }
   };
 
-  const [offlineResult, changeResult] = await Promise.all([measure("offline"), measure("change")]);
+  // Case 3: Upstream probe failure with UNCHANGED interface/IP under exact production defaults (activeProbeIntervalMs = 15s).
+  // Detects degraded public connectivity around ~15–18s (vs 90s fixed!) WITHOUT falsely killing a functional provider stream!
+  const runUnchangedInterfaceDegradedProbe = async () => {
+    const ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
+    const monitor = new NetworkMonitor({ readInterfaces: () => ifaces, probe: async () => false });
+    let spawns = 0;
+    const runner = new AcpRunner(
+      "codex",
+      () => { spawns++; return spawnMockAgent(silentReasoningScript(18_500)); },
+      DEFAULT_ACP_RESILIENCE_POLICY.requestTimeoutMs,
+      DEFAULT_ACP_RESILIENCE_POLICY.promptTimeoutMs,
+      undefined,
+      monitor,
+    );
+    let startedAt = 0;
+    let warnLatencyMs = -1;
+    let warnDetail = "";
+    try {
+      const result = await runner.run("Blocked probe proxy", process.cwd(), route, undefined, event => {
+        if (event.kind === "activity" && event.category === "thinking" && !startedAt) startedAt = Date.now();
+        if (event.kind === "connection" && event.state === "stalled" && startedAt && warnLatencyMs < 0) {
+          warnLatencyMs = Date.now() - startedAt;
+          warnDetail = event.detail ?? "";
+        }
+      });
+      return { warnLatencyMs, warnDetail, spawns, result, availability: monitor.getSnapshot().availability };
+    } finally { monitor.dispose(); }
+  };
+
+  const [offlineResult, reasoningResult, degradedResult] = await Promise.all([
+    runConfirmedOffline(),
+    runLongReasoningAfterInterfaceChange(),
+    runUnchangedInterfaceDegradedProbe(),
+  ]);
 
   expect(offlineResult.caught).toBeInstanceOf(AgentRunError);
   expect((offlineResult.caught as AgentRunError).failure).toMatchObject({
     kind: "stream_stall", safeAutoRetry: false, interrupted: true, reconciliation: "session_reloaded",
   });
-  // Offline: warns within ~3.5s (poll + debounce), interrupts & reconciles around ~10–14s (vs 90s/180s!).
   expect(offlineResult.warnLatencyMs).toBeGreaterThanOrEqual(300);
   expect(offlineResult.warnLatencyMs).toBeLessThan(4_000);
   expect(offlineResult.recoverLatencyMs).toBeGreaterThanOrEqual(9_500);
   expect(offlineResult.recoverLatencyMs).toBeLessThan(16_000);
 
-  expect(changeResult.caught).toBeInstanceOf(AgentRunError);
-  expect((changeResult.caught as AgentRunError).failure).toMatchObject({
-    kind: "stream_stall", safeAutoRetry: false, interrupted: true, reconciliation: "session_reloaded",
-  });
-  // Interface change: warns around ~5–8.5s, interrupts & reconciles around ~15–20s (vs 90s/180s!).
-  expect(changeResult.warnLatencyMs).toBeGreaterThanOrEqual(4_500);
-  expect(changeResult.warnLatencyMs).toBeLessThan(9_000);
-  expect(changeResult.recoverLatencyMs).toBeGreaterThanOrEqual(14_500);
-  expect(changeResult.recoverLatencyMs).toBeLessThan(22_000);
-}, 30_000);
+  // >15s silent reasoning survived VPN/interface change on the original worker!
+  expect(reasoningResult.spawns).toBe(1);
+  expect(reasoningResult.result.completed).toBe(true);
+  expect(reasoningResult.result.result).toBe("Reasoned answer intact");
+  expect(reasoningResult.warnLatencyMs).toBeGreaterThanOrEqual(4_500);
+  expect(reasoningResult.warnLatencyMs).toBeLessThan(9_000);
+  expect(reasoningResult.totalMs).toBeGreaterThanOrEqual(16_000);
+
+  // Unchanged-interface upstream probe failure detected around 15–18s (vs 90s), treated as inconclusive, and did NOT kill the turn!
+  expect(degradedResult.spawns).toBe(1);
+  expect(degradedResult.result.completed).toBe(true);
+  expect(degradedResult.availability).toBe("inconclusive");
+  expect(degradedResult.warnDetail).toContain("inconclusive");
+  expect(degradedResult.warnLatencyMs).toBeGreaterThanOrEqual(14_000);
+  expect(degradedResult.warnLatencyMs).toBeLessThan(18_200);
+}, 35_000);

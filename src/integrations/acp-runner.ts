@@ -315,8 +315,8 @@ export class AcpRunner implements AgentRunner {
     let agySteered = false;
     let connectionState: AcpConnectionState = "connected";
     let lastProgressAt = Date.now();
-    let networkAlert: { kind: NetworkEventKind; at: number } | undefined;
-    let pendingNetworkAfterTool: NetworkEventKind | undefined;
+    let networkAlert: { kind: NetworkEventKind; confirmed: boolean; at: number } | undefined;
+    let pendingNetworkAfterTool: { kind: NetworkEventKind; confirmed: boolean } | undefined;
     const activeTools = new Set<string>();
     const steering = new Set<Promise<void>>();
     let updateChain = Promise.resolve();
@@ -507,7 +507,7 @@ export class AcpRunner implements AgentRunner {
             // If a network event occurred while a local tool ran, arm fast post-tool stream verification
             // once the last tool finishes so we never interrupt a healthy local tool mid-execution.
             if (hadActiveTools && activeTools.size === 0 && pendingNetworkAfterTool) {
-              networkAlert = { kind: pendingNetworkAfterTool, at: Date.now() };
+              networkAlert = { ...pendingNetworkAfterTool, at: Date.now() };
               pendingNetworkAfterTool = undefined;
             }
           }
@@ -770,26 +770,33 @@ export class AcpRunner implements AgentRunner {
       const tickMs = Math.min(500, Math.max(20, Math.floor(minThreshold / 4)));
       const unsubscribeNetwork = this.networkMonitor.subscribe(event => {
         if (!attemptActive || phase !== "live") return;
-        // Never kill or restart a worker solely because interfaces changed; arm faster supervision
-        // while protecting healthy active tools and pending user approvals.
+        // Never kill or restart a worker solely because interfaces changed or a public probe failed;
+        // protect active tools and pending user approvals, and distinguish suspected vs confirmed loss.
         if (activeTools.size > 0) {
-          pendingNetworkAfterTool = event.kind;
+          pendingNetworkAfterTool = { kind: event.kind, confirmed: event.confirmed };
           return;
         }
-        networkAlert = { kind: event.kind, at: Date.now() };
+        networkAlert = { kind: event.kind, confirmed: event.confirmed, at: Date.now() };
         if (pending.size > 0) return;
-        if (event.kind === "connectivity_lost" && connectionState !== "stalled") {
+        if (event.kind === "connectivity_lost" && event.confirmed && connectionState !== "stalled") {
           connectionState = "stalled";
           emit({
             kind: "connection",
             state: "stalled",
-            detail: "Network unavailable — waiting for connectivity or stream progress…",
+            detail: "Network offline — waiting for connectivity or stream progress…",
+          });
+        } else if (event.kind === "connectivity_degraded" && connectionState !== "stalled") {
+          connectionState = "stalled";
+          emit({
+            kind: "connection",
+            state: "stalled",
+            detail: "Connectivity check failed (inconclusive) — monitoring adapter stream…",
           });
         } else if (event.kind === "connectivity_restored" && connectionState === "stalled") {
           emit({
             kind: "connection",
             state: "stalled",
-            detail: "Network restored — checking adapter connection…",
+            detail: "Network restored — monitoring adapter stream…",
           });
         }
       });
@@ -825,33 +832,34 @@ export class AcpRunner implements AgentRunner {
                 return;
               }
 
-              // Adaptive post-network-event diagnostics (preserves the original stream if progress resumes).
+              // Adaptive post-network-event supervision:
+              // - Suspected signals (interface change, inconclusive public probe failure, restoration)
+              //   surface fast diagnostics without prematurely terminating healthy silent reasoning.
+              // - Only confirmed local link loss (`connectivity_lost` with confirmed === true) justifies
+              //   accelerated termination (`networkOfflineKillMs`), while still preserving the stream if progress arrives.
               if (networkAlert) {
                 const sinceAlertMs = now - networkAlert.at;
-                const adaptiveWarnMs = networkAlert.kind === "connectivity_lost" ? 0 : this.policy.networkChangeIdleTimeoutMs;
-                const adaptiveKillMs = networkAlert.kind === "connectivity_lost"
-                  ? this.policy.networkOfflineKillMs
-                  : this.policy.networkChangeStallKillMs;
+                const isConfirmedLinkLoss = networkAlert.kind === "connectivity_lost" && networkAlert.confirmed;
+                const adaptiveWarnMs = isConfirmedLinkLoss || networkAlert.kind === "connectivity_degraded"
+                  ? 0
+                  : this.policy.networkChangeIdleTimeoutMs;
                 if (sinceAlertMs >= adaptiveWarnMs && connectionState !== "stalled") {
                   connectionState = "stalled";
-                  const hostAvailability = this.networkMonitor.getSnapshot().availability;
                   emit({
                     kind: "connection",
                     state: "stalled",
-                    detail: hostAvailability === "offline"
-                      ? "Network unavailable — waiting for connectivity or stream progress…"
-                      : networkAlert.kind === "connectivity_restored"
-                        ? "Network restored — checking adapter connection…"
-                        : "Network changed — checking adapter connection…",
+                    detail: isConfirmedLinkLoss
+                      ? "Network offline — waiting for connectivity or stream progress…"
+                      : networkAlert.kind === "connectivity_degraded"
+                        ? "Connectivity check failed (inconclusive) — monitoring adapter stream…"
+                        : networkAlert.kind === "connectivity_restored"
+                          ? "Network restored — monitoring adapter stream…"
+                          : "Network changed — monitoring adapter stream…",
                   });
                 }
-                if (sinceAlertMs >= adaptiveKillMs) {
+                if (isConfirmedLinkLoss && sinceAlertMs >= this.policy.networkOfflineKillMs) {
                   stalled = true;
-                  reject(new Error(
-                    networkAlert.kind === "connectivity_lost"
-                      ? "ACP stream stalled after network connectivity loss"
-                      : "ACP stream stalled after network change",
-                  ));
+                  reject(new Error("ACP stream stalled after network connectivity loss"));
                   return;
                 }
               }
@@ -865,7 +873,9 @@ export class AcpRunner implements AgentRunner {
                   state: "stalled",
                   detail: hostAvailability === "online"
                     ? "Host network online, but agent stream stalled — monitoring adapter connection…"
-                    : "No stream progress from agent; monitoring adapter connection…",
+                    : hostAvailability === "inconclusive"
+                      ? "Public connectivity probe inconclusive; monitoring adapter stream…"
+                      : "No stream progress from agent; monitoring adapter connection…",
                 });
                 if (!secondaryProbeTriggered && this.policy.streamIdleTimeoutMs >= 1_000) {
                   secondaryProbeTriggered = true;
