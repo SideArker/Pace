@@ -1,4 +1,4 @@
-import type { ApprovalMode, Route, Task, Usage } from "../shared/types.js";
+import type { ApprovalMode, NoticeDurability, Route, SystemNoticeIntent, Task, Usage } from "../shared/types.js";
 import type { ContextMeasurement } from "../shared/types.js";
 import type {
   AcpConnectionState,
@@ -28,7 +28,7 @@ export type Progress = (
   | { kind: "prompt"; threadId: string; input: unknown[] }
   | { kind: "handoff"; text: string }
   | { kind: "steering"; steer?: (prompt: string) => Promise<void> }
-  | { kind: "status" | "error" | "thread" | "system"; text: string; severity?: string }
+  | { kind: "status" | "error" | "thread" | "system"; text: string; severity?: string; intent?: SystemNoticeIntent; durability?: NoticeDurability; dedupeKey?: string }
   | { kind: "message"; text: string; id?: string; completed?: boolean; content?: unknown[] }
   | { kind: "route"; route: Route }
   | { kind: "usage"; usage: Usage }

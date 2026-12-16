@@ -408,7 +408,7 @@ export class AcpRunner implements AgentRunner {
     const diagnostic = (method: string, reason = "unsupported") => {
       // Log method names only: payloads may contain credentials or binary data.
       const text = `ACP ${reason}: ${method}`;
-      if (phase === "live") emit({ kind: "system", text });
+      if (phase === "live") emit({ kind: "system", intent: "diagnostic", durability: "durable", dedupeKey: `diagnostic:${reason}:${method}`, text });
       else if (phase !== "done") diagnostics.push(text);
     };
     const elicitations = new Map<string, { id: string; url: string; completed: boolean; cancel?: () => void }>();
@@ -531,15 +531,12 @@ export class AcpRunner implements AgentRunner {
             if (childWasIdle.get(item.sessionId) && item.state?.state !== "idle") childWork.set(item.sessionId, (childWork.get(item.sessionId) ?? 0) + 1);
             childWasIdle.set(item.sessionId, item.state?.state === "idle");
             emit({ kind: "activity", id: `subagent:${item.sessionId}:${childWork.get(item.sessionId) ?? 0}`, category: "tool", title: item.title ?? `Subagent ${item.sessionId}`, detail: [item.description, item.state ? JSON.stringify(item.state) : undefined].filter(Boolean).join("\n"), data: item, completed: item.state?.state === "idle", outcome: item.state?.state === "idle" && "stopReason" in item.state && ["error", "max_tokens", "max_turn_requests", "cancelled", "refusal"].includes(String(item.state.stopReason ?? "")) ? "failure" : undefined });
-          } else if (update.sessionUpdate === "available_commands_update") {
-            emit({ kind: "activity", id: `${params.sessionId}:commands`, category: "tool", title: "Agent commands", detail: state.commands!.map(command => `/${command.name}${command.input ? ` ${JSON.stringify(command.input)}` : ""} — ${command.description}`).join("\n"), completed: true });
           }
           if (params.sessionId === activeSessionId && (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update")) {
             actualRoute = effectiveRoute(actualRoute, state.configOptions, state.currentModeId);
             if (context) context = { ...context, model: actualRoute.model };
             emit({ kind: "route", route: actualRoute });
           }
-          if (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update") emit({ kind: "activity", id: `${params.sessionId}:configuration`, category: "tool", title: "Agent configuration", detail: [state.currentModeId ? `Mode: ${state.currentModeId}` : "", ...(state.configOptions ?? []).map(option => `${option.name}: ${option.currentValue}`)].filter(Boolean).join("\n"), completed: true });
           return;
         }
         if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
@@ -590,7 +587,14 @@ export class AcpRunner implements AgentRunner {
             emit({ kind: "activity", id: key, category: update.sessionUpdate === "agent_thought_chunk" ? "thinking" : "tool", title: `[${params.sessionId}] ${update.sessionUpdate}`, detail: text, data: { ...update, content: childContent.get(key) }, completed: false });
           } else if (["plan", "plan_update", "plan_removed", "usage_update"].includes(update.sessionUpdate)) {
             emit({ kind: "activity", id: `${params.sessionId}:${"planId" in update ? update.planId : "plan" in update ? update.plan.planId : update.sessionUpdate}`, category: update.sessionUpdate === "usage_update" ? "tool" : "plan", title: `[${params.sessionId}] ${update.sessionUpdate}`, detail: JSON.stringify(update, null, 2), data: update, completed: update.sessionUpdate === "plan_removed" || update.sessionUpdate === "usage_update" });
-          } else if (update.sessionUpdate === "notice") emit({ kind: "system", severity: update.severity, text: `[${update.severity}] [${params.sessionId}] ${update.title} ${update.description ?? ""}` });
+          } else if (update.sessionUpdate === "notice") emit({
+            kind: "system",
+            severity: update.severity,
+            intent: "notice",
+            durability: update.severity === "debug" || update.severity === "trace" ? "transient" : "durable",
+            dedupeKey: `notice:${params.sessionId}:${update.severity ?? "unknown"}:${update.title}:${update.description ?? ""}`,
+            text: `[${update.severity}] [${params.sessionId}] ${update.title} ${update.description ?? ""}`,
+          });
           else diagnostic(update.sessionUpdate);
           return;
         }
@@ -647,7 +651,14 @@ export class AcpRunner implements AgentRunner {
           if (thought?.id !== id) { settleThought(); settleMessage(); }
           thought = { id, text: (thought?.text ?? "") + acpContentText(update.content), content: [...thought?.content ?? [], update.content] };
           emit({ kind: "activity", id, category: "thinking", title: "Thinking", detail: thought.text, data: { content: thought.content }, completed: false });
-        } else if (update.sessionUpdate === "notice") emit({ kind: "system", severity: update.severity, text: [`[${update.severity}] ${update.title}`, update.description].filter(Boolean).join(" — ") });
+        } else if (update.sessionUpdate === "notice") emit({
+          kind: "system",
+          severity: update.severity,
+          intent: "notice",
+          durability: update.severity === "debug" || update.severity === "trace" ? "transient" : "durable",
+          dedupeKey: `notice:${params.sessionId}:${update.severity ?? "unknown"}:${update.title}:${update.description ?? ""}`,
+          text: [`[${update.severity}] ${update.title}`, update.description].filter(Boolean).join(" — "),
+        });
         else if (update.sessionUpdate !== "agent_message_chunk" && update.sessionUpdate !== "agent_thought_chunk") diagnostic(update.sessionUpdate);
       };
     const clientApp = client({ name: "pace" })
@@ -664,7 +675,13 @@ export class AcpRunner implements AgentRunner {
       .onNotification(methods.client.auth.statusUpdate, ({ params }) => {
         const known = ["authenticated", "unauthenticated", "not_required"].includes(params.state) ? params.state : "unknown";
         emitConnection({ kind: "auth", state: known, accounts: params.accounts ?? [] });
-        emitConnection({ kind: "system", text: `Agent authentication: ${known}${known === "unauthenticated" ? ". Open /agents to sign in." : ""}` });
+        emitConnection({
+          kind: "system",
+          intent: "auth",
+          durability: known === "unauthenticated" ? "durable" : "transient",
+          dedupeKey: `auth:${known}`,
+          text: `Agent authentication: ${known}${known === "unauthenticated" ? ". Open /agents to sign in." : ""}`,
+        });
       })
       .onNotification("*", ({ method }) => { diagnostic(method); })
       .onRequest("*", ({ method }) => { diagnostic(method); throw RequestError.methodNotFound(method); })
@@ -973,8 +990,8 @@ export class AcpRunner implements AgentRunner {
         if (init.agentCapabilities?.mcpCapabilities?.http) {
           memory = new MemoryAccess(memoryOptions.scope, undefined, signal);
           try { memoryServer = await servePaceMemory(memory); mcpServers.push(memoryServer.config); }
-          catch (error) { await onProgress({ kind: "system", text: `Project memory unavailable: ${String(error)}` }); }
-        } else await onProgress({ kind: "system", text: "This agent does not expose HTTP MCP; project memory is unavailable." });
+          catch (error) { await onProgress({ kind: "system", intent: "memory", durability: "durable", dedupeKey: "memory:unavailable", text: `Project memory unavailable: ${String(error)}` }); }
+        } else await onProgress({ kind: "system", intent: "memory", durability: "durable", dedupeKey: "memory:no-http-mcp", text: "This agent does not expose HTTP MCP; project memory is unavailable." });
       }
       const externalMcp = await buildSessionMcpServers({
         agent: this.identity.agent as AcpAgent,
@@ -983,7 +1000,7 @@ export class AcpRunner implements AgentRunner {
         reservedNames,
       });
       mcpServers.push(...externalMcp.servers);
-      for (const notice of externalMcp.notices) await onProgress({ kind: "system", text: notice });
+      for (const notice of externalMcp.notices) await onProgress({ kind: "system", intent: "mcp", durability: "durable", dedupeKey: `mcp:${notice}`, text: notice });
       let state: { modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null; sessionId?: string };
       if (threadId) {
         if (!init.agentCapabilities?.loadSession) throw new Error("This ACP agent cannot resume the selected session");
@@ -1022,7 +1039,7 @@ export class AcpRunner implements AgentRunner {
         if (preferences) prompt += `\n\n${preferences}`;
         if (memory && memoryOptions?.recallQuery) {
           try { prompt += `\n\n${await memory.recall(memoryOptions.recallQuery, MEMORY_POLICY.recallBytes - Buffer.byteLength(preferences))}`; }
-          catch (error) { await onProgress({ kind: "system", text: `Project memory degraded: ${String(error)}. Continuing without recall.` }); }
+          catch (error) { await onProgress({ kind: "system", intent: "memory", durability: "durable", dedupeKey: "memory:degraded", text: `Project memory degraded: ${String(error)}. Continuing without recall.` }); }
         }
       }
       const current = prompt.split("\n\nCurrent user request:\n").at(-1)!;
@@ -1038,7 +1055,7 @@ export class AcpRunner implements AgentRunner {
       actualRoute = effectiveRoute(route, initialState.configOptions, initialState.currentModeId);
       phase = "live";
       emit({ kind: "thread", text: activeSessionId }); emit({ kind: "route", route: actualRoute });
-      for (const text of diagnostics.splice(0)) emit({ kind: "system", text });
+      for (const text of diagnostics.splice(0)) emit({ kind: "system", intent: "diagnostic", durability: "durable", dedupeKey: `diagnostic:${text}`, text });
       for (const event of setupEvents.splice(0)) emit(event);
       for (const sessionId of new Set([...sessionStates.keys(), ...removedPlansBySession.keys()])) {
         const snapshot = sessionStates.get(sessionId) ?? newAcpState();

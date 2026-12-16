@@ -87,9 +87,9 @@ describe("activity transcript", () => {
     const first = render();
     expect(first).toContain("• Thinking");
     expect(first).not.toContain("Ran:");
-    expect(first).toContain("■ ◆ PS(rg -n foo src) ...");
+    expect(first).toContain("✓ PS(rg -n foo src) ...");
     expect(first).not.toContain("Output");
-    expect(render(true)).toContain("■ ◆ Thought");
+    expect(render(true)).toContain("✓ Thought");
   });
 
   it("renders clarification question and user response with distinct styling", () => {
@@ -156,7 +156,7 @@ describe("activity transcript", () => {
     expect(output).toContain("Second clue");
     expect(output).toContain("Bash(rg foo)");
     expect(output).toContain("After command");
-    expect(output.match(/◆ Thought/g)).toHaveLength(2);
+    expect(output.match(/✓ Thought/g)).toHaveLength(2);
   });
 
   it("collapses command, diff, and reasoning details until expanded", () => {
@@ -189,8 +189,8 @@ describe("activity transcript", () => {
       ], outputsExpanded: false, detailsExpanded: false,
     }), { columns: 80 });
     expect(output).toContain("Thought for 2.3 seconds, 42 tokens");
-    expect(output).toContain("■ ◆ Bash(false)");
-    expect(output).toContain("■ ◆ Edit(src/file.ts)");
+    expect(output).toContain("✖ Bash(false)");
+    expect(output).toContain("✓ Edit(src/file.ts)");
   });
 
   it("updates active thinking in tenths of a second and keeps completed time fixed", () => {

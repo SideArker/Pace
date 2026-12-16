@@ -29,9 +29,11 @@ it('renders ACP kinds consistently in live, saved public, and saved legacy activ
       recordPublicProgress(session, attempt, event);
       transcript.activityFor(session.id, event);
     });
-    const render = (rows: Line[]) => renderToString(React.createElement(Transcript, { lines: rows, outputsExpanded: false, detailsExpanded: false, width: 100 }), { columns: 100 });
+    const render = (rows: Line[], expanded: boolean) => renderToString(React.createElement(Transcript, { lines: rows, outputsExpanded: expanded, detailsExpanded: expanded, width: 100 }), { columns: 100 });
     const assertLabels = (rows: Line[]) => {
-      const output = render(rows);
+      const collapsed = render(rows, false);
+      expect(collapsed).toContain('+6 Actions · Expand');
+      const output = render(rows, true);
       for (const label of ['Read', 'Edit', 'Delete', 'Move', 'Search', 'Execute', 'Think', 'Fetch', 'Switch mode', 'Tool']) expect(output).toContain(`${label}(File)`);
       expect(rows.filter(row => row.activity?.toolKind === 'read')).toHaveLength(2);
     };

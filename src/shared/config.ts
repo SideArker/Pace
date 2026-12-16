@@ -143,6 +143,8 @@ export function parseConfig(value: unknown): Config {
     throw new Error("autoLaunchSkills must be a list of up to 32 skill names");
   if (value.colorScheme !== undefined && !COLOR_SCHEMES.includes(value.colorScheme as ColorScheme))
     throw new Error(`colorScheme must be ${COLOR_SCHEMES.join(", ")}`);
+  if (value.uiMode !== undefined && value.uiMode !== "fullscreen" && value.uiMode !== "inline")
+    throw new Error("uiMode must be fullscreen or inline");
   if (value.seasonalThemeApplied !== undefined && typeof value.seasonalThemeApplied !== "string")
     throw new Error("seasonalThemeApplied must be a string");
   let usageDisplay: UsageDisplayConfig | undefined;
@@ -165,6 +167,7 @@ export function parseConfig(value: unknown): Config {
   }
   return {
     schemaVersion: 2,
+    ...(value.uiMode ? { uiMode: value.uiMode as Config["uiMode"] } : {}),
     colorScheme: (value.colorScheme ?? "christmas") as Config["colorScheme"],
     seasonalThemeApplied: value.seasonalThemeApplied as string | undefined,
     models: [...new Map([...models.filter(item => item.backend === "app-server"), ...models.filter(item => item.backend !== "app-server")].map(item => {

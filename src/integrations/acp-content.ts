@@ -23,12 +23,21 @@ export function acpContentText(content: ContentBlock): string {
     case "resource": return "text" in content.resource ? `${content.resource.uri}\n${content.resource.text}` : `[Resource: ${content.resource.uri} (${content.resource.mimeType ?? "binary"})]`;
     case "image": return `[Image: ${content.mimeType}${content.uri ? ` — ${content.uri}` : ""}]`;
     case "audio": return `[Audio: ${content.mimeType}]`;
+    default: {
+      const unknownBlock = content as { type?: unknown };
+      return `[Unsupported ACP content: ${typeof unknownBlock.type === "string" ? unknownBlock.type : "unknown"}]`;
+    }
   }
 }
 export function acpToolDetail(content: ToolCallContent[]): string {
-  return content.map(item => item.type === "diff" ? acpDiff(item)
-    : item.type === "content" ? acpContentText(item.content)
-    : item.type === "terminal" ? `Terminal: ${item.terminalId}` : `Session: ${item.sessionId}`).join("\n");
+  return content.map(item => {
+    if (item.type === "diff") return acpDiff(item);
+    if (item.type === "content") return acpContentText(item.content);
+    if (item.type === "terminal") return `Terminal: ${item.terminalId}`;
+    if ("sessionId" in item && typeof item.sessionId === "string") return `Session: ${item.sessionId}`;
+    const unknownItem = item as { type?: unknown };
+    return `[Unsupported ACP tool content: ${typeof unknownItem.type === "string" ? unknownItem.type : "unknown"}]`;
+  }).join("\n");
 }
 export function acpToolPresentation(tool: ToolCallUpdate): string {
   return [tool.name ? `Tool: ${tool.name}` : "", ...(tool.locations ?? []).map(location => `${location.path}${location.line == null ? "" : `:${location.line}`}`),

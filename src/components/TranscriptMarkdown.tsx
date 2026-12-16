@@ -148,9 +148,15 @@ export function MarkdownText({ source, color, width = 72 }: { source: string; co
     const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       const marker = fence[1]!;
+      const language = fence[2]!.trim();
       const code: string[] = [];
       while (++i < lines.length && !new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`).test(lines[i]!)) code.push(lines[i]!);
-      blocks.push(<Box key={i} borderLeft borderStyle="single" borderTop={false} borderRight={false} borderBottom={false} borderColor={theme.border} paddingLeft={1} width={maxWidth}><Text color={theme.warning}>{code.join("\n") || " "}</Text></Box>);
+      blocks.push(
+        <Box key={i} flexDirection="column" paddingLeft={2} width={maxWidth}>
+          {language ? <Text color={theme.dim}>{language}</Text> : null}
+          <Text color={theme.warning}>{code.join("\n") || " "}</Text>
+        </Box>,
+      );
       continue;
     }
     const table = tableAt(lines, i);

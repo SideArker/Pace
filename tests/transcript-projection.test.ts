@@ -1,0 +1,143 @@
+import React from "react";
+import { renderToString } from "ink";
+import { describe, expect, it } from "vitest";
+import { acpContentText, acpToolDetail } from "../src/integrations/acp-content.js";
+import { Transcript } from "../src/components/Transcript.js";
+import { TranscriptHistory } from "../src/components/transcript-history.js";
+import {
+  buildViewportSlice,
+  projectTranscript,
+  searchTranscriptBlocks,
+  type TranscriptLine,
+} from "../src/ui/features/transcript-projection.js";
+
+function activity(id: number, label: string, overrides: Partial<NonNullable<TranscriptLine["activity"]>> = {}, extra: Partial<TranscriptLine> = {}): TranscriptLine {
+  return {
+    id,
+    role: "activity",
+    sourceId: `tool-${id}`,
+    text: label,
+    spaceBefore: false,
+    activity: { category: "tool", toolKind: "read", completed: true, outcome: "success", ...overrides },
+    ...extra,
+  };
+}
+
+describe("shared transcript projection", () => {
+  it("shows 5 latest completed actions plus active, failed, and pending-approval actions and collapses older ones behind +N Actions", () => {
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "you", text: "Inspect repo", spaceBefore: false },
+      activity(2, "src/a.ts"),
+      activity(3, "src/b.ts", { outcome: "failure" }),
+      activity(4, "src/c.ts"),
+      activity(5, "src/d.ts", {}, { pendingApproval: true }),
+      activity(6, "src/e.ts"),
+      activity(7, "src/f.ts"),
+      activity(8, "src/g.ts"),
+      activity(9, "src/h.ts"),
+      activity(10, "src/i.ts"),
+      activity(11, "src/running.ts", { completed: false, outcome: undefined }),
+      { id: 12, role: "codex", text: "Inspection finished.", spaceBefore: false },
+      activity(13, "src/after.ts"),
+    ];
+
+    const blocks = projectTranscript(lines);
+    expect(blocks.map(b => b.kind)).toEqual(["entry", "activity-group", "entry", "activity-group"]);
+
+    const firstGroup = blocks[1]!;
+    if (firstGroup.kind !== "activity-group") throw new Error("Expected activity group");
+    expect(firstGroup.hiddenCount).toBe(2);
+    expect(firstGroup.hiddenItems.map(i => i.line.text)).toEqual(["src/a.ts", "src/c.ts"]);
+    expect(firstGroup.visibleItems.map(i => i.line.text)).toEqual([
+      "src/b.ts",
+      "src/d.ts",
+      "src/e.ts",
+      "src/f.ts",
+      "src/g.ts",
+      "src/h.ts",
+      "src/i.ts",
+      "src/running.ts",
+    ]);
+
+    const expandedBlocks = projectTranscript(lines, { expandedGroupKeys: new Set([firstGroup.key]) });
+    const expandedGroup = expandedBlocks[1]!;
+    if (expandedGroup.kind !== "activity-group") throw new Error("Expected activity group");
+    expect(expandedGroup.hiddenCount).toBe(0);
+    expect(expandedGroup.visibleItems).toHaveLength(10);
+
+    const rendered = renderToString(React.createElement(Transcript, {
+      lines,
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 90,
+    }), { columns: 90 });
+    expect(rendered).toContain("+2 Actions · Expand");
+    expect(rendered).not.toContain("src/a.ts");
+    expect(rendered).toContain("src/b.ts");
+    expect(rendered).toContain("src/d.ts");
+    expect(rendered).toContain("src/running.ts");
+  });
+
+  it("excludes transient lines, deduplicates keyed system notices, and preserves legacy question rows", () => {
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "info", text: "Color scheme: violet.", spaceBefore: false, durability: "transient" },
+      { id: 2, role: "system", text: "MCP skipped", spaceBefore: false, noticeKey: "mcp:skipped" },
+      { id: 3, role: "system", text: "MCP skipped", spaceBefore: false, noticeKey: "mcp:skipped" },
+      { id: 4, role: "info", text: "Which mode?\nYou: Full access", spaceBefore: false },
+    ];
+    const blocks = projectTranscript(lines);
+    expect(blocks).toHaveLength(2);
+    expect(blocks.map(b => b.kind === "entry" ? b.line.text : "")).toEqual([
+      "MCP skipped",
+      "Which mode?\nYou: Full access",
+    ]);
+  });
+
+  it("groups consecutive completed activities before Static in inline history without blocking late updates", () => {
+    const history = new TranscriptHistory();
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "you", text: "Check files", spaceBefore: false },
+      ...Array.from({ length: 7 }, (_, i) => activity(i + 2, `file-${i}.ts`)),
+      { id: 9, role: "codex", text: "All checked.", spaceBefore: false },
+    ];
+    const result = history.update(lines);
+    expect(result.live).toEqual([]);
+    expect(result.history).toHaveLength(3);
+    expect(result.history[1]).toHaveLength(7);
+  });
+
+  it("preserves scroll anchor across resize and supports search matching", () => {
+    const lines: TranscriptLine[] = Array.from({ length: 20 }, (_, i) => ({
+      id: i + 1,
+      role: i % 2 === 0 ? "you" : "codex",
+      text: `Message ${i + 1} ${"word ".repeat(12)}MARKER_${i + 1}`,
+      spaceBefore: i > 0,
+    }));
+    const blocks = projectTranscript(lines);
+    const initial = buildViewportSlice(blocks, 80, 8, { autoFollow: false, anchorBlockKey: blocks[6]!.key, anchorLineOffset: 0 });
+    expect(initial.anchorBlockKey).toBe(blocks[6]!.key);
+    const resized = buildViewportSlice(blocks, 48, 10, {
+      autoFollow: false,
+      anchorBlockKey: initial.anchorBlockKey,
+      anchorLineOffset: initial.anchorLineOffset,
+    });
+    expect(resized.anchorBlockKey).toBe(blocks[6]!.key);
+    expect(searchTranscriptBlocks(blocks, "MARKER_12")).toEqual([blocks[11]!.key]);
+  });
+
+  it("explicitly represents unsupported ACP content and tool-content types without dropping them", () => {
+    expect(acpContentText({ type: "future_widget" } as never)).toContain("Unsupported ACP content: future_widget");
+    expect(acpToolDetail([{ type: "future_tool_block" } as never])).toContain("Unsupported ACP tool content: future_tool_block");
+  });
+
+  it("renders fenced code blocks without a decorative vertical bar while preserving genuine pipe operators", () => {
+    const rendered = renderToString(React.createElement(Transcript, {
+      lines: [{ id: 1, role: "codex", text: "```ts\nconst mask = flags | enabled;\n```", spaceBefore: false }],
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 80,
+    }), { columns: 80 });
+    expect(rendered).toContain("const mask = flags | enabled;");
+    expect(rendered).not.toContain("│");
+  });
+});

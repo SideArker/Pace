@@ -33,7 +33,7 @@ it('shares tool semantics, preserves lifecycle, message boundaries, effective co
   expect(events.filter(e => e.kind === 'activity' && e.id.endsWith(':communication:one')).at(-1)).toMatchObject({ detail: 'Hello world!' });
   expect(result.route?.model).toBe('changed-model');
   expect(result.context).toMatchObject({ model: 'changed-model', cost: { amount: 1.25, currency: 'USD' } });
-  expect(events).toContainEqual({ kind: 'system', severity: 'warning', text: '[warning] Notice' });
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'system', severity: 'warning', text: '[warning] Notice', intent: 'notice', durability: 'durable' }));
   expect(events.find(e => e.kind === 'auth')).toMatchObject({ accounts: [{ label: 'Provider', active: true, email: 'PRIVATE_ACCOUNT' }] });
   expect(events.filter(e => e.kind === 'userMessage').map(e => e.text)).toEqual(['First ', 'First user', 'Second user']);
   expect(events.filter(e => e.kind === 'tasks').at(-1)).toMatchObject({ items: [{ priority: 'high', status: 'in_progress' }, { priority: 'low', status: 'pending' }] });

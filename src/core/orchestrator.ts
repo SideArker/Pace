@@ -135,7 +135,7 @@ export class Orchestrator {
     await this.store.recoverInterruptedAttempts(session, activateOnSave);
     const effectiveMemory = await resolveMemory(session.projectPath, this.store.baseDir);
     const memoryMessage = initializeMemory(session, effectiveMemory);
-    if (memoryMessage) onProgress({ kind: "system", text: memoryMessage });
+    if (memoryMessage) onProgress({ kind: "system", intent: "memory", durability: "durable", dedupeKey: `memory:${memoryMessage}`, text: memoryMessage });
     await requiredSave(this.store, session, activateOnSave);
     const preparedSkills = await prepareTurnSkills({ prompt, session, config, store: this.store, activateOnSave, startedAt });
     if ("outcome" in preparedSkills) return preparedSkills.outcome;
@@ -185,12 +185,12 @@ export class Orchestrator {
     const runner = tracedRunner(this.runner, trace);
     const secretValues: string[] = [];
     const systemMessages: string[] = memoryMessage ? [memoryMessage] : [];
-    if (memoryMessage) publicSystems.push({ id: randomUUID(), at: publicAt(session.activeTask?.id ?? session.id), role: "main", kind: "system", text: memoryMessage });
+    if (memoryMessage) publicSystems.push({ id: randomUUID(), at: publicAt(session.activeTask?.id ?? session.id), role: "main", kind: "system", intent: "memory", durability: "durable", dedupeKey: `memory:${memoryMessage}`, text: memoryMessage });
     const answeredQuestions: { question: string; answer: string }[] = [];
     const systemMessage = (text: string) => {
       systemMessages.push(text);
-      publicSystems.push({ id: randomUUID(), at: publicAt(session.activeTask?.id ?? session.id), role: "main", kind: "system", text });
-      onProgress({ kind: "system", text });
+      publicSystems.push({ id: randomUUID(), at: publicAt(session.activeTask?.id ?? session.id), role: "main", kind: "system", intent: "routing", durability: "durable", text });
+      onProgress({ kind: "system", intent: "routing", durability: "durable", text });
     };
     const { choose } = createTurnRouting({
       vex: this.vex, session, prompts, verifierTurn, routing, save, onProgress, signal, trace,
