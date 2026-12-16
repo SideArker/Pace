@@ -26,6 +26,7 @@ import {
   removeMcpServer,
   resolveBoundCredential,
   setMcpServerCredentials,
+  setMcpTxUnlinkHookForTesting,
   setMcpWriteHookForTesting,
   updateMcpServer,
   withMcpLock,
@@ -34,6 +35,7 @@ import {
 const dirs: string[] = [];
 afterEach(async () => {
   setMcpWriteHookForTesting(undefined);
+  setMcpTxUnlinkHookForTesting(undefined);
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
@@ -487,6 +489,64 @@ it("preserves WAL journal when rollback or post-rename steps fail and recovers c
   expect(existsSync(txFile)).toBe(false);
   expect(await readFile(regFile, "utf8")).toBe(baselineReg);
   expect(await readFile(credFile, "utf8")).toBe(baselineCreds);
+
+  // 4. WAL recovery MUST fail closed if `.mcp-tx.json` removal fails — blocking all subsequent mutations & reads!
+  setMcpTxUnlinkHookForTesting(async () => {
+    throw new Error("Simulated EPERM unlinking .mcp-tx.json");
+  });
+  await expect(addMcpServer({
+    name: "wal-unlink-stuck",
+    transport: { type: "http", url: "https://wal-unlink.example.com/mcp" },
+    headers: { Authorization: "Bearer wal-unlink-sec" },
+  }, base)).rejects.toThrow(McpStorageError);
+  expect(existsSync(txFile)).toBe(true);
+
+  // Subsequent mutations AND reads MUST fail closed while the stale journal remains on disk!
+  await expect(addMcpServer({
+    name: "must-block-while-wal-stuck",
+    transport: { type: "stdio", command: "/usr/bin/node", args: [] },
+  }, base)).rejects.toThrow(McpStorageError);
+  await expect(readConsistentMcpSnapshot(base)).rejects.toThrow(McpStorageError);
+  expect((await readFile(regFile, "utf8"))).not.toContain("must-block-while-wal-stuck");
+
+  // Once journal removal succeeds again, recovery cleans `.mcp-tx.json` and mutations resume safely.
+  setMcpTxUnlinkHookForTesting(undefined);
+  const recoveredSnap = await readConsistentMcpSnapshot(base);
+  expect(recoveredSnap.registry.servers.some(s => s.name === "wal-unlink-stuck")).toBe(true);
+  expect(existsSync(txFile)).toBe(false);
+  const afterRecoveryAdded = await addMcpServer({
+    name: "allowed-after-wal-cleared",
+    transport: { type: "stdio", command: "/usr/bin/node", args: [] },
+  }, base);
+  expect(afterRecoveryAdded.name).toBe("allowed-after-wal-cleared");
+
+  // 5. Post-rollback WAL unlink failure MUST also fail closed and block subsequent mutations until cleaned!
+  let failOnceOnReg = true;
+  setMcpWriteHookForTesting(async (filePath, content, mode, onCommitted) => {
+    if (filePath === regFile && failOnceOnReg) {
+      failOnceOnReg = false;
+      throw new Error("Simulated EIO before registry rename");
+    }
+    await rawWrite(filePath, content, { encoding: "utf8", mode });
+    onCommitted?.();
+  });
+  setMcpTxUnlinkHookForTesting(async () => {
+    throw new Error("Simulated EROFS removing WAL after rollback");
+  });
+  await expect(addMcpServer({
+    name: "rollback-unlink-fail",
+    transport: { type: "http", url: "https://rb-unlink.example.com/mcp" },
+    headers: { Authorization: "Bearer rb-unlink-sec" },
+  }, base)).rejects.toThrow(McpStorageError);
+  setMcpWriteHookForTesting(undefined);
+  expect(existsSync(txFile)).toBe(true);
+  await expect(addMcpServer({
+    name: "blocked-by-rollback-wal",
+    transport: { type: "stdio", command: "/usr/bin/node", args: [] },
+  }, base)).rejects.toThrow(McpStorageError);
+  setMcpTxUnlinkHookForTesting(undefined);
+  await loadMcpRegistry(base);
+  expect(existsSync(txFile)).toBe(false);
 });
 
 it("migrates Codex config.toml non-destructively, preserves public HTTP servers without false OAuth, and reports unsupported options", async () => {

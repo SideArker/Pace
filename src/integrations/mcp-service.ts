@@ -150,6 +150,7 @@ export async function ensureFreshMcpOAuthTokens(
     nowMs?: number;
     timeoutMs?: number;
     fetchFn?: typeof fetch;
+    expectedRevision?: number;
   } = {},
 ): Promise<RefreshResult> {
   if (record.transport.type === "stdio") return { status: "none" };
@@ -165,13 +166,15 @@ export async function ensureFreshMcpOAuthTokens(
     return { status: "valid", tokens: credential.oauthTokens };
   }
   const staleAccessToken = credential.oauthTokens.access_token;
+  const callerRevision = options.expectedRevision ?? credential.revision ?? serverCredentialRevision(record);
   const expectedBinding = mcpCredentialBinding(record);
-  const flightKey = JSON.stringify([mcpBaseDir(options.baseDir), expectedBinding.serverId, expectedBinding.endpoint, staleAccessToken]);
+  const flightKey = JSON.stringify([mcpBaseDir(options.baseDir), expectedBinding.serverId, expectedBinding.endpoint, staleAccessToken, callerRevision]);
 
   let pending = inflightRefreshes.get(flightKey);
   if (!pending) {
     pending = (async (): Promise<RefreshResult> => {
-      // Check fresh storage snapshot first in case another process already rotated/refreshed this token.
+      // Check fresh storage snapshot first: adopt valid newer tokens from another winner,
+      // but NEVER rebase stale credentials onto a concurrent writer's revision.
       const latestSnap = await readConsistentMcpSnapshot(options.baseDir);
       const latestRecord = latestSnap.registry.servers.find(s => s.id === expectedBinding.serverId);
       if (!latestRecord || latestRecord.transport.type === "stdio" || mcpCredentialBinding(latestRecord).endpoint !== expectedBinding.endpoint || latestRecord.transport.type !== expectedBinding.transportType) {
@@ -181,10 +184,25 @@ export async function ensureFreshMcpOAuthTokens(
           reason: `MCP server "${record.name}" changed or was removed; reauthorize the updated configuration.`,
         };
       }
-      const expectedRevision = serverCredentialRevision(latestRecord);
+      const latestRevision = serverCredentialRevision(latestRecord);
       const latestCred = resolveBoundCredential(latestRecord, latestSnap.creds).credential;
+      if (latestRevision !== callerRevision) {
+        if (
+          latestCred?.oauthTokens?.access_token &&
+          latestCred.oauthTokens.access_token !== staleAccessToken &&
+          !isOAuthTokenExpired(latestCred.oauthTokens, options.nowMs ?? Date.now())
+        ) {
+          return { status: "refreshed", tokens: latestCred.oauthTokens };
+        }
+        return {
+          status: "auth_required",
+          stale: true,
+          reason: `OAuth credentials for "${record.name}" were updated or cleared concurrently (revision ${latestRevision} !== ${callerRevision}); run 'pace mcp login ${record.name}'.`,
+        };
+      }
+      const expectedRevision = callerRevision;
       if (!latestCred?.oauthTokens?.access_token) {
-        return { status: "auth_required", reason: `OAuth credentials for "${record.name}" were cleared; run 'pace mcp login ${record.name}'.` };
+        return { status: "auth_required", stale: true, reason: `OAuth credentials for "${record.name}" were cleared; run 'pace mcp login ${record.name}'.` };
       }
       if (!isOAuthTokenExpired(latestCred.oauthTokens, options.nowMs ?? Date.now())) {
         return { status: "refreshed", tokens: latestCred.oauthTokens };
@@ -310,7 +328,9 @@ export async function ensureFreshMcpOAuthTokens(
           }
         }
         let clearedRevision: number | undefined;
+        let clearedAttempted = false;
         if (/invalid_grant|invalid_token|invalid_client|unauthorized|\b400\b|\b401\b/i.test(`${errorCode} ${rawMsg}`)) {
+          clearedAttempted = true;
           await clearMcpServerOAuth(record.name, options.baseDir, {
             expectedBinding,
             expectedRevision,
@@ -323,6 +343,7 @@ export async function ensureFreshMcpOAuthTokens(
         const safeMsg = redactMcpSecrets(rawMsg, collectKnownSecrets(record, activeCred));
         return {
           status: "auth_required",
+          ...(clearedAttempted && clearedRevision === undefined ? { stale: true } : {}),
           ...(clearedRevision !== undefined ? { revision: clearedRevision } : {}),
           reason: `OAuth token refresh failed for "${record.name}" (${safeMsg.slice(0, 140)}); run 'pace mcp login ${record.name}'.`,
         };
@@ -797,6 +818,7 @@ export async function loginMcpServer(
           baseDir: options.baseDir,
           signal: abortCtrl.signal,
           fetchFn: fetchWithAbort,
+          expectedRevision,
         });
         if (refreshed.status === "refreshed") {
           return `Refreshed OAuth credentials for "${name}". Credentials saved securely in Pace.`;

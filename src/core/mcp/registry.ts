@@ -200,11 +200,35 @@ export async function withMcpLock<T>(baseDir: string | undefined, fn: () => Prom
 }
 
 type WriteFileHook = (filePath: string, content: string, mode: number, onCommitted?: () => void) => Promise<void>;
+type UnlinkHook = (filePath: string) => Promise<void>;
 let testWriteHook: WriteFileHook | undefined;
+let testTxUnlinkHook: UnlinkHook | undefined;
 
 /** Test-only hook to simulate partial write failures or process interruption in dual-file transactions. */
 export function setMcpWriteHookForTesting(hook?: WriteFileHook): void {
   testWriteHook = hook;
+}
+
+/** Test-only hook to simulate WAL journal removal failures during commit, rollback, or crash recovery. */
+export function setMcpTxUnlinkHookForTesting(hook?: UnlinkHook): void {
+  testTxUnlinkHook = hook;
+}
+
+async function removeMcpTxJournal(txPath: string): Promise<void> {
+  try {
+    if (testTxUnlinkHook) {
+      await testTxUnlinkHook(txPath);
+    } else {
+      await unlink(txPath);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new McpStorageError(
+      `Cannot remove Pace MCP transaction journal ${txPath}: ${error instanceof Error ? error.message : String(error)}. Refusing subsequent MCP operations while a stale journal remains on disk.`,
+      txPath,
+      error,
+    );
+  }
 }
 
 async function writeAtomicSecure(filePath: string, content: string, mode = 0o600, onCommitted?: () => void): Promise<void> {
@@ -356,7 +380,7 @@ async function recoverPendingMcpTxLocked(baseDir: string | undefined): Promise<v
   if (tx.reg !== undefined) {
     await writeAtomicSecure(mcpRegistryPath(baseDir), tx.reg, 0o600);
   }
-  await unlink(txPath).catch(() => {});
+  await removeMcpTxJournal(txPath);
 }
 
 async function withMcpTransaction<T>(
@@ -406,7 +430,7 @@ async function withMcpTransaction<T>(
         await writeAtomicSecure(regPath, nextRegRaw, 0o600, () => { regCommitted = true; });
       }
       if (dual) {
-        await unlink(txPath).catch(() => {});
+        await removeMcpTxJournal(txPath);
       }
       return outcome.result;
     } catch (error) {
@@ -435,7 +459,15 @@ async function withMcpTransaction<T>(
         }
       }
       if (dual && rollbackConsistent) {
-        await unlink(txPath).catch(() => {});
+        try {
+          await removeMcpTxJournal(txPath);
+        } catch (unlinkErr) {
+          throw new McpStorageError(
+            `${error instanceof Error ? error.message : String(error)}; additionally could not remove journal ${txPath} (${unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr)}).`,
+            txPath,
+            unlinkErr,
+          );
+        }
       }
       throw error;
     }
@@ -966,7 +998,6 @@ export async function clearMcpServerOAuth(
     const currentRevision = record ? serverCredentialRevision(record) : 0;
     if (options.expectedRevision !== undefined && record && currentRevision !== options.expectedRevision) {
       if (options.ignoreStale) {
-        options.onResultRevision?.(currentRevision);
         return { result: false };
       }
       throw new McpStaleMutationError(
@@ -980,7 +1011,6 @@ export async function clearMcpServerOAuth(
       const curTok = existing?.oauthTokens?.access_token;
       if (curTok && curTok !== options.expectedOAuthAccessToken) {
         if (options.ignoreStale) {
-          options.onResultRevision?.(currentRevision);
           return { result: false };
         }
         throw new McpStaleMutationError(`OAuth credentials for "${name}" were replaced concurrently; rejecting stale clear.`);
@@ -1005,24 +1035,29 @@ export async function clearMcpServerOAuth(
 
     let saveRegistry = false;
     let nextRevision = currentRevision;
-    if (record && (hadOAuth || (options.setRequiresReauth && !record.requiresReauth && record.transport.type !== "stdio"))) {
-      nextRevision = hadOAuth ? currentRevision + 1 : currentRevision;
-      if (hadOAuth && creds.credentials[key]) {
+    let requiresReauthChanged = false;
+    // Always advance credentialRevision when clearing/logging out on an existing record,
+    // even when no OAuth credentials were persisted yet, so in-flight logins/refreshes cannot race past logout.
+    if (record) {
+      nextRevision = currentRevision + 1;
+      if (creds.credentials[key]) {
         creds.credentials[key] = { ...creds.credentials[key]!, revision: nextRevision };
+        saveCredentials = true;
       }
       const nextRecord: McpServerRecord = {
         ...record,
-        ...(hadOAuth ? { credentialRevision: nextRevision } : {}),
+        credentialRevision: nextRevision,
         updatedAt: new Date().toISOString(),
       };
-      if (options.setRequiresReauth && nextRecord.transport.type !== "stdio") {
+      if (options.setRequiresReauth && nextRecord.transport.type !== "stdio" && !nextRecord.requiresReauth) {
         nextRecord.requiresReauth = true;
+        requiresReauthChanged = true;
       }
       registry.servers[idx] = nextRecord;
       saveRegistry = true;
     }
     options.onResultRevision?.(nextRevision);
-    return { saveCredentials, saveRegistry, result: hadOAuth || saveRegistry };
+    return { saveCredentials, saveRegistry, result: hadOAuth || requiresReauthChanged };
   });
 }
 

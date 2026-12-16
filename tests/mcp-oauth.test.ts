@@ -573,4 +573,62 @@ it("enforces credential revision CAS across OAuth login, refresh, logout, and cr
 
   const afterCrossProcLogout = (await getMcpServer("cas-srv", base))!;
   expect(resolveBoundCredential(afterCrossProcLogout, await loadMcpCredentials(base)).credential?.oauthTokens).toBeUndefined();
+
+  // 6. Logout MUST invalidate an in-flight login even BEFORE any OAuth credentials have been persisted yet!
+  await addMcpServer({
+    name: "fresh-logout-race",
+    transport: { type: "http", url: fixture.mcpUrl },
+  }, base);
+  let loggedOutBeforeAnyPersist = false;
+  await expect(loginMcpServer("fresh-logout-race", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    fetchFn: async (input, init) => {
+      if (!loggedOutBeforeAnyPersist) {
+        loggedOutBeforeAnyPersist = true;
+        // Confirm zero OAuth credentials exist yet when logout fires mid-flight.
+        const recNow = (await getMcpServer("fresh-logout-race", base))!;
+        expect(resolveBoundCredential(recNow, await loadMcpCredentials(base)).credential).toBeUndefined();
+        const revBeforeLogout = serverCredentialRevision(recNow);
+        const logoutMsg = await logoutMcpServer("fresh-logout-race", base);
+        expect(logoutMsg).toContain("No stored Pace OAuth credentials");
+        expect(serverCredentialRevision((await getMcpServer("fresh-logout-race", base))!)).toBe(revBeforeLogout + 1);
+      }
+      return fetch(input, init);
+    },
+    onAuthorizationUrl: async authUrl => completeAuthCallback(authUrl, "fresh-after-empty-logout"),
+  })).rejects.toThrow(McpStaleMutationError);
+  expect(loggedOutBeforeAnyPersist).toBe(true);
+  const freshAfterRace = (await getMcpServer("fresh-logout-race", base))!;
+  expect(resolveBoundCredential(freshAfterRace, await loadMcpCredentials(base)).credential?.oauthTokens).toBeUndefined();
+
+  // 7. Never rebase stale operations onto a concurrent writer's revision (stale refresh against newly stored expired token).
+  await loginMcpServer("fresh-logout-race", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    onAuthorizationUrl: async authUrl => completeAuthCallback(authUrl, "rebase-seed-1"),
+  });
+  const snapAtR1 = (await getMcpServer("fresh-logout-race", base))!;
+  const credAtR1 = resolveBoundCredential(snapAtR1, await loadMcpCredentials(base)).credential!;
+  const expiredCredAtR1 = { ...credAtR1, oauthTokens: { ...credAtR1.oauthTokens!, expiresAt: Date.now() - 60_000 } };
+  await setMcpServerCredentials("fresh-logout-race", {
+    oauthTokens: expiredCredAtR1.oauthTokens,
+  }, base, { expectedBinding: mcpCredentialBinding(snapAtR1), expectedRevision: serverCredentialRevision(snapAtR1) });
+  const staleRec = (await getMcpServer("fresh-logout-race", base))!;
+  const staleCred = resolveBoundCredential(staleRec, await loadMcpCredentials(base)).credential!;
+
+  // Concurrent writer moves revision forward to another expired token (so adopting unexpired tokens does not apply).
+  await setMcpServerCredentials("fresh-logout-race", {
+    oauthTokens: { ...staleCred.oauthTokens!, access_token: "concurrent-expired-tok", expiresAt: Date.now() - 30_000 },
+  }, base, { expectedBinding: mcpCredentialBinding(staleRec), expectedRevision: serverCredentialRevision(staleRec) });
+  const revAfterConcurrent = serverCredentialRevision((await getMcpServer("fresh-logout-race", base))!);
+  const refreshesBeforeStale = fixture.state.refreshCalls;
+
+  const staleRefreshRes = await ensureFreshMcpOAuthTokens(staleRec, staleCred, { baseDir: base });
+  expect(staleRefreshRes.status).toBe("auth_required");
+  expect("stale" in staleRefreshRes && staleRefreshRes.stale).toBe(true);
+  expect(fixture.state.refreshCalls).toBe(refreshesBeforeStale);
+  expect(serverCredentialRevision((await getMcpServer("fresh-logout-race", base))!)).toBe(revAfterConcurrent);
 }, 25_000);
