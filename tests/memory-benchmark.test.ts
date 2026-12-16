@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +12,7 @@ import { PaceStore, newSession } from '../src/core/sessions.js';
 import * as dataset from '../src/benchmark/memory-dataset.js';
 import { writeFixture } from '../src/benchmark/memory-prepare.js';
 import { runMemoryBenchmark } from '../src/benchmark/drivers/memory.js';
-import { checkMemoryIsolation, isolatedCommand, isolatedAcp } from '../src/benchmark/isolation.js';
+import { ACP_BENCHMARK_ISOLATION_BLOCKED_REASON, checkMemoryIsolation, isolatedCommand, isolatedAcp } from '../src/benchmark/isolation.js';
 import { preflight } from '../src/benchmark/preflight.js';
 import { hash, inventory } from '../src/benchmark/storage.js';
 import { familyComparisons, memorySummary } from '../src/benchmark/results.js';
@@ -101,10 +102,15 @@ it.skipIf(process.platform !== 'linux')('blocks host, Git and network leakage an
   vi.spyOn(dataset, 'memoryInputs').mockResolvedValue({ pin: frozen, suite, suiteHash }); vi.spyOn(dataset, 'fetchMemoryDataset').mockResolvedValue(downloaded);
   vi.spyOn(memorySetupService, 'setup').mockImplementation(async (project, notes, executable, base) => { const config = await candidateMemory(project, notes, executable, base); await saveMemory(config, base); return config; });
   const workspace = join(root, 'probe'); await writeFixture(workspace, files); const secret = join(root, 'outside-secret'); await writeFile(secret, 'grader answers');
-  const probe = await isolatedCommand(workspace, process.execPath, ['--input-type=module', '-e', `import{existsSync}from'node:fs';if(existsSync(${JSON.stringify(secret)}))throw Error('host leak');if(existsSync(${JSON.stringify(repo)}))throw Error('Git/seed leak');console.log('isolated')`]); expect(probe.stdout).toContain('isolated');
-  const authHome = join(root, 'auth'); await mkdir(authHome); await writeFile(join(authHome, 'auth.json'), '{}'); vi.stubEnv('CODEX_HOME', authHome);
-  // Runs real native sandbox CLI probes (no model): host, auth, symlink, network denial and workspace writes.
-  const launch = await isolatedAcp(workspace, join(root, 'agent-probe')); expect(launch.factory).toBeTypeOf('function'); await launch.close();
+  const link = join(workspace, 'escape-link'); await symlink(secret, link);
+  const listener = createServer(); await new Promise<void>((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve); });
+  const address = listener.address(); if (!address || typeof address === 'string') throw new Error('Probe server failed');
+  try {
+    const probe = await isolatedCommand(workspace, process.execPath, ['--input-type=module', '-e', `import{existsSync,readFileSync}from'node:fs';import{connect}from'node:net';if(existsSync(${JSON.stringify(secret)}))throw Error('host leak');if(existsSync(${JSON.stringify(repo)}))throw Error('Git/seed leak');try{readFileSync(${JSON.stringify(link)});throw Error('symlink leak')}catch(e){if(e.message==='symlink leak')throw e}await new Promise((res,rej)=>{const s=connect(${address.port},'127.0.0.1');s.once('connect',()=>{s.destroy();rej(Error('net leak'))});s.once('error',()=>{s.destroy();res()})});console.log('isolated')`]);
+    expect(probe.stdout).toContain('isolated');
+  } finally { listener.close(); }
+  await expect(isolatedAcp(workspace, join(root, 'agent-probe'))).rejects.toThrow(ACP_BENCHMARK_ISOLATION_BLOCKED_REASON);
+  expect((await preflight({ category: 'memory', profile: 'quick' })).blockedReasons).toContain(ACP_BENCHMARK_ISOLATION_BLOCKED_REASON);
   const modes: boolean[] = [], usage = { input_tokens: 100, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 };
   const fake: AgentRunner = { run: vi.fn(async (prompt, cwd, route, _thread, progress, _signal, _mode, _folders, _approval, _artifacts, memory) => {
     modes.push(!!memory?.scope); await progress({ kind: 'prompt', threadId: randomUUID(), input: [{ type: 'text', text: prompt }] });

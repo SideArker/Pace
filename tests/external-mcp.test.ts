@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -283,15 +284,16 @@ it('wires Pace-managed MCP servers into ACP session/new, session/load, and recon
   expect(resumedLifecycles).toEqual(['s-mcp-wire:active', 's-mcp-wire:completed']);
 });
 
-it('enforces A06/A03 guard: zero native codex mcp or agy mcp CLI invocations remain in production sources', async () => {
+it('enforces A06/A03 guard: zero native codex mcp / agy mcp or codex-cli invocations remain in production sources', async () => {
+  expect(existsSync(resolve('src/integrations/codex-cli.ts'))).toBe(false);
   for (const rel of [
     'src/entrypoints/cli.ts',
     'src/components/McpManager.tsx',
     'src/components/app/info-commands.ts',
-    'src/integrations/codex-cli.ts',
     'src/integrations/mcp-service.ts',
+    'src/benchmark/isolation.ts',
   ]) {
     const source = await readFile(resolve(rel), 'utf8');
-    expect(source, `${rel} must not spawn native codex mcp / agy mcp`).not.toMatch(/codexCommand\(\),\s*["']mcp["']|Use agy mcp|runMcpCommand|executeMcpCommand|readMcpServers|listMcpServers/);
+    expect(source, `${rel} must not spawn native codex mcp / agy mcp or codexCommand`).not.toMatch(/codexCommand|@openai\/codex|codex sandbox|Use agy mcp|runMcpCommand|executeMcpCommand|readMcpServers|listMcpServers/);
   }
 });

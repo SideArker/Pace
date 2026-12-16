@@ -9,7 +9,7 @@ export async function preflight(selection: Selection): Promise<Preview> {
   assertDebug();
   const profile = getProfile(selection.category, selection.profile);
   if (profile.category === 'memory') {
-    const [{ memoryInputs }, { detectBasicMemory, validateBasicMemory }, { MEMORY_POLICY, BASIC_MEMORY_VERSION }, { checkMemoryIsolation }] = await Promise.all([
+    const [{ memoryInputs }, { detectBasicMemory, validateBasicMemory }, { MEMORY_POLICY, BASIC_MEMORY_VERSION }, { ACP_BENCHMARK_ISOLATION_BLOCKED_REASON, checkMemoryIsolation }] = await Promise.all([
       import('./memory-dataset.js'), import('../integrations/basic-memory.js'), import('../core/memory/config.js'), import('./isolation.js'),
     ]);
     if (selection.baseline || selection.source || selection.dataset) throw new Error('Memory uses its pinned dataset and production policy; baseline/source/dataset overrides are not permitted');
@@ -27,6 +27,7 @@ export async function preflight(selection: Selection): Promise<Preview> {
     else executable = (await detectBasicMemory()).executable;
     if (!executable) blockedReasons.push('Basic Memory is missing. Open /memory setup, or use Memory setup in Benchmark Center. No automatic installation occurs on Start.');
     try { await checkMemoryIsolation(); } catch (error) { blockedReasons.push(String(error)); }
+    blockedReasons.push(ACP_BENCHMARK_ISOLATION_BLOCKED_REASON);
     const cases = profile.name === 'quick' ? suite.cases.filter(task => task.id === 'similar-bug') : profile.name === 'confirm' ? suite.holdout : suite.cases;
     const plan = profile.name === 'prepare' ? [{ key: 'preparation/1', description: `${suite.preparation.length} historical agent calls; freeze linked memory without exposing future tasks or graders` }]
       : profile.name === 'full-cycle' ? [{ key: 'cycle/1', description: `${suite.preparation.length * 2} earlier agent calls, followed by ${cases.length} distinct matched A/B tasks (${cases.length * 2} calls)` }]
