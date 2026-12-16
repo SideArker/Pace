@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -372,6 +373,120 @@ it("never steals locks from active writers and recovers crash-consistently after
   expect(snapB.some(v => v.name === "crash-srv")).toBe(true);
   const finalReg = await loadMcpRegistry(base);
   expect(finalReg.servers.map(s => s.name).sort()).toEqual(["crash-srv", "post-crash"]);
+});
+
+it("preserves WAL journal when rollback or post-rename steps fail and recovers consistently across processes", async () => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "pace-mcp-wal-fail-")));
+  dirs.push(base);
+  const txFile = join(base, ".mcp-tx.json");
+  const regFile = mcpRegistryPath(base);
+  const credFile = mcpCredentialsPath(base);
+  const { writeFile: rawWrite } = await import("node:fs/promises");
+  const execFileAsync = promisify(execFile);
+  const tsxBin = resolve("node_modules/.bin/tsx");
+  const regModule = resolve("src/core/mcp/index.ts");
+
+  await addMcpServer({
+    name: "seed-srv",
+    transport: { type: "stdio", command: "/usr/bin/node", args: ["seed.mjs"] },
+    envSecrets: { SEED_KEY: "seed-secret" },
+  }, base);
+
+  // 1. Both registry write AND credential rollback fail -> MUST preserve `.mcp-tx.json` WAL!
+  let credWrites = 0;
+  setMcpWriteHookForTesting(async (filePath, content, mode, onCommitted) => {
+    if (filePath === credFile) {
+      credWrites++;
+      if (credWrites === 2) {
+        throw new Error("Simulated EIO during credential rollback");
+      }
+      await rawWrite(filePath, content, { encoding: "utf8", mode });
+      onCommitted?.();
+      return;
+    }
+    if (filePath === regFile) {
+      throw new Error("Simulated ENOSPC before registry rename");
+    }
+    await rawWrite(filePath, content, { encoding: "utf8", mode });
+    onCommitted?.();
+  });
+
+  await expect(addMcpServer({
+    name: "wal-rollback-fail",
+    transport: { type: "http", url: "https://wal-rollback.example.com/mcp" },
+    headers: { Authorization: "Bearer wal-secret-1" },
+  }, base)).rejects.toThrow(/Simulated ENOSPC/);
+  setMcpWriteHookForTesting(undefined);
+
+  // WAL MUST still exist so the torn cred/reg state rolls forward instead of being lost!
+  expect(existsSync(txFile)).toBe(true);
+  // Cross-process reader recovers `.mcp-tx.json` cleanly and aligns both files.
+  const { stdout: recoveredOut } = await execFileAsync(tsxBin, [
+    "-e",
+    `import { readConsistentMcpSnapshot } from ${JSON.stringify(regModule)};
+     readConsistentMcpSnapshot(${JSON.stringify(base)}).then(snap => {
+       console.log(JSON.stringify({ names: snap.registry.servers.map(s => s.name), creds: Object.keys(snap.creds.credentials).length }));
+     }).catch(e => { console.error(e); process.exit(1); });`,
+  ], { timeout: 15_000 });
+  const recovered = JSON.parse(recoveredOut.trim()) as { names: string[]; creds: number };
+  expect(recovered.names).toContain("wal-rollback-fail");
+  expect(recovered.creds).toBe(2);
+  expect(existsSync(txFile)).toBe(false);
+
+  // 2. Post-rename failure AFTER regPath has already been renamed on disk:
+  //    MUST NOT roll back credPath alone and MUST preserve WAL until verified!
+  setMcpWriteHookForTesting(async (filePath, content, mode, onCommitted) => {
+    await rawWrite(filePath, content, { encoding: "utf8", mode });
+    onCommitted?.();
+    if (filePath === regFile) {
+      throw new Error("Simulated post-rename EPERM on mcp.json");
+    }
+  });
+  await expect(addMcpServer({
+    name: "post-rename-reg",
+    transport: { type: "http", url: "https://post-rename-reg.example.com/mcp" },
+    headers: { Authorization: "Bearer post-reg-secret" },
+  }, base)).rejects.toThrow(/post-rename EPERM/);
+  setMcpWriteHookForTesting(undefined);
+
+  expect(existsSync(txFile)).toBe(true);
+  // Neither file was split-brained: both files match `post-rename-reg`, and next snapshot cleans WAL cleanly.
+  const postRenameSnap = await readConsistentMcpSnapshot(base);
+  expect(postRenameSnap.registry.servers.some(s => s.name === "post-rename-reg")).toBe(true);
+  const postRec = postRenameSnap.registry.servers.find(s => s.name === "post-rename-reg")!;
+  expect(postRenameSnap.creds.credentials[postRec.id]?.headers?.Authorization).toBe("Bearer post-reg-secret");
+  expect(existsSync(txFile)).toBe(false);
+
+  // 3. Post-rename failure on credPath BEFORE regPath: rollback failure preserves WAL, rollback success cleans WAL.
+  const baselineReg = await readFile(regFile, "utf8");
+  const baselineCreds = await readFile(credFile, "utf8");
+  let phase = 0;
+  setMcpWriteHookForTesting(async (filePath, content, mode, onCommitted) => {
+    if (filePath === credFile) {
+      phase++;
+      if (phase === 1) {
+        await rawWrite(filePath, content, { encoding: "utf8", mode });
+        onCommitted?.();
+        throw new Error("Simulated post-rename chmod failure on mcp-credentials.json");
+      }
+      // Second call is the rollback write: let it succeed cleanly!
+      await rawWrite(filePath, content, { encoding: "utf8", mode });
+      onCommitted?.();
+      return;
+    }
+    await rawWrite(filePath, content, { encoding: "utf8", mode });
+    onCommitted?.();
+  });
+  await expect(addMcpServer({
+    name: "post-rename-cred-clean-rollback",
+    transport: { type: "http", url: "https://cred-rollback.example.com/mcp" },
+    headers: { Authorization: "Bearer cred-rollback-secret" },
+  }, base)).rejects.toThrow(/post-rename chmod failure/);
+  setMcpWriteHookForTesting(undefined);
+
+  expect(existsSync(txFile)).toBe(false);
+  expect(await readFile(regFile, "utf8")).toBe(baselineReg);
+  expect(await readFile(credFile, "utf8")).toBe(baselineCreds);
 });
 
 it("migrates Codex config.toml non-destructively, preserves public HTTP servers without false OAuth, and reports unsupported options", async () => {

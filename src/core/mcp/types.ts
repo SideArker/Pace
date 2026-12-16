@@ -51,6 +51,8 @@ export type McpServerRecord = {
   transport: McpTransportConfig;
   migratedFrom?: "codex";
   requiresReauth?: boolean;
+  /** Monotonic revision incremented on every credential/OAuth write or clear to prevent TOCTOU overwrites/resurrection. */
+  credentialRevision?: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -76,6 +78,7 @@ export type McpOAuthTokensRecord = {
 
 export type McpCredentialRecord = {
   binding?: McpCredentialBinding;
+  revision?: number;
   oauthTokens?: McpOAuthTokensRecord;
   oauthClient?: Record<string, unknown>;
   oauthDiscovery?: Record<string, unknown>;

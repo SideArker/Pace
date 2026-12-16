@@ -1,13 +1,16 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
+  McpStaleMutationError,
   addMcpServer,
   getMcpServer,
   listMcpServerViews,
@@ -15,6 +18,7 @@ import {
   mcpCredentialBinding,
   removeMcpServer,
   resolveBoundCredential,
+  serverCredentialRevision,
   setMcpServerCredentials,
   updateMcpServer,
 } from "../src/core/mcp/index.js";
@@ -428,3 +432,145 @@ it("prevents OAuth TOCTOU races across concurrent edit/removal/recreation and si
   expect(adopted.status).toBe("refreshed");
   expect(adopted.status === "refreshed" && adopted.tokens.access_token).toBe(freshTokenBeforeStaleCall);
 }, 20_000);
+
+it("enforces credential revision CAS across OAuth login, refresh, logout, and cross-process mutations without resurrecting cleared credentials", async () => {
+  const fixture = await startOAuthMcpFixture();
+  const base = await realpath(await mkdtemp(join(tmpdir(), "pace-mcp-cas-")));
+  cleanups.push(async () => rm(base, { recursive: true, force: true }));
+
+  await addMcpServer({
+    name: "cas-srv",
+    transport: { type: "http", url: fixture.mcpUrl },
+  }, base);
+
+  // Helper to complete an OAuth code callback for a given authorization URL.
+  const completeAuthCallback = async (authUrl: URL, code: string) => {
+    fixture.state.authCodes.set(code, {
+      codeChallenge: authUrl.searchParams.get("code_challenge") ?? "",
+      redirectUri: authUrl.searchParams.get("redirect_uri") ?? "",
+      clientId: authUrl.searchParams.get("client_id") ?? "",
+    });
+    const callback = new URL(authUrl.searchParams.get("redirect_uri")!);
+    callback.searchParams.set("code", code);
+    callback.searchParams.set("state", authUrl.searchParams.get("state")!);
+    await fetch(callback);
+  };
+
+  // Initial login establishes client/discovery/tokens cleanly.
+  await loginMcpServer("cas-srv", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    onAuthorizationUrl: async authUrl => completeAuthCallback(authUrl, "cas-init-code"),
+  });
+  const afterInit = (await getMcpServer("cas-srv", base))!;
+  const initCred = resolveBoundCredential(afterInit, await loadMcpCredentials(base)).credential!;
+  expect(serverCredentialRevision(afterInit)).toBeGreaterThan(0);
+  expect(initCred.oauthTokens?.access_token).toBeTruthy();
+
+  // 1. Stale login interrupted by logout mid-callback MUST reject and NEVER resurrect cleared credentials.
+  const expiredNoRefresh = { ...initCred.oauthTokens!, expiresAt: Date.now() - 60_000 };
+  delete expiredNoRefresh.refresh_token;
+  await setMcpServerCredentials("cas-srv", { oauthTokens: expiredNoRefresh }, base, { expectedBinding: mcpCredentialBinding(afterInit) });
+  let authCallbackStarted = false;
+  await expect(loginMcpServer("cas-srv", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    onAuthorizationUrl: async authUrl => {
+      authCallbackStarted = true;
+      await logoutMcpServer("cas-srv", base);
+      await completeAuthCallback(authUrl, "cas-stale-after-logout");
+    },
+  })).rejects.toThrow(McpStaleMutationError);
+  expect(authCallbackStarted).toBe(true);
+
+  const afterStaleLogin = (await getMcpServer("cas-srv", base))!;
+  expect(resolveBoundCredential(afterStaleLogin, await loadMcpCredentials(base)).credential?.oauthTokens).toBeUndefined();
+
+  // 2. Concurrent logins on the same server: winner succeeds, stale loser fails without overwriting winner's token.
+  let secondAuthUrl!: URL;
+  const firstPromise = loginMcpServer("cas-srv", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    onAuthorizationUrl: async authUrl => {
+      // Launch concurrent second login that completes first.
+      await loginMcpServer("cas-srv", {
+        baseDir: base,
+        openBrowser: false,
+        timeoutMs: 10_000,
+        onAuthorizationUrl: async winnerUrl => {
+          secondAuthUrl = winnerUrl;
+          await completeAuthCallback(winnerUrl, "cas-concurrent-winner");
+        },
+      });
+      await completeAuthCallback(authUrl, "cas-concurrent-loser-2");
+    },
+  });
+  await expect(firstPromise).rejects.toThrow(McpStaleMutationError);
+  expect(secondAuthUrl).toBeDefined();
+  const winnerRec = (await getMcpServer("cas-srv", base))!;
+  const winnerCred = resolveBoundCredential(winnerRec, await loadMcpCredentials(base)).credential!;
+  const winnerAccessToken = winnerCred.oauthTokens!.access_token;
+  const winnerRevision = serverCredentialRevision(winnerRec);
+
+  // 3. Stale logout referencing an older revision MUST reject instead of deleting newer credentials.
+  await expect(logoutMcpServer("cas-srv", base, { expectedRevision: winnerRevision - 1 }))
+    .rejects.toThrow(McpStaleMutationError);
+  expect(resolveBoundCredential(winnerRec, await loadMcpCredentials(base)).credential?.oauthTokens?.access_token)
+    .toBe(winnerAccessToken);
+
+  // 4. Stale refresh vs logout: in-flight `/token` HTTP refresh interrupted by logout MUST NOT resurrect cleared credentials!
+  await setMcpServerCredentials("cas-srv", {
+    oauthTokens: { ...winnerCred.oauthTokens!, expiresAt: Date.now() - 60_000 },
+  }, base, { expectedBinding: mcpCredentialBinding(winnerRec) });
+  const expiredBeforeRefresh = (await getMcpServer("cas-srv", base))!;
+  const expiredCred = resolveBoundCredential(expiredBeforeRefresh, await loadMcpCredentials(base)).credential!;
+
+  let pauseFetch = true;
+  const wrappingFetch: typeof fetch = async (input, init) => {
+    const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (pauseFetch && urlStr.includes("/token")) {
+      pauseFetch = false;
+      // User logs out while the network refresh HTTP call is in flight.
+      await logoutMcpServer("cas-srv", base);
+    }
+    return fetch(input, init);
+  };
+  const refreshAfterLogout = await ensureFreshMcpOAuthTokens(expiredBeforeRefresh, expiredCred, {
+    baseDir: base,
+    fetchFn: wrappingFetch,
+  });
+  expect(refreshAfterLogout.status).toBe("auth_required");
+  expect(resolveBoundCredential(expiredBeforeRefresh, await loadMcpCredentials(base)).credential?.oauthTokens).toBeUndefined();
+
+  // 5. Cross-process CAS: separate OS process wins credential write/logout, rejecting stale in-flight write cleanly.
+  await loginMcpServer("cas-srv", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    onAuthorizationUrl: async authUrl => completeAuthCallback(authUrl, "cas-cross-proc-seed"),
+  });
+  const seeded = (await getMcpServer("cas-srv", base))!;
+  const seededRev = serverCredentialRevision(seeded);
+  const execFileAsync = promisify(execFile);
+  const tsxBin = resolve("node_modules/.bin/tsx");
+  const serviceMod = resolve("src/integrations/mcp-service.ts");
+  await execFileAsync(tsxBin, [
+    "-e",
+    `import { logoutMcpServer } from ${JSON.stringify(serviceMod)};
+     logoutMcpServer("cas-srv", ${JSON.stringify(base)}).then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });`,
+  ], { timeout: 15_000 });
+
+  await expect(setMcpServerCredentials("cas-srv", {
+    oauthTokens: { access_token: "resurrected-by-stale-proc", token_type: "Bearer" },
+  }, base, {
+    expectedBinding: mcpCredentialBinding(seeded),
+    expectedRevision: seededRev,
+    adoptNewerValidTokens: true,
+  })).rejects.toThrow(McpStaleMutationError);
+
+  const afterCrossProcLogout = (await getMcpServer("cas-srv", base))!;
+  expect(resolveBoundCredential(afterCrossProcLogout, await loadMcpCredentials(base)).credential?.oauthTokens).toBeUndefined();
+}, 25_000);

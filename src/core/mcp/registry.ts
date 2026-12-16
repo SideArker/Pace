@@ -147,7 +147,14 @@ export function isOAuthTokenExpired(
   return nowMs >= expiresAt - skewMs;
 }
 
-/** Stable fingerprint of server config fields that affect connectivity/auth verification. */
+/** Monotonic per-server credential revision used for OAuth CAS across login/refresh/logout. */
+export function serverCredentialRevision(record: Pick<McpServerRecord, "credentialRevision">): number {
+  return typeof record.credentialRevision === "number" && Number.isFinite(record.credentialRevision) && record.credentialRevision >= 0
+    ? record.credentialRevision
+    : 0;
+}
+
+/** Stable fingerprint of server config fields that affect connectivity/auth verification (intentionally excludes `credentialRevision` so silent token refreshes do not invalidate config/session status). */
 export function mcpConfigFingerprint(
   record: Pick<McpServerRecord, "id" | "enabled" | "scope" | "projectPath" | "agents" | "transport" | "requiresReauth">,
 ): string {
@@ -192,7 +199,7 @@ export async function withMcpLock<T>(baseDir: string | undefined, fn: () => Prom
   }
 }
 
-type WriteFileHook = (filePath: string, content: string, mode: number) => Promise<void>;
+type WriteFileHook = (filePath: string, content: string, mode: number, onCommitted?: () => void) => Promise<void>;
 let testWriteHook: WriteFileHook | undefined;
 
 /** Test-only hook to simulate partial write failures or process interruption in dual-file transactions. */
@@ -200,14 +207,16 @@ export function setMcpWriteHookForTesting(hook?: WriteFileHook): void {
   testWriteHook = hook;
 }
 
-async function writeAtomicSecure(filePath: string, content: string, mode = 0o600): Promise<void> {
+async function writeAtomicSecure(filePath: string, content: string, mode = 0o600, onCommitted?: () => void): Promise<void> {
   if (testWriteHook) {
-    await testWriteHook(filePath, content, mode);
+    await testWriteHook(filePath, content, mode, onCommitted);
+    onCommitted?.();
     return;
   }
   await mkdir(dirname(filePath), { recursive: true });
   const temp = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
   let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let renamed = false;
   try {
     handle = await open(temp, "wx", mode);
     await handle.writeFile(content, "utf8");
@@ -218,12 +227,14 @@ async function writeAtomicSecure(filePath: string, content: string, mode = 0o600
       await chmod(temp, mode);
     }
     await rename(temp, filePath);
+    renamed = true;
+    onCommitted?.();
     if (process.platform !== "win32") {
       await chmod(filePath, mode);
     }
   } catch (error) {
     if (handle) await handle.close().catch(() => {});
-    await unlink(temp).catch(() => {});
+    if (!renamed) await unlink(temp).catch(() => {});
     throw new McpStorageError(
       `Failed to securely write ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
       filePath,
@@ -385,26 +396,47 @@ async function withMcpTransaction<T>(
       await writeAtomicSecure(txPath, JSON.stringify({ schemaVersion: 1, reg: nextRegRaw, creds: nextCredRaw }), 0o600);
     }
 
-    let wroteCreds = false;
+    let credCommitted = false;
+    let regCommitted = false;
     try {
       if (nextCredRaw !== undefined) {
-        await writeAtomicSecure(credPath, nextCredRaw, 0o600);
-        wroteCreds = true;
+        await writeAtomicSecure(credPath, nextCredRaw, 0o600, () => { credCommitted = true; });
       }
       if (nextRegRaw !== undefined) {
-        await writeAtomicSecure(regPath, nextRegRaw, 0o600);
+        await writeAtomicSecure(regPath, nextRegRaw, 0o600, () => { regCommitted = true; });
       }
       if (dual) {
         await unlink(txPath).catch(() => {});
       }
       return outcome.result;
     } catch (error) {
-      // On an in-process write exception (before crash recovery applies), restore clean prior state and clear WAL.
-      if (wroteCreds) {
-        if (prevCredRaw === null) await unlink(credPath).catch(() => {});
-        else await writeAtomicSecure(credPath, prevCredRaw, 0o600).catch(() => {});
+      // Preserve WAL recovery guarantees if post-rename chmod/hook or credential rollback fails:
+      // never delete `.mcp-tx.json` unless pre-transaction consistency is genuinely restored.
+      const READ_ERR = Symbol("read_error");
+      const safeReadRaw = async (path: string) => readRawOptional(path).catch(() => READ_ERR);
+      const regModified = regCommitted || (nextRegRaw !== undefined && (await safeReadRaw(regPath)) !== prevRegRaw);
+      if (regModified) {
+        throw error;
       }
-      if (dual) await unlink(txPath).catch(() => {});
+      const credModified = credCommitted || (nextCredRaw !== undefined && (await safeReadRaw(credPath)) !== prevCredRaw);
+      let rollbackConsistent = !credModified;
+      if (credModified) {
+        try {
+          if (prevCredRaw === null) {
+            await unlink(credPath).catch(err => {
+              if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+            });
+          } else {
+            await writeAtomicSecure(credPath, prevCredRaw, 0o600);
+          }
+          rollbackConsistent = true;
+        } catch {
+          rollbackConsistent = false;
+        }
+      }
+      if (dual && rollbackConsistent) {
+        await unlink(txPath).catch(() => {});
+      }
       throw error;
     }
   });
@@ -631,6 +663,7 @@ export async function addMcpServer(input: {
     }
     const now = new Date().toISOString();
     const scope: McpServerScope = input.scope ?? "global";
+    const hasSecrets = Boolean((envSecrets && Object.keys(envSecrets).length) || (headers && Object.keys(headers).length));
     const record: McpServerRecord = {
       id: randomUUID(),
       name,
@@ -641,11 +674,11 @@ export async function addMcpServer(input: {
       transport,
       ...(input.migratedFrom ? { migratedFrom: input.migratedFrom } : {}),
       ...(input.requiresReauth ? { requiresReauth: true } : {}),
+      credentialRevision: hasSecrets ? 1 : 0,
       createdAt: now,
       updatedAt: now,
     };
     registry.servers.push(record);
-    const hasSecrets = Boolean((envSecrets && Object.keys(envSecrets).length) || (headers && Object.keys(headers).length));
     let saveCredentials = false;
     if (creds.credentials[name]) {
       delete creds.credentials[name];
@@ -654,6 +687,7 @@ export async function addMcpServer(input: {
     if (hasSecrets) {
       creds.credentials[record.id] = {
         binding: mcpCredentialBinding(record),
+        revision: 1,
         ...(envSecrets && Object.keys(envSecrets).length ? { envSecrets } : {}),
         ...(headers && Object.keys(headers).length ? { headers } : {}),
       };
@@ -675,6 +709,7 @@ export async function updateMcpServer(
     headers?: Record<string, string>;
     requiresReauth?: boolean;
     expectedBinding?: McpCredentialBinding;
+    expectedRevision?: number;
   },
   baseDir?: string,
 ): Promise<McpServerRecord> {
@@ -691,6 +726,9 @@ export async function updateMcpServer(
     const existing = registry.servers[idx]!;
     if (patch.expectedBinding && !sameCredentialBinding(mcpCredentialBinding(existing), patch.expectedBinding)) {
       throw new McpStaleMutationError(`MCP server "${name}" endpoint changed before this update completed.`);
+    }
+    if (patch.expectedRevision !== undefined && serverCredentialRevision(existing) !== patch.expectedRevision) {
+      throw new McpStaleMutationError(`MCP server "${name}" credentials were updated concurrently; rejecting stale update.`);
     }
 
     const nextScope = patch.scope ?? existing.scope;
@@ -738,6 +776,11 @@ export async function updateMcpServer(
           ? true
           : existing.requiresReauth;
 
+    const bumpCredentialRevision = saveCredentials || Boolean(patch.envSecrets || patch.headers);
+    const nextRevision = bumpCredentialRevision
+      ? serverCredentialRevision(existing) + 1
+      : existing.credentialRevision;
+
     const updated: McpServerRecord = {
       ...existing,
       enabled: patch.enabled ?? existing.enabled,
@@ -746,6 +789,7 @@ export async function updateMcpServer(
       ...(patch.agents === null ? { agents: undefined } : patch.agents ? { agents: [...new Set(patch.agents)] } : {}),
       transport: nextTransport,
       ...(nextRequiresReauth ? { requiresReauth: true } : { requiresReauth: undefined }),
+      ...(nextRevision !== undefined ? { credentialRevision: nextRevision } : {}),
       updatedAt: new Date().toISOString(),
     };
     if (updated.scope === "global") delete updated.projectPath;
@@ -765,6 +809,7 @@ export async function updateMcpServer(
       creds.credentials[updated.id] = {
         ...baseCred,
         binding: mcpCredentialBinding(updated),
+        revision: nextRevision,
         ...(nextEnv && Object.keys(nextEnv).length ? { envSecrets: nextEnv } : {}),
         ...(nextHeaders && Object.keys(nextHeaders).length ? { headers: nextHeaders } : {}),
       };
@@ -803,6 +848,8 @@ export async function getMcpServer(name: string, baseDir?: string): Promise<McpS
 
 export type CredentialCasOptions = {
   expectedBinding?: McpCredentialBinding;
+  /** Compare against monotonic per-server credential revision so stale login/refresh/logout cannot overwrite or resurrect credentials. */
+  expectedRevision?: number;
   /** Compare against prior access token so stale/losing concurrent refreshes cannot overwrite newer tokens. */
   expectedOAuthAccessToken?: string;
   /** If another writer already stored valid, unexpired tokens for the same binding, return them instead of mutating. */
@@ -814,16 +861,16 @@ export type CredentialCasOptions = {
 
 /**
  * Atomically update credentials for an MCP server under `.mcp.lock`.
- * When `expectedBinding` is supplied, validates under the lock that the server with that exact `serverId`,
- * `transportType`, and `endpoint` still exists; rejects stale writes after edit, removal, or recreation.
+ * Validates `(expectedBinding, expectedRevision, expectedOAuthAccessToken)` under the lock;
+ * rejects stale writes after edit, removal, recreation, logout, or concurrent OAuth updates.
  */
 export async function setMcpServerCredentials(
   name: string,
   patch: Partial<McpCredentialRecord>,
   baseDir?: string,
   options: CredentialCasOptions = {},
-): Promise<{ status: "updated" | "adopted_newer"; credential: McpCredentialRecord }> {
-  return withMcpTransaction<{ status: "updated" | "adopted_newer"; credential: McpCredentialRecord }>(baseDir, (registry, creds) => {
+): Promise<{ status: "updated" | "adopted_newer"; credential: McpCredentialRecord; revision: number }> {
+  return withMcpTransaction<{ status: "updated" | "adopted_newer"; credential: McpCredentialRecord; revision: number }>(baseDir, (registry, creds) => {
     const idx = options.expectedBinding
       ? registry.servers.findIndex(item => item.id === options.expectedBinding!.serverId)
       : registry.servers.findIndex(item => item.name === name);
@@ -839,31 +886,34 @@ export async function setMcpServerCredentials(
       throw new McpStaleMutationError(`MCP server "${name}" endpoint changed; rejecting stale credential write.`);
     }
 
+    const currentRevision = serverCredentialRevision(record);
     const prev = creds.credentials[record.id];
     const compatiblePrev = prev && isCredentialCompatible(record, prev) ? prev : undefined;
     const prevAccessToken = compatiblePrev?.oauthTokens?.access_token;
 
-    if (
-      options.adoptNewerValidTokens &&
-      options.expectedOAuthAccessToken !== undefined &&
-      compatiblePrev?.oauthTokens?.access_token &&
-      prevAccessToken !== options.expectedOAuthAccessToken &&
-      !isOAuthTokenExpired(compatiblePrev.oauthTokens, options.nowMs)
-    ) {
-      return { result: { status: "adopted_newer" as const, credential: compatiblePrev } };
-    }
-    if (
-      !options.adoptNewerValidTokens &&
-      options.expectedOAuthAccessToken !== undefined &&
-      prevAccessToken !== options.expectedOAuthAccessToken
-    ) {
-      throw new McpStaleMutationError(`OAuth credentials for "${name}" were updated concurrently; rejecting stale write.`);
+    const revisionMismatch = options.expectedRevision !== undefined && currentRevision !== options.expectedRevision;
+    const tokenMismatch = options.expectedOAuthAccessToken !== undefined && prevAccessToken !== options.expectedOAuthAccessToken;
+
+    if (revisionMismatch || tokenMismatch) {
+      if (
+        options.adoptNewerValidTokens &&
+        compatiblePrev?.oauthTokens?.access_token &&
+        (options.expectedOAuthAccessToken === undefined || prevAccessToken !== options.expectedOAuthAccessToken) &&
+        !isOAuthTokenExpired(compatiblePrev.oauthTokens, options.nowMs)
+      ) {
+        return { result: { status: "adopted_newer" as const, credential: compatiblePrev, revision: currentRevision } };
+      }
+      throw new McpStaleMutationError(
+        `OAuth credentials for "${name}" were updated or cleared concurrently (revision ${currentRevision}); rejecting stale write.`,
+      );
     }
 
+    const nextRevision = currentRevision + 1;
     const next: McpCredentialRecord = {
       ...compatiblePrev,
       ...patch,
       binding: currentBinding,
+      revision: nextRevision,
     };
     if (next.oauthTokens) {
       const expiresAt = oauthTokenExpiresAt(next.oauthTokens);
@@ -872,15 +922,21 @@ export async function setMcpServerCredentials(
     creds.credentials[record.id] = next;
     if (creds.credentials[record.name] && record.name !== record.id) delete creds.credentials[record.name];
 
-    let saveRegistry = false;
-    if (options.clearRequiresReauth && record.requiresReauth) {
-      const updatedRecord = { ...record, updatedAt: new Date().toISOString() };
+    const updatedRecord: McpServerRecord = {
+      ...record,
+      credentialRevision: nextRevision,
+      updatedAt: new Date().toISOString(),
+    };
+    if (options.clearRequiresReauth && updatedRecord.requiresReauth) {
       delete updatedRecord.requiresReauth;
-      registry.servers[idx] = updatedRecord;
-      saveRegistry = true;
     }
+    registry.servers[idx] = updatedRecord;
 
-    return { saveCredentials: true, saveRegistry, result: { status: "updated" as const, credential: next } };
+    return {
+      saveCredentials: true,
+      saveRegistry: true,
+      result: { status: "updated" as const, credential: next, revision: nextRevision },
+    };
   });
 }
 
@@ -889,9 +945,11 @@ export async function clearMcpServerOAuth(
   baseDir?: string,
   options: {
     expectedBinding?: McpCredentialBinding;
+    expectedRevision?: number;
     expectedOAuthAccessToken?: string;
     setRequiresReauth?: boolean;
     ignoreStale?: boolean;
+    onResultRevision?: (revision: number) => void;
   } = {},
 ): Promise<boolean> {
   return withMcpTransaction(baseDir, (registry, creds) => {
@@ -905,18 +963,33 @@ export async function clearMcpServerOAuth(
         throw new McpStaleMutationError(`MCP server "${name}" changed or was removed; rejecting stale credential clear.`);
       }
     }
+    const currentRevision = record ? serverCredentialRevision(record) : 0;
+    if (options.expectedRevision !== undefined && record && currentRevision !== options.expectedRevision) {
+      if (options.ignoreStale) {
+        options.onResultRevision?.(currentRevision);
+        return { result: false };
+      }
+      throw new McpStaleMutationError(
+        `OAuth credentials for "${name}" were updated concurrently (revision ${currentRevision} !== ${options.expectedRevision}); rejecting stale logout.`,
+      );
+    }
+
     const key = record ? record.id : name;
     const existing = creds.credentials[key] ?? creds.credentials[name];
     if (options.expectedOAuthAccessToken !== undefined) {
       const curTok = existing?.oauthTokens?.access_token;
       if (curTok && curTok !== options.expectedOAuthAccessToken) {
-        // Another concurrent login or refresh replaced this token cleanly — never clear the newer one!
-        return { result: false };
+        if (options.ignoreStale) {
+          options.onResultRevision?.(currentRevision);
+          return { result: false };
+        }
+        throw new McpStaleMutationError(`OAuth credentials for "${name}" were replaced concurrently; rejecting stale clear.`);
       }
     }
 
     let saveCredentials = false;
-    if (existing && (existing.oauthTokens || existing.oauthClient || existing.oauthDiscovery)) {
+    const hadOAuth = Boolean(existing && (existing.oauthTokens || existing.oauthClient || existing.oauthDiscovery));
+    if (hadOAuth && existing) {
       delete existing.oauthTokens;
       delete existing.oauthClient;
       delete existing.oauthDiscovery;
@@ -931,11 +1004,25 @@ export async function clearMcpServerOAuth(
     }
 
     let saveRegistry = false;
-    if (options.setRequiresReauth && record && !record.requiresReauth && record.transport.type !== "stdio") {
-      registry.servers[idx] = { ...record, requiresReauth: true, updatedAt: new Date().toISOString() };
+    let nextRevision = currentRevision;
+    if (record && (hadOAuth || (options.setRequiresReauth && !record.requiresReauth && record.transport.type !== "stdio"))) {
+      nextRevision = hadOAuth ? currentRevision + 1 : currentRevision;
+      if (hadOAuth && creds.credentials[key]) {
+        creds.credentials[key] = { ...creds.credentials[key]!, revision: nextRevision };
+      }
+      const nextRecord: McpServerRecord = {
+        ...record,
+        ...(hadOAuth ? { credentialRevision: nextRevision } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      if (options.setRequiresReauth && nextRecord.transport.type !== "stdio") {
+        nextRecord.requiresReauth = true;
+      }
+      registry.servers[idx] = nextRecord;
       saveRegistry = true;
     }
-    return { saveCredentials, saveRegistry, result: saveCredentials || saveRegistry };
+    options.onResultRevision?.(nextRevision);
+    return { saveCredentials, saveRegistry, result: hadOAuth || saveRegistry };
   });
 }
 

@@ -38,6 +38,7 @@ import {
   removeMcpServer,
   resolveBoundCredential,
   serverAppliesToProject,
+  serverCredentialRevision,
   setMcpServerCredentials,
   toMcpServerView,
   updateMcpServer,
@@ -60,7 +61,7 @@ const DEFAULT_REFRESH_TIMEOUT_MS = 15_000;
 type RefreshResult =
   | { status: "none" }
   | { status: "valid" | "refreshed"; tokens: McpOAuthTokensRecord }
-  | { status: "auth_required"; reason: string };
+  | { status: "auth_required"; reason: string; revision?: number; stale?: boolean };
 
 const inflightRefreshes = new Map<string, Promise<RefreshResult>>();
 
@@ -176,9 +177,11 @@ export async function ensureFreshMcpOAuthTokens(
       if (!latestRecord || latestRecord.transport.type === "stdio" || mcpCredentialBinding(latestRecord).endpoint !== expectedBinding.endpoint || latestRecord.transport.type !== expectedBinding.transportType) {
         return {
           status: "auth_required",
+          stale: true,
           reason: `MCP server "${record.name}" changed or was removed; reauthorize the updated configuration.`,
         };
       }
+      const expectedRevision = serverCredentialRevision(latestRecord);
       const latestCred = resolveBoundCredential(latestRecord, latestSnap.creds).credential;
       if (!latestCred?.oauthTokens?.access_token) {
         return { status: "auth_required", reason: `OAuth credentials for "${record.name}" were cleared; run 'pace mcp login ${record.name}'.` };
@@ -262,6 +265,7 @@ export async function ensureFreshMcpOAuthTokens(
           options.baseDir,
           {
             expectedBinding,
+            expectedRevision,
             expectedOAuthAccessToken: activeStaleToken,
             adoptNewerValidTokens: true,
             clearRequiresReauth: true,
@@ -276,6 +280,7 @@ export async function ensureFreshMcpOAuthTokens(
         if (error instanceof McpStaleMutationError) {
           return {
             status: "auth_required",
+            stale: true,
             reason: error.message,
           };
         }
@@ -283,11 +288,11 @@ export async function ensureFreshMcpOAuthTokens(
         const errorCode = typeof (error as { errorCode?: unknown })?.errorCode === "string"
           ? (error as { errorCode: string }).errorCode
           : "";
-        // If another concurrent process won refresh-token rotation while our request was in flight,
-        // adopt the winner's fresh tokens instead of clearing them or failing auth.
+        // Check fresh snapshot: adopt winner's newer valid tokens on rotation race, or reject stale mutation if cleared/changed.
         const postSnap = await readConsistentMcpSnapshot(options.baseDir).catch(() => undefined);
         const postRec = postSnap?.registry.servers.find(s => s.id === expectedBinding.serverId);
         if (postRec && mcpCredentialBinding(postRec).endpoint === expectedBinding.endpoint) {
+          const postRev = serverCredentialRevision(postRec);
           const postCred = resolveBoundCredential(postRec, postSnap!.creds).credential;
           if (
             postCred?.oauthTokens?.access_token &&
@@ -296,18 +301,29 @@ export async function ensureFreshMcpOAuthTokens(
           ) {
             return { status: "refreshed", tokens: postCred.oauthTokens };
           }
+          if (postRev !== expectedRevision) {
+            return {
+              status: "auth_required",
+              stale: true,
+              reason: `OAuth credentials for "${record.name}" were updated or cleared concurrently; run 'pace mcp login ${record.name}'.`,
+            };
+          }
         }
+        let clearedRevision: number | undefined;
         if (/invalid_grant|invalid_token|invalid_client|unauthorized|\b400\b|\b401\b/i.test(`${errorCode} ${rawMsg}`)) {
           await clearMcpServerOAuth(record.name, options.baseDir, {
             expectedBinding,
+            expectedRevision,
             expectedOAuthAccessToken: activeStaleToken,
             setRequiresReauth: true,
             ignoreStale: true,
+            onResultRevision: r => { clearedRevision = r; },
           }).catch(() => {});
         }
         const safeMsg = redactMcpSecrets(rawMsg, collectKnownSecrets(record, activeCred));
         return {
           status: "auth_required",
+          ...(clearedRevision !== undefined ? { revision: clearedRevision } : {}),
           reason: `OAuth token refresh failed for "${record.name}" (${safeMsg.slice(0, 140)}); run 'pace mcp login ${record.name}'.`,
         };
       } finally {
@@ -618,6 +634,7 @@ export async function loginMcpServer(
   }
 
   const expectedBinding: McpCredentialBinding = mcpCredentialBinding(record);
+  let expectedRevision = serverCredentialRevision(record);
   const resolved = resolveBoundCredential(record, initialSnap.creds);
   let savedClient: OAuthClientInformationMixed | undefined = resolved.credential?.oauthClient as OAuthClientInformationMixed | undefined;
   let savedTokens: OAuthTokens | undefined = resolved.credential?.oauthTokens as OAuthTokens | undefined;
@@ -711,12 +728,13 @@ export async function loginMcpServer(
     clientInformation: () => savedClient,
     saveClientInformation: async info => {
       savedClient = info;
-      await setMcpServerCredentials(
+      const saved = await setMcpServerCredentials(
         name,
         { oauthClient: info as unknown as Record<string, unknown> },
         options.baseDir,
-        { expectedBinding },
+        { expectedBinding, expectedRevision },
       );
+      expectedRevision = saved.revision;
     },
     tokens: () => {
       if (!savedTokens) return undefined;
@@ -727,22 +745,24 @@ export async function loginMcpServer(
     saveTokens: async tokens => {
       const normalized = buildOAuthTokensRecord(tokens, savedTokens as unknown as McpOAuthTokensRecord | undefined);
       savedTokens = normalized as unknown as OAuthTokens;
-      await setMcpServerCredentials(
+      const saved = await setMcpServerCredentials(
         name,
         { oauthTokens: normalized },
         options.baseDir,
-        { expectedBinding, clearRequiresReauth: true },
+        { expectedBinding, expectedRevision, clearRequiresReauth: true },
       );
+      expectedRevision = saved.revision;
     },
     discoveryState: () => savedDiscovery,
     saveDiscoveryState: async state => {
       savedDiscovery = state;
-      await setMcpServerCredentials(
+      const saved = await setMcpServerCredentials(
         name,
         { oauthDiscovery: state as unknown as Record<string, unknown> },
         options.baseDir,
-        { expectedBinding },
+        { expectedBinding, expectedRevision },
       );
+      expectedRevision = saved.revision;
     },
     invalidateCredentials: async scope => {
       if (scope === "all" || scope === "tokens") savedTokens = undefined;
@@ -750,7 +770,11 @@ export async function loginMcpServer(
       if (scope === "all" || scope === "discovery") savedDiscovery = undefined;
       if (scope === "verifier") codeVerifier = "";
       if (scope === "all") {
-        await clearMcpServerOAuth(name, options.baseDir, { expectedBinding, ignoreStale: true });
+        await clearMcpServerOAuth(name, options.baseDir, {
+          expectedBinding,
+          expectedRevision,
+          onResultRevision: rev => { expectedRevision = rev; },
+        });
       }
     },
     redirectToAuthorization: async url => {
@@ -777,6 +801,14 @@ export async function loginMcpServer(
         if (refreshed.status === "refreshed") {
           return `Refreshed OAuth credentials for "${name}". Credentials saved securely in Pace.`;
         }
+        if (refreshed.status === "auth_required") {
+          if (refreshed.stale) {
+            throw new McpStaleMutationError(refreshed.reason);
+          }
+          if (refreshed.revision !== undefined) {
+            expectedRevision = refreshed.revision;
+          }
+        }
       }
       savedTokens = undefined;
     }
@@ -793,15 +825,19 @@ export async function loginMcpServer(
     if (!postRecord || mcpCredentialBinding(postRecord).endpoint !== expectedBinding.endpoint) {
       throw new McpStaleMutationError(`MCP server "${name}" changed or was removed during login.`);
     }
+    if (serverCredentialRevision(postRecord) !== expectedRevision) {
+      throw new McpStaleMutationError(`OAuth credentials for "${name}" were updated or cleared concurrently during login.`);
+    }
     const persisted = resolveBoundCredential(postRecord, postSnap.creds);
     if (!persisted.credential?.oauthTokens?.access_token || isOAuthTokenExpired(persisted.credential.oauthTokens)) {
       throw new Error("OAuth authorization did not produce a valid, unexpired access token.");
     }
     if (postRecord.requiresReauth) {
-      await updateMcpServer(name, { requiresReauth: false, expectedBinding }, options.baseDir);
+      await updateMcpServer(name, { requiresReauth: false, expectedBinding, expectedRevision }, options.baseDir);
     }
     return `Authenticated MCP server "${name}". Credentials saved securely in Pace.`;
   } catch (error) {
+    if (error instanceof McpStaleMutationError) throw error;
     if (options.signal?.aborted) throw new Error("MCP operation cancelled.");
     if (timedOut) throw new Error("OAuth authorization timed out.");
     const rawMsg = error instanceof Error ? error.message : String(error);
@@ -814,10 +850,18 @@ export async function loginMcpServer(
   }
 }
 
-export async function logoutMcpServer(name: string, baseDir?: string): Promise<string> {
-  const record = await getMcpServer(name, baseDir);
+export async function logoutMcpServer(
+  name: string,
+  baseDir?: string,
+  options: { expectedRevision?: number } = {},
+): Promise<string> {
+  const snap = await readConsistentMcpSnapshot(baseDir);
+  const record = snap.registry.servers.find(item => item.name === name);
   if (!record) throw new Error(`MCP server "${name}" was not found.`);
-  const removed = await clearMcpServerOAuth(name, baseDir, { expectedBinding: mcpCredentialBinding(record) });
+  const removed = await clearMcpServerOAuth(name, baseDir, {
+    expectedBinding: mcpCredentialBinding(record),
+    expectedRevision: options.expectedRevision ?? serverCredentialRevision(record),
+  });
   return removed ? `Cleared Pace OAuth credentials for "${name}".` : `No stored Pace OAuth credentials for "${name}".`;
 }
 
