@@ -1,11 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, type NetworkInterfaceInfo } from "node:os";
 import { join } from "node:path";
 import { AcpRunner } from "../src/integrations/acp-runner.js";
 import { AgentRunError, type Progress } from "../src/core/agent.js";
-import { classifyAcpError, buildAcpFailureMetadata, hasPositiveNotExecutedEvidence } from "../src/core/acp-resilience.js";
+import { classifyAcpError, buildAcpFailureMetadata, DEFAULT_ACP_RESILIENCE_POLICY, hasPositiveNotExecutedEvidence } from "../src/core/acp-resilience.js";
+import { NetworkMonitor } from "../src/core/network/index.js";
 import { classifyTurnRetry, isSafeAutoRetry, transientRetryReason } from "../src/core/usage-retry.js";
 import { execTurn } from "../src/core/exec.js";
 import { VexRouter } from "../src/core/vex/client.js";
@@ -373,13 +374,24 @@ it("blocks automatic retry after prompt dispatch even when zero output or tool e
     });
   }
 
-  // Only positive protocol evidence allows safeAutoRetry after dispatch.
-  expect(hasPositiveNotExecutedEvidence({ code: -32001, message: "network", data: { executed: false } })).toBe(true);
+  // Generic unverified error.data fields MUST NOT unlock automatic replay for pinned ACP adapters.
+  expect(hasPositiveNotExecutedEvidence({ code: -32001, message: "network", data: { executed: false } })).toBe(false);
+  expect(hasPositiveNotExecutedEvidence({ code: -32001, message: "network", data: { notExecuted: true } })).toBe(false);
+  expect(hasPositiveNotExecutedEvidence({ code: -32001, message: "network", data: { executionStarted: false } })).toBe(false);
   expect(hasPositiveNotExecutedEvidence(new Error("ECONNRESET"))).toBe(false);
-  const confirmed = buildAcpFailureMetadata("network", {
-    promptDispatched: true, confirmedNotExecuted: true, hadPartialOutput: false, hadToolExecution: false,
-  });
-  expect(confirmed).toMatchObject({ safeAutoRetry: true, confirmedNotExecuted: true, interrupted: false });
+
+  // Contradictory observed execution activity ALWAYS overrides confirmedNotExecuted and blocks auto-replay.
+  expect(buildAcpFailureMetadata("network", {
+    promptDispatched: true, confirmedNotExecuted: true, hadPartialOutput: true, hadToolExecution: false,
+  })).toMatchObject({ safeAutoRetry: false, confirmedNotExecuted: false, interrupted: true });
+  expect(buildAcpFailureMetadata("network", {
+    promptDispatched: false, confirmedNotExecuted: true, hadPartialOutput: false, hadToolExecution: true,
+  })).toMatchObject({ safeAutoRetry: false, confirmedNotExecuted: false, interrupted: true });
+
+  // Only verified pre-dispatch (or verified protocol proof with zero observed execution) allows safeAutoRetry.
+  expect(buildAcpFailureMetadata("network", {
+    promptDispatched: false, hadPartialOutput: false, hadToolExecution: false,
+  })).toMatchObject({ safeAutoRetry: true, confirmedNotExecuted: true, interrupted: false });
 });
 
 it("prevents duplicate side effects when remote tool notifications never reach Pace before network failure", async () => {
@@ -652,3 +664,312 @@ it("closes reconciled sessions when session/close is advertised and drains detac
     expect(alive).toBe(false);
   }
 });
+
+function netIface(address: string): NetworkInterfaceInfo {
+  return {
+    address,
+    netmask: "255.255.255.0",
+    family: "IPv4",
+    mac: "00:11:22:33:44:55",
+    internal: false,
+    cidr: `${address}/24`,
+  } as NetworkInterfaceInfo;
+}
+
+it("preserves explicit protocol removals and null/empty clears during both session/load and live updates", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pace-live-removals-"));
+  tempDirs.push(dir);
+  const store = new PaceStore(dir);
+  const prior = newAcpState();
+  prior.plans = {
+    "p-keep": { planId: "p-keep", type: "markdown", content: "Keep" },
+    "p-load-drop": { planId: "p-load-drop", type: "markdown", content: "Drop on load" },
+    "p-live-drop": { planId: "p-live-drop", type: "markdown", content: "Drop live" },
+  };
+  prior.info = { sessionUpdate: "session_info_update", title: "Original" };
+  prior.commands = [{ name: "old", description: "Old command" }];
+
+  const session = newSession(dir, "manual");
+  session.route = route;
+  session.threadId = "s-live-rm";
+  session.agentSession = { agent: "codex", backend: "acp", id: "s-live-rm" };
+  session.acpSessions = { "s-live-rm": prior };
+  await store.saveChanges(session, false);
+
+  const script = baseMockHeader(`
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    else if (req.method === "session/load") {
+      update("s-live-rm", { sessionUpdate: "plan_removed", planId: "p-load-drop" });
+      update("s-live-rm", { sessionUpdate: "session_info_update", title: null });
+      reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    }
+    else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/prompt") {
+      update("s-live-rm", { sessionUpdate: "plan_removed", planId: "p-live-drop" });
+      update("s-live-rm", { sessionUpdate: "available_commands_update", availableCommands: [] });
+      update("s-live-rm", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Done" } });
+      reply(req.id, { stopReason: "end_turn" });
+    }
+  `);
+
+  const runner = new AcpRunner("codex", () => spawnMockAgent(script), 2000, 4000);
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: route, models: [{ ...route, efforts: [] }] };
+  const loaded = (await store.load(dir, session.id))!;
+  await new Orchestrator(store, runner, singleVex("0:medium")).turn("Update state", loaded, config, () => {});
+
+  const saved = (await store.load(dir, session.id))!;
+  const acp = saved.acpSessions?.["s-live-rm"];
+  expect(Object.keys(acp?.plans ?? {})).toEqual(["p-keep"]);
+  expect(acp?.info?.title).toBeNull();
+  expect(acp?.commands).toEqual([]);
+});
+
+it("adapts stream supervision on network changes without restarting recovering streams, tools, or approvals", async () => {
+  // 1. Interface change while stream recovers -> original worker & stream preserved (spawns === 1).
+  {
+    let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
+    const monitor = new NetworkMonitor({
+      pollIntervalMs: 5_000, debounceMs: 10, readInterfaces: () => ifaces, probe: async () => true,
+    });
+    let spawns = 0;
+    const script = baseMockHeader(`
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      else if (req.method === "session/new") reply(req.id, { sessionId: "s-net-ok", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/prompt") {
+        update("s-net-ok", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before switch. " } });
+        setTimeout(() => {
+          update("s-net-ok", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Recovered seamlessly." } });
+          reply(req.id, { stopReason: "end_turn" });
+        }, 160);
+      }
+    `);
+    const runner = new AcpRunner("codex", () => { spawns++; return spawnMockAgent(script); }, 2000, 10_000, {
+      streamIdleTimeoutMs: 90_000, streamStallKillMs: 180_000, networkChangeIdleTimeoutMs: 70, networkChangeStallKillMs: 350,
+    }, monitor);
+    const events: Progress[] = [];
+    const runPromise = runner.run("Switch Wi-Fi", process.cwd(), route, undefined, event => {
+      events.push(event);
+      if (event.kind === "message" && event.text.includes("Before switch") && ifaces.wlan0) {
+        ifaces = { eth0: [netIface("10.0.0.5")] };
+        monitor.poll();
+      }
+    });
+    const res = await runPromise;
+    expect(res.completed).toBe(true);
+    expect(res.result).toBe("Before switch. Recovered seamlessly.");
+    expect(spawns).toBe(1);
+    const connEvents = events.filter((e): e is Extract<Progress, { kind: "connection" }> => e.kind === "connection");
+    expect(connEvents.some(e => e.state === "stalled" && e.detail?.includes("Network changed"))).toBe(true);
+    expect(connEvents.some(e => e.state === "connected" && e.detail?.includes("resumed"))).toBe(true);
+    expect(monitor.subscriberCount).toBe(0);
+    monitor.dispose();
+  }
+
+  // 2. Network change + outage during active local tool and pending approval -> ZERO false interruption!
+  {
+    let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
+    const monitor = new NetworkMonitor({
+      pollIntervalMs: 5_000, debounceMs: 10, readInterfaces: () => ifaces, probe: async () => false,
+    });
+    let spawns = 0;
+    const script = baseMockHeader(`
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      else if (req.method === "session/new") reply(req.id, { sessionId: "s-tool-safe", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/prompt") {
+        update("s-tool-safe", { sessionUpdate: "tool_call", toolCallId: "t1", title: "Local build", kind: "execute", status: "in_progress" });
+        send({ id: "perm-net", method: "session/request_permission", params: { sessionId: "s-tool-safe", toolCall: { toolCallId: "t1", title: "Local build" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } });
+        setTimeout(() => {
+          update("s-tool-safe", { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+          update("s-tool-safe", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Tool finished intact" } });
+          reply(req.id, { stopReason: "end_turn" });
+        }, 320);
+      }
+    `);
+    const runner = new AcpRunner("codex", () => { spawns++; return spawnMockAgent(script); }, 2000, 10_000, {
+      streamIdleTimeoutMs: 90_000, streamStallKillMs: 180_000,
+      networkChangeIdleTimeoutMs: 40, networkChangeStallKillMs: 90, networkOfflineKillMs: 80, toolIdleTimeoutMs: 5_000,
+    }, monitor);
+    const res = await runner.run("Run local build", process.cwd(), route, undefined, event => {
+      if (event.kind === "approval") {
+        // Trigger both interface drop and return while approval + local tool are active (> networkOfflineKillMs).
+        ifaces = {};
+        monitor.poll();
+        setTimeout(() => event.respond({ outcome: "selected", optionId: "allow" }), 130);
+      }
+    });
+    expect(res.completed).toBe(true);
+    expect(res.result).toBe("Tool finished intact");
+    expect(spawns).toBe(1);
+    expect(monitor.subscriberCount).toBe(0);
+    monitor.dispose();
+  }
+});
+
+it("accelerates outage detection on a dead session while keeping a concurrent healthy session alive on one shared monitor", async () => {
+  let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
+  let probeOk = true;
+  const monitor = new NetworkMonitor({
+    pollIntervalMs: 5_000, debounceMs: 10, readInterfaces: () => ifaces, probe: async () => probeOk,
+  });
+
+  const deadScript = baseMockHeader(`
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    else if (req.method === "session/new") reply(req.id, { sessionId: "s-dead-net", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/load") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/prompt") {
+      update("s-dead-net", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Partial before outage" } });
+      /* blackhole after first chunk */
+    }
+  `);
+  const healthyScript = baseMockHeader(`
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+    else if (req.method === "session/new") reply(req.id, { sessionId: "s-live-net", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/prompt") {
+      let i = 0;
+      const t = setInterval(() => {
+        i++;
+        update("s-live-net", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "chunk" + i + " " } });
+        if (i === 5) { clearInterval(t); reply(req.id, { stopReason: "end_turn" }); }
+      }, 60);
+    }
+  `);
+
+  // Fixed secondary thresholds stay huge (90s / 180s), while adaptive thresholds fire in milliseconds.
+  const policy = {
+    streamIdleTimeoutMs: 90_000, streamStallKillMs: 180_000,
+    networkChangeIdleTimeoutMs: 50, networkChangeStallKillMs: 130, networkOfflineKillMs: 110, reconcileTimeoutMs: 1_000,
+  };
+  const deadRunner = new AcpRunner("codex", () => spawnMockAgent(deadScript), 2000, 10_000, policy, monitor);
+  const healthyRunner = new AcpRunner("agy", () => spawnMockAgent(healthyScript), 2000, 10_000, policy, monitor);
+
+  let peakSubscribers = 0;
+  let triggered = false;
+  const startedAt = Date.now();
+  const [deadRes, healthyRes] = await Promise.allSettled([
+    deadRunner.run("Dead stream", process.cwd(), route, undefined, event => {
+      peakSubscribers = Math.max(peakSubscribers, monitor.subscriberCount);
+      if (event.kind === "message" && !triggered) {
+        triggered = true;
+        probeOk = true;
+        ifaces = { eth0: [netIface("10.0.0.99")] };
+        monitor.poll();
+      }
+    }),
+    healthyRunner.run("Healthy stream", process.cwd(), { ...route, agent: "agy" }, undefined, () => {
+      peakSubscribers = Math.max(peakSubscribers, monitor.subscriberCount);
+    }),
+  ]);
+  const elapsedMs = Date.now() - startedAt;
+
+  expect(peakSubscribers).toBe(2);
+  expect(monitor.subscriberCount).toBe(0);
+  expect(elapsedMs).toBeLessThan(3_000); // Far faster than fixed 90s/180s!
+  expect(deadRes.status).toBe("rejected");
+  expect((deadRes as PromiseRejectedResult).reason).toMatchObject({
+    failure: { kind: "stream_stall", safeAutoRetry: false, interrupted: true, reconciliation: "session_reloaded" },
+  });
+  expect(healthyRes).toMatchObject({ status: "fulfilled", value: { completed: true } });
+  monitor.dispose();
+});
+
+it("distinguishes host network availability from adapter-to-provider stalls", async () => {
+  const ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
+  const monitor = new NetworkMonitor({
+    pollIntervalMs: 5_000, debounceMs: 10, readInterfaces: () => ifaces, probe: async () => true,
+  });
+  // Pre-seed host availability as online (no OS interface change occurs).
+  expect(await monitor.checkAvailability({ force: true })).toBe(true);
+
+  const script = baseMockHeader(`
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+    else if (req.method === "session/new") reply(req.id, { sessionId: "s-provider-stall", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/prompt") { /* provider blackhole while host stays online */ }
+  `);
+  const runner = new AcpRunner("codex", () => spawnMockAgent(script), 2000, 4000, {
+    streamIdleTimeoutMs: 60, streamStallKillMs: 140,
+  }, monitor);
+  const connEvents: Extract<Progress, { kind: "connection" }>[] = [];
+  await expect(runner.run("Silent provider", process.cwd(), route, undefined, e => {
+    if (e.kind === "connection") connEvents.push(e);
+  })).rejects.toMatchObject({ failure: { kind: "stream_stall", interrupted: true } });
+  expect(connEvents.some(e => e.state === "stalled" && e.detail?.includes("Host network online, but agent stream stalled"))).toBe(true);
+  monitor.dispose();
+});
+
+it("measures real detection and recovery latency under actual production defaults (90s/180s fixed vs 5s/10s/15s adaptive)", async () => {
+  const blackholeScript = baseMockHeader(`
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    else if (req.method === "session/new") reply(req.id, { sessionId: "s-prod-defaults", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/load") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/prompt") {
+      update("s-prod-defaults", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Started" } });
+    }
+  `);
+
+  // Run connectivity-loss (10s default) and interface-change (5s warn / 15s kill default) concurrently
+  // using exact DEFAULT_ACP_RESILIENCE_POLICY values (no timeout shrinkage!).
+  const measure = async (mode: "offline" | "change") => {
+    let ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [netIface("192.168.1.10")] };
+    const monitor = new NetworkMonitor({
+      // Production poll (2s) and debounce (400ms) defaults!
+      readInterfaces: () => ifaces,
+      probe: async () => mode === "change",
+    });
+    const runner = new AcpRunner(
+      "codex",
+      () => spawnMockAgent(blackholeScript),
+      DEFAULT_ACP_RESILIENCE_POLICY.requestTimeoutMs,
+      DEFAULT_ACP_RESILIENCE_POLICY.promptTimeoutMs,
+      undefined, // Exact production defaults!
+      monitor,
+    );
+    let injectedAt = 0;
+    let warnLatencyMs = -1;
+    let caught: unknown;
+    try {
+      await runner.run("Measure production latency", process.cwd(), route, undefined, event => {
+        if (event.kind === "message" && !injectedAt) {
+          injectedAt = Date.now();
+          ifaces = mode === "offline" ? {} : { eth0: [netIface("10.0.0.44")] };
+        }
+        if (event.kind === "connection" && event.state === "stalled" && injectedAt && warnLatencyMs < 0) {
+          warnLatencyMs = Date.now() - injectedAt;
+        }
+      });
+    } catch (error) {
+      caught = error;
+    } finally {
+      monitor.dispose();
+    }
+    const recoverLatencyMs = Date.now() - injectedAt;
+    return { warnLatencyMs, recoverLatencyMs, caught };
+  };
+
+  const [offlineResult, changeResult] = await Promise.all([measure("offline"), measure("change")]);
+
+  expect(offlineResult.caught).toBeInstanceOf(AgentRunError);
+  expect((offlineResult.caught as AgentRunError).failure).toMatchObject({
+    kind: "stream_stall", safeAutoRetry: false, interrupted: true, reconciliation: "session_reloaded",
+  });
+  // Offline: warns within ~3.5s (poll + debounce), interrupts & reconciles around ~10–14s (vs 90s/180s!).
+  expect(offlineResult.warnLatencyMs).toBeGreaterThanOrEqual(300);
+  expect(offlineResult.warnLatencyMs).toBeLessThan(4_000);
+  expect(offlineResult.recoverLatencyMs).toBeGreaterThanOrEqual(9_500);
+  expect(offlineResult.recoverLatencyMs).toBeLessThan(16_000);
+
+  expect(changeResult.caught).toBeInstanceOf(AgentRunError);
+  expect((changeResult.caught as AgentRunError).failure).toMatchObject({
+    kind: "stream_stall", safeAutoRetry: false, interrupted: true, reconciliation: "session_reloaded",
+  });
+  // Interface change: warns around ~5–8.5s, interrupts & reconciles around ~15–20s (vs 90s/180s!).
+  expect(changeResult.warnLatencyMs).toBeGreaterThanOrEqual(4_500);
+  expect(changeResult.warnLatencyMs).toBeLessThan(9_000);
+  expect(changeResult.recoverLatencyMs).toBeGreaterThanOrEqual(14_500);
+  expect(changeResult.recoverLatencyMs).toBeLessThan(22_000);
+}, 30_000);

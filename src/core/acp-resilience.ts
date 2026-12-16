@@ -9,6 +9,12 @@ export type AcpResiliencePolicy = {
   streamIdleTimeoutMs: number;
   /** Silence threshold (no active tool, no pending user prompt) before terminating a blackholed stream. */
   streamStallKillMs: number;
+  /** Faster diagnostic threshold after an observed OS network change before marking a silent stream stalled. */
+  networkChangeIdleTimeoutMs: number;
+  /** Faster kill threshold after an observed OS network change if the stream emits zero progress. */
+  networkChangeStallKillMs: number;
+  /** Faster kill threshold when host network connectivity is confirmed offline and the stream stays silent. */
+  networkOfflineKillMs: number;
   /** Extended silence threshold while an agent tool call is in pending/in_progress state. */
   toolIdleTimeoutMs: number;
   /** Bounded automatic reconnect attempts ONLY for proven pre-prompt failures with zero side effects. */
@@ -24,6 +30,9 @@ export const DEFAULT_ACP_RESILIENCE_POLICY: AcpResiliencePolicy = {
   promptTimeoutMs: 30 * 60_000,
   streamIdleTimeoutMs: 90_000,
   streamStallKillMs: 180_000,
+  networkChangeIdleTimeoutMs: 5_000,
+  networkChangeStallKillMs: 15_000,
+  networkOfflineKillMs: 10_000,
   toolIdleTimeoutMs: 10 * 60_000,
   maxPrePromptRecoveries: 2,
   recoveryBackoffBaseMs: 1_500,
@@ -44,6 +53,9 @@ export function resolveAcpResiliencePolicy(
   // Keep stream thresholds coherent when callers pass small promptTimeoutMs in tests.
   const kill = Math.min(Math.max(1, base.streamStallKillMs), Math.max(1, base.promptTimeoutMs));
   const idle = Math.min(Math.max(1, base.streamIdleTimeoutMs), kill);
+  const networkChangeKill = Math.min(Math.max(1, base.networkChangeStallKillMs), kill);
+  const networkChangeIdle = Math.min(Math.max(1, base.networkChangeIdleTimeoutMs), networkChangeKill);
+  const networkOfflineKill = Math.min(Math.max(1, base.networkOfflineKillMs), kill);
   const toolIdle = Math.min(Math.max(idle, base.toolIdleTimeoutMs), Math.max(1, base.promptTimeoutMs));
   const backoff = overrides?.recoveryBackoffBaseMs !== undefined
     ? Math.max(10, overrides.recoveryBackoffBaseMs)
@@ -52,6 +64,9 @@ export function resolveAcpResiliencePolicy(
     ...base,
     streamIdleTimeoutMs: idle,
     streamStallKillMs: kill,
+    networkChangeIdleTimeoutMs: networkChangeIdle,
+    networkChangeStallKillMs: networkChangeKill,
+    networkOfflineKillMs: networkOfflineKill,
     toolIdleTimeoutMs: toolIdle,
     maxPrePromptRecoveries: Math.max(0, Math.min(5, Math.floor(base.maxPrePromptRecoveries))),
     recoveryBackoffBaseMs: backoff,
@@ -97,14 +112,12 @@ export function classifyAcpError(
 
 /**
  * Positive protocol evidence that a prompt never started executing remotely.
- * Absence of streamed chunks or tool notifications is NEVER treated as evidence.
+ * Audited against pinned `@agentclientprotocol/sdk@2.12.1`, `@agentclientprotocol/codex-acp@2.13.0`,
+ * and `agy acp@1.5.31`: none define a post-dispatch "not executed" field in JSON-RPC error `data`.
+ * Generic unverified fields like `data.executed === false` MUST NOT unlock automatic replay.
  */
-export function hasPositiveNotExecutedEvidence(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || !("data" in error)) return false;
-  const data = (error as { data?: unknown }).data;
-  if (typeof data !== "object" || data === null) return false;
-  const record = data as Record<string, unknown>;
-  return record.executed === false || record.notExecuted === true || record.executionStarted === false;
+export function hasPositiveNotExecutedEvidence(_error: unknown): boolean {
+  return false;
 }
 
 export function buildAcpFailureMetadata(
@@ -130,11 +143,12 @@ export function buildAcpFailureMetadata(
     kind === "transport_error";
 
   // Positive evidence is required before allowing automatic replay:
-  // either session/prompt was never dispatched, or the protocol explicitly proved execution never started.
-  // Absence of observed output or tool events after dispatch does NOT prove absence of remote execution.
-  const confirmedNotExecuted = !opts.promptDispatched || opts.confirmedNotExecuted === true;
+  // either session/prompt was never dispatched, or a verified protocol contract proved execution never started.
+  // Any observed execution activity (output or tool call) ALWAYS overrides and blocks automatic replay.
+  const observedExecution = opts.hadPartialOutput || opts.hadToolExecution;
+  const confirmedNotExecuted = !observedExecution && (!opts.promptDispatched || opts.confirmedNotExecuted === true);
   const safeAutoRetry = retryable && confirmedNotExecuted;
-  const interrupted = retryable && opts.promptDispatched && !safeAutoRetry;
+  const interrupted = retryable && (opts.promptDispatched || observedExecution) && !safeAutoRetry;
 
   return {
     kind,

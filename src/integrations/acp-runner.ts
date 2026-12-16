@@ -8,6 +8,7 @@ import { questionAnswer, questionSchema } from "../core/user-questions.js";
 import type { AgentRunner, Execution, Progress, RunnerMode, UserAnswers, UserQuestion, ApprovalDecision, CompactionResult } from "../core/agent.js";
 import { AgentRunError, SteeringNotInjectedError } from "../core/agent.js";
 import { buildAcpFailureMetadata, classifyAcpError, hasPositiveNotExecutedEvidence, recoveryDelayMs, resolveAcpResiliencePolicy, type AcpResiliencePolicy } from "../core/acp-resilience.js";
+import { getSharedNetworkMonitor, type NetworkEventKind, type NetworkMonitorLike } from "../core/network/index.js";
 import { mergeAcpState, type AcpConnectionState, type AcpFailureMetadata, type AcpReconciliationState, type AcpSessionState } from "../shared/acp-contracts.js";
 import type { AgentIdentity, Route, Usage } from "../shared/types.js";
 import { isRecord } from "../shared/config.js";
@@ -64,6 +65,7 @@ export class AcpRunner implements AgentRunner {
     private readonly requestTimeout = 20_000,
     private readonly promptTimeout = 30 * 60_000,
     resilience?: Partial<AcpResiliencePolicy>,
+    private readonly networkMonitor: NetworkMonitorLike = getSharedNetworkMonitor(),
   ) {
     this.identity = { agent, backend: "acp" };
     this.policy = resolveAcpResiliencePolicy(requestTimeout, promptTimeout, resilience);
@@ -313,6 +315,8 @@ export class AcpRunner implements AgentRunner {
     let agySteered = false;
     let connectionState: AcpConnectionState = "connected";
     let lastProgressAt = Date.now();
+    let networkAlert: { kind: NetworkEventKind; at: number } | undefined;
+    let pendingNetworkAfterTool: NetworkEventKind | undefined;
     const activeTools = new Set<string>();
     const steering = new Set<Promise<void>>();
     let updateChain = Promise.resolve();
@@ -322,6 +326,7 @@ export class AcpRunner implements AgentRunner {
     const initialUpdates: SessionNotification[] = [];
     const setupEvents: Progress[] = [];
     const sessionStates = new Map<string, ReturnType<typeof newAcpState>>();
+    const removedPlansBySession = new Map<string, Set<string>>();
     const childOwners = new Map<string, string>();
 
     const childText = new Map<string, string>();
@@ -401,6 +406,7 @@ export class AcpRunner implements AgentRunner {
     const noteProgress = () => {
       if (!attemptActive || phase !== "live") return;
       lastProgressAt = Date.now();
+      if (activeTools.size === 0) networkAlert = undefined;
       if (connectionState === "stalled") {
         connectionState = "connected";
         emit({ kind: "connection", state: "connected", detail: "Stream activity resumed" });
@@ -416,7 +422,9 @@ export class AcpRunner implements AgentRunner {
     const removePending = (cancel: () => void): boolean => {
       if (!pending.delete(cancel)) return false;
       if (pending.size === 0 && phase === "live") {
-        lastProgressAt = Date.now();
+        const now = Date.now();
+        lastProgressAt = now;
+        if (networkAlert) networkAlert = { ...networkAlert, at: now };
         if (connectionState === "waiting_for_user") {
           connectionState = "connected";
           emit({ kind: "connection", state: "connected", detail: "Resumed after user response" });
@@ -441,13 +449,24 @@ export class AcpRunner implements AgentRunner {
           if (update.sessionId === activeSessionId || (owner && owner !== params.sessionId)) { diagnostic("subagent_update", "invalid ownership"); return; }
           childOwners.set(update.sessionId, params.sessionId);
         }
+        if (update.sessionUpdate === "plan_removed") {
+          let removed = removedPlansBySession.get(params.sessionId);
+          if (!removed) { removed = new Set(); removedPlansBySession.set(params.sessionId, removed); }
+          removed.add(update.planId);
+        } else if (update.sessionUpdate === "plan_update") {
+          removedPlansBySession.get(params.sessionId)?.delete(update.plan.planId);
+        }
         const changed = applyAcpState(state, update);
-        if (changed) emit({
-          kind: "acpState",
-          sessionId: params.sessionId,
-          state: structuredClone(state),
-          ...(update.sessionUpdate === "plan_removed" ? { removedPlanIds: [update.planId] } : {}),
-        });
+        if (changed) {
+          const liveRemoved = phase === "live" && update.sessionUpdate === "plan_removed" ? [update.planId] : undefined;
+          if (liveRemoved) removedPlansBySession.get(params.sessionId)?.delete(liveRemoved[0]!);
+          emit({
+            kind: "acpState",
+            sessionId: params.sessionId,
+            state: structuredClone(state),
+            ...(liveRemoved ? { removedPlanIds: liveRemoved } : {}),
+          });
+        }
         if (changed && !["plan", "plan_update", "plan_removed", "usage_update"].includes(update.sessionUpdate)) {
           if (phase === "live" && ["compaction_update", "compaction_summary_chunk", "session_message", "session_message_chunk", "subagent_update", "config_option_update", "current_mode_update"].includes(update.sessionUpdate)) {
             noteProgress();
@@ -481,9 +500,16 @@ export class AcpRunner implements AgentRunner {
           const data = mergeTool(toolData.get(key), update); toolData.set(key, data);
           if (phase === "live") {
             hadToolExecution = true;
+            const hadActiveTools = activeTools.size > 0;
             if (data.status === "completed" || data.status === "failed") activeTools.delete(key);
             else activeTools.add(key);
             noteProgress();
+            // If a network event occurred while a local tool ran, arm fast post-tool stream verification
+            // once the last tool finishes so we never interrupt a healthy local tool mid-execution.
+            if (hadActiveTools && activeTools.size === 0 && pendingNetworkAfterTool) {
+              networkAlert = { kind: pendingNetworkAfterTool, at: Date.now() };
+              pendingNetworkAfterTool = undefined;
+            }
           }
           const toolKind = data.kind ?? "other";
           const category = data.content?.some(item => item.type === "diff") || ["edit", "delete", "move"].includes(toolKind) ? "files" : toolKind === "execute" ? "command" : ["search", "fetch"].includes(toolKind) ? "search" : "tool";
@@ -733,9 +759,40 @@ export class AcpRunner implements AgentRunner {
     const promptRequest = async <T>(value: Promise<T>): Promise<T> => {
       lastProgressAt = Date.now();
       let supervisor: NodeJS.Timeout | undefined;
+      let secondaryProbeTriggered = false;
       let lastTickAt = Date.now();
       let activeElapsedMs = 0;
-      const tickMs = Math.min(1_000, Math.max(20, Math.floor(this.policy.streamIdleTimeoutMs / 4)));
+      const minThreshold = Math.min(
+        this.policy.streamIdleTimeoutMs,
+        this.policy.networkChangeIdleTimeoutMs,
+        this.policy.networkOfflineKillMs,
+      );
+      const tickMs = Math.min(500, Math.max(20, Math.floor(minThreshold / 4)));
+      const unsubscribeNetwork = this.networkMonitor.subscribe(event => {
+        if (!attemptActive || phase !== "live") return;
+        // Never kill or restart a worker solely because interfaces changed; arm faster supervision
+        // while protecting healthy active tools and pending user approvals.
+        if (activeTools.size > 0) {
+          pendingNetworkAfterTool = event.kind;
+          return;
+        }
+        networkAlert = { kind: event.kind, at: Date.now() };
+        if (pending.size > 0) return;
+        if (event.kind === "connectivity_lost" && connectionState !== "stalled") {
+          connectionState = "stalled";
+          emit({
+            kind: "connection",
+            state: "stalled",
+            detail: "Network unavailable — waiting for connectivity or stream progress…",
+          });
+        } else if (event.kind === "connectivity_restored" && connectionState === "stalled") {
+          emit({
+            kind: "connection",
+            state: "stalled",
+            detail: "Network restored — checking adapter connection…",
+          });
+        }
+      });
       try {
         return await Promise.race([
           value,
@@ -754,28 +811,78 @@ export class AcpRunner implements AgentRunner {
                 return;
               }
               const idleMs = now - lastProgressAt;
-              const warnMs = activeTools.size > 0 ? this.policy.toolIdleTimeoutMs : this.policy.streamIdleTimeoutMs;
-              const killMs = activeTools.size > 0
-                ? Math.min(this.policy.promptTimeoutMs, Math.max(this.policy.toolIdleTimeoutMs * 2, this.policy.streamStallKillMs))
-                : this.policy.streamStallKillMs;
-              if (idleMs >= warnMs && connectionState !== "stalled") {
+              if (activeTools.size > 0) {
+                const toolWarnMs = this.policy.toolIdleTimeoutMs;
+                const toolKillMs = Math.min(this.policy.promptTimeoutMs, Math.max(this.policy.toolIdleTimeoutMs * 2, this.policy.streamStallKillMs));
+                if (idleMs >= toolWarnMs && connectionState !== "stalled") {
+                  connectionState = "stalled";
+                  emit({ kind: "connection", state: "stalled", detail: "Waiting on long-running tool…" });
+                }
+                if (idleMs >= toolKillMs) {
+                  stalled = true;
+                  reject(new Error("ACP stream stalled without progress"));
+                }
+                return;
+              }
+
+              // Adaptive post-network-event diagnostics (preserves the original stream if progress resumes).
+              if (networkAlert) {
+                const sinceAlertMs = now - networkAlert.at;
+                const adaptiveWarnMs = networkAlert.kind === "connectivity_lost" ? 0 : this.policy.networkChangeIdleTimeoutMs;
+                const adaptiveKillMs = networkAlert.kind === "connectivity_lost"
+                  ? this.policy.networkOfflineKillMs
+                  : this.policy.networkChangeStallKillMs;
+                if (sinceAlertMs >= adaptiveWarnMs && connectionState !== "stalled") {
+                  connectionState = "stalled";
+                  const hostAvailability = this.networkMonitor.getSnapshot().availability;
+                  emit({
+                    kind: "connection",
+                    state: "stalled",
+                    detail: hostAvailability === "offline"
+                      ? "Network unavailable — waiting for connectivity or stream progress…"
+                      : networkAlert.kind === "connectivity_restored"
+                        ? "Network restored — checking adapter connection…"
+                        : "Network changed — checking adapter connection…",
+                  });
+                }
+                if (sinceAlertMs >= adaptiveKillMs) {
+                  stalled = true;
+                  reject(new Error(
+                    networkAlert.kind === "connectivity_lost"
+                      ? "ACP stream stalled after network connectivity loss"
+                      : "ACP stream stalled after network change",
+                  ));
+                  return;
+                }
+              }
+
+              // Secondary fixed inactivity safeguards (independent of OS network events).
+              if (idleMs >= this.policy.streamIdleTimeoutMs && connectionState !== "stalled") {
                 connectionState = "stalled";
+                const hostAvailability = this.networkMonitor.getSnapshot().availability;
                 emit({
                   kind: "connection",
                   state: "stalled",
-                  detail: activeTools.size > 0
-                    ? "Waiting on long-running tool…"
-                    : "No stream progress from agent; monitoring connection…",
+                  detail: hostAvailability === "online"
+                    ? "Host network online, but agent stream stalled — monitoring adapter connection…"
+                    : "No stream progress from agent; monitoring adapter connection…",
                 });
+                if (!secondaryProbeTriggered && this.policy.streamIdleTimeoutMs >= 1_000) {
+                  secondaryProbeTriggered = true;
+                  void this.networkMonitor.checkAvailability();
+                }
               }
-              if (idleMs >= killMs) {
+              if (idleMs >= this.policy.streamStallKillMs) {
                 stalled = true;
                 reject(new Error("ACP stream stalled without progress"));
               }
             }, tickMs);
           }),
         ]);
-      } finally { if (supervisor) clearInterval(supervisor); }
+      } finally {
+        unsubscribeNetwork();
+        if (supervisor) clearInterval(supervisor);
+      }
     };
     let forceKillOnExit = false;
     try {
@@ -855,7 +962,13 @@ export class AcpRunner implements AgentRunner {
       emit({ kind: "thread", text: activeSessionId }); emit({ kind: "route", route: actualRoute });
       for (const text of diagnostics.splice(0)) emit({ kind: "system", text });
       for (const event of setupEvents.splice(0)) emit(event);
-      for (const [sessionId, snapshot] of sessionStates) emit({ kind: "acpState", sessionId, state: structuredClone(snapshot) });
+      for (const sessionId of new Set([...sessionStates.keys(), ...removedPlansBySession.keys()])) {
+        const snapshot = sessionStates.get(sessionId) ?? newAcpState();
+        const removed = removedPlansBySession.get(sessionId);
+        const removedPlanIds = removed?.size ? [...removed] : undefined;
+        emit({ kind: "acpState", sessionId, state: structuredClone(snapshot), ...(removedPlanIds ? { removedPlanIds } : {}) });
+      }
+      removedPlansBySession.clear();
       if (threadId && hasPlanState) publishPlans();
       if (threadId) for (const plan of plans.values()) publishMarkdown(plan);
       const steeringSupported = isRecord(init.agentCapabilities?._meta) && isRecord(init.agentCapabilities._meta.steering)
