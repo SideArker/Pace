@@ -83,13 +83,20 @@ export function useModelRouting({
       add("info", `${functionAgent.agent} mode: ${id}.`);
     } catch (error) { add("error", `Could not save native mode: ${String(error)}`); }
   };
+  const modelCatalogAbort = useRef<AbortController | undefined>(undefined);
   const refreshModelCatalog = (forceManifest = false) => {
     const request = ++modelCatalogRequest.current;
+    modelCatalogAbort.current?.abort();
+    const controller = new AbortController();
+    modelCatalogAbort.current = controller;
     setModelCatalogStatus("loading");
     void refreshVersionManifest(fetch, undefined, forceManifest).then(manifest => {
       if (request === modelCatalogRequest.current) setKnownModels(Object.keys(manifest.models ?? {}));
     });
-    void Promise.allSettled([inspectAcp("codex"), inspectAcp("agy")])
+    void Promise.allSettled([
+      inspectAcp("codex", undefined, undefined, controller.signal),
+      inspectAcp("agy", undefined, undefined, controller.signal),
+    ])
       .then((results) => {
         if (request !== modelCatalogRequest.current) return;
         const [codexAcp, agyAcp] = results;
@@ -105,7 +112,10 @@ export function useModelRouting({
   };
   useEffect(() => {
     refreshModelCatalog();
-    return () => { modelCatalogRequest.current++; };
+    return () => {
+      modelCatalogRequest.current++;
+      modelCatalogAbort.current?.abort();
+    };
   }, []);
   useEffect(() => {
     let active = true;

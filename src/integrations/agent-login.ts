@@ -26,10 +26,10 @@ export async function runAgentLogin(agent: AcpAgent, project: string): Promise<n
 }
 
 export type AgentInstallation = { agent: AcpAgent; installed: boolean; version?: string; loginStatus: "logged-in" | "unknown" };
-export async function inspectAgentInstallation(agent: AcpAgent, project = process.cwd(), checkLogin = true): Promise<AgentInstallation> {
+export async function inspectAgentInstallation(agent: AcpAgent, project = process.cwd(), checkLogin = true, signal?: AbortSignal): Promise<AgentInstallation> {
   try {
     const [executable, args] = agentCommand(agent, ['--version']);
-    const result = await promisify(execFile)(executable, args, { cwd: project, timeout: 10_000, maxBuffer: 64 * 1024 });
+    const result = await promisify(execFile)(executable, args, { cwd: project, timeout: 10_000, maxBuffer: 64 * 1024, signal });
     return { agent, installed: true, version: (result.stdout || result.stderr).trim().split('\n')[0], loginStatus: checkLogin ? await agentLoginStatus(agent, project) : "unknown" };
   } catch { return { agent, installed: false, loginStatus: 'unknown' }; }
 }

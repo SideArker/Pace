@@ -9,12 +9,13 @@ export function useUsage(project = process.cwd()) {
   const refresh = useRef<() => void>(() => {});
   useEffect(() => {
     let active = true;
+    const abort = new AbortController();
     pending.current = false;
     setUsageProviders(undefined);
     const load = () => {
       if (pending.current) return;
       pending.current = true;
-      void readInstalledUsage(project).then(readings => {
+      void readInstalledUsage(project, abort.signal).then(readings => {
         if (active) {
           setUsageProviders(previous => readings.map(reading => reading.error ? { ...reading, limits: previous?.find(item => item.agent === reading.agent)?.limits } : reading));
           const messages = readings.flatMap(reading => {
@@ -33,7 +34,7 @@ export function useUsage(project = process.cwd()) {
     refresh.current = load;
     load();
     const timer = setInterval(load, 60_000);
-    return () => { active = false; clearInterval(timer); };
+    return () => { active = false; abort.abort(); clearInterval(timer); };
   }, [project]);
   return { usageProviders, usageWarning, refreshUsage: () => refresh.current() };
 }

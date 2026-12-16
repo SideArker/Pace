@@ -391,21 +391,21 @@ export function parseAgyUsage(value: unknown): UsageLimits | undefined {
   return windows.length ? { primary: windows[0], secondary: windows[1], windows } : undefined;
 }
 
-export async function readUsageLimits(agent: AcpAgent = 'codex', project = process.cwd()): Promise<UsageLimits | undefined> {
-  if (agent === 'codex') return parseCodexStatus(await readCodexStatus(project));
-  const result = await promisify(execFile)('agy', ['usage', '--json'], { cwd: project, timeout: 15_000, maxBuffer: 256 * 1024 });
+export async function readUsageLimits(agent: AcpAgent = 'codex', project = process.cwd(), signal?: AbortSignal): Promise<UsageLimits | undefined> {
+  if (agent === 'codex') return parseCodexStatus(await readCodexStatus(project, undefined, signal));
+  const result = await promisify(execFile)('agy', ['usage', '--json'], { cwd: project, timeout: 15_000, maxBuffer: 256 * 1024, signal });
   return parseAgyUsage(parseJsonPayload(result.stdout));
 }
 
 export type AgentUsage = { agent: AcpAgent; limits?: UsageLimits; error?: string };
-export async function readInstalledUsage(project = process.cwd()): Promise<AgentUsage[]> {
+export async function readInstalledUsage(project = process.cwd(), signal?: AbortSignal): Promise<AgentUsage[]> {
   const readings = await Promise.all((['codex', 'agy'] as const).map(async agent => {
-    const installation = await inspectAgentInstallation(agent, project, false);
-    if (!installation.installed) return undefined;
+    const installation = await inspectAgentInstallation(agent, project, false, signal);
+    if (!installation.installed || signal?.aborted) return undefined;
     try {
-      const limits = await readUsageLimits(agent, project);
+      const limits = await readUsageLimits(agent, project, signal);
       return { agent, limits, ...(!limits ? { error: 'Account limits unavailable' } : {}) };
-    } catch { return { agent, error: 'Account limits unavailable; check /agents' }; }
+    } catch { return signal?.aborted ? undefined : { agent, error: 'Account limits unavailable; check /agents' }; }
   }));
   return readings.filter((item): item is NonNullable<typeof item> => !!item);
 }

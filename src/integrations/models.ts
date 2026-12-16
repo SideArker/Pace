@@ -34,7 +34,8 @@ export type AgentSetup = {
   capabilities: AgentCapabilities;
 };
 
-export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd(), processFactory: AcpProcessFactory = spawnAcp): Promise<AgentSetup> {
+export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd(), processFactory: AcpProcessFactory = spawnAcp, signal?: AbortSignal): Promise<AgentSetup> {
+  if (signal?.aborted) throw new Error(`${agentName} ACP discovery aborted`);
   const release = reserveAcpWorker();
   let child: ReturnType<AcpProcessFactory>;
   try { child = processFactory(agentName, cwd); } catch (error) { release(); throw error; }
@@ -44,11 +45,19 @@ export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd()
   ));
   let timeoutHandle: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => { timeoutHandle = setTimeout(() => reject(new Error(`${agentName} ACP discovery timed out`)), 15_000); });
+  let onAbort: (() => void) | undefined;
+  const aborted = signal
+    ? new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(new Error(`${agentName} ACP discovery aborted`));
+        signal.addEventListener("abort", onAbort, { once: true });
+      })
+    : undefined;
   const exited = new Promise<never>((_resolve, reject) => {
     child.once("error", reject); child.once("exit", () => reject(new Error(`${agentName} ACP discovery process exited`)));
   });
   void exited.catch(() => {});
-  const request = <T>(promise: Promise<T>) => Promise.race([promise, timeout, exited]);
+  void aborted?.catch(() => {});
+  const request = <T>(promise: Promise<T>) => Promise.race(aborted ? [promise, timeout, exited, aborted] : [promise, timeout, exited]);
   try {
     const init = await request(connection.agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
@@ -77,18 +86,19 @@ export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd()
       modes: session.modes?.availableModes.map(item => ({ id: item.id, name: item.name, ...(item.description ? { description: item.description } : {}) })) ?? [], capabilities };
   } finally {
     if (timeoutHandle) clearTimeout(timeoutHandle);
+    if (onAbort && signal) signal.removeEventListener("abort", onAbort);
     connection.close();
-    try { await stopAcp(child); } finally { release(); }
+    try { await stopAcp(child, Boolean(signal?.aborted)); } finally { release(); }
   }
 }
 
-export async function readAcpModels(agent: "codex" | "agy", cwd = process.cwd(), factory: AcpProcessFactory = spawnAcp): Promise<AvailableModel[]> {
-  return (await inspectAcp(agent, cwd, factory)).models;
+export async function readAcpModels(agent: "codex" | "agy", cwd = process.cwd(), factory: AcpProcessFactory = spawnAcp, signal?: AbortSignal): Promise<AvailableModel[]> {
+  return (await inspectAcp(agent, cwd, factory, signal)).models;
 }
 
-export async function readAgentSetup(cwd = process.cwd()): Promise<AgentSetup[]> {
+export async function readAgentSetup(cwd = process.cwd(), signal?: AbortSignal): Promise<AgentSetup[]> {
   return Promise.all((["codex", "agy"] as const).map(async agent => {
-    try { return await inspectAcp(agent, cwd); }
+    try { return await inspectAcp(agent, cwd, spawnAcp, signal); }
     catch (error) { return { agent, status: "unavailable" as const, detail: String(error), login: `${agent} login`, models: [], modes: [], capabilities: new AcpRunner(agent).capabilities! }; }
   }));
 }

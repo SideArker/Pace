@@ -45,6 +45,9 @@ export function vexServerPath(): string | undefined {
 
 export class VexRouter {
   private client?: Client;
+  private transport?: Transport;
+  private connectTimer?: ReturnType<typeof setTimeout>;
+  private closed = false;
   private maxChoices = 12;
   private connecting?: Promise<void>;
   constructor(
@@ -55,6 +58,7 @@ export class VexRouter {
     if (this.connecting) return this.connecting;
     if (!this.transportFactory && (!this.serverPath || !existsSync(this.serverPath)))
       throw new VexDiagnosticError("discovery", "Vex MCP server was not found");
+    this.closed = false;
     this.connecting = (async () => {
       const client = new Client({ name: "pace", version: PACE_VERSION });
       let transport: Transport;
@@ -106,13 +110,13 @@ export class VexRouter {
       } catch (error) {
         throw new VexDiagnosticError("startup", error);
       }
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      this.transport = transport;
       try {
         try {
           await Promise.race([
             client.connect(transport),
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error("Vex MCP connection timed out")), 8000);
+              this.connectTimer = setTimeout(() => reject(new Error("Vex MCP connection timed out")), 8000);
             }),
           ]);
         } catch (error) {
@@ -122,12 +126,14 @@ export class VexRouter {
             error,
           );
         }
+        if (this.closed) throw new VexDiagnosticError("connection", "Vex client closed");
         let tools: Awaited<ReturnType<typeof client.listTools>>;
         try {
           tools = await client.listTools(undefined, { timeout: 8000 });
         } catch (error) {
           throw new VexDiagnosticError("tool validation", error);
         }
+        if (this.closed) throw new VexDiagnosticError("connection", "Vex client closed");
         if (!tools.tools.some((tool) => tool.name === "vex_choose"))
           throw new VexDiagnosticError("tool validation", "Vex MCP does not offer vex_choose");
         const schema = tools.tools.find(tool => tool.name === "vex_choose")?.inputSchema;
@@ -136,10 +142,12 @@ export class VexRouter {
         this.client = client;
       } catch (error) {
         await transport.close().catch(() => {});
+        if (this.transport === transport) this.transport = undefined;
         this.connecting = undefined;
         throw error;
       } finally {
-        clearTimeout(timer);
+        clearTimeout(this.connectTimer);
+        this.connectTimer = undefined;
       }
     })();
     return this.connecting;
@@ -184,9 +192,14 @@ export class VexRouter {
     return this.client !== undefined;
   }
   async close(): Promise<void> {
-    await this.connecting?.catch(() => {});
-    await this.client?.close();
+    this.closed = true;
+    clearTimeout(this.connectTimer);
+    this.connectTimer = undefined;
+    const client = this.client;
+    const transport = this.transport;
     this.client = undefined;
+    this.transport = undefined;
     this.connecting = undefined;
+    await Promise.allSettled([client?.close(), transport?.close()]);
   }
 }
