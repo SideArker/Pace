@@ -1,0 +1,145 @@
+{
+  "runtimeCycles": [
+    {
+      "id": "core-sessions-and-memory-cycle",
+      "owningStage": "P02/P03",
+      "removalCriterion": "Decouple session-record persistence helpers and memory backend port from sessions.ts",
+      "modules": [
+        "src/core/checkpoint.ts",
+        "src/core/legacy-conversations.ts",
+        "src/core/memory/access.ts",
+        "src/core/memory/config.ts",
+        "src/core/memory/global.ts",
+        "src/core/memory/resolved.ts",
+        "src/core/operations.ts",
+        "src/core/routing/pricing.ts",
+        "src/core/session-record.ts",
+        "src/core/sessions.ts",
+        "src/core/task-execution.ts",
+        "src/integrations/basic-memory.ts"
+      ]
+    }
+  ],
+  "violations": [
+    {
+      "from": "src/core/exec.ts",
+      "to": "src/integrations/agent-runtime.ts",
+      "kind": "runtime",
+      "rule": "core -> integrations",
+      "owningStage": "P02",
+      "removalCriterion": "Inject AgentRunner into execTurn from entrypoint or core port"
+    },
+    {
+      "from": "src/core/exec.ts",
+      "to": "src/integrations/usage.ts",
+      "kind": "runtime",
+      "rule": "core -> integrations",
+      "owningStage": "P03",
+      "removalCriterion": "Consume usage/quota capability service via core port"
+    },
+    {
+      "from": "src/core/memory/access.ts",
+      "to": "src/integrations/basic-memory.ts",
+      "kind": "runtime",
+      "rule": "core -> integrations",
+      "owningStage": "P03",
+      "removalCriterion": "Move Basic Memory adapter behind core memory backend interface"
+    },
+    {
+      "from": "src/core/memory/setup.ts",
+      "to": "src/integrations/basic-memory.ts",
+      "kind": "runtime",
+      "rule": "core -> integrations",
+      "owningStage": "P03",
+      "removalCriterion": "Move Basic Memory setup behind core memory backend interface"
+    },
+    {
+      "from": "src/core/memory/snapshot.ts",
+      "to": "src/integrations/basic-memory.ts",
+      "kind": "runtime",
+      "rule": "core -> integrations",
+      "owningStage": "P03",
+      "removalCriterion": "Move Basic Memory snapshot behind core memory backend interface"
+    },
+    {
+      "from": "src/core/orchestrator.ts",
+      "to": "src/integrations/usage.ts",
+      "kind": "runtime",
+      "rule": "core -> integrations",
+      "owningStage": "P03",
+      "removalCriterion": "Consume quota filter via core usage port"
+    },
+    {
+      "from": "src/core/workflow-stages.ts",
+      "to": "src/integrations/usage.ts",
+      "kind": "runtime",
+      "rule": "core -> integrations",
+      "owningStage": "P03",
+      "removalCriterion": "Consume quota filter via core usage port"
+    },
+    {
+      "from": "src/core/agent.ts",
+      "to": "src/integrations/acp-state.ts",
+      "kind": "typeOnly",
+      "rule": "core -> integrations",
+      "owningStage": "P02",
+      "removalCriterion": "Extract shared ACP state projection types into shared or core contract"
+    },
+    {
+      "from": "src/core/usage-retry.ts",
+      "to": "src/integrations/usage.ts",
+      "kind": "typeOnly",
+      "rule": "core -> integrations",
+      "owningStage": "P03",
+      "removalCriterion": "Move UsageLimits type into shared/usage.ts"
+    },
+    {
+      "from": "src/shared/types.ts",
+      "to": "src/core/agent.ts",
+      "kind": "typeOnly",
+      "rule": "shared -> core",
+      "owningStage": "P02",
+      "removalCriterion": "Move AgentCapabilities into shared contracts"
+    },
+    {
+      "from": "src/shared/types.ts",
+      "to": "src/core/orchestrator.ts",
+      "kind": "typeOnly",
+      "rule": "shared -> core",
+      "owningStage": "P02",
+      "removalCriterion": "Move StageRecord/RoutingRecord into shared contracts"
+    },
+    {
+      "from": "src/shared/types.ts",
+      "to": "src/core/process-lock.ts",
+      "kind": "typeOnly",
+      "rule": "shared -> core",
+      "owningStage": "P02",
+      "removalCriterion": "Move LockOwner into shared contracts"
+    },
+    {
+      "from": "src/shared/types.ts",
+      "to": "src/core/prompt-trace.ts",
+      "kind": "typeOnly",
+      "rule": "shared -> core",
+      "owningStage": "P02",
+      "removalCriterion": "Move PromptTrace into shared contracts"
+    },
+    {
+      "from": "src/shared/types.ts",
+      "to": "src/core/routing/pricing.ts",
+      "kind": "typeOnly",
+      "rule": "shared -> core",
+      "owningStage": "P02",
+      "removalCriterion": "Move PriceSnapshot into shared contracts"
+    },
+    {
+      "from": "src/shared/types.ts",
+      "to": "src/integrations/acp-state.ts",
+      "kind": "typeOnly",
+      "rule": "shared -> integrations",
+      "owningStage": "P02",
+      "removalCriterion": "Move AcpSessionState contract into shared"
+    }
+  ]
+}

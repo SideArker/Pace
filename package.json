@@ -41,8 +41,9 @@
     "start": "node dist/entrypoints/cli.js",
     "benchmark": "tsx src/entrypoints/cli.ts benchmark",
     "benchmark:check": "tsc -p benchmark/tsconfig.json",
+    "arch:check": "tsx scripts/arch-check.ts",
     "prepare": "npm run build",
-    "release:check": "npm run build && npm run benchmark:check && npm test",
+    "release:check": "npm run build && npm run arch:check && npm run benchmark:check && npm test",
     "prepublishOnly": "npm run release:check && npm audit --omit=dev --audit-level=high",
     "test:live": "tsx scripts/live-smoke.ts",
     "test:live:check": "tsc -p scripts/tsconfig.json"
