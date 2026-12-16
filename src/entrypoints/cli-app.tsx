@@ -34,7 +34,7 @@ const args = process.argv.slice(2);
 if (args.includes("--version")) console.log(`pace ${version}`);
 else if (args.includes("--help"))
   console.log(
-    `Pace ${version} · independent Codex App Server terminal client\n\nUsage: pace [${isDebugBuild ? "benchmark|" : ""}doctor|setup|sessions|mcp [arguments...]|remote start|remote status|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; ${isDebugBuild ? "/benchmark " : ""} /help /theme [scheme] /execute [id|file] /models /mcp /memory /version /auto /manual /workflow /approval /remote /tasks /task /new /convo /compact /context /cancelretry /links [number] /debug [turn] /artifacts [open <id>|folder] /skills /<skill> /stats /clear /exit\nMCP: /mcp opens the interactive manager; pace mcp list|get|add|edit|enable|disable|remove|test|login|logout|migrate-codex manages Pace-owned MCP servers across compatible ACP agents; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
+    `Pace ${version} · terminal coding client for ACP agents\n\nUsage: pace [${isDebugBuild ? "benchmark|" : ""}doctor|setup|sessions|agents [arguments...]|mcp [arguments...]|remote start|remote status|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; ${isDebugBuild ? "/benchmark " : ""} /help /theme [scheme] /execute [id|file] /models /mcp /memory /version /auto /manual /workflow /approval /remote /tasks /task /new /convo /compact /context /cancelretry /links [number] /debug [turn] /artifacts [open <id>|folder] /skills /<skill> /stats /clear /exit\nAgents: pace agents list|plan|install|update|repair|remove|verify manages optional Pace-owned ACP adapters and inspects external installs\nMCP: /mcp opens the interactive manager; pace mcp list|get|add|edit|enable|disable|remove|test|login|logout|migrate-codex manages Pace-owned MCP servers across compatible ACP agents; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
   );
 else if (args[0] === "set-key") {
   await promptForKey();
@@ -90,9 +90,17 @@ else if (args[0] === "doctor") {
       "Project: Git repository not detected (Codex may refuse the directory)",
     );
   }
-  console.log(
-    "Codex App Server: installed; authentication and runtime need a live turn to verify",
-  );
+  const { inspectCatalogAgents } = await import("../integrations/install/installer.js");
+  const catalogStatuses = await inspectCatalogAgents({ checkHandshake: false });
+  for (const item of catalogStatuses) {
+    if (!item.entry.selectable) continue;
+    const status = !item.compatiblePlatform
+      ? "unsupported platform"
+      : item.installed
+        ? `${item.ownership}${item.version ? ` v${item.version}` : ""}${item.compatibleVersion ? "" : " (incompatible version)"}`
+        : "not installed";
+    console.log(`Agent (${item.entry.id}): ${status} · ${item.detail}`);
+  }
 } else if (args[0] === "sessions" && args.length === 1) {
   const projects = await new PaceStore().listProjects();
   if (!projects.length) console.log("No saved conversations.");

@@ -52,9 +52,15 @@ export async function showCommandInfo(command: string, parts: string[], {
         : item.agent === "codex"
           ? "ACP auth: run pace setup to authenticate via ACP"
           : "ACP terminal auth: agy acp --login (or pace setup)";
-    add("info", agents.map(item =>
-      `${item.agent}: ${item.installed ? `installed (${item.version ?? "version unavailable"}) · ${authLabel(item)}` : "Unavailable; install or verify the ACP adapter"}\n${methodSummary(item)}`,
-    ).join("\n\n") + "\nCatalog availability does not prove model access or remaining quota.");
+    add("info", agents.map(item => {
+      const ownershipNote = item.ownership && item.ownership !== "missing" ? ` · ${item.ownership}` : "";
+      const installNote = !item.installed
+        ? `Unavailable; ${item.installGuidance ?? "install or verify the ACP adapter"}`
+        : item.compatibleVersion === false
+          ? `installed (${item.version ?? "version unavailable"}${ownershipNote}; incompatible version — ${item.installGuidance ?? "update required"})`
+          : `installed (${item.version ?? "version unavailable"}${ownershipNote}) · ${authLabel(item)}`;
+      return `${item.agent}: ${installNote}\n${methodSummary(item)}`;
+    }).join("\n\n") + "\nCatalog availability does not prove model access or remaining quota.");
     return;
   }
   if (command === "/help") {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { readAgentSetup, type AgentSetup } from "../integrations/models.js";
 import { runAgentLogin, type AgentLoginStatus } from "../integrations/agent-login.js";
+import { resolveAgentLaunchDescriptorSync } from "../integrations/install/descriptors.js";
 import { render } from "ink";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
@@ -69,8 +70,13 @@ export async function runStartupSetup(): Promise<boolean> {
     await instance.waitUntilExit();
     instance.clear();
     if (loginRequest) {
-      try { await runAgentLogin(loginRequest, process.cwd()); }
-      catch (error) { console.error(`Native login unavailable: ${String(error)}`); }
+      const descriptor = resolveAgentLaunchDescriptorSync(loginRequest);
+      if (!descriptor.installed || !descriptor.compatiblePlatform) {
+        console.error(descriptor.reason ?? `${loginRequest} ACP adapter is not installed.`);
+      } else {
+        try { await runAgentLogin(loginRequest, process.cwd()); }
+        catch (error) { console.error(`ACP login unavailable: ${String(error)}`); }
+      }
     }
   } while (loginRequest && !completed);
   return completed;

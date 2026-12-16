@@ -1,6 +1,8 @@
 import type { AgentAuthMethod, AgentAuthState } from "../shared/acp-contracts.js";
+import { getCatalogAgent, isVersionCompatible, type AgentInstallOwnership } from "../shared/agent-catalog.js";
 import type { AcpAgent } from "./acp-process.js";
 import { authenticateAcpAgent, inspectAcpAuth, logoutAcpAgent } from "./acp-auth.js";
+import { resolveAgentLaunchDescriptorSync } from "./install/descriptors.js";
 
 export type AgentLoginStatus = "logged-in" | "auth-required" | "unknown";
 
@@ -32,6 +34,10 @@ export type AgentInstallation = {
   agent: AcpAgent;
   installed: boolean;
   version?: string;
+  ownership?: AgentInstallOwnership;
+  compatiblePlatform?: boolean;
+  compatibleVersion?: boolean;
+  installGuidance?: string;
   loginStatus: AgentLoginStatus;
   authState?: AgentAuthState;
   authMethods?: AgentAuthMethod[];
@@ -45,11 +51,34 @@ export async function inspectAgentInstallation(
   checkLogin = true,
   signal?: AbortSignal,
 ): Promise<AgentInstallation> {
+  const catalog = getCatalogAgent(agent);
+  const descriptor = resolveAgentLaunchDescriptorSync(agent);
+  if (!descriptor.compatiblePlatform || !descriptor.installed) {
+    return {
+      agent,
+      installed: false,
+      ownership: descriptor.ownership,
+      compatiblePlatform: descriptor.compatiblePlatform,
+      compatibleVersion: false,
+      installGuidance: descriptor.reason ?? catalog?.installGuidance,
+      loginStatus: "unknown",
+      authState: "unknown",
+      authMethods: [],
+      canCheckStatus: false,
+      canLogout: false,
+    };
+  }
   const inspection = await inspectAcpAuth(agent, project, { checkAuth: checkLogin, signal });
+  const version = inspection.version ?? descriptor.packageVersion;
+  const compatibleVersion = isVersionCompatible(version, catalog?.minVersion) && descriptor.compatibleVersion;
   return {
     agent,
     installed: inspection.installed,
-    ...(inspection.version ? { version: inspection.version } : {}),
+    ownership: descriptor.ownership,
+    compatiblePlatform: descriptor.compatiblePlatform,
+    compatibleVersion,
+    ...(version ? { version } : {}),
+    ...(!compatibleVersion && catalog?.installGuidance ? { installGuidance: catalog.installGuidance } : {}),
     loginStatus: checkLogin ? toLoginStatus(inspection.auth.state) : "unknown",
     authState: inspection.auth.state,
     authMethods: inspection.auth.methods,

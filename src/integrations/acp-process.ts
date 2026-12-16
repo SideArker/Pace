@@ -1,23 +1,65 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createRequire } from "node:module";
 import { once } from "node:events";
+import {
+  AgentNotInstalledError,
+  resolveAgentLaunchDescriptorSync,
+  type AgentLaunchDescriptor,
+  type DescriptorResolveOptions,
+} from "./install/descriptors.js";
 
 export type AcpAgent = "codex" | "agy";
 export type AcpProcessFactory = (agent: AcpAgent, project: string, env?: NodeJS.ProcessEnv) => ChildProcess;
 
-export function acpLaunchSpec(agent: AcpAgent, extraArgs: string[] = []): [string, string[]] {
-  const launcher = agent === "codex" ? createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp") : undefined;
-  return launcher
-    ? [process.execPath, [launcher, ...extraArgs]]
-    : ["agy", ["acp", ...extraArgs]];
+export { AgentNotInstalledError };
+
+export function acpLaunchSpec(
+  agent: AcpAgent,
+  extraArgs: string[] = [],
+  options?: DescriptorResolveOptions,
+): [string, string[]] {
+  const descriptor = resolveAgentLaunchDescriptorSync(agent, options);
+  if (!descriptor.compatiblePlatform) {
+    throw new Error(descriptor.reason ?? `${agent} is not supported on this platform.`);
+  }
+  if (!descriptor.installed || !descriptor.executable) {
+    throw new AgentNotInstalledError(agent, descriptor.reason ?? `${agent} ACP adapter is not installed.`);
+  }
+  if (!descriptor.compatibleVersion) {
+    throw new Error(descriptor.reason ?? `${agent} ACP adapter version is incompatible.`);
+  }
+  return [descriptor.executable, [...(descriptor.args ?? []), ...extraArgs]];
+}
+
+export function spawnAcpFromDescriptor(
+  descriptor: AgentLaunchDescriptor,
+  project: string,
+  env: NodeJS.ProcessEnv = process.env,
+  extraArgs: string[] = [],
+): ChildProcess {
+  if (!descriptor.compatiblePlatform) {
+    throw new Error(descriptor.reason ?? `${descriptor.agent} is not supported on this platform.`);
+  }
+  if (!descriptor.installed || !descriptor.executable) {
+    throw new AgentNotInstalledError(descriptor.agent, descriptor.reason ?? `${descriptor.agent} ACP adapter is not installed.`);
+  }
+  return spawn(descriptor.executable, [...(descriptor.args ?? []), ...extraArgs], {
+    cwd: project,
+    stdio: ["pipe", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+    env: { ...env, CODEX_ACP_PROMPT_SUGGESTIONS: "false" },
+    windowsHide: true,
+  });
 }
 
 export function spawnAcp(agent: AcpAgent, project: string, env: NodeJS.ProcessEnv = process.env): ChildProcess {
-  const [executable, args] = acpLaunchSpec(agent, agent === "agy" ? ["--stdio", "--process-per-session"] : []);
-  return spawn(executable, args, {
-    cwd: project, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
-    env: { ...env, CODEX_ACP_PROMPT_SUGGESTIONS: "false" }, windowsHide: true,
+  const descriptor = resolveAgentLaunchDescriptorSync(agent, {
+    pathEnv: env.PATH,
+    baseDir: env.PACE_HOME,
   });
+  if (!descriptor.compatibleVersion) {
+    throw new Error(descriptor.reason ?? `${agent} ACP adapter version is incompatible.`);
+  }
+  return spawnAcpFromDescriptor(descriptor, project, env, descriptor.sessionArgs ?? []);
 }
 
 /** Each invocation owns one worker. No idle worker can outlive a turn or hold its lease. */

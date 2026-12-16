@@ -3,7 +3,7 @@ import { Readable, Writable } from "node:stream";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, type AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import { classifyAcpError } from "../core/acp-resilience.js";
 import type { AgentAuthMethod, AgentAuthSnapshot, AgentAuthState } from "../shared/acp-contracts.js";
-import { acpLaunchSpec, reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
+import { acpLaunchSpec, AgentNotInstalledError, reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
 import { normalizeAuthMethods, normalizeAuthState } from "./models.js";
 
 export type AcpAuthInspection = {
@@ -347,7 +347,18 @@ export async function authenticateAcpAgent(
   }
 
   // Execute negotiated ACP terminal authentication outside the discovery worker lease.
-  const [executable, args] = acpLaunchSpec(agent, terminalMethodToRun.args ?? []);
+  let executable: string;
+  let args: string[];
+  try {
+    [executable, args] = acpLaunchSpec(agent, terminalMethodToRun.args ?? []);
+  } catch (error) {
+    if (options.terminalLauncher && error instanceof AgentNotInstalledError && agent === "agy") {
+      executable = "agy";
+      args = ["acp", ...(terminalMethodToRun.args ?? [])];
+    } else {
+      return { ok: false, outcome: "failed", method: terminalMethodToRun, message: String(error) };
+    }
+  }
   try {
     const code = await terminalLauncher(
       executable,

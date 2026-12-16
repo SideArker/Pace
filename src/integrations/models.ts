@@ -6,9 +6,11 @@ import { classifyAcpError } from "../core/acp-resilience.js";
 import { Readable, Writable } from "node:stream";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, type AuthAccount, type AuthMethod, type AvailableCommand, type InitializeResponse, type NewSessionResponse, type SessionConfigOption } from "@agentclientprotocol/sdk/unstable";
 import type { AgentAuthMethod, AgentAuthSnapshot, AgentAuthState, AgentReadyState } from "../shared/acp-contracts.js";
+import { getCatalogAgent, isVersionCompatible, type AgentInstallOwnership } from "../shared/agent-catalog.js";
 import { isRecord } from "../shared/config.js";
 import type { ModelOption } from "../shared/types.js";
 import type { McpAgentCapabilities } from "../core/mcp/index.js";
+import { resolveAgentLaunchDescriptorSync } from "./install/descriptors.js";
 
 export type AvailableModel = ModelOption;
 
@@ -38,6 +40,10 @@ export type AgentSetup = {
   detail: string;
   login: string;
   version?: string;
+  installed?: boolean;
+  ownership?: AgentInstallOwnership;
+  compatiblePlatform?: boolean;
+  compatibleVersion?: boolean;
   models: AvailableModel[];
   modes: { id: string; name: string; description?: string }[];
   capabilities: AgentCapabilities;
@@ -243,13 +249,36 @@ export async function readAcpModels(agent: "codex" | "agy", cwd = process.cwd(),
 
 export async function readAgentSetup(cwd = process.cwd(), signal?: AbortSignal): Promise<AgentSetup[]> {
   return Promise.all((["codex", "agy"] as const).map(async agent => {
-    try { return await inspectAcp(agent, cwd, spawnAcp, signal); }
-    catch (error) {
+    const catalog = getCatalogAgent(agent);
+    const descriptor = resolveAgentLaunchDescriptorSync(agent);
+    try {
+      const setup = await inspectAcp(agent, cwd, spawnAcp, signal);
+      const version = setup.version ?? descriptor.packageVersion;
+      const compatibleVersion = isVersionCompatible(version, catalog?.minVersion) && descriptor.compatibleVersion;
+      return {
+        ...setup,
+        ...(version ? { version } : {}),
+        installed: true,
+        ownership: descriptor.ownership,
+        compatiblePlatform: descriptor.compatiblePlatform,
+        compatibleVersion,
+        ...(!compatibleVersion ? {
+          status: "unavailable" as const,
+          detail: `${catalog?.name ?? agent} version ${version ?? "unknown"} is below minimum ${catalog?.minVersion}.`,
+          models: [],
+        } : {}),
+      };
+    } catch (error) {
       return {
         agent,
         status: "unavailable" as const,
-        detail: String(error),
-        login: agent === "codex" ? "ACP authenticate" : "agy acp --login",
+        detail: !descriptor.installed ? (descriptor.reason ?? String(error)) : String(error),
+        login: catalog?.authGuidance ?? (agent === "codex" ? "ACP authenticate" : "agy acp --login"),
+        installed: descriptor.installed,
+        ownership: descriptor.ownership,
+        compatiblePlatform: descriptor.compatiblePlatform,
+        compatibleVersion: descriptor.compatibleVersion,
+        ...(descriptor.packageVersion ? { version: descriptor.packageVersion } : {}),
         models: [],
         modes: [],
         capabilities: {
