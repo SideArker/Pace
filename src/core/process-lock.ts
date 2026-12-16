@@ -4,8 +4,8 @@ import { mkdir, open, readFile, realpath, rename, unlink, writeFile } from 'node
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export type ProcessIdentity = { pid: number; start?: string };
-export type LockOwner = ProcessIdentity & { host: string; nonce: string; child?: ProcessIdentity & { worker?: "acp" }; idle?: boolean };
+import type { ProcessIdentity, LockOwner } from '../shared/acp-contracts.js';
+export type { ProcessIdentity, LockOwner };
 
 export async function processIdentity(pid: number): Promise<ProcessIdentity & { zombie?: boolean }> {
   if (process.platform !== 'linux') return { pid };

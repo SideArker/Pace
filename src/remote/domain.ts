@@ -13,6 +13,7 @@ import { FileEdits } from "../core/file-edits.js";
 import { changeFileHistory } from "../core/file-history.js";
 import { artifactDirectory, artifactPath } from "../core/system/artifacts.js";
 import { verifyPlanPrompt, tryReadPlanFile } from "../core/orchestrator-helpers.js";
+import { formatConnectionStatus } from "../core/acp-resilience.js";
 import { retiredOperation, operation, preparePlanExecution, currentPlan, saveRoutingSelection } from "../core/operations.js";
 import { configuredSkills, enabledSkills } from "../core/system/skills.js";
 import { readAvailableModels, readAgentSetup } from "../integrations/models.js";
@@ -83,6 +84,7 @@ export class RemoteDomain {
           try { this.log(`[${session.id}] ${event.kind === "question" ? "Question requested (content hidden)" : JSON.stringify(event)}`); } catch { /* Non-serializable diagnostics cannot interrupt a turn. */ }
         }
         if (event.kind === "status") active.status = event.text.slice(0, 500);
+        if (event.kind === "connection") active.status = formatConnectionStatus(event.state, event.detail, event.attempt, event.maxAttempts).slice(0, 500);
         if (event.kind === "activity") {
           active.activities = [...active.activities.slice(-39), event.title.slice(0, 200)];
           const previous = active.events.get(event.id);

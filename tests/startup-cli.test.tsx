@@ -132,7 +132,7 @@ it("uses interactive startup setup for pace setup", async () => {
 
 it("does not run onboarding for exec", async () => {
   await run("exec", "check this");
-  expect(execTurn).toHaveBeenCalledWith("check this");
+  expect(execTurn).toHaveBeenCalledWith("check this", expect.any(String), expect.anything());
   expect(firstLaunch).not.toHaveBeenCalled();
   expect(setup).not.toHaveBeenCalled();
   expect(renderApp).not.toHaveBeenCalled();

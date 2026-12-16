@@ -1,17 +1,9 @@
-import type { UsageUpdate, ContentChunk, Plan, PlanUpdateContent, AvailableCommand, CompactionUpdate, ContentBlock, CursorUpdate, SessionConfigOption, SessionInfoUpdate, SessionMessage, SessionUpdate, SubagentUpdate } from '@agentclientprotocol/sdk/unstable';
+import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable';
+import type { ContentBlock } from '@agentclientprotocol/sdk/unstable';
+import type { AcpSessionState } from '../shared/acp-contracts.js';
 import { acpContentText } from './acp-content.js';
 
-export type AcpSessionState = {
-  configOptions?: SessionConfigOption[]; currentModeId?: string;
-  usage?: UsageUpdate;
-  userMessages?: Record<string, Omit<ContentChunk, "content"> & { content: ContentBlock[] }>;
-  plan?: Plan; plans?: Record<string, PlanUpdateContent>;
-  commands?: AvailableCommand[]; info?: SessionInfoUpdate;
-  compactions: Record<string, CompactionUpdate>;
-  subagents: Record<string, SubagentUpdate>;
-  messages: Record<string, SessionMessage>;
-  cursors: Record<string, CursorUpdate>;
-};
+export type { AcpSessionState };
 export const newAcpState = (): AcpSessionState => ({ compactions: Object.create(null), subagents: Object.create(null), messages: Object.create(null), cursors: Object.create(null) });
 
 /** Undefined keeps a field; null is retained as an explicit clear. */

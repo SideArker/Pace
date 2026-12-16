@@ -1,13 +1,33 @@
 import type { UsageLimits } from "../integrations/usage.js";
 import type { Session } from "../shared/types.js";
+import { AgentRunError } from "./agent.js";
+import { classifyAcpError } from "./acp-resilience.js";
 
 const RETRY_INTERVAL_MS = 5 * 60_000;
 export type RetryReason = NonNullable<Session["deferredTurn"]>["reason"];
 
+export function isSafeAutoRetry(error: unknown): boolean {
+  if (error instanceof AgentRunError && error.failure) return error.failure.safeAutoRetry;
+  return true;
+}
+
 export function transientRetryReason(error: unknown): "network" | "capacity" | undefined {
-  const message = String(error);
-  if (/(?:ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ConnectTimeoutError|socket hang up|fetch failed|network (?:error|unavailable|is unreachable)|internet connection|connection (?:error|lost|timed out|refused)|DNS lookup)/i.test(message)) return "network";
-  if (/(?:model.{0,40}(?:at capacity|overloaded|unavailable)|(?:server|service).{0,30}(?:overloaded|at capacity)|(?:HTTP|status)\s*(?:429|503|529)\b|too many requests|temporarily unavailable)/i.test(message)) return "capacity";
+  if (error instanceof AgentRunError && error.failure) {
+    if (error.failure.kind === "capacity") return "capacity";
+    if (
+      error.failure.kind === "network" ||
+      error.failure.kind === "stream_stall" ||
+      error.failure.kind === "request_timeout" ||
+      error.failure.kind === "process_exit" ||
+      error.failure.kind === "transport_error"
+    ) {
+      return "network";
+    }
+    return undefined;
+  }
+  const kind = classifyAcpError(error);
+  if (kind === "capacity") return "capacity";
+  if (kind === "network" || kind === "stream_stall" || kind === "request_timeout") return "network";
   return undefined;
 }
 

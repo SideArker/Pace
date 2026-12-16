@@ -1,4 +1,35 @@
-import type { StageRecord, RoutingRecord } from '../core/orchestrator.js';
+import type {
+  AcpSessionState,
+  AgentCapabilities,
+  LockOwner,
+  PriceSnapshot,
+  PromptSection,
+  RunnerMode,
+} from "./acp-contracts.js";
+export type StageRecord = {
+  objective: string;
+  route: Route;
+  durationMs: number;
+  usage?: Usage;
+  estimatedCostUsd?: number;
+  handoff?: string;
+};
+export type RoutingRecord = {
+  objective: string;
+  choice: string;
+  choiceLabel?: string;
+  confidence: number;
+  probabilities: Record<string, number>;
+  attempts: number;
+};
+export type PromptTrace = {
+  version: 1;
+  request: string;
+  workflow?: string;
+  sections: PromptSection[];
+  calls: { mode: RunnerMode; route: Route; assembledPrompt: string; resumedThreadId?: string; threadId?: string; input?: unknown[] }[];
+  vex: { objective: string; request: unknown; decision?: unknown; error?: string }[];
+};
 export type Effort = string;
 export type Usage = {
   input_tokens: number;
@@ -12,7 +43,7 @@ export type NativeSettings = { options?: Record<string, string | boolean>; modeI
 export type AgentSessionRef = AgentIdentity & { id: string };
 export type AgentSessionState = { ref: AgentSessionRef; settings?: NativeSettings; syncedThrough?: string; syncedAttempts?: string[] };
 export type ModelOption = AgentIdentity & {
-  capabilities?: import("../core/agent.js").AgentCapabilities;
+  capabilities?: AgentCapabilities;
   settings?: Record<string, { id: string; values: string[]; default?: string }>;
   model: string;
   efforts: Effort[];
@@ -74,7 +105,7 @@ export type TurnSummary = {
   memoryAttemptId?: string;
   memoryAttemptIds?: string[];
   scoutHandoff?: string;
-  promptTrace?: import("../core/prompt-trace.js").PromptTrace;
+  promptTrace?: PromptTrace;
   operation?: QueuedOperation;
   steeringPrompts?: string[];
   steeringRecordIds?: string[];
@@ -205,10 +236,10 @@ export type StageAttempt = {
   publicTurnAt?: string;
   publicInactive?: boolean;
   publicRequest?: { id: string; text: string; display?: boolean };
-  owner?: import("../core/process-lock.js").LockOwner;
+  owner?: LockOwner;
   memoryProvenance?: { projectId: string; branch?: string; commit?: string };
   taskCriteria?: { id: string; text: string; required: boolean }[];
-  pricing?: import("../core/routing/pricing.js").PriceSnapshot;
+  pricing?: PriceSnapshot;
   id: string; taskId: string; generation: number; stage: string; role: AgentRole;
   status: "pending" | "running" | "completed" | "failed" | "cancelled" | "awaiting_user";
   route: Route; agentSession?: AgentSessionRef; threadId?: string; turnId?: string; stopReason?: string; startedAt: string; finishedAt?: string;
@@ -242,7 +273,7 @@ export type FileReviewRecord = {
   restoredPaths: string[];
 };
 export type Session = {
-  acpSessions?: Record<string, import("../integrations/acp-state.js").AcpSessionState>;
+  acpSessions?: Record<string, AcpSessionState>;
   schemaVersion: 2;
   legacySourceId?: string;
   agentSessions?: Partial<Record<AgentRole, AgentSessionState[]>>;

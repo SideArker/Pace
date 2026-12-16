@@ -1,9 +1,16 @@
 import type { ApprovalMode, Route, Task, Usage } from "../shared/types.js";
 import type { ContextMeasurement } from "../shared/types.js";
+import type {
+  AcpConnectionState,
+  AcpFailureMetadata,
+  AcpSessionState,
+  AgentCapabilities,
+  CapabilityStatus,
+  RunnerMode,
+} from "../shared/acp-contracts.js";
 
+export type { CapabilityStatus, AgentCapabilities, RunnerMode, AcpConnectionState, AcpFailureMetadata };
 export type ApprovalDecision = "accept" | "decline" | { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
-export type CapabilityStatus = "available" | "partial" | "unknown" | "unavailable";
-export type AgentCapabilities = { [feature: string]: { status: CapabilityStatus; detail?: string } };
 export type CompactionResult = {
   threadId: string; agentSession?: import("../shared/types.js").AgentSessionRef;
   outcome: "completed" | "failed" | "cancelled"; durationMs: number;
@@ -12,7 +19,8 @@ export type CompactionResult = {
 export type UserQuestion = { id: string; header: string; question: string; description?: string; required?: boolean; multiple?: boolean; schema?: Record<string, unknown>; options: { label: string; value?: string; description: string }[]; isOther: boolean; isSecret: boolean };
 export type UserAnswers = Record<string, { answers: string[] }>;
 export type Progress = (
-  | { kind: "acpState"; sessionId: string; state: import("../integrations/acp-state.js").AcpSessionState }
+  | { kind: "acpState"; sessionId: string; state: AcpSessionState }
+  | { kind: "connection"; state: AcpConnectionState; detail?: string; attempt?: number; maxAttempts?: number }
   | { kind: "auth"; state: string; accounts: import("@agentclientprotocol/sdk/unstable").AuthAccount[] }
   | { kind: "userMessage"; id: string; text: string; content: unknown[] }
   | { kind: "process"; pid: number; worker?: "acp" }
@@ -43,13 +51,18 @@ export type Execution = {
   context?: ContextMeasurement;
 };
 export class AgentRunError extends Error {
-  constructor(message: string, readonly usage?: Usage, readonly context?: ContextMeasurement, readonly accounting?: { agentSession?: import("../shared/types.js").AgentSessionRef; threadId?: string; turnId?: string; route: Route; stopReason?: string; knownUsage?: Usage; usageComplete: boolean }) {
+  constructor(
+    message: string,
+    readonly usage?: Usage,
+    readonly context?: ContextMeasurement,
+    readonly accounting?: { agentSession?: import("../shared/types.js").AgentSessionRef; threadId?: string; turnId?: string; route: Route; stopReason?: string; knownUsage?: Usage; usageComplete: boolean },
+    readonly failure?: AcpFailureMetadata,
+  ) {
     super(message);
     this.name = "Error";
   }
 }
 export class SteeringNotInjectedError extends Error {}
-export type RunnerMode = "main" | "side" | "planning";
 export interface AgentRunner {
   readonly identity?: import("../shared/types.js").AgentIdentity;
   readonly capabilities?: AgentCapabilities;

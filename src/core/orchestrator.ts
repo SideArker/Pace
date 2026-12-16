@@ -41,22 +41,8 @@ import {
   loadRoutingPrompts,
 } from "./routing/routing-prompts.js";
 
-export type StageRecord = {
-  objective: string;
-  route: Route;
-  durationMs: number;
-  usage?: Usage;
-  estimatedCostUsd?: number;
-  handoff?: string;
-};
-export type RoutingRecord = {
-  objective: string;
-  choice: string;
-  choiceLabel?: string;
-  confidence: number;
-  probabilities: Record<string, number>;
-  attempts: number;
-};
+import type { StageRecord, RoutingRecord } from "../shared/types.js";
+export type { StageRecord, RoutingRecord };
 export type TurnOutcome = {
   role?: AgentRole;
   session: Session;

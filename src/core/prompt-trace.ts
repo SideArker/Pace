@@ -1,15 +1,8 @@
-import type { Route, Session } from "../shared/types.js";
+import type { PromptTrace, Route, Session } from "../shared/types.js";
+import type { PromptSection } from "../shared/acp-contracts.js";
 import type { AgentRunner, RunnerMode } from "./agent.js";
 
-export type PromptSection = { source: string; text: string; replaced?: string };
-export type PromptTrace = {
-  version: 1;
-  request: string;
-  workflow?: string;
-  sections: PromptSection[];
-  calls: { mode: RunnerMode; route: Route; assembledPrompt: string; resumedThreadId?: string; threadId?: string; input?: unknown[] }[];
-  vex: { objective: string; request: unknown; decision?: unknown; error?: string }[];
-};
+export type { PromptSection, PromptTrace };
 
 /** Remove credentials before persistence or display; secret question values are supplied separately. */
 export function redactTrace<T>(value: T, secrets: string[] = []): T {

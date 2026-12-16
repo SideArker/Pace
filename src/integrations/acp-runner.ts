@@ -7,6 +7,8 @@ import type { ClientConnection, PromptResponse, SessionConfigOption, SessionMode
 import { questionAnswer, questionSchema } from "../core/user-questions.js";
 import type { AgentRunner, Execution, Progress, RunnerMode, UserAnswers, UserQuestion, ApprovalDecision, CompactionResult } from "../core/agent.js";
 import { AgentRunError, SteeringNotInjectedError } from "../core/agent.js";
+import { buildAcpFailureMetadata, classifyAcpError, recoveryDelayMs, resolveAcpResiliencePolicy, type AcpResiliencePolicy } from "../core/acp-resilience.js";
+import type { AcpConnectionState, AcpFailureMetadata } from "../shared/acp-contracts.js";
 import type { AgentIdentity, Route, Usage } from "../shared/types.js";
 import { isRecord } from "../shared/config.js";
 import { artifactPrompt } from "../core/system/artifacts.js";
@@ -19,6 +21,25 @@ import { acpContentText, acpToolPresentation } from "./acp-content.js";
 
 import { mergeTool, effectiveRoute, configValue, stopMessage } from "./acp-semantics.js";
 import { applyAcpState, newAcpState, acpSummary } from "./acp-state.js";
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error("Agent turn cancelled"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Agent turn cancelled"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function contentHasPayload(content: ContentBlock): boolean {
+  return content.type === "text" ? content.text.length > 0 : true;
+}
 
 export function configValues(option: SessionConfigOption): SessionConfigSelectOption[] {
   return option.type === "boolean" ? [{ value: "true", name: "On" }, { value: "false", name: "Off" }] : option.type === "select" ? option.options.flatMap(item => "options" in item ? item.options : [item]) : [];
@@ -36,8 +57,16 @@ export function acpUsage(value: unknown): Usage | undefined {
 export class AcpRunner implements AgentRunner {
   readonly identity: AgentIdentity;
   readonly capabilities: AgentRunner["capabilities"];
-  constructor(agent: AcpAgent, private readonly processFactory: AcpProcessFactory = spawnAcp, private readonly requestTimeout = 20_000, private readonly promptTimeout = 30 * 60_000) {
+  private readonly policy: AcpResiliencePolicy;
+  constructor(
+    agent: AcpAgent,
+    private readonly processFactory: AcpProcessFactory = spawnAcp,
+    private readonly requestTimeout = 20_000,
+    private readonly promptTimeout = 30 * 60_000,
+    resilience?: Partial<AcpResiliencePolicy>,
+  ) {
     this.identity = { agent, backend: "acp" };
+    this.policy = resolveAcpResiliencePolicy(requestTimeout, promptTimeout, resilience);
     this.capabilities = {
       resume: { status: "available" }, questions: { status: "available" },
       approvals: { status: "available" }, images: { status: "available" }, steering: { status: agent === "codex" ? "available" : "partial", detail: agent === "codex" ? "Pinned _session/steering extension" : "Concurrent native prompt; extra prompt accounting stays incomplete" },
@@ -46,6 +75,73 @@ export class AcpRunner implements AgentRunner {
       usage: { status: "partial", detail: "Pinned prompt usage extension; missing or interrupted billing stays unknown" },
       quota: { status: agent === "codex" ? "partial" : "unknown" },
     };
+  }
+
+  /** Bounded read-only session/load reconciliation after a mid-stream interruption. Never sends session/prompt. */
+  private async reconcileSession(
+    sessionId: string,
+    project: string,
+    onProgress: (progress: Progress) => void | Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (signal?.aborted) return false;
+    let release: (() => void) | undefined;
+    try { release = reserveAcpWorker(); } catch { return false; }
+    let child: ReturnType<AcpProcessFactory>;
+    try { child = this.processFactory(this.identity.agent as AcpAgent, project); } catch { release(); return false; }
+    child.stderr?.resume();
+    const replayedState = newAcpState();
+    let changed = false;
+    let active = true;
+    const connection = client({ name: "pace-reconcile" })
+      .onNotification(methods.client.session.update, ({ params }) => {
+        if (!active || params.sessionId !== sessionId) return;
+        if (applyAcpState(replayedState, params.update)) changed = true;
+      })
+      .onRequest(methods.client.session.requestPermission, async () => ({ outcome: { outcome: "cancelled" as const } }))
+      .onRequest(methods.client.elicitation.create, async () => ({ action: "cancel" as const }))
+      .connect(ndJsonStream(
+        Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
+        Readable.toWeb(child.stdout!) as unknown as ReadableStream<Uint8Array>,
+      ));
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("ACP reconcile timed out")), this.policy.reconcileTimeoutMs);
+    });
+    let onAbort: (() => void) | undefined;
+    const aborted = signal
+      ? new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(new Error("Agent turn cancelled"));
+          signal.addEventListener("abort", onAbort, { once: true });
+        })
+      : undefined;
+    const exited = new Promise<never>((_resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", () => reject(new Error("ACP reconcile process exited")));
+    });
+    void exited.catch(() => {});
+    void aborted?.catch(() => {});
+    const req = <T>(promise: Promise<T>) => Promise.race(aborted ? [promise, timeout, exited, aborted] : [promise, timeout, exited]);
+    try {
+      const init = await req(connection.agent.request(methods.agent.initialize, {
+        protocolVersion: PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, session: { compaction: {}, notices: {}, cursors: {} } },
+      }));
+      if (!init.agentCapabilities?.loadSession) return false;
+      const loaded = await req(connection.agent.request(methods.agent.session.load, { sessionId, cwd: project, mcpServers: [] }));
+      if (loaded.configOptions) { replayedState.configOptions = loaded.configOptions; changed = true; }
+      if (loaded.modes?.currentModeId) { replayedState.currentModeId = loaded.modes.currentModeId; changed = true; }
+      if (changed) await onProgress({ kind: "acpState", sessionId, state: structuredClone(replayedState) });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      active = false;
+      if (timer) clearTimeout(timer);
+      if (onAbort && signal) signal.removeEventListener("abort", onAbort);
+      connection.close();
+      try { await stopAcp(child, true); } finally { release(); }
+    }
   }
 
   async compact(threadId: string, project: string, route: Route, progress: (event: Progress) => void | Promise<void>, signal?: AbortSignal): Promise<CompactionResult> {
@@ -71,19 +167,108 @@ export class AcpRunner implements AgentRunner {
     if (route.agent !== this.identity.agent || route.backend !== "acp" || route.selection === "vex" || !route.model)
       throw new Error(`ACP requires a concrete ${this.identity.agent}/acp route`);
     signal?.throwIfAborted();
+
+    let resumeId = threadId;
+    for (let attempt = 1; ; attempt++) {
+      const outcome = await this.executeAttempt(
+        attempt, prompt, project, route, resumeId, onProgress, signal, mode, artifactDirectory, memoryOptions, onCompacted,
+      );
+      if (outcome.ok) return outcome.execution;
+      if (outcome.retry) {
+        if (outcome.activeSessionId) resumeId = outcome.activeSessionId;
+        await onProgress({
+          kind: "connection",
+          state: "reconnecting",
+          detail: "Reconnecting to ACP agent before prompt dispatch…",
+          attempt,
+          maxAttempts: this.policy.maxPrePromptRecoveries,
+        });
+        try {
+          await sleepAbortable(recoveryDelayMs(this.policy, attempt), signal);
+        } catch (cancelError) {
+          throw new AgentRunError(
+            String(cancelError instanceof Error ? cancelError.message : cancelError),
+            outcome.usage,
+            outcome.context,
+            outcome.accounting,
+            buildAcpFailureMetadata("cancelled", { promptDispatched: false, hadPartialOutput: false, hadToolExecution: false, attempt }),
+          );
+        }
+        continue;
+      }
+      const meta = outcome.failure;
+      if (meta.interrupted && outcome.activeSessionId && outcome.supportsLoadSession && !signal?.aborted && meta.kind !== "auth_required") {
+        await onProgress({ kind: "connection", state: "reconnecting", detail: "Reconciling ACP session state after interruption…" });
+        meta.reconciled = await this.reconcileSession(outcome.activeSessionId, project, onProgress, signal);
+      }
+      if (meta.kind !== "cancelled") {
+        await onProgress({
+          kind: "connection",
+          state: meta.interrupted ? "interrupted" : "disconnected",
+          detail: meta.interrupted
+            ? meta.reconciled
+              ? "Stream interrupted; session state reconciled. Use /retry to continue."
+              : "Stream interrupted; partial output preserved. Use /retry to continue."
+            : outcome.message,
+        });
+      }
+      throw new AgentRunError(outcome.message, outcome.usage, outcome.context, outcome.accounting, meta);
+    }
+  }
+
+  private async executeAttempt(
+    attempt: number,
+    rawPrompt: string,
+    project: string,
+    route: Route,
+    threadId: string | undefined,
+    onProgress: (progress: Progress) => void | Promise<void>,
+    signal?: AbortSignal,
+    mode: RunnerMode = "main",
+    artifactDirectory?: string,
+    memoryOptions?: Parameters<AgentRunner["run"]>[10],
+    onCompacted?: (status: string, error?: string | null) => void,
+  ): Promise<
+    | { ok: true; execution: Execution }
+    | {
+        ok: false;
+        retry: boolean;
+        message: string;
+        usage?: Usage;
+        context?: Execution["context"];
+        accounting: NonNullable<AgentRunError["accounting"]>;
+        failure: AcpFailureMetadata;
+        activeSessionId?: string;
+        supportsLoadSession: boolean;
+      }
+  > {
+    let prompt = rawPrompt;
+    signal?.throwIfAborted();
     const release = reserveAcpWorker();
     let child: ReturnType<AcpProcessFactory>;
     try { child = this.processFactory(this.identity.agent as AcpAgent, project); } catch (error) { release(); throw error; }
     const ref = (id: string) => ({ ...this.identity, id });
     let activeSessionId = threadId;
     let phase: "setup" | "load" | "live" | "done" = "setup";
+    let attemptActive = true;
     let usage: Usage | undefined;
     let actualRoute = { ...route };
     let stopReason: PromptResponse["stopReason"] | undefined;
     let context: Execution["context"];
     let failure: unknown;
+    let promptDispatched = false;
     let promptEnded = false;
+    let hadPartialOutput = false;
+    let hadToolExecution = false;
+    let supportsLoadSession = false;
+    let requestTimedOut = false;
+    let stalled = false;
+    let processExited = false;
+    let authRequired = false;
     let agySteered = false;
+    let connectionState: AcpConnectionState = "connected";
+    let lastProgressAt = Date.now();
+    const activeTools = new Set<string>();
     const steering = new Set<Promise<void>>();
     let updateChain = Promise.resolve();
     const turnId = randomUUID();
@@ -154,16 +339,45 @@ export class AcpRunner implements AgentRunner {
     let memory: MemoryAccess | undefined;
     let memoryServer: Awaited<ReturnType<typeof servePaceMemory>> | undefined;
     const emit = (event: Progress) => {
+      if (!attemptActive) return;
       if (phase !== "live") { if (phase === "setup" && !threadId && event.kind !== "acpState") setupEvents.push(event); return; }
       updateChain = updateChain.then(() => onProgress(event)).then(() => {}).catch(error => { failure ??= error; });
     };
     const emitConnection = (event: Progress) => {
+      if (!attemptActive) return;
       if (phase === "live") emit(event);
       else if (phase !== "done") setupEvents.push(event);
     };
     const emitElicitation = (event: Progress) => {
+      if (!attemptActive) return;
       if (phase === "live") emit(event);
       else if (phase !== "done") updateChain = updateChain.then(() => onProgress(event)).then(() => {}).catch(error => { failure ??= error; });
+    };
+    const noteProgress = () => {
+      if (!attemptActive || phase !== "live") return;
+      lastProgressAt = Date.now();
+      if (connectionState === "stalled") {
+        connectionState = "connected";
+        emit({ kind: "connection", state: "connected", detail: "Stream activity resumed" });
+      }
+    };
+    const addPending = (cancel: () => void) => {
+      pending.add(cancel);
+      if (pending.size === 1 && phase === "live" && connectionState !== "waiting_for_user") {
+        connectionState = "waiting_for_user";
+        emit({ kind: "connection", state: "waiting_for_user", detail: "Waiting for user response" });
+      }
+    };
+    const removePending = (cancel: () => void): boolean => {
+      if (!pending.delete(cancel)) return false;
+      if (pending.size === 0 && phase === "live") {
+        lastProgressAt = Date.now();
+        if (connectionState === "waiting_for_user") {
+          connectionState = "connected";
+          emit({ kind: "connection", state: "connected", detail: "Resumed after user response" });
+        }
+      }
+      return true;
     };
     const settleMessage = () => {
       if (openMessageId === undefined) return;
@@ -172,7 +386,7 @@ export class AcpRunner implements AgentRunner {
       openMessageId = undefined;
     };
     const handleUpdate = (params: SessionNotification) => {
-        if (phase === "done") return;
+        if (!attemptActive || phase === "done") return;
         if (!activeSessionId) { initialUpdates.push(params); return; }
         if (params.sessionId !== activeSessionId && !childOwners.has(params.sessionId)) { diagnostic("session/update", "unknown session"); return; }
         const update = params.update;
@@ -185,6 +399,9 @@ export class AcpRunner implements AgentRunner {
         const changed = applyAcpState(state, update);
         if (changed) emit({ kind: "acpState", sessionId: params.sessionId, state: structuredClone(state) });
         if (changed && !["plan", "plan_update", "plan_removed", "usage_update"].includes(update.sessionUpdate)) {
+          if (phase === "live" && ["compaction_update", "compaction_summary_chunk", "session_message", "session_message_chunk", "subagent_update", "config_option_update", "current_mode_update"].includes(update.sessionUpdate)) {
+            noteProgress();
+          }
           if (update.sessionUpdate === "compaction_update" || update.sessionUpdate === "compaction_summary_chunk") {
             const item = state.compactions[update.compactionId]!;
             if (params.sessionId === activeSessionId && phase === "live" && update.sessionUpdate === "compaction_update") onCompacted?.(item.status, item.error);
@@ -212,6 +429,12 @@ export class AcpRunner implements AgentRunner {
           const main = params.sessionId === activeSessionId;
           const key = JSON.stringify([params.sessionId, update.toolCallId]);
           const data = mergeTool(toolData.get(key), update); toolData.set(key, data);
+          if (phase === "live") {
+            hadToolExecution = true;
+            if (data.status === "completed" || data.status === "failed") activeTools.delete(key);
+            else activeTools.add(key);
+            noteProgress();
+          }
           const toolKind = data.kind ?? "other";
           const category = data.content?.some(item => item.type === "diff") || ["edit", "delete", "move"].includes(toolKind) ? "files" : toolKind === "execute" ? "command" : ["search", "fetch"].includes(toolKind) ? "search" : "tool";
           if (update.sessionUpdate === "tool_call") chunkBoundary(params.sessionId);
@@ -249,15 +472,18 @@ export class AcpRunner implements AgentRunner {
         }
         // Apply state even during replay. Only transcript events are gated by the live phase.
         if (update.sessionUpdate === "usage_update") {
+          if (phase === "live") noteProgress();
           if (Number.isFinite(update.used) && Number.isFinite(update.size)) context = { tokens: update.used, windowTokens: update.size, model: actualRoute.model, cost: state.usage?.cost };
           return;
         }
         if (update.sessionUpdate === "plan") {
+          if (phase === "live") noteProgress();
           legacyPlan = update.entries.map(entry => ({ text: entry.content, status: entry.status, priority: entry.priority, completed: entry.status === "completed" }));
           publishPlans();
           return;
         }
         if (update.sessionUpdate === "plan_update") {
+          if (phase === "live") noteProgress();
           const prior = plans.get(update.plan.planId);
           plans.set(update.plan.planId, update.plan);
           if (prior?.type === "markdown" && update.plan.type !== "markdown") emit({ kind: "activity", id: `plan:${prior.planId}`, category: "plan", title: "Plan replaced", detail: "", completed: true });
@@ -266,6 +492,7 @@ export class AcpRunner implements AgentRunner {
           return;
         }
         if (update.sessionUpdate === "plan_removed") {
+          if (phase === "live") noteProgress();
           const prior = plans.get(update.planId);
           if (!plans.delete(update.planId)) return;
           publishPlans();
@@ -273,6 +500,10 @@ export class AcpRunner implements AgentRunner {
           return;
         }
         if (update.sessionUpdate === "agent_message_chunk" && (phase === "live" || (phase === "setup" && !threadId))) {
+          if (phase === "live" && contentHasPayload(update.content)) {
+            hadPartialOutput = true;
+            noteProgress();
+          }
           settleThought();
           const id = chunkId(params.sessionId, "agent_message_chunk", update.messageId);
           const started = openMessageId !== id;
@@ -284,6 +515,10 @@ export class AcpRunner implements AgentRunner {
           if (started) emit({ kind: "status", text: "Responding…" });
           emit({ kind: "message", id, text: messages.get(id)!, content: messageContent.get(id), completed: false });
         } else if (update.sessionUpdate === "agent_thought_chunk" && (phase === "live" || (phase === "setup" && !threadId))) {
+          if (phase === "live" && contentHasPayload(update.content)) {
+            hadPartialOutput = true;
+            noteProgress();
+          }
           const id = update.messageId ? `thought:${update.messageId}` : thought?.id ?? `thought:${thoughtIndex++}`;
           if (thought?.id !== id) { settleThought(); settleMessage(); }
           thought = { id, text: (thought?.text ?? "") + acpContentText(update.content), content: [...thought?.content ?? [], update.content] };
@@ -318,12 +553,12 @@ export class AcpRunner implements AgentRunner {
 
         return new Promise(resolve => {
           const finish = (decision: ApprovalDecision) => {
-            if (!pending.delete(cancel)) return;
+            if (!removePending(cancel)) return;
             const selected = typeof decision === "object" && decision.outcome === "selected" ? params.options.find(item => item.optionId === decision.optionId) : undefined;
             // ACP choices are explicit. Legacy accept/decline cannot choose an agent option.
             resolve({ outcome: selected ? { outcome: "selected", optionId: selected.optionId } : { outcome: "cancelled" } });
           };
-          const cancel = () => finish({ outcome: "cancelled" }); pending.add(cancel);
+          const cancel = () => finish({ outcome: "cancelled" }); addPending(cancel);
           emit({ kind: "approval", id: `${turnId}:${params.toolCall.toolCallId}:${randomUUID()}`, command: params.toolCall.title || "Agent permission request", toolCall: params.toolCall, reason: acpToolPresentation(params.toolCall), cwd: sessionDirectory(params.sessionId), options: params.options.map(item => ({ ...item })), respond: finish });
         });
       })
@@ -337,13 +572,13 @@ export class AcpRunner implements AgentRunner {
           emitElicitation({ kind: "activity", id: item.id, category: "tool", title: "Elicitation awaiting user", detail: item.url, completed: false });
           return new Promise(resolve => {
             const finish = (accept: boolean) => {
-              if (!pending.delete(cancel)) return;
+              if (!removePending(cancel)) return;
               emitElicitation({ kind: "questionResolved", id: item.id });
               if (!accept && !item.completed) { item.completed = true; emitElicitation({ kind: "activity", id: item.id, category: "tool", title: "Elicitation cancelled", detail: item.url, completed: true, outcome: "failure" }); }
               resolve({ action: accept ? "accept" : "cancel" });
             };
             const cancel = () => finish(item.completed && phase !== "done");
-            item.cancel = cancel; pending.add(cancel);
+            item.cancel = cancel; addPending(cancel);
             emitElicitation({ kind: "question", id: item.id, message: `${params.message}\n${item.url}`, questions: [{ id: "open", header: "Agent URL", question: `Continue with ${item.url}?`, options: [{ label: "Continue", description: "Open the URL to complete the agent request" }], isOther: false, isSecret: false }], respond: answers => finish(answers.open?.answers.includes("Continue") ?? false) });
           });
         }
@@ -388,7 +623,7 @@ export class AcpRunner implements AgentRunner {
         return new Promise(resolve => {
           const id = `${turnId}:question:${randomUUID()}`;
           const finish = (answers: UserAnswers) => {
-            if (!pending.delete(cancel)) return;
+            if (!removePending(cancel)) return;
             emit({ kind: "questionResolved", id });
             if (!Object.keys(answers).length) { resolve({ action: "cancel" }); return; }
             const content: Record<string, string | number | boolean | string[]> = {};
@@ -399,7 +634,7 @@ export class AcpRunner implements AgentRunner {
             }
             resolve({ action: "accept", content });
           };
-          const cancel = () => finish({}); pending.add(cancel);
+          const cancel = () => finish({}); addPending(cancel);
           emit({ kind: "question", id, message: params.message, questions, respond: finish });
         });
       });
@@ -415,8 +650,8 @@ export class AcpRunner implements AgentRunner {
     })) });
     const agent = connection.agent;
     const exited = new Promise<never>((_resolve, reject) => {
-      child.once("error", reject);
-      child.once("exit", (code, sig) => reject(new Error(`ACP process exited (${code ?? sig ?? "unknown"})`)));
+      child.once("error", error => { processExited = true; reject(error); });
+      child.once("exit", (code, sig) => { processExited = true; reject(new Error(`ACP process exited (${code ?? sig ?? "unknown"})`)); });
     });
     // Attach before initialization, even a synchronous spawn error must not be unhandled.
     void exited.catch(() => {});
@@ -432,21 +667,81 @@ export class AcpRunner implements AgentRunner {
     };
     signal?.addEventListener("abort", abort, { once: true });
     child.stderr?.resume();
-    const request = async <T>(value: Promise<T>, timeout = this.requestTimeout): Promise<T> => {
+    const request = async <T>(value: Promise<T>, timeout = this.policy.requestTimeoutMs): Promise<T> => {
       let timer: NodeJS.Timeout | undefined;
-      try { return await Promise.race([value, exited, aborted, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("ACP request timed out")), timeout); })]); }
-      finally { if (timer) clearTimeout(timer); }
+      try {
+        return await Promise.race([
+          value,
+          exited,
+          aborted,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => { requestTimedOut = true; reject(new Error("ACP request timed out")); }, timeout);
+          }),
+        ]);
+      } finally { if (timer) clearTimeout(timer); }
     };
+    const promptRequest = async <T>(value: Promise<T>): Promise<T> => {
+      lastProgressAt = Date.now();
+      let supervisor: NodeJS.Timeout | undefined;
+      let lastTickAt = Date.now();
+      let activeElapsedMs = 0;
+      const tickMs = Math.min(1_000, Math.max(20, Math.floor(this.policy.streamIdleTimeoutMs / 4)));
+      try {
+        return await Promise.race([
+          value,
+          exited,
+          aborted,
+          new Promise<never>((_resolve, reject) => {
+            supervisor = setInterval(() => {
+              const now = Date.now();
+              const delta = Math.max(0, now - lastTickAt);
+              lastTickAt = now;
+              if (pending.size > 0) return; // Pause supervision while waiting for user approval/question.
+              activeElapsedMs += delta;
+              if (activeElapsedMs >= this.policy.promptTimeoutMs) {
+                requestTimedOut = true;
+                reject(new Error("ACP request timed out"));
+                return;
+              }
+              const idleMs = now - lastProgressAt;
+              const warnMs = activeTools.size > 0 ? this.policy.toolIdleTimeoutMs : this.policy.streamIdleTimeoutMs;
+              const killMs = activeTools.size > 0
+                ? Math.min(this.policy.promptTimeoutMs, Math.max(this.policy.toolIdleTimeoutMs * 2, this.policy.streamStallKillMs))
+                : this.policy.streamStallKillMs;
+              if (idleMs >= warnMs && connectionState !== "stalled") {
+                connectionState = "stalled";
+                emit({
+                  kind: "connection",
+                  state: "stalled",
+                  detail: activeTools.size > 0
+                    ? "Waiting on long-running tool…"
+                    : "No stream progress from agent; monitoring connection…",
+                });
+              }
+              if (idleMs >= killMs) {
+                stalled = true;
+                reject(new Error("ACP stream stalled without progress"));
+              }
+            }, tickMs);
+          }),
+        ]);
+      } finally { if (supervisor) clearInterval(supervisor); }
+    };
+    let forceKillOnExit = false;
     try {
       if (signal?.aborted) abort();
       if (child.pid) await onProgress({ kind: "process", pid: child.pid, worker: "acp" });
       const init = await request(agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, elicitation: { form: {}, url: {} }, session: { compaction: {}, notices: {}, cursors: {} },
       } }));
+      supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
       if (init.agentCapabilities?.auth?.status) {
         const auth = await request(agent.request(methods.agent.auth.status, {}));
         emitConnection({ kind: "auth", state: ["authenticated", "unauthenticated", "not_required"].includes(auth.state) ? auth.state : "unknown", accounts: auth.accounts ?? [] });
-        if (auth.state === "unauthenticated") throw new Error("Agent authentication required. Open /agents to sign in.");
+        if (auth.state === "unauthenticated") {
+          authRequired = true;
+          throw new Error("Agent authentication required. Open /agents to sign in.");
+        }
       }
       const mcpServers: McpServer[] = [];
       if (!memoryOptions?.disabled && memoryOptions?.scope) {
@@ -513,7 +808,10 @@ export class AcpRunner implements AgentRunner {
       for (const [sessionId, snapshot] of sessionStates) emit({ kind: "acpState", sessionId, state: structuredClone(snapshot) });
       if (threadId && hasPlanState) publishPlans();
       if (threadId) for (const plan of plans.values()) publishMarkdown(plan);
-      if (this.identity.agent === "codex") emit({ kind: "steering", steer: async value => {
+      const steeringSupported = isRecord(init.agentCapabilities?._meta) && isRecord(init.agentCapabilities._meta.steering)
+        ? init.agentCapabilities._meta.steering.supported !== false
+        : this.identity.agent === "codex";
+      if (this.identity.agent === "codex" && steeringSupported) emit({ kind: "steering", steer: async value => {
         if (phase !== "live" || promptEnded) throw new SteeringNotInjectedError("Turn ended; instruction remains queued");
         const result = await request(agent.request("_session/steering", { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }], _meta: { steering: { idleBehavior: "promptRequired" } } })) as { outcome?: string };
         if (result.outcome !== "injected") throw new SteeringNotInjectedError("Steering was not injected; instruction remains queued");
@@ -521,13 +819,14 @@ export class AcpRunner implements AgentRunner {
       if (this.identity.agent === "agy") emit({ kind: "steering", steer: async value => {
         if (phase !== "live" || promptEnded) throw new SteeringNotInjectedError("Turn ended; instruction remains queued");
         agySteered = true;
-        const delivered = request(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }] }), this.promptTimeout).then(response => {
+        const delivered = request(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }] }), this.policy.promptTimeoutMs).then(response => {
           if (response.stopReason !== "end_turn") throw new Error("AGY did not confirm the steering prompt");
         });
         steering.add(delivered);
         try { await delivered; } finally { steering.delete(delivered); }
       } });
-      const result = await request(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId, prompt: content }), this.promptTimeout) as PromptResponse;
+      promptDispatched = true;
+      const result = await promptRequest(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId, prompt: content })) as PromptResponse;
       stopReason = result.stopReason;
       promptEnded = true;
       await Promise.allSettled([...steering]);
@@ -542,27 +841,71 @@ export class AcpRunner implements AgentRunner {
       const final = lastMessageId !== undefined ? messages.get(lastMessageId) ?? "" : "";
       settleMessage();
       await updateChain;
-      return { result: final, completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, stopReason, route: actualRoute, usage: agySteered ? undefined : usage, knownUsage: usage, usageComplete: !!usage && !agySteered, context };
+      return {
+        ok: true,
+        execution: { result: final, completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, stopReason, route: actualRoute, usage: agySteered ? undefined : usage, knownUsage: usage, usageComplete: !!usage && !agySteered, context },
+      };
     } catch (error) {
-      if (phase !== "live") for (const event of setupEvents.splice(0)) if (event.kind === "auth") await onProgress(event);
-      if (phase === "live" && !failure) {
-        settleThought();
-        settleMessage();
-        await updateChain;
+      forceKillOnExit = true;
+      const kind = classifyAcpError(error, {
+        aborted: Boolean(signal?.aborted),
+        stalled,
+        processExited,
+        requestTimedOut,
+        authRequired,
+        stopReason,
+      });
+      const failureMeta = buildAcpFailureMetadata(kind, {
+        promptDispatched,
+        hadPartialOutput,
+        hadToolExecution,
+        attempt,
+      });
+      const canPrePromptRetry =
+        !promptDispatched &&
+        failureMeta.safeAutoRetry &&
+        !signal?.aborted &&
+        attempt <= this.policy.maxPrePromptRecoveries;
+      if (!canPrePromptRetry) {
+        if (phase !== "live") for (const event of setupEvents.splice(0)) if (event.kind === "auth") await onProgress(event);
+        if (phase === "live" && !failure) {
+          settleThought();
+          settleMessage();
+          await updateChain;
+        }
       }
-      throw new AgentRunError(String(error instanceof Error ? error.message : error), usage, context, { agentSession: activeSessionId ? ref(activeSessionId) : undefined, threadId: activeSessionId, turnId, route: actualRoute, stopReason, knownUsage: usage, usageComplete: false });
+      return {
+        ok: false,
+        retry: canPrePromptRetry,
+        message: String(error instanceof Error ? error.message : error),
+        usage,
+        context,
+        accounting: {
+          agentSession: activeSessionId ? ref(activeSessionId) : undefined,
+          threadId: activeSessionId,
+          turnId,
+          route: actualRoute,
+          stopReason,
+          knownUsage: usage,
+          usageComplete: false,
+        },
+        failure: failureMeta,
+        activeSessionId,
+        supportsLoadSession,
+      };
     } finally {
       for (const item of elicitations.values()) if (!item.completed) {
         item.completed = true;
         emitElicitation({ kind: "activity", id: item.id, category: "tool", title: "Elicitation ended without completion", detail: item.url, completed: true, outcome: "failure" });
       }
       await updateChain;
+      attemptActive = false;
       phase = "done";
       for (const cancel of [...pending]) cancel();
       signal?.removeEventListener("abort", abort);
       if (abortTimer) clearTimeout(abortTimer);
       connection.close();
-      try { await stopAcp(child, signal?.aborted ?? false); }
+      try { await stopAcp(child, forceKillOnExit || (signal?.aborted ?? false)); }
       finally { await Promise.allSettled([memoryServer?.close(), memory?.close()]); release(); }
     }
   }

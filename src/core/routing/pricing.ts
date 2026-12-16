@@ -6,14 +6,8 @@ import type { Effort, ModelOption, Route, Usage } from "../../shared/types.js";
 import { EFFORTS, isRecord } from "../../shared/config.js";
 import { atomicJson } from "../sessions.js";
 
-export type Rates = { input: number; cachedInput: number; cacheWriteInput: number; output: number };
-export type PriceSnapshot = {
-  checkedAt: string;
-  source: string;
-  processing: "standard";
-  context: string;
-  rates: Record<string, Rates>;
-};
+import type { PriceSnapshot, Rates } from "../../shared/acp-contracts.js";
+export type { Rates, PriceSnapshot };
 export type VersionManifest = {
   schemaVersion: 1;
   pace: { latest: string; releaseUrl: string; channels?: { stable: string; legacy?: string; dev?: string } };

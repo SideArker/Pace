@@ -141,7 +141,8 @@ else if (args[0] === "doctor") {
     }
   }
 } else if (args[0] === "exec") {
-  process.exitCode = await execTurn(args.slice(1).join(" "));
+  const { AgentRuntime } = await import("../integrations/agent-runtime.js");
+  process.exitCode = await execTurn(args.slice(1).join(" "), process.cwd(), new AgentRuntime());
 } else if (args.length && !(args.length === 1 && args[0] === "--setup")) {
   console.error(`Unknown command: ${args.join(" ")}. Run pace --help.`);
   process.exitCode = 2;

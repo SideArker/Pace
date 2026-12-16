@@ -17,7 +17,8 @@ import { formatCommandStatus } from "./shell-runner.js";
 import { readUsageLimits, usageLimitsForRoute, type AgentUsage, type UsageLimits } from "../integrations/usage.js";
 import { agentLabel } from "../shared/agents.js";
 import type { AcpAgent } from "../integrations/acp-process.js";
-import { isUsageLimitError, transientRetryAt, transientRetryReason, usageRetryAt } from "../core/usage-retry.js";
+import { isSafeAutoRetry, isUsageLimitError, transientRetryAt, transientRetryReason, usageRetryAt } from "../core/usage-retry.js";
+import { formatConnectionStatus } from "../core/acp-resilience.js";
 import type { RunningProcess } from "./RunningProcesses.js";
 
 type TurnJob = {
@@ -177,6 +178,11 @@ export function createTurnRunner({
             if (activeSessionId.current === sessionId) setSession({ ...turnSession });
           }
           if (progress.kind === "auth") setStatusFor(sessionId, `Agent authentication: ${progress.state}${progress.accounts.length ? ` — ${progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ")}` : ""}`);
+          if (progress.kind === "connection") {
+            const label = formatConnectionStatus(progress.state, progress.detail, progress.attempt, progress.maxAttempts);
+            setStatusFor(sessionId, label);
+            if (progress.state === "stalled" || progress.state === "reconnecting") addFor(sessionId, "system", label);
+          }
           if (progress.kind === "userMessage") addFor(sessionId, "you", progress.text, { sourceId: `turn-${turnId}-${progress.attemptId ?? "main"}-user-${progress.id}`, content: progress.content });
           if (progress.kind === "status") {
             setStatusFor(sessionId, progress.text);
@@ -303,9 +309,11 @@ export function createTurnRunner({
         for (const [sourceId, partial] of pendingMessages) if (partial.trim()) addFor(sessionId, "codex", partial, { sourceId, streaming: false });
         pendingMessages.clear();
       }
-      const retryReason = error instanceof VexUnavailableError
+      const rawRetryReason = error instanceof VexUnavailableError
         ? error.source === "connection" ? "network" : transientRetryReason(error)
         : isUsageLimitError(error) ? "usage" : transientRetryReason(error);
+      const interruptedUncertain = error instanceof AgentRunError && Boolean(error.failure?.interrupted) && !isSafeAutoRetry(error);
+      const retryReason = interruptedUncertain ? undefined : rawRetryReason;
       if (controller.signal.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled") {
         if (turnSession.deferredTurn?.prompt === text) {
           turnSession.deferredTurn = undefined;
@@ -357,12 +365,22 @@ export function createTurnRunner({
           await store.saveChanges(turnSession, () => activeSessionId.current === sessionId).catch(() => {});
         }
         addFor(sessionId, "error", String(error));
-        if (failedForRetry)
+        if (interruptedUncertain) {
+          const failureMeta = (error as AgentRunError).failure!;
+          const progressNote = failureMeta.hadToolExecution
+            ? "Partial output and tool changes were preserved; automatic replay was skipped to avoid repeating tool side effects."
+            : failureMeta.hadPartialOutput
+              ? "Partial response was preserved; automatic replay was skipped because the agent already started answering."
+              : "Automatic replay was skipped because the prompt was already dispatched and its remote outcome is uncertain.";
+          const reconcileNote = failureMeta.reconciled ? " Session state was reconciled via ACP." : "";
+          addFor(sessionId, "meta", `Stream interrupted.${reconcileNote} ${progressNote} Use /retry to inspect and continue.`);
+        } else if (failedForRetry) {
           addFor(sessionId, "meta", "Use /retry to run this request again. Existing file changes remain in place.");
-        if (failedForRetry && promptQueue.current.list(sessionId).length)
+        }
+        if ((failedForRetry || interruptedUncertain) && promptQueue.current.list(sessionId).length)
           addFor(sessionId, "meta", "Queued prompts are paused until a turn succeeds.");
         if (error instanceof VexUnavailableError && error.source === "connection") setVexState("failed");
-        setStatusFor(sessionId, "Failed");
+        setStatusFor(sessionId, interruptedUncertain ? "Interrupted — use /retry to continue" : "Failed");
       }
       const failedTurn = !recoveredSession && turnSession.turns.at(-1) !== previousTurn ? turnSession.turns.at(-1) : undefined;
       if (failedTurn?.usage) addFor(sessionId, "meta", formatTurnFooter(failedTurn.route ?? activeRoute, failedTurn.routeNote ?? "", failedTurn.usage, failedTurn.durationMs ?? 0, failedTurn.estimatedCostUsd));
