@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
+import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
 import type { Config, ManualWorkflow, Route, Session } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
 import { saveRoutingSelection } from "../../core/operations.js";
@@ -38,10 +40,12 @@ export type ModelRoutingOptions = {
   store: PaceStore;
   rememberSession: (session: Session) => void;
   add: (role: Line["role"], text: string) => void;
+  liveAuthBySession?: Record<string, { state: AgentAuthState; accounts: AuthAccount[] }>;
+  connectionBySession?: Record<string, { state: AcpConnectionState; detail?: string }>;
 };
 
 export function useModelRouting({
-  config, setConfig, session, setSession, jobs, activeSessionId, store, rememberSession, add,
+  config, setConfig, session, setSession, jobs, activeSessionId, store, rememberSession, add, liveAuthBySession, connectionBySession,
 }: ModelRoutingOptions) {
   const [agentSetups, setAgentSetups] = useState<AgentSetup[]>([]);
   const [availableModels, setAvailableModels] = useState<AvailableModel[]>([]);
@@ -74,7 +78,12 @@ export function useModelRouting({
   const functionAgent = modelFromKey(menuModel) ?? session?.route;
   const agentSetup = functionAgent?.backend === "acp" ? agentSetups.find(item => item.agent === functionAgent.agent) : undefined;
   const sessionAgentSetup = session?.route.backend === "acp" ? agentSetups.find(item => item.agent === session.route.agent) : undefined;
-  const sessionAgentState = projectSessionAgentState({ session, setup: sessionAgentSetup });
+  const sessionAgentState = projectSessionAgentState({
+    session,
+    setup: sessionAgentSetup,
+    liveAuth: session ? liveAuthBySession?.[session.id] : undefined,
+    connection: session ? connectionBySession?.[session.id] : undefined,
+  });
   const nativeModes = agentSetup?.modes ?? [];
   const selectNativeMode = async (id: string) => {
     if (!session || !functionAgent || !nativeModes.some(item => item.id === id)) return;

@@ -1,8 +1,20 @@
 import { expect, it } from "vitest";
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { inspectAcp } from "../src/integrations/models.js";
 import { projectSessionAgentState, resolveAgentCommands } from "../src/core/agent-service.js";
 import { applyAcpState, newAcpState } from "../src/integrations/acp-state.js";
+import { createTurnRunner } from "../src/components/turn-runner.js";
+import { Orchestrator } from "../src/core/orchestrator.js";
+import { PromptQueue } from "../src/core/prompt-queue.js";
+import { PaceStore, newSession } from "../src/core/sessions.js";
+import { AgentRunError, type AgentRunner } from "../src/core/agent.js";
+import { buildAcpFailureMetadata } from "../src/core/acp-resilience.js";
+import type { AcpConnectionState, AgentAuthState } from "../src/shared/acp-contracts.js";
+import type { Config } from "../src/shared/types.js";
+import { singleVex } from "./routing-fixture.js";
 
 function spawnMock(body: string) {
   const script = `
@@ -205,4 +217,74 @@ it("projects live config_option_update, current_mode_update, command collisions,
     [],
   );
   expect(dedup.usable).toHaveLength(1);
+});
+
+it("propagates live ACP auth and connection events from turn-runner into canonical sessionAgentState", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pace-live-proj-"));
+  try {
+    const store = new PaceStore(dir);
+    const route = { agent: "codex", backend: "acp", model: "same-model" };
+    const session = newSession(dir, "manual");
+    session.route = route;
+    const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: route, models: [{ ...route, efforts: [] }] };
+    const liveAuthBySession: Record<string, { state: AgentAuthState; accounts: { label: string; active?: boolean }[] }> = {};
+    const connectionBySession: Record<string, { state: AcpConnectionState; detail?: string }> = {};
+    const observedProjections: ReturnType<typeof projectSessionAgentState>[] = [];
+    const snapshot = () => projectSessionAgentState({
+      session,
+      liveAuth: liveAuthBySession[session.id],
+      connection: connectionBySession[session.id],
+    });
+
+    // Before any live events: unknown auth, unknown readyState
+    expect(snapshot()).toMatchObject({ readyState: "unknown", auth: { state: "unknown", source: "unknown" }, connection: { state: "connected" } });
+
+    let mode: "stalled-then-interrupted" | "auth-required" | "ok" = "stalled-then-interrupted";
+    const runner: AgentRunner = {
+      async run(_p, _proj, r, _tid, onProgress) {
+        if (mode === "stalled-then-interrupted") {
+          await onProgress({ kind: "auth", state: "authenticated", accounts: [{ label: "Plus", active: true }] });
+          observedProjections.push(snapshot());
+          await onProgress({ kind: "connection", state: "stalled", detail: "Monitoring…" });
+          observedProjections.push(snapshot());
+          throw new AgentRunError("ACP stream stalled without progress", undefined, undefined, { route: r, usageComplete: false },
+            buildAcpFailureMetadata("stream_stall", { promptDispatched: true, hadPartialOutput: true, hadToolExecution: false }));
+        }
+        if (mode === "auth-required") {
+          throw new AgentRunError("Authentication required", undefined, undefined, { route: r, usageComplete: false },
+            buildAcpFailureMetadata("auth_required", { promptDispatched: false, hadPartialOutput: false, hadToolExecution: false }));
+        }
+        await onProgress({ kind: "auth", state: "authenticated", accounts: [{ label: "Plus", active: true }] });
+        return { threadId: "t-1", result: "OK", completed: true };
+      },
+    };
+
+    const runTurn = createTurnRunner({
+      turnSequence: { current: 0 }, activeSessionId: { current: session.id }, jobs: { current: new Map() }, sessionLines: { current: new Map() },
+      promptQueue: { current: new PromptQueue() }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() },
+      pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() }, runner,
+      orchestrator: new Orchestrator(store, runner, singleVex("0:medium")), store, rememberSession: () => {}, onTurnStart: () => {},
+      setRunningIds: () => {}, addFor: () => {}, activityFor: () => {}, recordThoughtUsage: () => {}, resetThoughtUsage: () => {},
+      getTurnActivities: () => [], setStatusFor: () => {}, showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {},
+      setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, setQueueVersion: () => {}, setProcesses: () => {},
+      setLiveUsage: () => {}, getConfig: () => config,
+      onAuthUpdate: (id, auth) => { liveAuthBySession[id] = auth; },
+      onConnectionUpdate: (id, conn) => { connectionBySession[id] = conn; },
+    });
+
+    await runTurn("First", session, config);
+    expect(observedProjections[0]).toMatchObject({ auth: { state: "authenticated", source: "live" } });
+    expect(observedProjections[1]).toMatchObject({ connection: { state: "stalled" } });
+    expect(snapshot()).toMatchObject({ connection: { state: "interrupted" } });
+
+    mode = "auth-required";
+    await runTurn("Second", session, config);
+    expect(snapshot()).toMatchObject({ readyState: "auth_required", auth: { state: "unauthenticated", source: "live" } });
+
+    mode = "ok";
+    await runTurn("Third", session, config);
+    expect(snapshot()).toMatchObject({ auth: { state: "authenticated", source: "live" }, connection: { state: "connected" } });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

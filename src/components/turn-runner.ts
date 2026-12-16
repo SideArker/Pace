@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import type { AcpConnectionState, AgentAuthState } from "../shared/acp-contracts.js";
 import type { Config, Route, Session, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
 import { AgentRunError } from "../core/agent.js";
 import type { AgentRunner, Progress } from "../core/agent.js";
@@ -45,7 +47,7 @@ export function createTurnRunner({
   runner, orchestrator, store, rememberSession, onTurnStart, setRunningIds, addFor, activityFor, recordThoughtUsage, resetThoughtUsage, getTurnActivities, setStatusFor,
   finishTurnActivities = () => {}, restoreTranscript,
   showApproval, showQuestion, dismissQuestion, setSession, setVexState, refreshUsage, setQueueVersion, setProcesses, setLiveUsage, getConfig, getUsage,
-  readLimits = readUsageLimits,
+  readLimits = readUsageLimits, onAuthUpdate, onConnectionUpdate,
 }: {
   turnSequence: MutableRefObject<number>;
   activeSessionId: MutableRefObject<string | undefined>;
@@ -82,6 +84,8 @@ export function createTurnRunner({
   getConfig: () => Config;
   getUsage?: () => readonly AgentUsage[] | undefined;
   readLimits?: (agent?: AcpAgent, project?: string) => Promise<UsageLimits | undefined>;
+  onAuthUpdate?: (sessionId: string, auth: { state: AgentAuthState; accounts: AuthAccount[] }) => void;
+  onConnectionUpdate?: (sessionId: string, connection: { state: AcpConnectionState; detail?: string }) => void;
 }) {
   const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation): Promise<boolean> => {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
@@ -133,6 +137,7 @@ export function createTurnRunner({
     if (intent === "execute_plan" && turnSession.executionSource) displayPrompt ??= "Executing saved plan in a fresh agent session.";
     addFor(sessionId, displayPrompt ? "system" : "you", displayPrompt ?? text);
     setStatusFor(sessionId, "Starting…");
+    onConnectionUpdate?.(sessionId, { state: "connected" });
     const startTitle = () => {
     if (!turnSession.turns.length && !turnSession.title && !titleAborts.current.has(sessionId)) {
       const luna = turnConfig.models.find(model => model.enabled !== false && model.model === "gpt-6-luna");
@@ -177,9 +182,14 @@ export function createTurnRunner({
             rememberSession(turnSession);
             if (activeSessionId.current === sessionId) setSession({ ...turnSession });
           }
-          if (progress.kind === "auth") setStatusFor(sessionId, `Agent authentication: ${progress.state}${progress.accounts.length ? ` — ${progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ")}` : ""}`);
+          if (progress.kind === "auth") {
+            const authState: AgentAuthState = progress.state === "authenticated" || progress.state === "unauthenticated" || progress.state === "not_required" ? progress.state : "unknown";
+            onAuthUpdate?.(sessionId, { state: authState, accounts: progress.accounts });
+            setStatusFor(sessionId, `Agent authentication: ${authState}${progress.accounts.length ? ` — ${progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ")}` : ""}`);
+          }
           if (progress.kind === "connection") {
             const label = formatConnectionStatus(progress.state, progress.detail, progress.attempt, progress.maxAttempts);
+            onConnectionUpdate?.(sessionId, { state: progress.state, detail: label });
             setStatusFor(sessionId, label);
             if (progress.state === "stalled" || progress.state === "reconnecting") addFor(sessionId, "system", label);
           }
@@ -242,6 +252,7 @@ export function createTurnRunner({
         getUsage?.(),
       );
       succeeded = outcome.note !== "Vex requested clarification";
+      onConnectionUpdate?.(sessionId, { state: "connected" });
       if (turnSession.deferredTurn?.prompt === text) {
         turnSession.deferredTurn = undefined;
         await store.saveChanges(turnSession, () => activeSessionId.current === sessionId);
@@ -314,6 +325,12 @@ export function createTurnRunner({
         : classifyTurnRetry(error);
       const interruptedUncertain = retryClassification.interrupted && !retryClassification.safeAutoRetry;
       const retryReason = retryClassification.safeAutoRetry ? retryClassification.reason : undefined;
+      if (retryClassification.failure?.kind === "auth_required") {
+        onAuthUpdate?.(sessionId, { state: "unauthenticated", accounts: [] });
+      }
+      if (interruptedUncertain) {
+        onConnectionUpdate?.(sessionId, { state: "interrupted", detail: "Interrupted — review state and use /retry to continue" });
+      }
       if (controller.signal.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled") {
         if (turnSession.deferredTurn?.prompt === text) {
           turnSession.deferredTurn = undefined;

@@ -205,6 +205,6 @@ export function projectSessionAgentState(params: {
     modes,
     commands: { discovered, usable, collisions },
     capabilities,
-    connection: connection ?? { state: "connected" },
+    connection: connection ?? (setup?.status === "unavailable" ? { state: "disconnected", detail: setup.detail } : { state: "connected" }),
   };
 }

@@ -21,8 +21,8 @@ export function createExecutionActions({ state, transcript, queue, interactions,
 }) {
   const { session, config, turnSequence, activeSessionId, jobs, titleAborts, pendingApprovals,
     pendingQuestions, unreadCompletions, sessionLines, thisPaceIds, lastReasoningTokens, setRunningIds,
-    setSession, setVexState, setQueueVersion, setProcesses, setLiveUsage, latestConfig, runTurnRef,
-    nextId, shells, shellDirectories, setShellJobs } = state;
+    setSession, setVexState, setQueueVersion, setProcesses, setLiveUsage, setLiveAuthBySession, setConnectionBySession,
+    latestConfig, runTurnRef, nextId, shells, shellDirectories, setShellJobs } = state;
   const { promptQueue } = queue;
   const { addFor, activityFor, recordThoughtUsage, finishTurnActivities } = transcript;
   const { setStatusFor, showApproval, showQuestion, dismissQuestion } = interactions;
@@ -40,6 +40,8 @@ export function createExecutionActions({ state, transcript, queue, interactions,
       })),
     setStatusFor, showApproval, showQuestion, dismissQuestion, setSession, setVexState, refreshUsage, setQueueVersion,
     setProcesses, setLiveUsage, getConfig: () => latestConfig.current ?? config!, getUsage,
+    onAuthUpdate: (sessionId, auth) => setLiveAuthBySession(old => ({ ...old, [sessionId]: auth })),
+    onConnectionUpdate: (sessionId, connection) => setConnectionBySession(old => ({ ...old, [sessionId]: connection })),
   });
   runTurnRef.current = runTurn;
   const shell = createShellRunner({
