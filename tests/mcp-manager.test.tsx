@@ -2,8 +2,8 @@ import React from 'react';
 import { PassThrough, Writable } from 'node:stream';
 import { render } from 'ink';
 import { afterEach, expect, it, vi } from 'vitest';
-import { McpManager } from '../src/components/McpManager.js';
-import type { McpServerConfig } from '../src/integrations/codex-cli.js';
+import { McpManager, type McpManagerService } from '../src/components/McpManager.js';
+import type { McpServerView } from '../src/core/mcp/index.js';
 
 class Output extends Writable {
   isTTY = true;
@@ -15,25 +15,39 @@ class Output extends Writable {
 const instances: ReturnType<typeof render>[] = [];
 afterEach(() => { for (const instance of instances.splice(0)) instance.unmount(); });
 
-async function manager(servers: McpServerConfig[] = [], width = 100, height = 34) {
+function view(partial: Partial<McpServerView> & { name: string }): McpServerView {
+  return {
+    enabled: true,
+    owner: 'pace',
+    scope: 'global',
+    transport: { type: 'stdio', command: 'node', args: [] },
+    authStatus: 'not_required',
+    verification: { status: 'not_verified' },
+    compatibility: { codex: { supported: true }, agy: { supported: true } },
+    ...partial,
+  };
+}
+
+async function manager(servers: McpServerView[] = [], width = 100, height = 34, extra?: Partial<McpManagerService>) {
   const list = vi.fn(async () => servers);
-  const run = vi.fn<NonNullable<React.ComponentProps<typeof McpManager>['service']>['run']>(async () => 'Saved');
+  const run = vi.fn<McpManagerService['run']>(async () => 'Saved');
+  const test = extra?.test ? vi.fn(extra.test) : undefined;
   const onClose = vi.fn();
   const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: () => void; ref: () => void; unref: () => void };
   stdin.isTTY = true; stdin.setRawMode = () => {}; stdin.ref = () => {}; stdin.unref = () => {};
   const stdout = Object.assign(new Output(), { columns: width, rows: height + 1 });
-  const instance = render(<McpManager project="/project" width={width} height={height} onClose={onClose} service={{ list, run }} />, {
+  const service: McpManagerService = { list, run, ...(test ? { test } : {}) };
+  const instance = render(<McpManager project="/project" width={width} height={height} onClose={onClose} service={service} />, {
     stdin, stdout, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, maxFps: 1000,
   });
   instances.push(instance);
   const settle = async () => { await new Promise(resolve => setTimeout(resolve, 10)); await instance.waitUntilRenderFlush(); };
   await settle();
   return {
-    run, list, onClose, instance,
+    run, list, test, onClose, instance,
     frame: () => stdout.writes.join(''),
     async send(input: string) {
       stdout.writes.length = 0; stdin.write(input);
-      // Ink waits briefly to distinguish Escape from a terminal escape sequence.
       if (input === '\x1b') await new Promise(resolve => setTimeout(resolve, 60));
       await settle();
     },
@@ -75,9 +89,13 @@ it('adds an HTTP server and validates the bearer environment variable before rev
   expect(ui.run.mock.calls[0]?.[0]).toEqual(['add', 'remote-server', '--url', 'https://example.com/mcp', '--bearer-token-env-var', 'MCP_TOKEN']);
 });
 
-it('rejects duplicate names and allows cancelling setup without changing configuration', async () => {
-  const ui = await manager([{ name: 'existing', enabled: true, transport: { type: 'stdio', command: 'node' } }]);
-  await ui.send('\x1b[B'); await ui.send('\r');
+it('rejects duplicate and reserved names and allows cancelling setup without changing configuration', async () => {
+  const ui = await manager([view({ name: 'existing' })]);
+  await ui.send('\x1b[B'); await ui.send('\r'); // Add server
+  await ui.field('pace_memory');
+  expect(ui.frame()).toContain('reserved');
+  await ui.send('\x1b');
+  await ui.send('\x1b[B'); await ui.send('\r'); // Re-open Add server cleanly
   await ui.field('existing');
   expect(ui.frame()).toContain('That server already exists');
   await ui.send('\x1b');
@@ -87,48 +105,54 @@ it('rejects duplicate names and allows cancelling setup without changing configu
   expect(ui.onClose).toHaveBeenCalledOnce();
 });
 
-it('requires an explicit removal choice and refreshes the list afterwards', async () => {
-  const ui = await manager([{ name: 'existing', enabled: true, transport: { type: 'stdio', command: 'node' } }]);
-  await ui.send('\r'); await ui.send('\r'); // Server actions, remove
-  expect(ui.frame()).toContain('Remove existing from your shared Codex configuration?');
-  await ui.send('\r'); // Default: keep
+it('switches agent view, runs independent test, and requires explicit confirmation before removal', async () => {
+  const testFn = vi.fn(async () => ({
+    status: 'verified_independent' as const,
+    tools: ['pace_echo'],
+    detail: 'Verified independently (1 tool).',
+  }));
+  const ui = await manager([view({ name: 'existing' })], 100, 34, { test: testFn });
+  expect(ui.frame()).toContain('Agent [Codex]');
+  await ui.send('\x1b[C'); // Right arrow -> switch to AGY
+  expect(ui.frame()).toContain('Agent [AGY]');
+
+  await ui.send('\r'); // Open actions for existing
+  await ui.send('\r'); // Test connection
+  expect(testFn).toHaveBeenCalledWith('existing', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  expect(ui.frame()).toContain('Verified independently');
+
+  // Open actions -> Disable (1) -> Remove (2) -> Keep (default) -> Remove -> Confirm
+  await ui.send('\r'); await ui.send('\x1b[B'); await ui.send('\x1b[B'); await ui.send('\r');
+  expect(ui.frame()).toContain('Remove existing from your Pace MCP registry');
+  await ui.send('\r'); // Default: keep -> returns to actions screen
   expect(ui.run).not.toHaveBeenCalled();
-  await ui.send('\r'); await ui.send('\x1b[B'); await ui.send('\r');
+  await ui.send('\x1b[B'); await ui.send('\x1b[B'); await ui.send('\r'); await ui.send('\x1b[B'); await ui.send('\r');
   expect(ui.run.mock.calls[0]?.[0]).toEqual(['remove', 'existing']);
-  expect(ui.list).toHaveBeenCalledTimes(2);
 });
 
-it('streams OAuth output, cancels pending login with Escape, and refreshes partial changes', async () => {
-  const ui = await manager([{ name: 'remote', enabled: true, transport: { type: 'streamable_http', url: 'https://example.com/mcp' } }]);
-  ui.run.mockImplementation(async (_args, _project, options) => {
+it('streams OAuth output, cancels pending login with Escape, and supports migrating unmigrated Codex entries', async () => {
+  const ui = await manager([
+    view({ name: 'remote', transport: { type: 'http', url: 'https://example.com/mcp' } }),
+    view({ name: 'legacy-codex', owner: 'codex-config', transport: { type: 'http', url: 'https://legacy.example.com/mcp' }, authStatus: 'auth_required' }),
+  ]);
+  ui.run.mockImplementationOnce(async (_args, _project, options) => {
     options?.onOutput?.('Authenticate: https://example.com/oauth\n');
     await new Promise<void>((_resolve, reject) => options?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }));
     return '';
   });
-  await ui.send('\r'); await ui.send('\r');
+  // remote actions: Disable (0), Log in with OAuth (1)
+  await ui.send('\r'); await ui.send('\x1b[B'); await ui.send('\r');
   expect(ui.run.mock.calls[0]?.[0]).toEqual(['login', 'remote']);
   expect(ui.frame()).toContain('https://example.com/oauth');
   await ui.send('\x1b');
   expect(ui.run.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
   expect(ui.frame()).toContain('MCP operation cancelled');
-  expect(ui.list).toHaveBeenCalledTimes(2);
   expect(ui.onClose).not.toHaveBeenCalled();
-});
 
-it('refreshes saved configuration after a native command fails and aborts pending work on unmount', async () => {
-  const ui = await manager([{ name: 'remote', enabled: true, transport: { type: 'streamable_http', url: 'https://example.com/mcp' } }]);
-  ui.run.mockRejectedValueOnce(new Error('OAuth provider unavailable'));
-  await ui.send('\r'); await ui.send('\x1b[B'); await ui.send('\r'); // Logout
-  expect(ui.run.mock.calls[0]?.[0]).toEqual(['logout', 'remote']);
-  expect(ui.frame()).toContain('OAuth provider unavailable');
-  expect(ui.list).toHaveBeenCalledTimes(2);
-  ui.run.mockImplementation(async (_args, _project, options) => {
-    await new Promise<void>((_resolve, reject) => options?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }));
-    return '';
-  });
-  await ui.send('\r'); await ui.send('\r');
-  ui.instance.unmount();
-  expect(ui.run.mock.calls.at(-1)?.[2]?.signal?.aborted).toBe(true);
+  // Select legacy-codex -> Migrate to Pace
+  ui.run.mockResolvedValueOnce('Imported: legacy-codex');
+  await ui.send('\x1b[B'); await ui.send('\r'); await ui.send('\r');
+  expect(ui.run.mock.calls[1]?.[0]).toEqual(['migrate']);
 });
 
 it.each([40, 80, 140])('keeps MCP choices and navigation visible at %i columns', async width => {

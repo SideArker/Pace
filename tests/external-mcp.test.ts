@@ -1,69 +1,120 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { executeMcpCommand, listMcpServers, readMcpServers } from '../src/integrations/codex-cli.js';
+import {
+  addMcpServer,
+  mcpRegistryPath,
+} from '../src/core/mcp/index.js';
+import {
+  buildSessionMcpServers,
+  executePaceMcpCommand,
+  listAllMcpViews,
+  loginMcpServer,
+  testMcpServer,
+} from '../src/integrations/mcp-service.js';
+import { AcpRunner } from '../src/integrations/acp-runner.js';
 
 const execute = promisify(execFile);
-let directory: string;
+const tempDirs: string[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
-  if (directory) await rm(directory, { recursive: true, force: true });
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
 async function fixture() {
-  directory = await mkdtemp(join(tmpdir(), 'pace-external-mcp-'));
-  vi.stubEnv('CODEX_HOME', directory);
-  return async (...args: string[]) => execute(process.execPath, [resolve('dist/entrypoints/cli.js'), 'mcp', ...args], {
-    env: process.env,
+  const paceHome = await mkdtemp(join(tmpdir(), 'pace-external-mcp-'));
+  const codexHome = await mkdtemp(join(tmpdir(), 'pace-codex-mig-'));
+  tempDirs.push(paceHome, codexHome);
+  vi.stubEnv('PACE_HOME', paceHome);
+  vi.stubEnv('CODEX_HOME', codexHome);
+  const pace = async (...args: string[]) => execute(process.execPath, [resolve('dist/entrypoints/cli.js'), 'mcp', ...args], {
+    env: { ...process.env, PACE_HOME: paceHome, CODEX_HOME: codexHome },
     timeout: 20_000,
   });
+  return { paceHome, codexHome, pace };
 }
 
-it('forwards native MCP help, validation errors, and exit codes before loading the terminal UI', async () => {
-  const pace = await fixture();
-  expect((await pace('--help')).stdout).toContain('Manage external MCP servers');
-  expect((await pace('add', '--help')).stdout).toContain('--bearer-token-env-var');
-  await expect(pace('not-a-command')).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('unrecognized subcommand') });
-  await expect(pace('get', 'missing')).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('missing') });
+it('serves Pace-owned MCP help, validation errors, and exit codes without calling native codex mcp', async () => {
+  const { paceHome, codexHome } = await fixture();
+  const help = await executePaceMcpCommand(['--help'], process.cwd(), { baseDir: paceHome, codexHome });
+  expect(help.code).toBe(0);
+  expect(help.stdout).toContain('Manage external MCP servers');
+  const addHelp = await executePaceMcpCommand(['add', '--help'], process.cwd(), { baseDir: paceHome, codexHome });
+  expect(addHelp.code).toBe(0);
+  expect(addHelp.stdout).toContain('--bearer-token-env-var');
+  const badCmd = await executePaceMcpCommand(['not-a-command'], process.cwd(), { baseDir: paceHome, codexHome });
+  expect(badCmd.code).toBe(2);
+  expect(badCmd.stderr).toContain('unrecognized subcommand');
+  const missing = await executePaceMcpCommand(['get', 'missing'], process.cwd(), { baseDir: paceHome, codexHome });
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toContain('missing');
 });
 
-it('manages stdio and HTTP servers in native Codex config, preserving literal arguments and other settings', async () => {
-  const pace = await fixture();
-  await writeFile(join(directory, 'config.toml'), 'model = "existing-model"\n');
+it('manages stdio and HTTP servers in Pace registry with literal arguments, masked secrets, and safe Codex migration', async () => {
+  const { paceHome, codexHome } = await fixture();
   const literal = 'space and "quotes" $(echo never-run); $HOME';
-  await pace('add', 'local-test', '--env', 'PACE_MCP_TEST_VALUE=test-value', '--', process.execPath, resolve('tests/fixtures/external-mcp.mjs'), literal);
-  const local = JSON.parse((await pace('get', 'local-test', '--json')).stdout);
-  expect(local).toMatchObject({ name: 'local-test', transport: { type: 'stdio', command: process.execPath,
-    args: [resolve('tests/fixtures/external-mcp.mjs'), literal], env: { PACE_MCP_TEST_VALUE: 'test-value' } } });
-  await pace('add', 'http-test', '--url', 'http://127.0.0.1:9/mcp', '--bearer-token-env-var', 'PACE_MCP_TEST_TOKEN');
-  expect(JSON.parse((await pace('get', 'http-test', '--json')).stdout)).toMatchObject({
-    transport: { type: 'streamable_http', url: 'http://127.0.0.1:9/mcp', bearer_token_env_var: 'PACE_MCP_TEST_TOKEN' },
+  const addLocal = await executePaceMcpCommand(
+    ['add', 'local-test', '--env', 'PACE_MCP_TEST_VALUE=test-value', '--', process.execPath, resolve('tests/fixtures/external-mcp.mjs'), literal],
+    process.cwd(),
+    { baseDir: paceHome, codexHome },
+  );
+  expect(addLocal.code).toBe(0);
+
+  const localRes = await executePaceMcpCommand(['get', 'local-test', '--json'], process.cwd(), { baseDir: paceHome, codexHome });
+  expect(localRes.code).toBe(0);
+  const local = JSON.parse(localRes.stdout);
+  expect(local).toMatchObject({
+    name: 'local-test',
+    owner: 'pace',
+    transport: { type: 'stdio', command: process.execPath, args: [resolve('tests/fixtures/external-mcp.mjs'), literal], envKeys: ['PACE_MCP_TEST_VALUE'] },
   });
-  const list = JSON.parse((await pace('list', '--json')).stdout);
-  expect(list.map((server: { name: string }) => server.name).sort()).toEqual(['http-test', 'local-test']);
-  expect((await pace()).stdout).toContain('local-test');
-  expect(await listMcpServers(process.cwd())).toContain('http-test');
-  const interactiveList = await readMcpServers(process.cwd());
-  expect(interactiveList).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'local-test', enabled: true })]));
-  expect(JSON.stringify(interactiveList)).not.toContain('test-value');
-  const output: string[] = [];
-  await executeMcpCommand(['remove', 'local-test'], process.cwd(), { onOutput: text => output.push(text) });
-  expect(output.join('')).toContain('local-test');
-  await pace('remove', 'http-test');
-  expect(JSON.parse((await pace('list', '--json')).stdout)).toEqual([]);
-  expect(await readFile(join(directory, 'config.toml'), 'utf8')).toContain('model = "existing-model"');
-  await writeFile(join(directory, 'config.toml'), 'invalid = [');
-  await expect(listMcpServers(process.cwd())).rejects.toThrow('TOML parse error');
+  // Secret env value must NEVER leak into --json output or mcp.json.
+  expect(localRes.stdout).not.toContain('test-value');
+  expect(await readFile(mcpRegistryPath(paceHome), 'utf8')).not.toContain('test-value');
+
+  const addHttp = await executePaceMcpCommand(
+    ['add', 'http-test', '--url', 'http://127.0.0.1:9/mcp', '--bearer-token-env-var', 'PACE_MCP_TEST_TOKEN'],
+    process.cwd(),
+    { baseDir: paceHome, codexHome },
+  );
+  expect(addHttp.code).toBe(0);
+  const httpRes = await executePaceMcpCommand(['get', 'http-test', '--json'], process.cwd(), { baseDir: paceHome, codexHome });
+  expect(JSON.parse(httpRes.stdout)).toMatchObject({
+    transport: { type: 'http', url: 'http://127.0.0.1:9/mcp', bearerTokenEnvVar: 'PACE_MCP_TEST_TOKEN' },
+  });
+
+  const views = await listAllMcpViews({ project: process.cwd(), baseDir: paceHome, codexHome });
+  expect(views.map(v => v.name).sort()).toEqual(['http-test', 'local-test']);
+
+  // Independent tool discovery verifies `pace_echo` and labels status truthfully as verified_independent.
+  const verified = await testMcpServer('local-test', { baseDir: paceHome });
+  expect(verified.status).toBe('verified_independent');
+  expect(verified.tools).toContain('pace_echo');
+  expect(verified.detail).toContain('Not yet verified inside an agent session');
+
+  // Non-destructive Codex config migration preserves config.toml untouched.
+  const originalToml = 'model = "existing-model"\n\n[mcp_servers.from_codex]\nurl = "https://example.com/mcp"\n';
+  await writeFile(join(codexHome, 'config.toml'), originalToml);
+  const mig = await executePaceMcpCommand(['migrate'], process.cwd(), { baseDir: paceHome, codexHome });
+  expect(mig.code).toBe(0);
+  expect(mig.stdout).toContain('from_codex');
+  expect(await readFile(join(codexHome, 'config.toml'), 'utf8')).toBe(originalToml);
+
+  expect((await executePaceMcpCommand(['remove', 'local-test'], process.cwd(), { baseDir: paceHome, codexHome })).code).toBe(0);
+  expect((await executePaceMcpCommand(['remove', 'http-test'], process.cwd(), { baseDir: paceHome, codexHome })).code).toBe(0);
+  expect((await executePaceMcpCommand(['remove', 'from_codex'], process.cwd(), { baseDir: paceHome, codexHome })).code).toBe(0);
+  const afterRemove = JSON.parse((await executePaceMcpCommand(['list', '--json'], process.cwd(), { baseDir: paceHome, codexHome })).stdout) as Array<{ owner: string; name: string }>;
+  expect(afterRemove.filter(s => s.owner === 'pace')).toEqual([]);
+  // Original Codex config entry remains preserved untouched as read-only unmigrated entry.
+  expect(afterRemove.map(s => `${s.owner}:${s.name}`)).toEqual(['codex-config:from_codex']);
 }, 30_000);
 
-it('cancels a real native OAuth operation without giving it ownership of terminal input', async () => {
-  await fixture();
+it('cancels a pending Pace OAuth login cleanly on AbortSignal without hanging', async () => {
+  const { paceHome } = await fixture();
   const controller = new AbortController();
   let contacted!: () => void;
   const contact = new Promise<void>(resolve => { contacted = resolve; });
@@ -71,13 +122,16 @@ it('cancels a real native OAuth operation without giving it ownership of termina
   await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
   const address = provider.address();
   if (!address || typeof address === 'string') throw new Error('Missing local provider port');
-  await writeFile(join(directory, 'config.toml'), `[mcp_servers.pending]\nurl = "http://127.0.0.1:${address.port}/mcp"\n`);
-  const work = executeMcpCommand(['login', 'pending'], process.cwd(), { signal: controller.signal });
-  const result = expect(work).rejects.toThrow('MCP operation cancelled');
+  await addMcpServer({
+    name: 'pending-oauth',
+    transport: { type: 'http', url: `http://127.0.0.1:${address.port}/mcp` },
+  }, paceHome);
+  const work = loginMcpServer('pending-oauth', { baseDir: paceHome, signal: controller.signal, openBrowser: false });
+  const expected = expect(work).rejects.toThrow(/MCP operation cancelled/);
   try {
     await Promise.race([contact, work]);
     controller.abort();
-    await result;
+    await expected;
   } finally {
     controller.abort();
     provider.closeAllConnections();
@@ -85,14 +139,87 @@ it('cancels a real native OAuth operation without giving it ownership of termina
   }
 }, 15_000);
 
-it('discovers tools using the MCP configuration owned by the ACP Codex harness', async () => {
-  const pace = await fixture();
-  await pace('add', 'local-test', '--env', 'PACE_MCP_TEST_VALUE=test-value', '--', process.execPath, resolve('tests/fixtures/external-mcp.mjs'));
-  const configured = (await readMcpServers(process.cwd())).find(server => server.name === 'local-test')!;
-  expect(configured.transport.type).toBe('stdio');
-  const client = new Client({ name: 'pace-test', version: '1' });
-  try {
-    await client.connect(new StdioClientTransport({ command: configured.transport.command!, args: configured.transport.args, stderr: 'ignore' }));
-    expect((await client.listTools()).tools.map(tool => tool.name)).toContain('pace_echo');
-  } finally { await client.close(); }
-}, 30_000);
+it('wires Pace-managed MCP servers into ACP session/new, session/load, and reconcileSession with capability filtering', async () => {
+  const { paceHome } = await fixture();
+  await addMcpServer({
+    name: 'echo-stdio',
+    transport: { type: 'stdio', command: process.execPath, args: [resolve('tests/fixtures/external-mcp.mjs')] },
+    envSecrets: { ECHO_SECRET: 'secret-val' },
+  }, paceHome);
+  await addMcpServer({
+    name: 'remote-http',
+    transport: { type: 'http', url: 'http://127.0.0.1:43210/mcp', bearerTokenEnvVar: 'HTTP_MCP_TOK' },
+  }, paceHome);
+  await addMcpServer({
+    name: 'unsupported-sse',
+    transport: { type: 'sse', url: 'https://example.com/sse' },
+  }, paceHome);
+
+  vi.stubEnv('HTTP_MCP_TOK', 'tok-123');
+  const built = await buildSessionMcpServers({
+    agent: 'codex',
+    capabilities: { http: true, sse: false },
+    project: process.cwd(),
+    baseDir: paceHome,
+  });
+  expect(built.servers.map(s => s.name).sort()).toEqual(['echo-stdio', 'remote-http']);
+  expect(built.notices.some(n => n.includes('unsupported-sse') && n.includes('SSE'))).toBe(true);
+
+  // Verify AcpRunner passes Pace-managed mcpServers into BOTH session/new AND reconcileSession() session/load!
+  const seenMcp: Record<string, string[]> = {};
+  const script = `
+    let buf = "";
+    const send = o => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", c => {
+      buf += c;
+      for (let i; (i = buf.indexOf("\\n")) >= 0;) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        const req = JSON.parse(line);
+        if (req.id === undefined) continue;
+        if (req.method === "initialize") send({ id: req.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false } } } });
+        else if (req.method === "session/new") {
+          process.stderr.write("MCP:new:" + JSON.stringify((req.params.mcpServers || []).map(s => s.name)) + "\\n");
+          send({ id: req.id, result: { sessionId: "s-mcp-wire", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }] } });
+        }
+        else if (req.method === "session/load") {
+          process.stderr.write("MCP:load:" + JSON.stringify((req.params.mcpServers || []).map(s => s.name)) + "\\n");
+          send({ id: req.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }] } });
+        }
+        else if (req.method === "session/set_config_option") send({ id: req.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }] } });
+        else if (req.method === "session/prompt") { /* stall so reconcileSession runs session/load */ }
+      }
+    });
+  `;
+  const runner = new AcpRunner('codex', () => {
+    const child = spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', (chunk: string) => {
+      for (const line of chunk.split('\n')) {
+        if (line.startsWith('MCP:new:')) seenMcp.new = JSON.parse(line.slice(8));
+        if (line.startsWith('MCP:load:')) seenMcp.load = JSON.parse(line.slice(9));
+      }
+    });
+    return child;
+  }, 2000, 4000, { streamIdleTimeoutMs: 50, streamStallKillMs: 110, reconcileTimeoutMs: 1000 });
+
+  await expect(runner.run('Test MCP wire', process.cwd(), { agent: 'codex', backend: 'acp', model: 'm1' }, undefined, () => {})).rejects.toMatchObject({
+    failure: { kind: 'stream_stall', reconciliation: 'session_reloaded' },
+  });
+  expect(seenMcp.new?.sort()).toEqual(['echo-stdio', 'remote-http']);
+  expect(seenMcp.load?.sort()).toEqual(['echo-stdio', 'remote-http']);
+});
+
+it('enforces A06/A03 guard: zero native codex mcp or agy mcp CLI invocations remain in production sources', async () => {
+  for (const rel of [
+    'src/entrypoints/cli.ts',
+    'src/components/McpManager.tsx',
+    'src/components/app/info-commands.ts',
+    'src/integrations/codex-cli.ts',
+    'src/integrations/mcp-service.ts',
+  ]) {
+    const source = await readFile(resolve(rel), 'utf8');
+    expect(source, `${rel} must not spawn native codex mcp / agy mcp`).not.toMatch(/codexCommand\(\),\s*["']mcp["']|Use agy mcp|runMcpCommand|executeMcpCommand|readMcpServers|listMcpServers/);
+  }
+});

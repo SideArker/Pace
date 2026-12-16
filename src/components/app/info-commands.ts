@@ -10,7 +10,7 @@ import type { PaceStore } from "../../core/sessions.js";
 import { taskSummary } from "../../core/tasks.js";
 import { taskAccounting } from "../../core/task-execution.js";
 import { artifactDirectory, artifactId, resolveArtifactId, artifactPath, artifactSnapshot, legacyArtifactDirectory } from "../../core/system/artifacts.js";
-import { listMcpServers } from "../../integrations/codex-cli.js";
+import { formatMcpListText, listAllMcpViews } from "../../integrations/mcp-service.js";
 import { contextPercent, measuredContext } from "../../core/context.js";
 import { currentManifestSource, newerPaceVersion, refreshVersionManifest } from "../../core/routing/pricing.js";
 import type { Line } from "../Transcript.js";
@@ -90,15 +90,15 @@ export async function showCommandInfo(command: string, parts: string[], {
     return;
   }
   if (command === "/mcp") {
-    if (session.route.agent !== "codex") { add("info", "AGY owns its MCP configuration. Use agy mcp in a terminal; changes apply to the next turn."); return; }
     if (!parts.length) { setMcpOpen(true); return; }
-    if (parts.length && (parts.length !== 1 || parts[0] !== "list")) {
+    if (parts.length !== 1 || parts[0] !== "list") {
       add("error", "Use /mcp to open the interactive manager, or /mcp list to print configured servers.");
       return;
     }
     try {
-      const servers = await listMcpServers(session.projectPath);
-      add("info", `Configured external MCP servers (connection status is determined during turns):\n${servers || "No external MCP servers configured."}\nManage servers in a terminal with pace mcp add|get|remove|login|logout. Changes apply to the next turn; active turns keep their connections. Vex is managed separately by Pace.`);
+      const views = await listAllMcpViews({ project: session.projectPath });
+      const servers = formatMcpListText(views);
+      add("info", `Configured external MCP servers (Pace-managed registry; session availability depends on negotiated ACP capabilities):\n${servers}\nManage servers in a terminal with pace mcp add|edit|enable|disable|remove|test|login|logout|migrate. Changes apply to the next turn; active turns keep their connections. Pace Memory and Vex are managed separately.`);
     } catch (error) { add("error", `Could not list MCP servers: ${String(error)}`); }
     return;
   }

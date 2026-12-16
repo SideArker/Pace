@@ -17,6 +17,7 @@ import { globalMemoryPrompt } from "../core/memory/global.js";
 import { MemoryAccess } from "../core/memory/access.js";
 import { MEMORY_POLICY } from "../core/memory/config.js";
 import "./basic-memory.js";
+import { buildSessionMcpServers } from "./mcp-service.js";
 import { servePaceMemory } from "./pace-memory-mcp.js";
 import { reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
 import { acpContentText, acpToolPresentation } from "./acp-content.js";
@@ -159,10 +160,12 @@ export class AcpRunner implements AgentRunner {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, session: { compaction: {}, notices: {}, cursors: {} } },
       }));
       if (!init.agentCapabilities?.loadSession) return { status: "failed", replayedUpdates: 0 };
-      // P03 / A03 limitation: reconcileSession currently passes mcpServers: [] because the
-      // Pace-owned external MCP registry and session transport wiring is scheduled for Stage P03 (A03).
-      // P03 must pass applicable Pace-managed MCP server descriptors here and on session/load.
-      const loaded = await req(connection.agent.request(methods.agent.session.load, { sessionId, cwd: project, mcpServers: [] }));
+      const externalMcp = await buildSessionMcpServers({
+        agent: this.identity.agent as AcpAgent,
+        capabilities: init.agentCapabilities?.mcpCapabilities,
+        project,
+      });
+      const loaded = await req(connection.agent.request(methods.agent.session.load, { sessionId, cwd: project, mcpServers: externalMcp.servers }));
       active = false;
       if (loaded.configOptions?.length) { replayDelta.configOptions = loaded.configOptions; changed = true; }
       if (loaded.modes?.currentModeId) { replayDelta.currentModeId = loaded.modes.currentModeId; changed = true; }
@@ -912,6 +915,7 @@ export class AcpRunner implements AgentRunner {
         }
       }
       const mcpServers: McpServer[] = [];
+      const reservedNames = new Set<string>(["pace_memory"]);
       if (!memoryOptions?.disabled && memoryOptions?.scope) {
         if (init.agentCapabilities?.mcpCapabilities?.http) {
           memory = new MemoryAccess(memoryOptions.scope, undefined, signal);
@@ -919,6 +923,14 @@ export class AcpRunner implements AgentRunner {
           catch (error) { await onProgress({ kind: "system", text: `Project memory unavailable: ${String(error)}` }); }
         } else await onProgress({ kind: "system", text: "This agent does not expose HTTP MCP; project memory is unavailable." });
       }
+      const externalMcp = await buildSessionMcpServers({
+        agent: this.identity.agent as AcpAgent,
+        capabilities: init.agentCapabilities?.mcpCapabilities,
+        project,
+        reservedNames,
+      });
+      mcpServers.push(...externalMcp.servers);
+      for (const notice of externalMcp.notices) await onProgress({ kind: "system", text: notice });
       let state: { modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null; sessionId?: string };
       if (threadId) {
         if (!init.agentCapabilities?.loadSession) throw new Error("This ACP agent cannot resume the selected session");

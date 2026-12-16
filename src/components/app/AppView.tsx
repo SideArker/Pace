@@ -143,7 +143,7 @@ export function AppView({ model }: { model: AppController }) {
     onVerify={() => { void model.handleVerifyPlan(model.planReaderTarget?.path); }}
     onOpenExternal={openLink} />;
 
-  if (mcpOpen && session) return <McpManager key={session.projectPath} project={session.projectPath} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
+  if (mcpOpen && session) return <McpManager key={session.projectPath} project={session.projectPath} initialAgent={session.route.agent === "agy" ? "agy" : "codex"} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
     onClose={() => { setMcpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
   if (model.memoryOpen && session) return <MemoryManager key={session.projectPath} project={session.projectPath} baseDir={store.baseDir} width={terminalColumns} height={Math.max(1, terminalRows - 1)}

@@ -12,8 +12,8 @@ if (process.argv[2] === "benchmark") {
     await benchmarkCommand(process.argv.slice(3));
   } catch (error) { console.error(String(error)); process.exitCode = 1; }
 } else if (process.argv[2] === "mcp") {
-  const { runMcpCommand } = await import("../integrations/codex-cli.js");
-  process.exitCode = await runMcpCommand(process.argv.slice(3));
+  const { runPaceMcpCli } = await import("../integrations/mcp-service.js");
+  process.exitCode = await runPaceMcpCli(process.argv.slice(3));
 } else {
   await import("./cli-app.js");
 }
