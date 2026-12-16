@@ -14,3 +14,10 @@ This directory holds the Stage P00 baseline, architecture audit, ACP protocol co
 - **Local installation protection**: `<repo>/dist` backs the owner's active `<local-bin>/pace` symlink. All overhaul work runs in an isolated worktree (`<worktree>`) and isolated temporary `<test-home>` / sandbox paths until final release sign-off.
 - **`AGENTS.md` ownership**: Repository `AGENTS.md` is not modified during the overhaul without explicit owner approval. Detailed overhaul architecture rules live in [01 · Architecture Audit & Rules](01-architecture-audit-and-plan.md).
 - **Stage progression**: Stages follow `P00`–`P11`. Stage `N+1` does not begin implementation until Stage `N` passes its gate or has a documented owner-approved exception.
+
+## Stage Checkpoints & Accepted Exceptions
+
+- **`P03` (`6c2b57f`, merged fast-forward into `main` from `overhaul/p03-acp-services`)**:
+  - **Accepted CI exception**: GitHub Actions Run #25 (`49898149998`) at `6c2b57f` passed `CLI / ubuntu-22.04 / Node 22`, `CLI / ubuntu-22.04 / Node 24`, and `VS Code extension`, while `CLI / macos-latest / Node 22` was cancelled by GitHub hosted runner shortage; prior Run #23 (`a92c152`) passed 4/4 including macOS.
+  - **Accepted visual/screenshot exception**: Direct attachment downloads on Trello card `VKCUcCvc` return HTTP 403 (`x-slauth-result: forbidden`), and `D09` two-pane `McpManager` visual layout redesign is deferred to UI stages (`P05`–`P07`); `P04` remains non-visual per owner decision until reference screenshots are made locally accessible.
+  - **Carried `P04` scope**: Decoupling `src/benchmark/isolation.ts` from `codexCommand()`, removing `src/integrations/codex-cli.ts`, detaching mandatory `@openai/codex` and `@agentclientprotocol/codex-acp` dependencies, and implementing the `S01` optional agent catalog/installer.
