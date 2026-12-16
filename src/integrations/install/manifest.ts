@@ -62,6 +62,7 @@ export type InstallFileOps = {
   rm: (path: string, opts: { recursive?: boolean; force?: boolean }) => Promise<void>;
   unlink: (path: string) => Promise<void>;
   writeManifest: (manifest: ManagedAgentsManifest, baseDir?: string) => Promise<void>;
+  writeJournal: (tx: InstallTxRecord, baseDir?: string) => Promise<void>;
 };
 
 export function resolvePaceHome(baseDir?: string): string {
@@ -193,7 +194,6 @@ export async function writeManagedAgentsManifest(
     await writeFile(tempPath, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     if (process.platform !== "win32") await chmod(tempPath, 0o600);
     await rename(tempPath, path);
-    if (process.platform !== "win32") await chmod(path, 0o600);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => {});
     throw new AgentInstallStorageError(`Failed to write agent manifest: ${String(error)}`, error);
@@ -220,7 +220,6 @@ export async function writeInstallTxJournal(tx: InstallTxRecord, baseDir?: strin
     await writeFile(tempPath, `${JSON.stringify(tx, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     if (process.platform !== "win32") await chmod(tempPath, 0o600);
     await rename(tempPath, path);
-    if (process.platform !== "win32") await chmod(path, 0o600);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => {});
     throw new AgentInstallStorageError(`Failed to write install transaction journal: ${String(error)}`, error);
@@ -241,6 +240,46 @@ export async function removeInstallTxJournal(
       error,
     );
   }
+}
+
+function sameManagedRecord(a: ManagedAgentRecord | undefined, b: ManagedAgentRecord | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.agent === b.agent &&
+    a.packageName === b.packageName &&
+    a.version === b.version &&
+    a.ownership === b.ownership &&
+    a.installDir === b.installDir &&
+    a.entrypoint === b.entrypoint &&
+    a.installedAt === b.installedAt &&
+    a.updatedAt === b.updatedAt &&
+    a.verifiedHandshakeAt === b.verifiedHandshakeAt &&
+    a.source === b.source
+  );
+}
+
+/** Restore `manifest.managed[agent]` to `previousRecord` (or remove it) if on-disk state diverged. */
+export async function restoreManifestRecordIfNeeded(
+  agent: SelectableAgentId,
+  previousRecord: ManagedAgentRecord | undefined,
+  baseDir: string | undefined,
+  writeManifestFn: (manifest: ManagedAgentsManifest, baseDir?: string) => Promise<void> = writeManagedAgentsManifest,
+): Promise<void> {
+  const current = await readManagedAgentsManifest(baseDir);
+  if (sameManagedRecord(current.managed[agent], previousRecord)) {
+    return;
+  }
+  const next: ManagedAgentsManifest = {
+    version: 1,
+    managed: { ...current.managed },
+  };
+  if (previousRecord) {
+    next.managed[agent] = previousRecord;
+  } else {
+    delete next.managed[agent];
+  }
+  await writeManifestFn(next, baseDir);
 }
 
 function isWithinAgentsRoot(root: string, candidate: string | undefined): candidate is string {
@@ -289,6 +328,7 @@ export async function recoverPendingInstallTxLocked(
     rm,
     unlink,
     writeManifest: writeManagedAgentsManifest,
+    writeJournal: writeInstallTxJournal,
     ...customOps,
   };
   const root = agentsRootDir(baseDir);
@@ -310,6 +350,7 @@ export async function recoverPendingInstallTxLocked(
       // Fresh install crashed immediately after rename(stageDir, targetDir) before target_swapped journal write
       await ops.rm(safeTarget, { recursive: true, force: true });
     }
+    await restoreManifestRecordIfNeeded(tx.agent, tx.previousRecord, baseDir, ops.writeManifest);
     if (safeStage && existsSync(safeStage)) {
       await ops.rm(safeStage, { recursive: true, force: true });
     }
@@ -323,6 +364,7 @@ export async function recoverPendingInstallTxLocked(
       // Fresh install rollback after target swap before manifest commit
       await ops.rm(safeTarget, { recursive: true, force: true });
     }
+    await restoreManifestRecordIfNeeded(tx.agent, tx.previousRecord, baseDir, ops.writeManifest);
     if (safeStage && existsSync(safeStage)) {
       await ops.rm(safeStage, { recursive: true, force: true });
     }
@@ -335,7 +377,7 @@ export async function recoverPendingInstallTxLocked(
       const manifest = await readManagedAgentsManifest(baseDir);
       delete manifest.managed[tx.agent];
       await ops.writeManifest(manifest, baseDir);
-      await writeInstallTxJournal({ ...tx, phase: "manifest_committed", updatedAt: new Date().toISOString() }, baseDir);
+      await ops.writeJournal({ ...tx, phase: "manifest_committed", updatedAt: new Date().toISOString() }, baseDir);
       if (safeBackup && existsSync(safeBackup)) {
         await ops.rm(safeBackup, { recursive: true, force: true });
       }
@@ -347,7 +389,7 @@ export async function recoverPendingInstallTxLocked(
       const manifest = await readManagedAgentsManifest(baseDir);
       manifest.managed[tx.agent] = tx.nextRecord;
       await ops.writeManifest(manifest, baseDir);
-      await writeInstallTxJournal({ ...tx, phase: "manifest_committed", updatedAt: new Date().toISOString() }, baseDir);
+      await ops.writeJournal({ ...tx, phase: "manifest_committed", updatedAt: new Date().toISOString() }, baseDir);
       if (safeBackup && existsSync(safeBackup)) {
         await ops.rm(safeBackup, { recursive: true, force: true });
       }
@@ -356,6 +398,7 @@ export async function recoverPendingInstallTxLocked(
     }
 
     await restoreBackupDir(safeBackup, safeTarget, ops);
+    await restoreManifestRecordIfNeeded(tx.agent, tx.previousRecord, baseDir, ops.writeManifest);
     if (safeStage && existsSync(safeStage)) {
       await ops.rm(safeStage, { recursive: true, force: true });
     }

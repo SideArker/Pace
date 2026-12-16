@@ -38,6 +38,7 @@ import {
   readManagedAgentsManifest,
   recoverPendingInstallTxLocked,
   removeInstallTxJournal,
+  restoreManifestRecordIfNeeded,
   writeInstallTxJournal,
   writeManagedAgentsManifest,
   type InstallFileOps,
@@ -686,6 +687,7 @@ export async function executeAgentPlan(
     rm,
     unlink,
     writeManifest: writeManagedAgentsManifest,
+    writeJournal: writeInstallTxJournal,
     ...options.fileOps,
   };
   const outcomes: AgentStepOutcome[] = [];
@@ -866,12 +868,13 @@ export async function executeAgentPlan(
         }
         const backupDir = join(root, `.backup-${agent}-${randomUUID()}`);
         const txId = randomUUID();
+        let journalPrepared = false;
         let movedToBackup = false;
         let manifestCommitted = false;
 
         try {
           options.onProgress?.({ agent, phase: "removing", message: `Removing Pace-managed ${agent}…` });
-          await writeInstallTxJournal({
+          await ops.writeJournal({
             version: 1,
             txId,
             agent,
@@ -882,11 +885,12 @@ export async function executeAgentPlan(
             ...(previousRecord ? { previousRecord } : {}),
             updatedAt: new Date().toISOString(),
           }, options.baseDir);
+          journalPrepared = true;
 
           if (existsSync(targetDir)) {
             await ops.rename(targetDir, backupDir);
             movedToBackup = true;
-            await writeInstallTxJournal({
+            await ops.writeJournal({
               version: 1,
               txId,
               agent,
@@ -899,11 +903,14 @@ export async function executeAgentPlan(
             }, options.baseDir);
           }
 
-          delete manifest.managed[agent];
-          await ops.writeManifest(manifest, options.baseDir);
-          manifestCommitted = true;
+          const nextManifest = {
+            version: 1 as const,
+            managed: { ...manifest.managed },
+          };
+          delete nextManifest.managed[agent];
+          await ops.writeManifest(nextManifest, options.baseDir);
 
-          await writeInstallTxJournal({
+          await ops.writeJournal({
             version: 1,
             txId,
             agent,
@@ -914,6 +921,7 @@ export async function executeAgentPlan(
             ...(previousRecord ? { previousRecord } : {}),
             updatedAt: new Date().toISOString(),
           }, options.baseDir);
+          manifestCommitted = true;
 
           if (movedToBackup && existsSync(backupDir)) {
             await ops.rm(backupDir, { recursive: true, force: true });
@@ -929,49 +937,30 @@ export async function executeAgentPlan(
             message: `Removed Pace-managed ${agent} (sessions, config, and credentials preserved).`,
           });
         } catch (error) {
-          let preservedBackupDir: string | undefined;
-          if (!manifestCommitted && movedToBackup && existsSync(backupDir)) {
-            await writeInstallTxJournal({
-              version: 1,
-              txId,
-              agent,
-              action: "remove",
-              phase: "rolling_back",
-              targetDir,
-              backupDir,
-              ...(previousRecord ? { previousRecord } : {}),
-              updatedAt: new Date().toISOString(),
-            }, options.baseDir).catch(() => {});
-            try {
-              if (!existsSync(targetDir)) await ops.rename(backupDir, targetDir);
-              await removeInstallTxJournal(options.baseDir, ops.unlink);
-            } catch (rollbackErr) {
-              unresolvedRecovery = true;
-              preservedBackupDir = backupDir;
-              const msg = `Remove failed and rollback restore failed; preserved backup at ${backupDir}: ${String(rollbackErr)}`;
-              options.onProgress?.({ agent, phase: "failed", message: msg });
-              outcomes.push({
-                agent,
-                action: "remove",
-                status: "failed",
-                ownership: liveDescriptor.ownership,
-                preservedBackupDir,
-                message: msg,
-              });
-              continue;
-            }
-          } else {
-            if (movedToBackup && existsSync(backupDir)) preservedBackupDir = backupDir;
-            if (existsSync(installTxPath(options.baseDir))) unresolvedRecovery = true;
-          }
-          options.onProgress?.({ agent, phase: "failed", message: String(error) });
+          const rollback = await rollbackFailedAgentStep({
+            txId,
+            agent,
+            action: "remove",
+            baseDir: options.baseDir,
+            targetDir,
+            backupDir,
+            journalPrepared,
+            swapped: false,
+            backedUp: movedToBackup,
+            previousRecord,
+            manifestCommitted,
+            originalError: error,
+            ops,
+          });
+          if (rollback.unresolvedRecovery) unresolvedRecovery = true;
+          options.onProgress?.({ agent, phase: "failed", message: rollback.message });
           outcomes.push({
             agent,
             action: "remove",
             status: "failed",
             ownership: liveDescriptor.ownership,
-            ...(preservedBackupDir ? { preservedBackupDir } : {}),
-            message: String(error),
+            ...(rollback.preservedBackupDir ? { preservedBackupDir: rollback.preservedBackupDir } : {}),
+            message: rollback.message,
           });
         }
         continue;
@@ -1016,9 +1005,11 @@ export async function executeAgentPlan(
       const stageDir = join(root, `.staging-${agent}-${randomUUID()}`);
       const backupDir = join(root, `.backup-${agent}-${randomUUID()}`);
       const txId = randomUUID();
+      let journalPrepared = false;
       let backedUp = false;
       let swapped = false;
       let manifestCommitted = false;
+      let prior: ManagedAgentRecord | undefined;
 
       try {
         options.onProgress?.({ agent, phase: "installing", message: `Installing ${trusted.packageSpec} from ${trusted.registry}…` });
@@ -1058,7 +1049,7 @@ export async function executeAgentPlan(
         if (!mutationOwnership.ok) {
           throw new Error(mutationOwnership.reason);
         }
-        const prior = mutationOwnership.record;
+        prior = mutationOwnership.record;
         const relEntry = stagedDescriptor.entrypoint!.slice(stageDir.length);
         const now = new Date().toISOString();
         const nextRecord: ManagedAgentRecord = {
@@ -1076,7 +1067,7 @@ export async function executeAgentPlan(
 
         options.onProgress?.({ agent, phase: "promoting", message: `Activating Pace-managed ${agent}…` });
         const hasExistingTarget = existsSync(targetDir);
-        await writeInstallTxJournal({
+        await ops.writeJournal({
           version: 1,
           txId,
           agent,
@@ -1089,11 +1080,12 @@ export async function executeAgentPlan(
           nextRecord,
           updatedAt: now,
         }, options.baseDir);
+        journalPrepared = true;
 
         if (hasExistingTarget) {
           await ops.rename(targetDir, backupDir);
           backedUp = true;
-          await writeInstallTxJournal({
+          await ops.writeJournal({
             version: 1,
             txId,
             agent,
@@ -1111,7 +1103,7 @@ export async function executeAgentPlan(
         await ops.rename(stageDir, targetDir);
         swapped = true;
 
-        await writeInstallTxJournal({
+        await ops.writeJournal({
           version: 1,
           txId,
           agent,
@@ -1124,11 +1116,13 @@ export async function executeAgentPlan(
           updatedAt: new Date().toISOString(),
         }, options.baseDir);
 
-        manifest.managed[agent] = nextRecord;
-        await ops.writeManifest(manifest, options.baseDir);
-        manifestCommitted = true;
+        const nextManifest = {
+          version: 1 as const,
+          managed: { ...manifest.managed, [agent]: nextRecord },
+        };
+        await ops.writeManifest(nextManifest, options.baseDir);
 
-        await writeInstallTxJournal({
+        await ops.writeJournal({
           version: 1,
           txId,
           agent,
@@ -1140,6 +1134,7 @@ export async function executeAgentPlan(
           nextRecord,
           updatedAt: new Date().toISOString(),
         }, options.baseDir);
+        manifestCommitted = true;
 
         if (backedUp && existsSync(backupDir)) {
           await ops.rm(backupDir, { recursive: true, force: true });
@@ -1156,94 +1151,38 @@ export async function executeAgentPlan(
           message: `Installed ${agent} (${nextRecord.version}) via verified ACP handshake.`,
         });
       } catch (error) {
-        let preservedBackupDir: string | undefined;
-        let rollbackErrorMsg: string | undefined;
-
-        if (!manifestCommitted) {
-          if (swapped || backedUp) {
-            await writeInstallTxJournal({
-              version: 1,
-              txId,
-              agent,
-              action: effectiveAction as "install" | "update" | "repair",
-              phase: "rolling_back",
-              targetDir,
-              ...(!swapped && existsSync(stageDir) ? { stageDir } : {}),
-              ...(backedUp ? { backupDir } : {}),
-              updatedAt: new Date().toISOString(),
-            }, options.baseDir).catch(() => {});
-          }
-
-          let targetCleared = !swapped || !existsSync(targetDir);
-          if (swapped && existsSync(targetDir)) {
-            try {
-              await ops.rm(targetDir, { recursive: true, force: true });
-              targetCleared = true;
-            } catch (rmErr) {
-              targetCleared = false;
-              if (backedUp && existsSync(backupDir)) {
-                preservedBackupDir = backupDir;
-                unresolvedRecovery = true;
-                rollbackErrorMsg = new AgentInstallRollbackError(
-                  `Install failed (${String(error)}) and clearing swapped target failed; preserved backup at ${backupDir}: ${String(rmErr)}`,
-                  backupDir,
-                  rmErr,
-                ).message;
-              }
-            }
-          }
-
-          if (backedUp && existsSync(backupDir)) {
-            if (targetCleared && !existsSync(targetDir)) {
-              try {
-                await ops.rename(backupDir, targetDir);
-                await removeInstallTxJournal(options.baseDir, ops.unlink);
-              } catch (rollbackErr) {
-                preservedBackupDir = backupDir;
-                unresolvedRecovery = true;
-                rollbackErrorMsg = new AgentInstallRollbackError(
-                  `Install failed (${String(error)}) and rollback restore failed; preserved backup at ${backupDir}: ${String(rollbackErr)}`,
-                  backupDir,
-                  rollbackErr,
-                ).message;
-              }
-            } else if (!preservedBackupDir) {
-              preservedBackupDir = backupDir;
-              unresolvedRecovery = true;
-            }
-          } else if (!rollbackErrorMsg && targetCleared) {
-            await removeInstallTxJournal(options.baseDir, ops.unlink).catch(() => {
-              unresolvedRecovery = true;
-            });
-          }
-
-          if (!swapped && existsSync(stageDir)) {
-            await ops.rm(stageDir, { recursive: true, force: true }).catch(() => {});
-          }
-        } else {
-          if (backedUp && existsSync(backupDir)) preservedBackupDir = backupDir;
-          if (existsSync(installTxPath(options.baseDir))) unresolvedRecovery = true;
-        }
-
-        if (existsSync(installTxPath(options.baseDir))) {
-          unresolvedRecovery = true;
-        }
+        const rollback = await rollbackFailedAgentStep({
+          txId,
+          agent,
+          action: effectiveAction as "install" | "update" | "repair",
+          baseDir: options.baseDir,
+          targetDir,
+          stageDir,
+          backupDir,
+          journalPrepared,
+          swapped,
+          backedUp,
+          previousRecord: prior,
+          manifestCommitted,
+          originalError: error,
+          ops,
+        });
+        if (rollback.unresolvedRecovery) unresolvedRecovery = true;
 
         const wasCancelled = Boolean(options.signal?.aborted) || /cancelled/i.test(String(error));
         if (wasCancelled) cancelled = true;
-        const message = rollbackErrorMsg ?? String(error);
         options.onProgress?.({
           agent,
           phase: wasCancelled ? "cancelled" : "failed",
-          message,
+          message: rollback.message,
         });
         outcomes.push({
           agent,
           action: effectiveAction,
           status: wasCancelled ? "cancelled" : "failed",
           ownership: liveDescriptor.ownership,
-          ...(preservedBackupDir ? { preservedBackupDir } : {}),
-          message,
+          ...(rollback.preservedBackupDir ? { preservedBackupDir: rollback.preservedBackupDir } : {}),
+          message: rollback.message,
         });
       }
     }
@@ -1255,6 +1194,178 @@ export async function executeAgentPlan(
     ok: !cancelled && outcomes.every(o => o.status === "completed" || o.status === "skipped"),
     cancelled,
     outcomes,
+  };
+}
+
+type RollbackStepInput = {
+  txId: string;
+  agent: SelectableAgentId;
+  action: "install" | "update" | "repair" | "remove";
+  baseDir?: string;
+  targetDir: string;
+  stageDir?: string;
+  backupDir?: string;
+  journalPrepared: boolean;
+  swapped: boolean;
+  backedUp: boolean;
+  previousRecord?: ManagedAgentRecord;
+  manifestCommitted: boolean;
+  originalError: unknown;
+  ops: InstallFileOps;
+};
+
+type RollbackStepResult = {
+  unresolvedRecovery: boolean;
+  preservedBackupDir?: string;
+  message: string;
+};
+
+async function rollbackFailedAgentStep(input: RollbackStepInput): Promise<RollbackStepResult> {
+  const {
+    txId,
+    agent,
+    action,
+    baseDir,
+    targetDir,
+    stageDir,
+    backupDir,
+    journalPrepared,
+    swapped,
+    backedUp,
+    previousRecord,
+    manifestCommitted,
+    originalError,
+    ops,
+  } = input;
+
+  if (manifestCommitted) {
+    const preservedBackupDir = backedUp && backupDir && existsSync(backupDir) ? backupDir : undefined;
+    return {
+      unresolvedRecovery: Boolean(preservedBackupDir) || existsSync(installTxPath(baseDir)),
+      ...(preservedBackupDir ? { preservedBackupDir } : {}),
+      message: String(originalError),
+    };
+  }
+
+  if (!journalPrepared) {
+    if (stageDir && existsSync(stageDir)) {
+      await ops.rm(stageDir, { recursive: true, force: true }).catch(() => {});
+    }
+    return {
+      unresolvedRecovery: existsSync(installTxPath(baseDir)),
+      message: String(originalError),
+    };
+  }
+
+  // Record rolling_back in WAL before any destructive cleanup/swap; never swallow transition failure.
+  if (swapped || backedUp || action === "remove") {
+    try {
+      await ops.writeJournal({
+        version: 1,
+        txId,
+        agent,
+        action,
+        phase: "rolling_back",
+        targetDir,
+        ...(!swapped && stageDir && existsSync(stageDir) ? { stageDir } : {}),
+        ...(backedUp && backupDir ? { backupDir } : {}),
+        ...(previousRecord ? { previousRecord } : {}),
+        updatedAt: new Date().toISOString(),
+      }, baseDir);
+    } catch (journalErr) {
+      const preservedBackupDir = backedUp && backupDir && existsSync(backupDir) ? backupDir : undefined;
+      return {
+        unresolvedRecovery: true,
+        ...(preservedBackupDir ? { preservedBackupDir } : {}),
+        message: new AgentInstallStorageError(
+          `Operation failed (${String(originalError)}) and transitioning WAL journal to rolling_back failed; refusing destructive rollback${preservedBackupDir ? ` (preserved backup at ${preservedBackupDir})` : ""}: ${String(journalErr)}`,
+          journalErr,
+        ).message,
+      };
+    }
+  }
+
+  if (swapped && existsSync(targetDir)) {
+    try {
+      await ops.rm(targetDir, { recursive: true, force: true });
+    } catch (rmErr) {
+      const preservedBackupDir = backedUp && backupDir && existsSync(backupDir) ? backupDir : undefined;
+      const detail = preservedBackupDir ? `preserved backup at ${preservedBackupDir}` : `could not clear ${targetDir}`;
+      return {
+        unresolvedRecovery: true,
+        ...(preservedBackupDir ? { preservedBackupDir } : {}),
+        message: new AgentInstallRollbackError(
+          `Operation failed (${String(originalError)}) and clearing swapped target failed; ${detail}: ${String(rmErr)}`,
+          preservedBackupDir ?? backupDir ?? targetDir,
+          rmErr,
+        ).message,
+      };
+    }
+  }
+
+  if (backedUp && backupDir && existsSync(backupDir)) {
+    if (existsSync(targetDir)) {
+      return {
+        unresolvedRecovery: true,
+        preservedBackupDir: backupDir,
+        message: new AgentInstallRollbackError(
+          `Operation failed (${String(originalError)}) and rollback restore blocked because ${targetDir} still exists; preserved backup at ${backupDir}`,
+          backupDir,
+        ).message,
+      };
+    }
+    try {
+      await ops.rename(backupDir, targetDir);
+    } catch (rollbackErr) {
+      return {
+        unresolvedRecovery: true,
+        preservedBackupDir: backupDir,
+        message: new AgentInstallRollbackError(
+          `Operation failed (${String(originalError)}) and rollback restore failed; preserved backup at ${backupDir}: ${String(rollbackErr)}`,
+          backupDir,
+          rollbackErr,
+        ).message,
+      };
+    }
+  }
+
+  try {
+    await restoreManifestRecordIfNeeded(agent, previousRecord, baseDir, ops.writeManifest);
+  } catch (manifestErr) {
+    const preservedBackupDir = backedUp && backupDir && existsSync(backupDir) ? backupDir : undefined;
+    return {
+      unresolvedRecovery: true,
+      ...(preservedBackupDir ? { preservedBackupDir } : {}),
+      message: new AgentInstallStorageError(
+        `Operation failed (${String(originalError)}) and restoring previous manifest failed; recovery journal retained: ${String(manifestErr)}`,
+        manifestErr,
+      ).message,
+    };
+  }
+
+  if (!swapped && stageDir && existsSync(stageDir)) {
+    try {
+      await ops.rm(stageDir, { recursive: true, force: true });
+    } catch (stageErr) {
+      return {
+        unresolvedRecovery: true,
+        message: `Operation failed (${String(originalError)}) and cleaning staging directory failed: ${String(stageErr)}`,
+      };
+    }
+  }
+
+  try {
+    await removeInstallTxJournal(baseDir, ops.unlink);
+  } catch (unlinkErr) {
+    return {
+      unresolvedRecovery: true,
+      message: `Operation failed (${String(originalError)}) and removing recovery journal failed: ${String(unlinkErr)}`,
+    };
+  }
+
+  return {
+    unresolvedRecovery: existsSync(installTxPath(baseDir)),
+    message: String(originalError),
   };
 }
 

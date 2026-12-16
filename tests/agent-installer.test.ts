@@ -1063,6 +1063,269 @@ it("isolates npm configuration so poisoned npmrc and scoped NPM_CONFIG_* env var
   expect(parsed["ignore-scripts"]).toBe(true);
 });
 
+it("restores both installation directory and previous manifest on failures after manifest rename", async () => {
+  const paceHome = await makeTempDir("pace-post-rename-rollback-");
+  const targetDir = agentInstallDir("codex", paceHome);
+  const noAmbient = {
+    baseDir: paceHome,
+    pathEnv: "",
+    requireResolve: () => {
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+
+  // 1. Fresh install fails AFTER renaming manifest.json -> both swapped targetDir and manifest entry are rolled back
+  let freshWriteCount = 0;
+  const freshFail = await executeAgentPlan(planAgentActions([{ agent: "codex", action: "install" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+    },
+    fileOps: {
+      writeManifest: async (manifest, baseDir) => {
+        freshWriteCount++;
+        await writeManagedAgentsManifest(manifest, baseDir);
+        if (freshWriteCount === 1) {
+          throw new Error("simulated post-rename chmod failure on fresh install");
+        }
+      },
+    },
+  });
+  expect(freshFail.ok).toBe(false);
+  expect(freshWriteCount).toBe(2);
+  expect(existsSync(targetDir)).toBe(false);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex).toBeUndefined();
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+
+  // Establish a valid v2.13.0 installation with an identifiable marker & record
+  const initialInstall = await executeAgentPlan(planAgentActions([{ agent: "codex", action: "install" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+      await writeFile(join(prefixDir, "marker-v1"), "original", "utf8");
+    },
+  });
+  expect(initialInstall.ok).toBe(true);
+  const priorRecord = (await readManagedAgentsManifest(paceHome)).managed.codex!;
+  expect(priorRecord).toBeTruthy();
+
+  // 2. Repair fails AFTER manifest rename (nextRecord written to disk) -> both marker-v1 and exact priorRecord restored
+  let repairWriteCount = 0;
+  const repairFailAfterRename = await executeAgentPlan(planAgentActions([{ agent: "codex", action: "repair" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+      await writeFile(join(prefixDir, "marker-v2"), "new-build", "utf8");
+    },
+    fileOps: {
+      writeManifest: async (manifest, baseDir) => {
+        repairWriteCount++;
+        await writeManagedAgentsManifest(manifest, baseDir);
+        if (repairWriteCount === 1) {
+          throw new Error("simulated post-rename failure during repair");
+        }
+      },
+    },
+  });
+  expect(repairFailAfterRename.ok).toBe(false);
+  expect(repairWriteCount).toBe(2);
+  expect(existsSync(join(targetDir, "marker-v1"))).toBe(true);
+  expect(existsSync(join(targetDir, "marker-v2"))).toBe(false);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex).toEqual(priorRecord);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+
+  // 3. Repair fails on WAL manifest_committed transition after writeManifest succeeded -> rolls back dir and priorRecord
+  const repairFailManifestCommitted = await executeAgentPlan(planAgentActions([{ agent: "codex", action: "repair" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+      await writeFile(join(prefixDir, "marker-v3"), "new-build-3", "utf8");
+    },
+    fileOps: {
+      writeJournal: async (tx, baseDir) => {
+        if (tx.phase === "manifest_committed") {
+          throw new Error("simulated transient EIO writing manifest_committed");
+        }
+        await writeInstallTxJournal(tx, baseDir);
+      },
+    },
+  });
+  expect(repairFailManifestCommitted.ok).toBe(false);
+  expect(existsSync(join(targetDir, "marker-v1"))).toBe(true);
+  expect(existsSync(join(targetDir, "marker-v3"))).toBe(false);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex).toEqual(priorRecord);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+
+  // 4. Remove fails AFTER manifest rename (entry deleted on disk) -> restores both targetDir and priorRecord
+  let removeWriteCount = 0;
+  const removeFailAfterRename = await executeAgentPlan(planAgentActions([{ agent: "codex", action: "remove" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    fileOps: {
+      writeManifest: async (manifest, baseDir) => {
+        removeWriteCount++;
+        await writeManagedAgentsManifest(manifest, baseDir);
+        if (removeWriteCount === 1) {
+          throw new Error("simulated post-rename failure during remove");
+        }
+      },
+    },
+  });
+  expect(removeFailAfterRename.ok).toBe(false);
+  expect(removeWriteCount).toBe(2);
+  expect(existsSync(join(targetDir, "marker-v1"))).toBe(true);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex).toEqual(priorRecord);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+
+  // 5. Crash during rolling_back after manifest rename AND before rollback completes -> recoverPendingInstallTxLocked restores both
+  let crashRollbackWrites = 0;
+  const repairUnresolvedManifest = await executeAgentPlan(planAgentActions([{ agent: "codex", action: "repair" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+      await writeFile(join(prefixDir, "marker-v4"), "new-build-4", "utf8");
+    },
+    fileOps: {
+      writeManifest: async (manifest, baseDir) => {
+        crashRollbackWrites++;
+        if (crashRollbackWrites === 1) {
+          await writeManagedAgentsManifest(manifest, baseDir);
+          throw new Error("post-rename fail");
+        }
+        throw new Error("rollback manifest restore EIO");
+      },
+    },
+  });
+  expect(repairUnresolvedManifest.ok).toBe(false);
+  // Directory was restored, manifest still has nextRecord, journal remains at rolling_back with previousRecord
+  expect(existsSync(join(targetDir, "marker-v1"))).toBe(true);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex?.updatedAt).not.toBe(priorRecord.updatedAt);
+  expect((await readInstallTxJournal(paceHome))?.phase).toBe("rolling_back");
+  expect((await readInstallTxJournal(paceHome))?.previousRecord).toEqual(priorRecord);
+
+  // Subsequent recovery resolves manifest back to exact priorRecord cleanly
+  await recoverPendingInstallTxLocked(paceHome);
+  expect(existsSync(join(targetDir, "marker-v1"))).toBe(true);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex).toEqual(priorRecord);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+});
+
+it("never swallows rolling_back journal transition failures before destructive rollback", async () => {
+  const paceHome = await makeTempDir("pace-no-swallow-journal-");
+  const targetDir = agentInstallDir("codex", paceHome);
+  const noAmbient = {
+    baseDir: paceHome,
+    pathEnv: "",
+    requireResolve: () => {
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+
+  await executeAgentPlan(planAgentActions([{ agent: "codex", action: "install" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+      await writeFile(join(prefixDir, "marker-old"), "v1", "utf8");
+    },
+  });
+  const oldRecord = (await readManagedAgentsManifest(paceHome)).managed.codex!;
+
+  // Case 1: repair swaps target, writeManifest fails, AND transitioning journal to 'rolling_back' fails.
+  // Destructive rm(targetDir) MUST NOT run; backupDir & target_swapped journal must remain intact; step 2 must be blocked.
+  const multiPlan = {
+    steps: [
+      ...planAgentActions([{ agent: "codex", action: "repair" }], noAmbient).steps,
+      ...planAgentActions([{ agent: "codex", action: "remove" }], noAmbient).steps,
+    ],
+    requiresConfirmation: true,
+    hasBlockedSteps: false,
+    hasExecutableSteps: true,
+    preservesUserData: true as const,
+  };
+  const rmTargetCalls: string[] = [];
+  const repairJournalFail = await executeAgentPlan(multiPlan, {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+      await writeFile(join(prefixDir, "marker-new"), "v2", "utf8");
+    },
+    fileOps: {
+      rm: async (path, opts) => {
+        if (resolve(path) === resolve(targetDir)) rmTargetCalls.push(path);
+        await rm(path, opts);
+      },
+      writeManifest: async () => {
+        throw new Error("simulated writeManifest failure");
+      },
+      writeJournal: async (tx, baseDir) => {
+        if (tx.phase === "rolling_back") {
+          throw new Error("EIO writing rolling_back journal");
+        }
+        await writeInstallTxJournal(tx, baseDir);
+      },
+    },
+  });
+
+  expect(repairJournalFail.ok).toBe(false);
+  expect(rmTargetCalls).toEqual([]);
+  expect(existsSync(join(targetDir, "marker-new"))).toBe(true);
+  expect(repairJournalFail.outcomes[0]?.preservedBackupDir).toBeTruthy();
+  expect(existsSync(join(repairJournalFail.outcomes[0]!.preservedBackupDir!, "marker-old"))).toBe(true);
+  expect(repairJournalFail.outcomes[0]?.message).toContain("refusing destructive rollback");
+  expect((await readInstallTxJournal(paceHome))?.phase).toBe("target_swapped");
+  expect(repairJournalFail.outcomes[1]).toMatchObject({
+    status: "blocked",
+    message: expect.stringContaining("unresolved recovery state"),
+  });
+
+  // Clean WAL recovery from untouched target_swapped completes forward commit safely without data loss
+  await recoverPendingInstallTxLocked(paceHome);
+  expect(existsSync(join(targetDir, "marker-new"))).toBe(true);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex?.packageName).toBe(oldRecord.packageName);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+
+  // Case 2: remove moves target to backup, writeManifest fails, AND transitioning journal to 'rolling_back' fails.
+  // Rollback rename(backupDir -> targetDir) MUST NOT run while journal still says target_swapped (action=remove).
+  const removeJournalFail = await executeAgentPlan(planAgentActions([{ agent: "codex", action: "remove" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    fileOps: {
+      writeManifest: async () => {
+        throw new Error("simulated writeManifest failure during remove");
+      },
+      writeJournal: async (tx, baseDir) => {
+        if (tx.phase === "rolling_back") {
+          throw new Error("EIO writing remove rolling_back journal");
+        }
+        await writeInstallTxJournal(tx, baseDir);
+      },
+    },
+  });
+  expect(removeJournalFail.ok).toBe(false);
+  expect(existsSync(targetDir)).toBe(false);
+  expect(removeJournalFail.outcomes[0]?.preservedBackupDir).toBeTruthy();
+  expect(existsSync(removeJournalFail.outcomes[0]!.preservedBackupDir!)).toBe(true);
+  expect(removeJournalFail.outcomes[0]?.message).toContain("refusing destructive rollback");
+  expect((await readInstallTxJournal(paceHome))?.phase).toBe("target_swapped");
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex).toBeTruthy();
+});
+
 it("enforces A06 static guard: installer and launcher modules contain no native CLI probes or shell=true", async () => {
   for (const rel of [
     "src/integrations/acp-process.ts",
