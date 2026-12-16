@@ -3,6 +3,7 @@ import type { AcpFailureMetadata } from "../shared/acp-contracts.js";
 import type { Session } from "../shared/types.js";
 import { AgentRunError } from "./agent.js";
 import { classifyAcpError } from "./acp-resilience.js";
+import { getSharedNetworkMonitor } from "./network/index.js";
 
 const RETRY_INTERVAL_MS = 5 * 60_000;
 export type RetryReason = NonNullable<Session["deferredTurn"]>["reason"];
@@ -77,14 +78,12 @@ export function transientRetryAt(reason: "network" | "capacity", attempt: number
   return new Date(now.getTime() + delay);
 }
 
-export async function networkReachable(agent = "codex"): Promise<boolean> {
-  if (agent !== "codex") return true; // Retry the native harness; an OpenAI probe says nothing about another provider.
-  try {
-    await fetch("https://api.openai.com/v1/models", {
-      method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000),
-    });
-    return true;
-  } catch { return false; }
+/**
+ * Provider-neutral host network availability check backed by the shared NetworkMonitor.
+ * Note: host network availability is distinct from adapter-to-provider connection health.
+ */
+export async function networkReachable(_agent?: string): Promise<boolean> {
+  return getSharedNetworkMonitor().checkAvailability({ force: true });
 }
 
 export function isUsageLimitError(error: unknown): boolean {

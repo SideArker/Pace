@@ -1,6 +1,7 @@
 import { retiredOperation } from "../../core/operations.js";
 import { useEffect } from "react";
-import { networkReachable, transientRetryAt } from "../../core/usage-retry.js";
+import { getSharedNetworkMonitor } from "../../core/network/index.js";
+import { transientRetryAt } from "../../core/usage-retry.js";
 import type { Session } from "../../shared/types.js";
 import type { createTurnRunner } from "../turn-runner.js";
 import { store } from "./runtime.js";
@@ -21,6 +22,7 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
   useEffect(() => {
     if (!config) return;
     let active = true;
+    const networkMonitor = getSharedNetworkMonitor();
     const checking = new Set<string>();
     const check = () => {
       for (const target of openSessions) {
@@ -47,7 +49,7 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
           const saved = full.deferredTurn;
           if (retiredOperation(saved)) return;
           if (Date.parse(saved.retryAt) > Date.now()) return;
-          if (saved.reason === "network" && !await networkReachable(full.route.agent)) {
+          if (saved.reason === "network" && !await networkMonitor.checkAvailability()) {
             if (!active || target.deferredTurn !== pending || jobs.current.has(target.id)) return;
             saved.retryAt = transientRetryAt("network", saved.attempt).toISOString();
             rememberSession(full);
@@ -62,8 +64,14 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
           .finally(() => checking.delete(target.id));
       }
     };
+    const hasDeferredNetworkTurn = openSessions.some(target => target.deferredTurn?.reason === "network" && !retiredOperation(target.deferredTurn));
+    const unsubscribeNetwork = hasDeferredNetworkTurn
+      ? networkMonitor.subscribe(event => {
+          if (event.kind === "connectivity_restored") check();
+        })
+      : undefined;
     check();
     const timer = setInterval(check, 5_000);
-    return () => { active = false; clearInterval(timer); };
+    return () => { active = false; clearInterval(timer); unsubscribeNetwork?.(); };
   }, [config, openSessions, vexState]);
 }
