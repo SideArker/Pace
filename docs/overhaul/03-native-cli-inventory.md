@@ -39,7 +39,7 @@ These invoke local OS/user/Pace-owned tools rather than coding-agent CLIs:
 - `src/core/vex/client.ts`, `bin/vex.js`, `bin/jev.js` — Pace-owned `@sidearker/vex-mcp` process
 - `src/integrations/basic-memory.ts` — Pace project memory backend (`basic-memory`)
 - `src/benchmark/{service,worker,isolation,memory-dataset,drivers/fresh-completion}.ts`, `src/entrypoints/benchmark-provenance.ts` — `bwrap`, `git`, benchmark workers
-- `src/core/usage-retry.ts` — `HEAD https://api.openai.com/v1/models` reachability probe for Codex (`P03` should review whether provider-specific URL probe stays or moves behind capability/ACP service).
+- `src/core/network/monitor.ts` + `src/core/usage-retry.ts` — provider-neutral shared `NetworkMonitor` (`os.networkInterfaces()` + bounded single-flight reachability probe replacing the legacy Codex-only `api.openai.com` probe).
 
 ## 5. Identified Protocol Blockers & Escalation Points
 
