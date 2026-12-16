@@ -2,8 +2,11 @@ import { reserveAcpWorker, spawnAcp, stopAcp, type AcpProcessFactory } from "./a
 import { configValues } from "./acp-runner.js";
 import type { AgentCapabilities } from "../core/agent.js";
 import { AcpRunner } from "./acp-runner.js";
+import { classifyAcpError } from "../core/acp-resilience.js";
 import { Readable, Writable } from "node:stream";
-import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
+import { client, methods, ndJsonStream, PROTOCOL_VERSION, type AuthAccount, type AuthMethod, type AvailableCommand, type InitializeResponse, type NewSessionResponse, type SessionConfigOption } from "@agentclientprotocol/sdk/unstable";
+import type { AgentAuthMethod, AgentAuthSnapshot, AgentAuthState, AgentReadyState } from "../shared/acp-contracts.js";
+import { isRecord } from "../shared/config.js";
 import type { ModelOption } from "../shared/types.js";
 
 export type AvailableModel = ModelOption;
@@ -29,20 +32,99 @@ export function groupModels<T extends Pick<ModelOption, "agent">>(models: T[]): 
 
 export type AcpCatalogProcessFactory = AcpProcessFactory;
 export type AgentSetup = {
-  agent: "codex" | "agy"; status: "ready" | "unavailable"; detail: string; login: string;
-  models: AvailableModel[]; modes: { id: string; name: string; description?: string }[];
+  agent: "codex" | "agy";
+  status: AgentReadyState;
+  detail: string;
+  login: string;
+  version?: string;
+  models: AvailableModel[];
+  modes: { id: string; name: string; description?: string }[];
   capabilities: AgentCapabilities;
+  auth?: AgentAuthSnapshot;
+  configOptions?: SessionConfigOption[];
+  commands?: AvailableCommand[];
 };
 
-export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd(), processFactory: AcpProcessFactory = spawnAcp, signal?: AbortSignal): Promise<AgentSetup> {
+export function normalizeAuthMethods(raw: readonly AuthMethod[] | undefined): AgentAuthMethod[] {
+  return (raw ?? []).map(method => {
+    const terminal = "type" in method && method.type === "terminal";
+    return {
+      id: method.id,
+      name: method.name,
+      ...(method.description ? { description: method.description } : {}),
+      type: terminal ? "terminal" : "agent",
+      ...(terminal && Array.isArray(method.args) ? { args: [...method.args] } : {}),
+      ...(terminal && isRecord(method.env) ? { env: Object.fromEntries(Object.entries(method.env).filter((entry): entry is [string, string] => typeof entry[1] === "string")) } : {}),
+    };
+  });
+}
+
+export function normalizeAuthState(value: unknown): AgentAuthState {
+  return value === "authenticated" || value === "unauthenticated" || value === "not_required" ? value : "unknown";
+}
+
+export function projectCapabilitiesFromInit(
+  agentName: "codex" | "agy",
+  init: InitializeResponse,
+  authMethods: readonly AgentAuthMethod[],
+): AgentCapabilities {
+  const base = structuredClone(new AcpRunner(agentName).capabilities!);
+  const caps = init.agentCapabilities;
+  base.resume = { status: caps?.loadSession ? "available" : "unavailable" };
+  base.images = { status: caps?.promptCapabilities?.image ? "available" : "unavailable" };
+  base.audio = { status: caps?.promptCapabilities?.audio ? "available" : "unavailable" };
+  base.embeddedContext = { status: caps?.promptCapabilities?.embeddedContext ? "available" : "unavailable" };
+  base.mcpHttp = { status: caps?.mcpCapabilities?.http ? "available" : "unavailable" };
+  base.mcpAcp = { status: caps?.mcpCapabilities?.acp ? "available" : "unavailable" };
+  base.authStatus = { status: caps?.auth?.status ? "available" : "unavailable" };
+  base.logout = { status: caps?.auth?.logout ? "available" : "unavailable" };
+  base.terminalAuth = { status: authMethods.some(m => m.type === "terminal") ? "available" : "unavailable" };
+  if (isRecord(caps?._meta) && isRecord(caps._meta.steering)) {
+    base.steering = caps._meta.steering.supported === true
+      ? { status: "available", detail: "Advertised ACP _session/steering extension" }
+      : { status: "unavailable", detail: "Steering extension disabled by adapter" };
+  }
+  return base;
+}
+
+function loginHint(agentName: "codex" | "agy", authMethods: readonly AgentAuthMethod[]): string {
+  const terminal = authMethods.find(method => method.type === "terminal");
+  if (terminal) {
+    const args = terminal.args?.length ? ` ${terminal.args.join(" ")}` : "";
+    return agentName === "agy" ? `agy acp${args}` : `ACP terminal auth${args}`;
+  }
+  if (authMethods.length) {
+    return `ACP authenticate (${authMethods.map(m => m.id).join(", ")})`;
+  }
+  return agentName === "codex" ? "ACP authenticate" : "agy acp --login";
+}
+
+export async function inspectAcp(
+  agentName: "codex" | "agy",
+  cwd = process.cwd(),
+  processFactory: AcpProcessFactory = spawnAcp,
+  signal?: AbortSignal,
+): Promise<AgentSetup> {
   if (signal?.aborted) throw new Error(`${agentName} ACP discovery aborted`);
   const release = reserveAcpWorker();
   let child: ReturnType<AcpProcessFactory>;
   try { child = processFactory(agentName, cwd); } catch (error) { release(); throw error; }
   child.stderr?.resume();
-  const connection = client({ name: "pace-agent-discovery" }).connect(ndJsonStream(
-    Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout!) as unknown as ReadableStream<Uint8Array>,
-  ));
+  const observed = { authState: "unknown" as AgentAuthState, accounts: [] as AuthAccount[], commands: [] as AvailableCommand[] };
+  const connection = client({ name: "pace-agent-discovery" })
+    .onNotification(methods.client.auth.statusUpdate, ({ params }) => {
+      observed.authState = normalizeAuthState(params.state);
+      if (Array.isArray(params.accounts)) observed.accounts = params.accounts;
+    })
+    .onNotification(methods.client.session.update, ({ params }) => {
+      if (params.update.sessionUpdate === "available_commands_update") {
+        observed.commands = params.update.availableCommands;
+      }
+    })
+    .connect(ndJsonStream(
+      Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
+      Readable.toWeb(child.stdout!) as unknown as ReadableStream<Uint8Array>,
+    ));
   let timeoutHandle: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => { timeoutHandle = setTimeout(() => reject(new Error(`${agentName} ACP discovery timed out`)), 15_000); });
   let onAbort: (() => void) | undefined;
@@ -60,9 +142,54 @@ export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd()
   const request = <T>(promise: Promise<T>) => Promise.race(aborted ? [promise, timeout, exited, aborted] : [promise, timeout, exited]);
   try {
     const init = await request(connection.agent.request(methods.agent.initialize, {
-      protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        auth: { terminal: true },
+        elicitation: { form: {}, url: {} },
+        plan: {},
+        subagents: {},
+        session: { compaction: {}, notices: {}, cursors: {} },
+      },
     }));
-    const session = await request(connection.agent.request(methods.agent.session.new, { cwd, mcpServers: [] }));
+    const version = init.agentInfo?.version || undefined;
+    const authMethods = normalizeAuthMethods(init.authMethods);
+    const capabilities = projectCapabilitiesFromInit(agentName, init, authMethods);
+    const canCheckStatus = Boolean(init.agentCapabilities?.auth?.status);
+    const canLogout = Boolean(init.agentCapabilities?.auth?.logout);
+    const readAuthStatus = async () => {
+      if (!canCheckStatus) return;
+      try {
+        const res = await request(connection.agent.request(methods.agent.auth.status, {}));
+        observed.authState = normalizeAuthState(res.state);
+        if (Array.isArray(res.accounts)) observed.accounts = res.accounts;
+      } catch { /* Keep last observed auth state. */ }
+    };
+
+    let session: NewSessionResponse;
+    try {
+      session = await request(connection.agent.request(methods.agent.session.new, { cwd, mcpServers: [] }));
+    } catch (error) {
+      await readAuthStatus();
+      if (classifyAcpError(error) === "auth_required" || observed.authState === "unauthenticated") {
+        observed.authState = "unauthenticated";
+        return {
+          agent: agentName,
+          status: "auth_required",
+          detail: "Authentication required via ACP before session catalog can be read",
+          login: loginHint(agentName, authMethods),
+          ...(version ? { version } : {}),
+          models: [],
+          modes: [],
+          capabilities,
+          auth: { state: "unauthenticated", accounts: observed.accounts, methods: authMethods, canCheckStatus, canLogout },
+        };
+      }
+      throw error;
+    }
+
+    await readAuthStatus();
     const options = session.configOptions ?? [];
     const model = options.find(option => option.id === "model" && option.type === "select");
     if (!model) throw new Error(`${agentName} ACP did not expose a model catalog`);
@@ -78,12 +205,20 @@ export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd()
         }])),
       });
     }
-    const capabilities = structuredClone(new AcpRunner(agentName).capabilities!);
-    if (!init.agentCapabilities?.loadSession) capabilities.resume = { status: "unavailable" };
-    if (!init.agentCapabilities?.promptCapabilities?.image) capabilities.images = { status: "unavailable" };
-    for (const model of models) model.capabilities = structuredClone(capabilities);
-    return { agent: agentName, status: "ready", detail: "Native session and catalog available; model access is verified on use", login: agentName === "codex" ? "codex login" : "agy login", models,
-      modes: session.modes?.availableModes.map(item => ({ id: item.id, name: item.name, ...(item.description ? { description: item.description } : {}) })) ?? [], capabilities };
+    for (const item of models) item.capabilities = structuredClone(capabilities);
+    return {
+      agent: agentName,
+      status: "ready",
+      detail: "ACP session and catalog available; model access is verified on use",
+      login: loginHint(agentName, authMethods),
+      ...(version ? { version } : {}),
+      models,
+      modes: session.modes?.availableModes.map(item => ({ id: item.id, name: item.name, ...(item.description ? { description: item.description } : {}) })) ?? [],
+      capabilities,
+      auth: { state: observed.authState, accounts: observed.accounts, methods: authMethods, canCheckStatus, canLogout },
+      configOptions: options,
+      ...(observed.commands.length ? { commands: observed.commands } : {}),
+    };
   } finally {
     if (timeoutHandle) clearTimeout(timeoutHandle);
     if (onAbort && signal) signal.removeEventListener("abort", onAbort);
@@ -99,7 +234,26 @@ export async function readAcpModels(agent: "codex" | "agy", cwd = process.cwd(),
 export async function readAgentSetup(cwd = process.cwd(), signal?: AbortSignal): Promise<AgentSetup[]> {
   return Promise.all((["codex", "agy"] as const).map(async agent => {
     try { return await inspectAcp(agent, cwd, spawnAcp, signal); }
-    catch (error) { return { agent, status: "unavailable" as const, detail: String(error), login: `${agent} login`, models: [], modes: [], capabilities: new AcpRunner(agent).capabilities! }; }
+    catch (error) {
+      return {
+        agent,
+        status: "unavailable" as const,
+        detail: String(error),
+        login: agent === "codex" ? "ACP authenticate" : "agy acp --login",
+        models: [],
+        modes: [],
+        capabilities: {
+          resume: { status: "unknown" },
+          images: { status: "unknown" },
+          steering: { status: "unknown" },
+          compaction: { status: "unknown" },
+          authStatus: { status: "unknown" },
+          logout: { status: "unknown" },
+          terminalAuth: { status: "unknown" },
+        },
+        auth: { state: "unknown" as const, accounts: [], methods: [], canCheckStatus: false, canLogout: false },
+      };
+    }
   }));
 }
 

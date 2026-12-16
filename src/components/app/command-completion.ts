@@ -1,4 +1,5 @@
 import { enabledSkills, updateAutoLaunchSkills, validSkillName } from "../../core/system/skills.js";
+import { resolveAgentCommands } from "../../core/agent-service.js";
 import type { Session } from "../../shared/types.js";
 import { commandToken } from "../Composer.js";
 import {
@@ -37,10 +38,15 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
     .filter(command => !commands.includes(command));
   const selectableAutoSkills = (config ? enabledSkills(skills, config) : []).filter(skill => validSkillName(skill.name));
   const agentCommands = session?.threadId ? session.acpSessions?.[session.threadId]?.commands ?? [] : [];
-  const nativeCommands = agentCommands.map(command => `/${command.name}`).filter(command => !commands.includes(command) && !hiddenCommands.includes(command) && !skillCommands.includes(command));
+  const { usable: usableAgentCommands, collisions: collidingAgentCommands } = resolveAgentCommands(
+    agentCommands,
+    [...commands, ...hiddenCommands],
+    skillCommands,
+  );
+  const nativeCommands = usableAgentCommands.map(command => command.name.startsWith("/") ? command.name : `/${command.name}`);
   const registeredCommands = [...commands, ...hiddenCommands, ...skillCommands, ...nativeCommands];
   const commandDescriptionsWithSkills = Object.fromEntries([
-    ...agentCommands.map(command => [`/${command.name}`, command.description]),
+    ...usableAgentCommands.map(command => [command.name.startsWith("/") ? command.name : `/${command.name}`, command.description]),
     ...Object.entries(commandDescriptions),
     ...skills.map(skill => [`/skills auto ${skill.name}`, skill.description]),
     ["/skills auto off", "Clear ON-LAUNCH skills for this and future conversations"],
@@ -50,7 +56,7 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
     ] as [string, string][]) : []),
   ]);
   const commandArgsWithSkills: Record<string, string> = {
-    ...Object.fromEntries(agentCommands.map(command => [`/${command.name}`, command.input?.hint ?? ""])),
+    ...Object.fromEntries(usableAgentCommands.map(command => [command.name.startsWith("/") ? command.name : `/${command.name}`, command.input?.hint ?? ""])),
     ...commandArguments,
     ...(config ? Object.fromEntries(
       enabledSkills(skills, config).flatMap(skill => [
@@ -88,6 +94,7 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
 
   return {
     nativeCommands,
+    collidingAgentCommands,
     skillCommands,
     registeredCommands,
     commandDescriptionsWithSkills,

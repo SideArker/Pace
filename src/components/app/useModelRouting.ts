@@ -5,6 +5,7 @@ import { saveRoutingSelection } from "../../core/operations.js";
 import { EFFORTS, sameAgent, withModels } from "../../shared/config.js";
 import { currentVersionManifest, refreshVersionManifest } from "../../core/routing/pricing.js";
 import { modelFromKey, modelKey, modelLabel, groupModels, inspectAcp, readAvailableModels, type AvailableModel, type AgentSetup } from "../../integrations/models.js";
+import { projectSessionAgentState } from "../../core/agent-service.js";
 import type { Line } from "../Transcript.js";
 import type { TurnJob } from "../turn-runner.js";
 
@@ -72,6 +73,8 @@ export function useModelRouting({
   const menuEfforts: string[] = [...(selectedModel?.efforts ?? []), "Use native defaults"];
   const functionAgent = modelFromKey(menuModel) ?? session?.route;
   const agentSetup = functionAgent?.backend === "acp" ? agentSetups.find(item => item.agent === functionAgent.agent) : undefined;
+  const sessionAgentSetup = session?.route.backend === "acp" ? agentSetups.find(item => item.agent === session.route.agent) : undefined;
+  const sessionAgentState = projectSessionAgentState({ session, setup: sessionAgentSetup });
   const nativeModes = agentSetup?.modes ?? [];
   const selectNativeMode = async (id: string) => {
     if (!session || !functionAgent || !nativeModes.some(item => item.id === id)) return;
@@ -104,7 +107,26 @@ export function useModelRouting({
           ...(codexAcp.status === "fulfilled" ? codexAcp.value.models : []),
           ...(agyAcp.status === "fulfilled" ? agyAcp.value.models : []),
         ];
-        setAgentSetups([codexAcp, agyAcp].flatMap(result => result.status === "fulfilled" ? [result.value] : []));
+        const agents = (["codex", "agy"] as const).map((agent, index): AgentSetup => {
+          const result = results[index]!;
+          if (result.status === "fulfilled") return result.value;
+          return {
+            agent,
+            status: "unavailable",
+            detail: String(result.reason),
+            login: agent === "codex" ? "ACP authenticate" : "agy acp --login",
+            models: [],
+            modes: [],
+            capabilities: {
+              resume: { status: "unknown" },
+              images: { status: "unknown" },
+              steering: { status: "unknown" },
+              compaction: { status: "unknown" },
+            },
+            auth: { state: "unknown", accounts: [], methods: [], canCheckStatus: false, canLogout: false },
+          };
+        });
+        setAgentSetups(agents);
         setAvailableModels(models);
         setModelCatalogStatus(models.length ? "ready" : "unavailable");
       })
@@ -317,7 +339,7 @@ export function useModelRouting({
 
   return {
     availableModels, setKnownModels, modelCatalogStatus,
-    agentSetups, agentSetup, nativeModes, selectNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
+    agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
     setWorkflowOnly, manualWizard, setManualWizard, menuModel, setMenuModel, menuIndex, setMenuIndex,
     menuModels, menuEfforts, refreshModelCatalog, toggleModel, toggleEffort, saveRouting, selectManualRoute,
     enabledModels, manualRoutes, availableWorkflows, manualStage, manualOptions, saveWorkflow, selectManualOption,

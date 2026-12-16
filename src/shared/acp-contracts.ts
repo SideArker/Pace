@@ -83,6 +83,20 @@ export type AcpFailureMetadata = {
   attempt?: number;
 };
 
+export type AgentReadyState = "ready" | "auth_required" | "partial" | "unknown" | "unavailable";
+
+export type AgentModeOption = {
+  id: string;
+  name: string;
+  description?: string;
+};
+
+export type AgentCommandCollision = {
+  command: string;
+  source: "pace" | "skill";
+  agentCommand: AvailableCommand;
+};
+
 export type ProcessIdentity = { pid: number; start?: string };
 export type LockOwner = ProcessIdentity & {
   host: string;
