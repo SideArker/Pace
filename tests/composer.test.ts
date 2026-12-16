@@ -29,10 +29,10 @@ it("keeps ./clear as ordinary input while recognizing the supported command alia
   expect(isRegisteredCommand("/rules")).toBe(true);
   expect(commands.filter(command => command.includes("clear"))).toEqual(["/clear"]);
   expect(commands).not.toContain("/resume");
-  expect(commands).not.toContain("/usage");
+  expect(commands).toContain("/usage");
   expect(commands).not.toContain("/route");
   expect(isRegisteredCommand("/resume")).toBe(false);
-  expect(isRegisteredCommand("/usage")).toBe(false);
+  expect(isRegisteredCommand("/usage")).toBe(true);
   expect(isRegisteredCommand("/route")).toBe(false);
 });
 
