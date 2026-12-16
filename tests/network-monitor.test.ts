@@ -77,7 +77,9 @@ it("debounces rapid interface churn and ignores transient flaps back to the orig
   current = { eth0: [iface("10.0.0.3")] };
   monitor.poll();
   await new Promise(r => setTimeout(r, 90));
-  expect(events.map(e => e.kind)).toEqual(["interface_change"]);
+  expect(events.map(e => ({ kind: e.kind, confirmed: e.confirmed }))).toEqual([
+    { kind: "interface_change", confirmed: false },
+  ]);
   expect(events[0]?.previousFingerprint).toBe("wlan0:IPv4:192.168.1.10");
   expect(events[0]?.snapshot.interfaceFingerprint).toBe("eth0:IPv4:10.0.0.3");
   expect(probeCalls).toBe(1);
@@ -87,16 +89,19 @@ it("debounces rapid interface churn and ignores transient flaps back to the orig
   expect(monitor.subscriberCount).toBe(0);
 });
 
-it("detects connectivity loss on interface drop and restoration when interface and probe recover", async () => {
+it("distinguishes confirmed local link loss from inconclusive public probe failures and detects restoration", async () => {
   let current: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [iface("192.168.1.10")] };
   let probeOk = true;
   let probeCalls = 0;
+  let now = 1_000;
   const events: NetworkEvent[] = [];
   const monitor = track(new NetworkMonitor({
     pollIntervalMs: 5_000,
     debounceMs: 10,
-    offlineProbeIntervalMs: 50,
+    offlineProbeIntervalMs: 100,
+    maxProbeBackoffMs: 400,
     readInterfaces: () => current,
+    now: () => now,
     probe: async () => { probeCalls++; return probeOk; },
   }));
 
@@ -104,35 +109,189 @@ it("detects connectivity loss on interface drop and restoration when interface a
   expect(await monitor.checkAvailability({ force: true })).toBe(true);
   expect(monitor.getSnapshot().availability).toBe("online");
 
-  // 1. All routable interfaces disappear -> immediate offline without wasting a network probe.
+  // 1. All routable interfaces disappear -> confirmed offline without running an HTTP probe.
   const callsBeforeDrop = probeCalls;
   current = { lo: [iface("127.0.0.1", "IPv4", true)] };
   monitor.poll();
-  await new Promise(r => setTimeout(r, 40));
+  await new Promise(r => setTimeout(r, 35));
   expect(monitor.getSnapshot().availability).toBe("offline");
-  expect(events.map(e => e.kind)).toEqual(["connectivity_lost"]);
+  expect(events.map(e => ({ kind: e.kind, confirmed: e.confirmed }))).toEqual([
+    { kind: "connectivity_lost", confirmed: true },
+  ]);
   expect(probeCalls).toBe(callsBeforeDrop);
 
-  // 2. Interface comes back while upstream WAN is still down -> stays offline until probe succeeds.
+  // 2. Interface returns while public probe fails -> inconclusive (not confirmed offline).
   probeOk = false;
   current = { wlan0: [iface("192.168.1.11")] };
   monitor.poll();
-  await new Promise(r => setTimeout(r, 40));
+  await new Promise(r => setTimeout(r, 35));
+  expect(monitor.getSnapshot().availability).toBe("inconclusive");
   expect(events.map(e => e.kind)).toEqual(["connectivity_lost", "interface_change"]);
-  expect(monitor.getSnapshot().availability).toBe("offline");
 
-  // 3. Upstream WAN recovers -> offline periodic poll detects connectivity_restored.
+  // 3. Upstream connectivity returns -> backed-off re-probe emits connectivity_restored.
   probeOk = true;
-  await new Promise(r => setTimeout(r, 60));
+  now += 150;
   monitor.poll();
-  await new Promise(r => setTimeout(r, 40));
+  await new Promise(r => setTimeout(r, 35));
   expect(monitor.getSnapshot().availability).toBe("online");
+  expect(monitor.getSnapshot().consecutiveProbeFailures).toBe(0);
   expect(events.map(e => e.kind)).toEqual(["connectivity_lost", "interface_change", "connectivity_restored"]);
 
   unsub();
 });
 
-it("coalesces concurrent probes into single-flight, honors cooldown, and aborts hanging probes on timeout/dispose", async () => {
+it("detects upstream connectivity loss with unchanged interfaces via bounded periodic checks and exponential backoff", async () => {
+  const current: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [iface("192.168.1.10")] };
+  let probeOk = true;
+  let probeCalls = 0;
+  let now = 10_000;
+  const events: NetworkEvent[] = [];
+  const monitor = track(new NetworkMonitor({
+    pollIntervalMs: 5_000,
+    activeProbeIntervalMs: 1_000,
+    offlineProbeIntervalMs: 500,
+    maxProbeBackoffMs: 2_000,
+    readInterfaces: () => current,
+    now: () => now,
+    probe: async () => { probeCalls++; return probeOk; },
+  }));
+
+  const unsub = monitor.subscribe(e => events.push(e));
+  // Before activeProbeIntervalMs elapses, polling makes zero network traffic.
+  now += 800;
+  monitor.poll();
+  await new Promise(r => setTimeout(r, 20));
+  expect(probeCalls).toBe(0);
+
+  // At activeProbeIntervalMs, upstream has failed while IP/interface stayed identical.
+  probeOk = false;
+  now += 300; // 1100ms elapsed
+  monitor.poll();
+  await new Promise(r => setTimeout(r, 25));
+  expect(probeCalls).toBe(1);
+  expect(monitor.getSnapshot()).toMatchObject({ availability: "inconclusive", consecutiveProbeFailures: 1 });
+  expect(events.map(e => ({ kind: e.kind, confirmed: e.confirmed }))).toEqual([
+    { kind: "connectivity_degraded", confirmed: false },
+  ]);
+
+  // Exponential backoff: 1st retry after 500ms, 2nd retry requires 1000ms (no probe storm at +600ms!).
+  now += 500;
+  monitor.poll();
+  await new Promise(r => setTimeout(r, 25));
+  expect(probeCalls).toBe(2);
+  expect(monitor.getSnapshot().consecutiveProbeFailures).toBe(2);
+
+  now += 600; // < 1000ms backoff window -> must NOT probe yet.
+  monitor.poll();
+  await new Promise(r => setTimeout(r, 20));
+  expect(probeCalls).toBe(2);
+
+  // Upstream recovers on next backoff window.
+  probeOk = true;
+  now += 500; // 1100ms >= 1000ms
+  monitor.poll();
+  await new Promise(r => setTimeout(r, 25));
+  expect(probeCalls).toBe(3);
+  expect(monitor.getSnapshot()).toMatchObject({ availability: "online", consecutiveProbeFailures: 0 });
+  expect(events.map(e => e.kind)).toEqual(["connectivity_degraded", "connectivity_restored"]);
+
+  unsub();
+});
+
+it("cancels unneeded background probes when the last subscriber leaves without interrupting explicit callers", async () => {
+  const current: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [iface("192.168.1.10")] };
+  let now = 1_000;
+
+  // 1. Background-only probe is aborted immediately when the last subscriber leaves.
+  let bgAborted = false;
+  const bgMonitor = track(new NetworkMonitor({
+    pollIntervalMs: 5_000,
+    activeProbeIntervalMs: 100,
+    probeTimeoutMs: 5_000,
+    readInterfaces: () => current,
+    now: () => now,
+    probe: signal => new Promise<boolean>(resolve => {
+      signal.addEventListener("abort", () => { bgAborted = true; resolve(false); }, { once: true });
+    }),
+  }));
+  const unsub1 = bgMonitor.subscribe(() => {});
+  now += 150;
+  bgMonitor.poll();
+  await new Promise(r => setTimeout(r, 15));
+  expect(bgAborted).toBe(false);
+  unsub1();
+  expect(bgAborted).toBe(true);
+  expect(bgMonitor.subscriberCount).toBe(0);
+
+  // 2. When an explicit checkAvailability() waiter shares the probe, last subscriber leaving does NOT abort it.
+  let sharedAborted = false;
+  let releaseShared!: (ok: boolean) => void;
+  const sharedMonitor = track(new NetworkMonitor({
+    pollIntervalMs: 5_000,
+    activeProbeIntervalMs: 100,
+    probeTimeoutMs: 5_000,
+    readInterfaces: () => current,
+    now: () => now,
+    probe: signal => new Promise<boolean>(resolve => {
+      releaseShared = resolve;
+      signal.addEventListener("abort", () => { sharedAborted = true; resolve(false); }, { once: true });
+    }),
+  }));
+  const unsub2 = sharedMonitor.subscribe(() => {});
+  const explicitWaiter = sharedMonitor.checkAvailability({ force: true });
+  await new Promise(r => setTimeout(r, 15));
+  unsub2(); // Last subscriber leaves while explicit consumer still awaits the probe!
+  expect(sharedAborted).toBe(false);
+  releaseShared(true);
+  expect(await explicitWaiter).toBe(true);
+  expect(sharedMonitor.getSnapshot().availability).toBe("online");
+});
+
+it("prevents stale probe results from overwriting newer network observations", async () => {
+  let current: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [iface("192.168.1.10")] };
+  let releaseProbe1!: (ok: boolean) => void;
+  let call = 0;
+  const events: NetworkEvent[] = [];
+  const monitor = track(new NetworkMonitor({
+    pollIntervalMs: 5_000,
+    debounceMs: 0,
+    probeTimeoutMs: 5_000,
+    readInterfaces: () => current,
+    probe: () => {
+      call++;
+      if (call === 1) return new Promise<boolean>(resolve => { releaseProbe1 = resolve; });
+      return Promise.resolve(true); // Probe #2 on eth0 succeeds fast!
+    },
+  }));
+
+  const unsub = monitor.subscribe(e => events.push(e));
+  // Start slow Probe #1 on wlan0 via explicit waiter.
+  const slowProbe = monitor.checkAvailability({ force: true });
+  await new Promise(r => setTimeout(r, 10));
+
+  // Interface switches to eth0 and fast Probe #2 establishes online on eth0.
+  current = { eth0: [iface("10.0.0.50")] };
+  monitor.poll();
+  await new Promise(r => setTimeout(r, 30));
+  expect(monitor.getSnapshot()).toMatchObject({
+    availability: "online",
+    interfaceFingerprint: "eth0:IPv4:10.0.0.50",
+    consecutiveProbeFailures: 0,
+  });
+
+  // Now slow Probe #1 finishes late with false -> MUST NOT overwrite newer online observation!
+  releaseProbe1(false);
+  await slowProbe;
+  expect(monitor.getSnapshot()).toMatchObject({
+    availability: "online",
+    interfaceFingerprint: "eth0:IPv4:10.0.0.50",
+    consecutiveProbeFailures: 0,
+  });
+  expect(events.map(e => e.kind)).toEqual(["interface_change"]);
+  unsub();
+});
+
+it("coalesces concurrent probes into single-flight, honors cooldown, and marks probe timeout inconclusive", async () => {
   const current: NodeJS.Dict<NetworkInterfaceInfo[]> = { wlan0: [iface("192.168.1.10")] };
   let probeCalls = 0;
   let now = 1_000;
@@ -149,22 +308,18 @@ it("coalesces concurrent probes into single-flight, honors cooldown, and aborts 
     },
   }));
 
-  // 5 concurrent checks share 1 single probe.
   const results = await Promise.all(Array.from({ length: 5 }, () => monitor.checkAvailability({ force: true })));
   expect(results).toEqual([true, true, true, true, true]);
   expect(probeCalls).toBe(1);
 
-  // Within cooldown, non-forced check returns cached availability without re-probing.
   now += 500;
   expect(await monitor.checkAvailability()).toBe(true);
   expect(probeCalls).toBe(1);
 
-  // Past cooldown, probes again.
   now += 3_000;
   expect(await monitor.checkAvailability()).toBe(true);
   expect(probeCalls).toBe(2);
 
-  // Hanging probe aborts via probeTimeoutMs and marks availability offline.
   let aborted = false;
   const timeoutMonitor = track(new NetworkMonitor({
     probeTimeoutMs: 60,
@@ -175,9 +330,9 @@ it("coalesces concurrent probes into single-flight, honors cooldown, and aborts 
   }));
   expect(await timeoutMonitor.checkAvailability({ force: true })).toBe(false);
   expect(aborted).toBe(true);
-  expect(timeoutMonitor.getSnapshot().availability).toBe("offline");
+  // Interfaces are still up -> timed-out public probe is inconclusive, NOT confirmed offline.
+  expect(timeoutMonitor.getSnapshot().availability).toBe("inconclusive");
 
-  // Dispose aborts in-flight probes and clears subscribers.
   let disposedAbort = false;
   const disposeMonitor = new NetworkMonitor({
     probeTimeoutMs: 5_000,
@@ -204,10 +359,8 @@ it("shares one singleton monitor and routes provider-neutral networkReachable() 
   try {
     const fetchMock = vi.fn(async () => { throw new Error("offline"); });
     globalThis.fetch = fetchMock as typeof fetch;
-    // Previously networkReachable("agy") blindly returned true; now it uses the provider-neutral monitor.
     expect(await networkReachable("agy")).toBe(false);
     expect(await networkReachable("codex")).toBe(false);
-    // Probe URL must NOT be hardcoded to OpenAI.
     expect(fetchMock.mock.calls.every(([url]) => !String(url).includes("api.openai.com"))).toBe(true);
 
     globalThis.fetch = vi.fn(async () => new Response(null, { status: 204 })) as typeof fetch;
