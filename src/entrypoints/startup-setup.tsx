@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { readAgentSetup, type AgentSetup } from "../integrations/models.js";
-import { agentLoginStatus, runAgentLogin } from "../integrations/agent-login.js";
+import { runAgentLogin, type AgentLoginStatus } from "../integrations/agent-login.js";
 import { render } from "ink";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
@@ -32,14 +32,21 @@ export async function runStartupSetup(): Promise<boolean> {
   let loginRequest: "codex" | "agy" | undefined;
   let instance: ReturnType<typeof render>;
   function Setup() {
-    const [agents, setAgents] = useState<(AgentSetup & { loginStatus?: "logged-in" | "unknown" })[]>();
+    const [agents, setAgents] = useState<(AgentSetup & { loginStatus?: AgentLoginStatus })[]>();
     useEffect(() => {
-      let mounted = true;
-      void readAgentSetup().then(async found => {
-        const statuses = await Promise.all(found.map(async agent => ({ ...agent, loginStatus: await agentLoginStatus(agent.agent, process.cwd()) })));
-        if (mounted) setAgents(statuses);
-      });
-      return () => { mounted = false; };
+      const controller = new AbortController();
+      void readAgentSetup(process.cwd(), controller.signal).then(found => {
+        if (controller.signal.aborted) return;
+        setAgents(found.map(agent => ({
+          ...agent,
+          loginStatus: agent.auth?.state === "authenticated" || agent.auth?.state === "not_required"
+            ? "logged-in"
+            : agent.auth?.state === "unauthenticated" || agent.status === "auth_required"
+              ? "auth-required"
+              : "unknown",
+        })));
+      }).catch(() => {});
+      return () => { controller.abort(); };
     }, []);
     const { columns, rows } = useTerminalDimensions(() => {});
     return <FocusProvider initialRegion="setup"><StartupSetup agents={agents} onLogin={agent => { loginRequest = agent; instance.unmount(); }} config={config} hasRoutingKey={hasRoutingKey} width={columns} height={Math.max(1, rows - 1)}

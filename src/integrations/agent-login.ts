@@ -1,35 +1,59 @@
-import { execFile, spawn } from "node:child_process";
-import { createRequire } from "node:module";
-import { promisify } from "node:util";
+import type { AgentAuthMethod, AgentAuthState } from "../shared/acp-contracts.js";
 import type { AcpAgent } from "./acp-process.js";
+import { authenticateAcpAgent, inspectAcpAuth, logoutAcpAgent } from "./acp-auth.js";
 
-export function agentCommand(agent: AcpAgent, args: string[]): [string, string[]] {
-  if (agent === "agy") return ["agy", args];
-  const require = createRequire(import.meta.url);
-  const native = createRequire(require.resolve("@agentclientprotocol/codex-acp")).resolve("@openai/codex/bin/codex.js");
-  return [process.execPath, [native, ...args]];
-}
-export async function agentLoginStatus(agent: AcpAgent, project: string): Promise<"logged-in" | "unknown"> {
-  try {
-    const [executable, args] = agentCommand(agent, agent === "codex" ? ["login", "status"] : ["usage"]);
-    const result = await promisify(execFile)(executable, args, { cwd: project, timeout: 10_000, maxBuffer: 64 * 1024 });
-    const output = result.stdout + result.stderr;
-    if (/not logged|log in|sign in|unauthenticated/i.test(output)) return "unknown";
-    return agent === "codex" && /logged in/i.test(output) || agent === "agy" && /quota|usage|remaining|limit/i.test(output) ? "logged-in" : "unknown";
-  } catch { return "unknown"; }
-}
-/** The native CLI owns browser, OAuth, credential storage, and terminal input. */
-export async function runAgentLogin(agent: AcpAgent, project: string): Promise<number> {
-  const [executable, args] = agentCommand(agent, ["login"]);
-  const child = spawn(executable, args, { cwd: project, stdio: "inherit" });
-  return new Promise((resolve, reject) => { child.once("error", reject); child.once("exit", code => resolve(code ?? 1)); });
+export type AgentLoginStatus = "logged-in" | "auth-required" | "unknown";
+
+function toLoginStatus(state: AgentAuthState): AgentLoginStatus {
+  if (state === "authenticated" || state === "not_required") return "logged-in";
+  if (state === "unauthenticated") return "auth-required";
+  return "unknown";
 }
 
-export type AgentInstallation = { agent: AcpAgent; installed: boolean; version?: string; loginStatus: "logged-in" | "unknown" };
-export async function inspectAgentInstallation(agent: AcpAgent, project = process.cwd(), checkLogin = true, signal?: AbortSignal): Promise<AgentInstallation> {
-  try {
-    const [executable, args] = agentCommand(agent, ['--version']);
-    const result = await promisify(execFile)(executable, args, { cwd: project, timeout: 10_000, maxBuffer: 64 * 1024, signal });
-    return { agent, installed: true, version: (result.stdout || result.stderr).trim().split('\n')[0], loginStatus: checkLogin ? await agentLoginStatus(agent, project) : "unknown" };
-  } catch { return { agent, installed: false, loginStatus: 'unknown' }; }
+export async function agentLoginStatus(agent: AcpAgent, project: string, signal?: AbortSignal): Promise<AgentLoginStatus> {
+  const inspection = await inspectAcpAuth(agent, project, { checkAuth: true, signal });
+  return toLoginStatus(inspection.auth.state);
+}
+
+/** Authenticates strictly through ACP (`authenticate` or negotiated ACP terminal auth). */
+export async function runAgentLogin(agent: AcpAgent, project: string, methodId?: string, signal?: AbortSignal): Promise<number> {
+  const result = await authenticateAcpAgent(agent, { cwd: project, methodId, signal });
+  if (!result.ok && result.message && result.outcome !== "cancelled") {
+    console.error(`ACP login failed (${agent}): ${result.message}`);
+  }
+  return result.ok ? 0 : (result.exitCode ?? 1);
+}
+
+export async function runAgentLogout(agent: AcpAgent, project: string, signal?: AbortSignal) {
+  return logoutAcpAgent(agent, project, { signal });
+}
+
+export type AgentInstallation = {
+  agent: AcpAgent;
+  installed: boolean;
+  version?: string;
+  loginStatus: AgentLoginStatus;
+  authState?: AgentAuthState;
+  authMethods?: AgentAuthMethod[];
+  canCheckStatus?: boolean;
+  canLogout?: boolean;
+};
+
+export async function inspectAgentInstallation(
+  agent: AcpAgent,
+  project = process.cwd(),
+  checkLogin = true,
+  signal?: AbortSignal,
+): Promise<AgentInstallation> {
+  const inspection = await inspectAcpAuth(agent, project, { checkAuth: checkLogin, signal });
+  return {
+    agent,
+    installed: inspection.installed,
+    ...(inspection.version ? { version: inspection.version } : {}),
+    loginStatus: checkLogin ? toLoginStatus(inspection.auth.state) : "unknown",
+    authState: inspection.auth.state,
+    authMethods: inspection.auth.methods,
+    canCheckStatus: inspection.auth.canCheckStatus,
+    canLogout: inspection.auth.canLogout,
+  };
 }

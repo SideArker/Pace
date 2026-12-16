@@ -5,9 +5,16 @@ import { once } from "node:events";
 export type AcpAgent = "codex" | "agy";
 export type AcpProcessFactory = (agent: AcpAgent, project: string, env?: NodeJS.ProcessEnv) => ChildProcess;
 
-export function spawnAcp(agent: AcpAgent, project: string, env: NodeJS.ProcessEnv = process.env): ChildProcess {
+export function acpLaunchSpec(agent: AcpAgent, extraArgs: string[] = []): [string, string[]] {
   const launcher = agent === "codex" ? createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp") : undefined;
-  return spawn(launcher ? process.execPath : "agy", launcher ? [launcher] : ["acp", "--stdio", "--process-per-session"], {
+  return launcher
+    ? [process.execPath, [launcher, ...extraArgs]]
+    : ["agy", ["acp", ...extraArgs]];
+}
+
+export function spawnAcp(agent: AcpAgent, project: string, env: NodeJS.ProcessEnv = process.env): ChildProcess {
+  const [executable, args] = acpLaunchSpec(agent, agent === "agy" ? ["--stdio", "--process-per-session"] : []);
+  return spawn(executable, args, {
     cwd: project, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
     env: { ...env, CODEX_ACP_PROMPT_SUGGESTIONS: "false" }, windowsHide: true,
   });

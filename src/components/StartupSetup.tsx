@@ -16,7 +16,7 @@ const approvals: { id: ApprovalMode; description: string }[] = [
 const steps = ["Agents", "Theme", "Pace Bash / native Codex", "Jev key", "Routing", "Review"];
 
 export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onFinish, onCancel, agents, onLogin }: {
-  agents?: (import("../integrations/models.js").AgentSetup & { loginStatus?: "logged-in" | "unknown" })[];
+  agents?: (import("../integrations/models.js").AgentSetup & { loginStatus?: "logged-in" | "auth-required" | "unknown" })[];
   onLogin?: (agent: "codex" | "agy") => void;
   config: Config; width: number; height: number; hasRoutingKey: boolean;
   onSave: (config: Config, apiKey?: string) => Promise<void>; onFinish: () => void; onCancel: () => void;
@@ -100,11 +100,11 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
       {step === -1 ? <>
         <Text>Full agents use their own tools, login and native security modes.</Text>
         {!agents ? <Text>Checking local agents and logins…</Text> : agents.map(agent => <Box key={agent.agent} flexDirection="column">
-          <Text bold>{agent.agent} · {agent.loginStatus === "logged-in" ? "Logged in" : "Login unconfirmed"} · {agent.status === "ready" ? `${agent.models.length} models` : "Unavailable"}</Text>
+          <Text bold>{agent.agent} · {agent.loginStatus === "logged-in" ? "Logged in" : agent.loginStatus === "auth-required" ? "Auth required" : "Login unconfirmed"} · {agent.status === "ready" ? `${agent.models.length} models` : agent.status === "auth_required" ? "Sign in via ACP" : "Unavailable"}</Text>
           <Text>{agent.login} · {agent.detail}</Text>
           <Text>{Object.entries(agent.capabilities).map(([name, value]) => `${name}: ${value.status}`).join(" · ")}</Text>
         </Box>)}
-        <Text>Login opens the official CLI. Functions and native modes: /models → F.</Text>
+        <Text>Login runs ACP authentication. Functions and native modes: /models → F.</Text>
       </> : step === 0 ? <>
         <Text>Choose a color scheme. Changes are saved only at the end.</Text>
         <Text color={theme.secondary}>◆ Pace · <Text color={theme.accent}>Live theme preview</Text></Text>
