@@ -11,6 +11,6 @@ This directory holds the Stage P00 baseline, architecture audit, ACP protocol co
 
 ## Operational Guardrails
 
-- **Local installation protection**: `/home/SideArker/Projects/Pace/dist` backs the owner's active `/home/SideArker/.local/bin/pace` symlink. All overhaul work runs in an isolated worktree (`/home/SideArker/Projects/Pace-overhaul`) and isolated temporary `HOME` / sandbox paths until final release sign-off.
+- **Local installation protection**: `<repo>/dist` backs the owner's active `<local-bin>/pace` symlink. All overhaul work runs in an isolated worktree (`<worktree>`) and isolated temporary `<test-home>` / sandbox paths until final release sign-off.
 - **`AGENTS.md` ownership**: Repository `AGENTS.md` is not modified during the overhaul without explicit owner approval. Detailed overhaul architecture rules live in [01 · Architecture Audit & Rules](01-architecture-audit-and-plan.md).
 - **Stage progression**: Stages follow `P00`–`P11`. Stage `N+1` does not begin implementation until Stage `N` passes its gate or has a documented owner-approved exception.

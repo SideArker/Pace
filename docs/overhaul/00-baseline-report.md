@@ -2,8 +2,8 @@
 
 - **Stage**: `P00 — Baseline & audit` (Stage 00/11)
 - **Base commit**: `9099c96` (`Bugfix: correct ACP update semantics and session lifecycles`, 1 commit ahead of `origin/main` `c841d1f`)
-- **Isolated worktree**: `/home/SideArker/Projects/Pace-overhaul` (branch `overhaul/p00-baseline`)
-- **Live installation untouched**: `/home/SideArker/Projects/Pace/dist` and `~/.pace/v2` were not modified.
+- **Isolated worktree**: `<worktree>` (branch `overhaul/p00-baseline`)
+- **Live installation untouched**: `<repo>/dist` and `<pace-home>/v2` were not modified.
 
 ## 1. Baseline Checks & Results
 

@@ -30,17 +30,19 @@ Audited at commit `9099c96` (`overhaul/p00-baseline`).
 
 ## 2. Dependency Graph, Cycles & Boundary Violations
 
-Static import graph analysis across all 189 TypeScript/TSX modules in `src/` revealed:
+Reproducing the dependency analysis against emitted runtime JS (`dist/**/*.js`) and TypeScript source (`import` / `export` / dynamic `import()`, distinguishing `import type` from emitted runtime edges) across all 189 TypeScript/TSX modules in `src/` revealed:
 
-1. **44-file Strongly Connected Component (cycle)** spanning `src/shared/`, `src/core/`, and `src/integrations/`.
-   - **Primary root cause**: `src/shared/types.ts` imports types from `core/orchestrator.ts`, `core/agent.ts`, `core/process-lock.ts`, `core/prompt-trace.ts`, `core/routing/pricing.ts`, and `integrations/acp-state.ts`, while almost every `core/` and `integrations/` module imports `shared/types.ts`.
-   - **Secondary cause**: `src/core/` imports `src/integrations/` directly in 9 places (`agent.ts` → `acp-state.ts`; `exec.ts` → `agent-runtime.ts`, `usage.ts`; `orchestrator.ts` → `usage.ts`; `usage-retry.ts` → `usage.ts`; `workflow-stages.ts` → `usage.ts`; `memory/{access,setup,snapshot}.ts` → `basic-memory.ts`).
-2. **2-file UI cycle**: `src/components/Transcript.tsx` ↔ `src/components/shell-runner.ts`.
-3. **15 cross-layer boundary violations** (`shared` importing `core`/`integrations`, `core` importing `integrations`).
+1. **12-file runtime Strongly Connected Component (cycle)** (compared to the 44-file combined source+type SCC reported in initial P00 static regex):
+   - Emitted runtime cycle: `core/checkpoint.ts`, `core/legacy-conversations.ts`, `core/memory/{access,config,global,resolved}.ts`, `core/operations.ts`, `core/routing/pricing.ts`, `core/session-record.ts`, `core/sessions.ts`, `core/task-execution.ts`, `integrations/basic-memory.ts`.
+   - Driven by `sessions.ts` ↔ `session-record.ts` (via `checkpoint.ts` / `operations.ts` / `legacy-conversations.ts`) and `core/memory/access.ts` ↔ `integrations/basic-memory.ts` (`basic-memory.ts` imports `sessions.ts` & `memory/config.ts`).
+2. **UI cycle check**: `src/components/Transcript.tsx` ↔ `src/components/shell-runner.ts` is **type-only** (`shell-runner.ts` uses `import type { Line } from "./Transcript.js"`), **not** an emitted runtime cycle.
+3. **15 cross-layer boundary violations** (**7 emitted runtime** + **8 type-only**):
+   - **Runtime (`core -> integrations`, 7 edges)**: `core/exec.ts` → `integrations/agent-runtime.ts`, `core/exec.ts` → `integrations/usage.ts`, `core/memory/{access,setup,snapshot}.ts` → `integrations/basic-memory.ts`, `core/orchestrator.ts` → `integrations/usage.ts`, `core/workflow-stages.ts` → `integrations/usage.ts`.
+   - **Type-only (8 edges)**: 6 in `shared/types.ts` (`core/{agent,orchestrator,process-lock,prompt-trace,routing/pricing}.ts`, `integrations/acp-state.ts`), 1 in `core/agent.ts` → `integrations/acp-state.ts`, 1 in `core/usage-retry.ts` → `integrations/usage.ts`.
 4. **UI fragmentation**:
    - `PanelFrame` is used by only 6 screens (`BenchmarkManager`, `McpManager`, `MemoryManager`, `RulesManager`, `StartupSetup`, `ThemeManager`), while 10+ other panels/menus (`FileDiffPanel`, `PlanReaderPanel`, `RemoteManager`, `QuestionPanel`, `ApprovalPanel`, `BottomPanel`, `ConversationPicker`, `ModelMenu`, `UsageMenu`, `ResumeMenu`) roll their own framing.
-   - `useInput` is registered in 12 separate files instead of a single central focus/keybinding router.
-   - Hardcoded hex colors appear outside `src/shared/colors.ts` in `Composer.tsx` (`#000000`, `#D97706`) and `Header.tsx` (`#2DD4BF`, `#38BDF8`, `#4ADE80`, `#59E6A7`).
+   - `useInput` was registered in 12 separate files (migrated in P01 to a single central `FocusProvider` / `KeybindingRegistry`).
+   - Hardcoded hex colors outside `src/shared/colors.ts` existed in `Composer.tsx` (`#000000`, `#D97706`) and `Header.tsx` (`#2DD4BF`, `#38BDF8`, `#4ADE80`, `#59E6A7`) — refactored to semantic tokens in P01.
 
 ## 3. Oversized / Mixed-Responsibility Modules (>= 300 LOC)
 
@@ -110,7 +112,7 @@ tests/              # Grouped by domain/feature in P11 (unit, integration, ui, a
 
 ### Migration Sequence
 
-- **P01**: Break `shared/types.ts` cycles gradually (extract pure shared contracts or interfaces for `core`/`acp-state`), introduce `src/ui/{theme,primitives,input}` (`KeybindingRegistry`, focus owner, semantic tokens, `Panel`/`Dialog`/`List`/`KeyHint`/`StatusBadge`/`Toast`). Existing inline `AppView` keeps working.
+- **P01**: Add `src/ui/{theme,primitives,input,features}` (`KeybindingRegistry`, `FocusProvider`, semantic theme tokens, shared primitives, `ShortcutHelpModal`) and migrate all 12 `useInput` owners through one keyboard/focus dispatch model. Activate automated architecture checker (`npm run arch:check` in `release:check` & CI) with explicit baseline exceptions (`scripts/arch-baseline.json`) and zero exceptions allowed for `src/ui/`. Existing inline `AppView` keeps working.
 - **P02**: Consolidate `src/integrations/acp/` (`AgentCapabilityService`, ACP auth/config/mode/commands); decouple `core` from `integrations` via service interfaces (`AgentRunner`, `UsageProvider`, `MemoryBackend`).
 - **P03**: Migrate MCP, usage/quotas, memory services behind `integrations/{mcp,usage,memory}`.
 - **P04**: Add `integrations/install/` optional agent installer & catalog; detach mandatory `@openai/codex` / `@agentclientprotocol/codex-acp` install coupling when verified.
@@ -133,4 +135,5 @@ tests/              # Grouped by domain/feature in P11 (unit, integration, ui, a
 3. **Strict ACP Boundary**:
    - No direct agent CLI invocations (`codex`, `agy` non-ACP subcommands) or App Server RPC in production paths; unsupported agent capabilities are surfaced explicitly via capability state.
 4. **Verification Gate**:
-   - Every stage PR must verify typechecks, full regression suite, isolated build/pack smoke, and no new circular dependencies or layer violations. Candidate CI tooling for P01/P11 enforcement: TypeScript boundary/cycle check script (already prototyped in P00) + `eslint` / `dependency-cruiser` / `knip` / `jscpd` evaluated with explicit entrypoints (`cli.ts`, `benchmark-cli.tsx`, `benchmark/worker.ts`, `bin/*`).
+   - Run `npm run arch:check` (`tsx scripts/arch-check.ts`) on every stage and in CI (`npm run release:check`). It parses runtime vs type-only dependencies in `src/`, verifies against `scripts/arch-baseline.json` (each baseline exception lists its owning stage `P02`/`P03` and removal criterion), and fails on any new runtime cycle, new prohibited edge, zero-exception violation in `src/ui/`, or stale retired baseline entry.
+   - Every stage PR must verify typechecks, `arch:check`, full regression suite, isolated build/pack smoke, and zero unapproved regressions.

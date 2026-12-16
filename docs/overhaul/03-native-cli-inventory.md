@@ -18,7 +18,7 @@ Audited at commit `9099c96` across `src/`, `scripts/`, `bin/`, `benchmark/`, `ex
 
 | File | Mechanism | Classification & Plan |
 | --- | --- | --- |
-| `src/benchmark/isolation.ts` (lines 8, 41, 58-59) | Imports `codexCommand()` from `codex-cli.ts` to run `codex sandbox --permission-profile ...` for deterministic Linux benchmark sandbox probes (no model call, no agent session). | **Benchmark infrastructure, not agent-facing runtime.** In `P04`/`P11`, decouple from `codex-cli.ts` and resolve the sandbox binary from the optional installed Codex package or `bwrap` when Codex is not installed. |
+| `src/benchmark/isolation.ts` (lines 8, 41, 58-59) | Imports `codexCommand()` from `codex-cli.ts` to run `codex sandbox --permission-profile ...` for deterministic Linux benchmark sandbox probes (no model call, no agent session). | **Disapproved as a long-term exception (P00 review).** In `P04`, audit every caller of `codexCommand` and decouple benchmark isolation from native Codex before removing `@openai/codex` using an agent-independent isolation mechanism with equivalent enforced safety (e.g., `bwrap`), or block the benchmark cleanly rather than weakening sandboxing. `P11` requires zero direct native agent CLI/App Server invocations, including benchmark/debug paths. |
 
 ## 3. Permitted ACP Transport & Transitional Data-Only Compatibility
 
