@@ -1,4 +1,5 @@
-import { ColorSchemeContext, useTheme } from "../shared/colors.js";
+import { ColorSchemeContext, DEFAULT_LOGO_GRADIENT, useTheme } from "../shared/colors.js";
+import { StatusBadge } from "../ui/primitives/StatusBadge.js";
 import { useContext, useMemo } from "react";
 import { Box, Text } from "ink";
 import { basename } from "node:path";
@@ -18,7 +19,7 @@ const paceMicroLetters = [
   ["  █▀▀ ", "█▀█ ", "█▄▄ ", "██▄"],
 ] as const;
 
-export const letterGradients = ["#59E6A7", "#4ADE80", "#2DD4BF", "#38BDF8"] as const;
+export const letterGradients = DEFAULT_LOGO_GRADIENT;
 
 const christmasTree = [
   { text: "   ★   ", ornament: "accent" as const },
@@ -190,22 +191,15 @@ export function HeaderStatus({
           📁 {basename(project)}
         </Text>
         {branch ? <Text color={theme.primary}>⎇ {branch}</Text> : null}
-        {sessionKind === "planning" ? <Text color={theme.accent} bold>◈ PLANNING</Text> : null}
-        <Text
-          color={
-            vexState === "connected"
-              ? theme.success
-              : vexState === "failed"
-                ? theme.error
-                : theme.warning
-          }
-        >
-          {vexState === "connected"
+        {sessionKind === "planning" ? <StatusBadge label="◈ PLANNING" tone="accent" /> : null}
+        <StatusBadge
+          label={vexState === "connected"
             ? "● Vex MCP connected"
             : vexState === "failed"
               ? "⨯ Vex MCP unavailable"
               : "◌ Vex MCP connecting..."}
-        </Text>
+          tone={vexState === "connected" ? "success" : vexState === "failed" ? "error" : "warning"}
+        />
         {scheme === "christmas" ? <Text color={theme.primary}>*</Text> : null}
       </Box>
     </Box>

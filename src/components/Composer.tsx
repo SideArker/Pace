@@ -1,4 +1,5 @@
 import { ColorSchemeContext, useTheme } from "../shared/colors.js";
+import { StatusBadge } from "../ui/primitives/StatusBadge.js";
 import { useContext, useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdout } from "ink";
 import {
@@ -236,7 +237,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
       <Box width="100%">
         {shellMode ? (
           <Box marginRight={1}>
-            <Text backgroundColor="#D97706" color="#000000" bold> BASH </Text>
+            <StatusBadge label="BASH" tone="warning" pill />
             <Text color={theme.warning} bold> !</Text>
           </Box>
         ) : (
