@@ -8,6 +8,7 @@ import { client, methods, ndJsonStream, PROTOCOL_VERSION, type AuthAccount, type
 import type { AgentAuthMethod, AgentAuthSnapshot, AgentAuthState, AgentReadyState } from "../shared/acp-contracts.js";
 import { isRecord } from "../shared/config.js";
 import type { ModelOption } from "../shared/types.js";
+import type { McpAgentCapabilities } from "../core/mcp/index.js";
 
 export type AvailableModel = ModelOption;
 
@@ -40,6 +41,7 @@ export type AgentSetup = {
   models: AvailableModel[];
   modes: { id: string; name: string; description?: string }[];
   capabilities: AgentCapabilities;
+  mcpCapabilities?: McpAgentCapabilities;
   auth?: AgentAuthSnapshot;
   configOptions?: SessionConfigOption[];
   commands?: AvailableCommand[];
@@ -75,6 +77,7 @@ export function projectCapabilitiesFromInit(
   base.audio = { status: caps?.promptCapabilities?.audio ? "available" : "unavailable" };
   base.embeddedContext = { status: caps?.promptCapabilities?.embeddedContext ? "available" : "unavailable" };
   base.mcpHttp = { status: caps?.mcpCapabilities?.http ? "available" : "unavailable" };
+  base.mcpSse = { status: caps?.mcpCapabilities?.sse ? "available" : "unavailable" };
   base.mcpAcp = { status: caps?.mcpCapabilities?.acp ? "available" : "unavailable" };
   base.authStatus = { status: caps?.auth?.status ? "available" : "unavailable" };
   base.logout = { status: caps?.auth?.logout ? "available" : "unavailable" };
@@ -156,6 +159,11 @@ export async function inspectAcp(
     const version = init.agentInfo?.version || undefined;
     const authMethods = normalizeAuthMethods(init.authMethods);
     const capabilities = projectCapabilitiesFromInit(agentName, init, authMethods);
+    const mcpCapabilities: McpAgentCapabilities = {
+      http: Boolean(init.agentCapabilities?.mcpCapabilities?.http),
+      sse: Boolean(init.agentCapabilities?.mcpCapabilities?.sse),
+      acp: Boolean(init.agentCapabilities?.mcpCapabilities?.acp),
+    };
     const canCheckStatus = Boolean(init.agentCapabilities?.auth?.status);
     const canLogout = Boolean(init.agentCapabilities?.auth?.logout);
     const readAuthStatus = async () => {
@@ -183,6 +191,7 @@ export async function inspectAcp(
           models: [],
           modes: [],
           capabilities,
+          mcpCapabilities,
           auth: { state: "unauthenticated", accounts: observed.accounts, methods: authMethods, canCheckStatus, canLogout },
         };
       }
@@ -215,6 +224,7 @@ export async function inspectAcp(
       models,
       modes: session.modes?.availableModes.map(item => ({ id: item.id, name: item.name, ...(item.description ? { description: item.description } : {}) })) ?? [],
       capabilities,
+      mcpCapabilities,
       auth: { state: observed.authState, accounts: observed.accounts, methods: authMethods, canCheckStatus, canLogout },
       configOptions: options,
       ...(observed.commands.length ? { commands: observed.commands } : {}),

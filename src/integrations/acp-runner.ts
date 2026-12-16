@@ -943,6 +943,7 @@ export class AcpRunner implements AgentRunner {
         activeSessionId = state.sessionId;
       }
       if (!activeSessionId) throw new Error("ACP agent did not return a session ID");
+      await onProgress({ kind: "mcpSession", agent: this.identity.agent as AcpAgent, servers: externalMcp.servers.map(s => s.name) });
       for (const initial of initialUpdates.splice(0)) handleUpdate(initial);
       const initialState = sessionState(activeSessionId);
       initialState.configOptions ??= state.configOptions ?? [];

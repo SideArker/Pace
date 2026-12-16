@@ -52,6 +52,7 @@ export function useAppState() {
   const [liveUsage, setLiveUsage] = useState<Record<string, string>>({});
   const [liveAuthBySession, setLiveAuthBySession] = useState<Record<string, { state: AgentAuthState; accounts: AuthAccount[] }>>({});
   const [connectionBySession, setConnectionBySession] = useState<Record<string, { state: AcpConnectionState; detail?: string }>>({});
+  const [sessionMcpByAgent, setSessionMcpByAgent] = useState<Partial<Record<"codex" | "agy", string[]>>>({});
   const [approval, setApproval] = useState<Extract<Progress, { kind: "approval" }>>();
   const [question, setQuestion] = useState<PendingQuestion>();
   const [pendingRevision, setPendingRevision] = useState(0);
@@ -107,7 +108,7 @@ export function useAppState() {
     setTranscriptRevision, showHeader, setShowHeader, selection, setSelection,
     tick, setTick, shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
-    liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession,
+    liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpByAgent, setSessionMcpByAgent,
     approval, setApproval, question, setQuestion, pendingRevision,
     setPendingRevision, runTurnRef, remoteHost, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu,
     vexState, setVexState, resumeMenu, setResumeMenu, convoMenu,

@@ -22,6 +22,7 @@ export type Progress = (
   | { kind: "acpState"; sessionId: string; state: AcpSessionState; removedPlanIds?: string[]; merge?: boolean }
   | { kind: "connection"; state: AcpConnectionState; detail?: string; attempt?: number; maxAttempts?: number }
   | { kind: "auth"; state: string; accounts: import("@agentclientprotocol/sdk/unstable").AuthAccount[] }
+  | { kind: "mcpSession"; agent: import("../shared/usage.js").AgentName; servers: string[] }
   | { kind: "userMessage"; id: string; text: string; content: unknown[] }
   | { kind: "process"; pid: number; worker?: "acp" }
   | { kind: "prompt"; threadId: string; input: unknown[] }

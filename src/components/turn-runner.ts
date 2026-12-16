@@ -47,7 +47,7 @@ export function createTurnRunner({
   runner, orchestrator, store, rememberSession, onTurnStart, setRunningIds, addFor, activityFor, recordThoughtUsage, resetThoughtUsage, getTurnActivities, setStatusFor,
   finishTurnActivities = () => {}, restoreTranscript,
   showApproval, showQuestion, dismissQuestion, setSession, setVexState, refreshUsage, setQueueVersion, setProcesses, setLiveUsage, getConfig, getUsage,
-  readLimits = readUsageLimits, onAuthUpdate, onConnectionUpdate,
+  readLimits = readUsageLimits, onAuthUpdate, onConnectionUpdate, onMcpSessionUpdate,
 }: {
   turnSequence: MutableRefObject<number>;
   activeSessionId: MutableRefObject<string | undefined>;
@@ -86,6 +86,7 @@ export function createTurnRunner({
   readLimits?: (agent?: AcpAgent, project?: string) => Promise<UsageLimits | undefined>;
   onAuthUpdate?: (sessionId: string, auth: { state: AgentAuthState; accounts: AuthAccount[] }) => void;
   onConnectionUpdate?: (sessionId: string, connection: { state: AcpConnectionState; detail?: string }) => void;
+  onMcpSessionUpdate?: (agent: "codex" | "agy", servers: string[]) => void;
 }) {
   const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation): Promise<boolean> => {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
@@ -186,6 +187,9 @@ export function createTurnRunner({
             const authState: AgentAuthState = progress.state === "authenticated" || progress.state === "unauthenticated" || progress.state === "not_required" ? progress.state : "unknown";
             onAuthUpdate?.(sessionId, { state: authState, accounts: progress.accounts });
             setStatusFor(sessionId, `Agent authentication: ${authState}${progress.accounts.length ? ` — ${progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ")}` : ""}`);
+          }
+          if (progress.kind === "mcpSession") {
+            onMcpSessionUpdate?.(progress.agent, progress.servers);
           }
           if (progress.kind === "connection") {
             const label = formatConnectionStatus(progress.state, progress.detail, progress.attempt, progress.maxAttempts);
