@@ -113,15 +113,18 @@ export async function inspectAcpAuth(
       detail: "Inspection aborted",
     };
   }
-  const release = reserveAcpWorker();
+  let release: (() => void) | undefined;
   let child: ChildProcess;
-  try { child = processFactory(agent, cwd); } catch (error) {
-    release();
+  try {
+    release = reserveAcpWorker();
+    child = processFactory(agent, cwd);
+  } catch (error) {
+    release?.();
     return {
       agent,
       installed: false,
       auth: { state: "unknown", accounts: [], methods: [], canCheckStatus: false, canLogout: false },
-      detail: String(error),
+      detail: String(error instanceof Error ? error.message : error),
     };
   }
   child.stderr?.resume();
@@ -259,11 +262,14 @@ export async function authenticateAcpAgent(
   } = options;
   if (signal?.aborted) return { ok: false, outcome: "cancelled", message: "Authentication cancelled" };
 
-  const release = reserveAcpWorker();
+  let release: (() => void) | undefined;
   let child: ChildProcess;
-  try { child = processFactory(agent, cwd); } catch (error) {
-    release();
-    return { ok: false, outcome: "failed", message: String(error) };
+  try {
+    release = reserveAcpWorker();
+    child = processFactory(agent, cwd);
+  } catch (error) {
+    release?.();
+    return { ok: false, outcome: "failed", message: String(error instanceof Error ? error.message : error) };
   }
   child.stderr?.resume();
 
@@ -422,11 +428,14 @@ export async function logoutAcpAgent(
 ): Promise<AcpLogoutResult> {
   const { processFactory = spawnAcp, signal, timeoutMs = 15_000 } = options;
   if (signal?.aborted) return { ok: false, outcome: "failed", message: "Logout cancelled" };
-  const release = reserveAcpWorker();
+  let release: (() => void) | undefined;
   let child: ChildProcess;
-  try { child = processFactory(agent, cwd); } catch (error) {
-    release();
-    return { ok: false, outcome: "failed", message: String(error) };
+  try {
+    release = reserveAcpWorker();
+    child = processFactory(agent, cwd);
+  } catch (error) {
+    release?.();
+    return { ok: false, outcome: "failed", message: String(error instanceof Error ? error.message : error) };
   }
   child.stderr?.resume();
   const connection = client({ name: "pace-acp-logout" }).connect(ndJsonStream(

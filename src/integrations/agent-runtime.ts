@@ -16,7 +16,8 @@ export class AgentRuntime implements AgentRunner {
     return undefined;
   }
 
-  async checkCompatibility(agent: string): Promise<{ compatible: boolean; reason?: string }> {
+  async checkCompatibility(agent: string, signal?: AbortSignal): Promise<{ compatible: boolean; reason?: string }> {
+    signal?.throwIfAborted();
     const catalog = validateCatalogEntry(agent);
     if (!catalog.ok || !catalog.entry || (agent !== "codex" && agent !== "agy")) {
       return { compatible: false, reason: catalog.reason ?? `Agent '${agent}' is not verified.` };
@@ -25,7 +26,8 @@ export class AgentRuntime implements AgentRunner {
     if (!descriptor.compatiblePlatform || !descriptor.installed || !descriptor.compatibleVersion) {
       return { compatible: false, reason: descriptor.reason ?? `${catalog.entry.name} is unavailable or incompatible.` };
     }
-    const check = await verifyAgentHandshake(agent, { descriptor });
+    const check = await verifyAgentHandshake(agent, { descriptor, signal });
+    signal?.throwIfAborted();
     return {
       compatible: check.ok,
       ...(check.error ? { reason: check.error } : {}),

@@ -60,7 +60,7 @@ export function isAgentSetupSelectable(
   setup?: Pick<AgentSetup, "status" | "installed" | "compatiblePlatform" | "compatibleProtocol" | "compatibleVersion">,
 ): boolean {
   if (!validateCatalogEntry(agent).ok) return false;
-  if (!setup) return true;
+  if (!setup || setup.status === "unavailable") return false;
   return (
     setup.installed !== false &&
     setup.compatiblePlatform !== false &&

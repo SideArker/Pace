@@ -1,13 +1,13 @@
 import React from "react";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { render } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
-import type { AgentRunner } from "../src/core/agent.js";
+import { AgentRunError, type AgentRunner } from "../src/core/agent.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import * as pricing from "../src/core/routing/pricing.js";
 import { PaceStore, newSession } from "../src/core/sessions.js";
@@ -17,9 +17,11 @@ import * as memoryConfig from "../src/core/memory/config.js";
 import * as globalMemory from "../src/core/memory/global.js";
 import { VexRouter } from "../src/core/vex/client.js";
 import { authenticateAcpAgent, inspectAcpAuth, logoutAcpAgent } from "../src/integrations/acp-auth.js";
-import { checkAcpInitCompatibility, spawnAcpFromDescriptor } from "../src/integrations/acp-process.js";
+import { checkAcpInitCompatibility, reserveAcpWorker, spawnAcpFromDescriptor } from "../src/integrations/acp-process.js";
 import { AcpRunner } from "../src/integrations/acp-runner.js";
+import { AgentRuntime } from "../src/integrations/agent-runtime.js";
 import { readAgyUsage, readCodexStatus } from "../src/integrations/agent-status.js";
+import { inspectCatalogAgents, verifyAgentHandshake } from "../src/integrations/install/installer.js";
 import * as models from "../src/integrations/models.js";
 import * as usage from "../src/integrations/usage.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
@@ -386,4 +388,257 @@ it("never shows incompatible agents as selectable in /models or allows selecting
   stdout.writes.length = 0;
   await submit("/manual gpt-6.2-sol");
   await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Unknown model 'gpt-6.2-sol'"));
+});
+
+it("cancels compatibility preflight cleanly and avoids probing unrelated agents in manual routing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pace-manual-probe-"));
+  tempDirs.push(dir);
+  const store = new PaceStore(dir);
+  const config = {
+    ...structuredClone(DEFAULT_CONFIG),
+    models: [
+      { agent: "codex", backend: "acp", model: "gpt-6.2-sol", efforts: ["high"] },
+      { agent: "agy", backend: "acp", model: "gemini-4-neon", efforts: ["high"] },
+    ],
+    defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "high" as const },
+  };
+
+  // 1. Manual single route targeting codex must ONLY probe codex (never agy)
+  const probedManual: string[] = [];
+  const manualSession = newSession(dir, "manual");
+  manualSession.route = { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "high" };
+  await new Orchestrator(store, {
+    checkCompatibility: async agent => {
+      probedManual.push(agent);
+      return { compatible: true };
+    },
+    run: async (_p, _cwd, route) => ({ result: "ok", completed: true, threadId: "t1", route }),
+  }, { choose: async () => { throw new Error("Vex not used in manual mode"); } })
+    .turn("Hello manual", manualSession, config, () => {});
+  expect(probedManual).toEqual(["codex"]);
+
+  // 2. Non-delegated manualWorkflow targeting agy must ONLY probe agy (never codex)
+  const probedWorkflow: string[] = [];
+  const wfSession = newSession(dir, "manual");
+  wfSession.route = { agent: "agy", backend: "acp", model: "gemini-4-neon", effort: "high" };
+  wfSession.manualWorkflow = {
+    shape: "single",
+    routes: { final: { agent: "agy", backend: "acp", model: "gemini-4-neon", effort: "high" } },
+  };
+  await new Orchestrator(store, {
+    checkCompatibility: async agent => {
+      probedWorkflow.push(agent);
+      return { compatible: true };
+    },
+    run: async (_p, _cwd, route) => ({ result: "ok", completed: true, threadId: "t2", route }),
+  }, { choose: async () => { throw new Error("Vex not used in non-delegated workflow"); } })
+    .turn("Hello wf", wfSession, config, () => {});
+  expect(probedWorkflow).toEqual(["agy"]);
+
+  // 3. Aborting signal cancels Orchestrator compatibility preflight cleanly without running prompts or misreporting incompatibility
+  const abortController = new AbortController();
+  const runCalled = vi.fn();
+  const preflightRunner: AgentRunner = {
+    checkCompatibility: async (_agent, signal) => {
+      expect(signal).toBe(abortController.signal);
+      abortController.abort(new Error("Turn aborted during compatibility check"));
+      signal?.throwIfAborted();
+      return { compatible: false, reason: "should not reach" };
+    },
+    run: runCalled,
+  };
+  await expect(
+    new Orchestrator(store, preflightRunner).turn("Cancel me", newSession(dir, "manual"), config, () => {}, abortController.signal),
+  ).rejects.toThrow(/Turn aborted/);
+  expect(runCalled).not.toHaveBeenCalled();
+
+  // 4. AgentRuntime.checkCompatibility forwards AbortSignal and respects pre-aborted signals cleanly
+  const abortedRuntime = new AbortController();
+  abortedRuntime.abort(new Error("Cancelled before probe"));
+  await expect(new AgentRuntime().checkCompatibility("codex", abortedRuntime.signal)).rejects.toThrow(/Cancelled before probe/);
+});
+
+it("blocks selecting unverified agents while ACP discovery is pending", async () => {
+  expect(models.isAgentSetupSelectable("codex", undefined)).toBe(false);
+  expect(models.isAgentSetupSelectable("agy", undefined)).toBe(false);
+  expect(models.isAgentSetupSelectable("codex", { agent: "codex", status: "unavailable", detail: "busy", login: "x", models: [], modes: [], capabilities: {} })).toBe(false);
+
+  vi.spyOn(memoryConfig, "loadMemory").mockResolvedValue({ state: "unconfigured" });
+  vi.spyOn(globalMemory, "loadGlobalMemory").mockResolvedValue({});
+  const savedConfig = {
+    ...structuredClone(DEFAULT_CONFIG),
+    models: [
+      { agent: "codex", backend: "acp", model: "gpt-6.2-sol", efforts: ["high"] },
+      { agent: "agy", backend: "acp", model: "gemini-4-neon", efforts: ["high"] },
+    ],
+    skillFolder: null,
+  };
+  vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue(savedConfig);
+  vi.spyOn(PaceStore.prototype, "listProjects").mockResolvedValue([]);
+  vi.spyOn(PaceStore.prototype, "saveChanges").mockResolvedValue();
+  vi.spyOn(PaceStore.prototype, "updateIdle").mockImplementation(async s => s);
+  vi.spyOn(VexRouter.prototype, "start").mockResolvedValue();
+  vi.spyOn(VexRouter.prototype, "close").mockResolvedValue();
+  vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
+  vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
+  vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
+  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([]);
+  vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
+  vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
+
+  let resolveCodex!: (setup: models.AgentSetup) => void;
+  let resolveAgy!: (setup: models.AgentSetup) => void;
+  vi.spyOn(models, "inspectAcp").mockImplementation(agent =>
+    new Promise(resolve => {
+      if (agent === "codex") resolveCodex = resolve;
+      else resolveAgy = resolve;
+    }),
+  );
+
+  const stdout = new Terminal();
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  const instance = render(<App onClear={() => {}} />, {
+    stdin,
+    stdout,
+    stderr: new PassThrough(),
+    interactive: true,
+    patchConsole: false,
+    alternateScreen: false,
+    maxFps: 1000,
+  });
+  instances.push(instance);
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+  await instance.waitUntilRenderFlush();
+
+  const submit = async (text: string) => {
+    stdin.write(text);
+    await instance.waitUntilRenderFlush();
+    stdin.write("\r");
+    await instance.waitUntilRenderFlush();
+  };
+
+  // While discovery is still pending, neither codex nor agy models appear selectable in /models or /manual
+  stdout.writes.length = 0;
+  await submit("/models");
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Refreshing native agent catalogs"));
+  const pendingUi = stdout.writes.join("");
+  expect(pendingUi).not.toContain("Codex/Sol 6.2");
+  expect(pendingUi).not.toContain("gpt-6.2-sol");
+  expect(pendingUi).not.toContain("gemini-4-neon");
+
+  stdin.write("\x1b");
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+  stdout.writes.length = 0;
+  await submit("/manual gpt-6.2-sol");
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("No models enabled"));
+
+  // Once discovery completes compatibly, verified models become selectable
+  resolveCodex({
+    agent: "codex",
+    status: "ready",
+    detail: "Pace-managed (2.13.0)",
+    login: "ACP authenticate",
+    version: "2.13.0",
+    installed: true,
+    compatiblePlatform: true,
+    compatibleProtocol: true,
+    compatibleVersion: true,
+    models: [{ agent: "codex", backend: "acp", model: "gpt-6.2-sol", efforts: ["high"] }],
+    modes: [],
+    capabilities: {},
+  });
+  resolveAgy({
+    agent: "agy",
+    status: "unavailable",
+    detail: "Not installed",
+    login: "agy acp --login",
+    installed: false,
+    compatiblePlatform: true,
+    compatibleProtocol: false,
+    compatibleVersion: false,
+    models: [],
+    modes: [],
+    capabilities: {},
+  });
+
+  stdout.writes.length = 0;
+  await submit("/models");
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Codex/Sol 6.2"));
+  expect(stdout.writes.join("")).not.toContain("gemini-4-neon");
+});
+
+it("handles ACP worker-limit failures gracefully across handshake verification, catalog, auth, discovery, and runner", async () => {
+  const paceHome = await mkdtemp(join(tmpdir(), "pace-worker-limit-"));
+  const binDir = await mkdtemp(join(tmpdir(), "pace-worker-bin-"));
+  tempDirs.push(paceHome, binDir);
+  const agyBin = join(binDir, "agy");
+  await writeFile(agyBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await chmod(agyBin, 0o755);
+
+  const leases = Array.from({ length: 4 }, () => reserveAcpWorker());
+  try {
+    const handshake = await verifyAgentHandshake("codex", {
+      baseDir: paceHome,
+      descriptor: {
+        agent: "codex",
+        ownership: "user-managed",
+        installed: true,
+        compatiblePlatform: true,
+        compatibleVersion: true,
+        executable: process.execPath,
+        args: ["fake.js"],
+      },
+    });
+    expect(handshake.ok).toBe(false);
+    expect(handshake.error).toMatch(/worker limit reached/i);
+
+    const catalog = await inspectCatalogAgents({
+      baseDir: paceHome,
+      resolveOptions: {
+        baseDir: paceHome,
+        pathEnv: binDir,
+        requireResolve: () => {
+          throw new Error("MODULE_NOT_FOUND");
+        },
+      },
+    });
+    const agyCatalog = catalog.find(s => s.entry.id === "agy")!;
+    expect(agyCatalog.ready).toBe(false);
+    expect(agyCatalog.detail).toMatch(/worker limit reached/i);
+
+    const setups = await models.readAgentSetup(process.cwd());
+    expect(setups.every(s => s.status === "unavailable" && s.models.length === 0)).toBe(true);
+    expect(setups.some(s => /worker limit reached/i.test(s.detail))).toBe(true);
+
+    const authInspect = await inspectAcpAuth("codex", process.cwd());
+    expect(authInspect.detail).toMatch(/worker limit reached/i);
+
+    const authLogin = await authenticateAcpAgent("codex", {});
+    expect(authLogin.ok).toBe(false);
+    expect(authLogin.message).toMatch(/worker limit reached/i);
+
+    const authLogout = await logoutAcpAgent("codex", process.cwd());
+    expect(authLogout.ok).toBe(false);
+    expect(authLogout.message).toMatch(/worker limit reached/i);
+
+    let runErr: unknown;
+    try {
+      await new AcpRunner("codex").run("Work", process.cwd(), { agent: "codex", backend: "acp", model: "gpt-6.2-sol" }, undefined, () => {});
+    } catch (error) {
+      runErr = error;
+    }
+    expect(runErr).toBeInstanceOf(AgentRunError);
+    expect((runErr as AgentRunError).message).toMatch(/worker limit reached/i);
+    expect((runErr as AgentRunError).failure).toMatchObject({
+      kind: "capacity",
+      confirmedNotExecuted: true,
+      interrupted: false,
+    });
+  } finally {
+    leases.forEach(release => release());
+  }
+
+  // Verify zero worker leases leaked when limit errors hit across all code paths
+  const freshLeases = Array.from({ length: 4 }, () => reserveAcpWorker());
+  freshLeases.forEach(release => release());
 });

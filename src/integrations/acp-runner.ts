@@ -315,9 +315,32 @@ export class AcpRunner implements AgentRunner {
   > {
     let prompt = rawPrompt;
     signal?.throwIfAborted();
-    const release = reserveAcpWorker();
+    let release: (() => void) | undefined;
     let child: ReturnType<AcpProcessFactory>;
-    try { child = this.processFactory(this.identity.agent as AcpAgent, project); } catch (error) { release(); throw error; }
+    try {
+      release = reserveAcpWorker();
+      child = this.processFactory(this.identity.agent as AcpAgent, project);
+    } catch (error) {
+      release?.();
+      const message = String(error instanceof Error ? error.message : error);
+      if (/worker limit reached/i.test(message)) {
+        return {
+          ok: false,
+          retry: false,
+          message,
+          accounting: { route: { ...route }, usageComplete: false },
+          failure: buildAcpFailureMetadata("capacity", {
+            promptDispatched: false,
+            confirmedNotExecuted: true,
+            hadPartialOutput: false,
+            hadToolExecution: false,
+            attempt,
+          }),
+          supportsLoadSession: false,
+        };
+      }
+      throw error;
+    }
     const ref = (id: string) => ({ ...this.identity, id });
     let activeSessionId = threadId;
     let phase: "setup" | "load" | "live" | "done" = "setup";

@@ -367,9 +367,10 @@ export async function verifyAgentHandshake(
     };
   }
 
-  const release = reserveAcpWorker();
+  let release: (() => void) | undefined;
   let child;
   try {
+    release = reserveAcpWorker();
     const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
       ...(options.resolveOptions?.pathEnv !== undefined ? { PATH: options.resolveOptions.pathEnv } : {}),
@@ -379,14 +380,14 @@ export async function verifyAgentHandshake(
       ? options.processFactory(agent, cwd, childEnv)
       : spawnAcpFromDescriptor(descriptor, cwd, childEnv, descriptor.sessionArgs ?? []);
   } catch (error) {
-    release();
+    release?.();
     return {
       ok: false,
       agent,
       ownership: descriptor.ownership,
       compatibleVersion: false,
       authMethods: [],
-      error: String(error),
+      error: String(error instanceof Error ? error.message : error),
     };
   }
 
@@ -1394,12 +1395,23 @@ export async function inspectCatalogAgents(
     });
     let handshake: HandshakeVerificationResult | undefined;
     if (checkHandshake && descriptor.installed && descriptor.compatiblePlatform) {
-      handshake = await verify(entry.id, {
-        cwd: options.cwd,
-        baseDir: options.baseDir,
-        descriptor,
-        signal: options.signal,
-      });
+      try {
+        handshake = await verify(entry.id, {
+          cwd: options.cwd,
+          baseDir: options.baseDir,
+          descriptor,
+          signal: options.signal,
+        });
+      } catch (error) {
+        handshake = {
+          ok: false,
+          agent: entry.id,
+          ownership: descriptor.ownership,
+          compatibleVersion: false,
+          authMethods: [],
+          error: String(error instanceof Error ? error.message : error),
+        };
+      }
     }
     const version = handshake?.version ?? descriptor.packageVersion;
     const compatibleVersion = handshake ? handshake.compatibleVersion : descriptor.compatibleVersion;

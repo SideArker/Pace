@@ -142,15 +142,20 @@ export class Orchestrator {
     const { skills, routingTurns } = preparedSkills;
     let { request } = preparedSkills;
     const rawEnabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
+    const catalogEnabled = rawEnabled.filter(model => validateCatalogEntry(model.agent).ok);
     const compatibilityCache = new Map<string, Promise<{ compatible: boolean; reason?: string }>>();
     const checkAgentCompatibility = (agent: string): Promise<{ compatible: boolean; reason?: string }> => {
+      signal?.throwIfAborted();
       let pending = compatibilityCache.get(agent);
       if (!pending) {
         pending = (async () => {
+          signal?.throwIfAborted();
           const catalog = validateCatalogEntry(agent);
           if (!catalog.ok) return { compatible: false, reason: catalog.reason };
           if (typeof this.runner.checkCompatibility === "function") {
-            return this.runner.checkCompatibility(agent);
+            const res = await this.runner.checkCompatibility(agent, signal);
+            signal?.throwIfAborted();
+            return res;
           }
           return { compatible: true };
         })();
@@ -159,13 +164,8 @@ export class Orchestrator {
       return pending;
     };
     const agentChecks = new Map<string, { compatible: boolean; reason?: string }>();
-    for (const agent of new Set(rawEnabled.map(model => model.agent))) {
-      agentChecks.set(agent, await checkAgentCompatibility(agent));
-    }
-    const incompatibleReasons = [...agentChecks.entries()]
-      .filter(([, res]) => !res.compatible && res.reason)
-      .map(([agent, res]) => `${agent}: ${res.reason}`);
-    const enabled = rawEnabled.filter(model => agentChecks.get(model.agent)?.compatible);
+    let enabled = catalogEnabled;
+    let incompatibleReasons: string[] = [];
     const savedTask = retainedTask(session);
     // Legacy data supplies evidence, never a guessed workflow or completed scout.
     if (!session.activeTask && savedTask) session.activeTask = savedTask;
@@ -265,6 +265,37 @@ export class Orchestrator {
     }
     let resolvedUsage = usageProviders;
     try {
+      const agentsToProbe = new Set<string>();
+      if (auto) {
+        for (const model of catalogEnabled) agentsToProbe.add(model.agent);
+      } else if (manualWorkflow) {
+        agentsToProbe.add(route.agent);
+        if (session.activeTask?.workflow?.mainRoute?.agent) {
+          agentsToProbe.add(session.activeTask.workflow.mainRoute.agent);
+        }
+        for (const selected of Object.values(manualWorkflow.routes)) {
+          if (selected === "vex") {
+            for (const model of automaticModels(catalogEnabled)) agentsToProbe.add(model.agent);
+          } else {
+            agentsToProbe.add(selected.agent);
+          }
+        }
+      } else {
+        agentsToProbe.add(route.agent);
+        if (!verifierTurn && intent !== "revise_plan") {
+          agentsToProbe.add(session.route.agent);
+        }
+      }
+      for (const agent of agentsToProbe) {
+        signal?.throwIfAborted();
+        agentChecks.set(agent, await checkAgentCompatibility(agent));
+      }
+      signal?.throwIfAborted();
+      incompatibleReasons = [...agentChecks.entries()]
+        .filter(([, res]) => !res.compatible && res.reason)
+        .map(([agent, res]) => `${agent}: ${res.reason}`);
+      enabled = catalogEnabled.filter(model => agentChecks.get(model.agent)?.compatible ?? true);
+
       if (!enabled.length)
         throw new Error(
           incompatibleReasons.length
