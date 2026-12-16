@@ -7,9 +7,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { atomicJson } from '../core/sessions.js';
 import { BASIC_MEMORY_VERSION, MEMORY_POLICY, memoryRoot, type MemoryConfig } from '../core/memory/config.js';
+import { registerMemoryBackend, type MemoryBackend, type MemoryBackendAdapter } from '../core/memory/backend.js';
 
 const exec = promisify(execFile);
-export type MemoryBackend = { call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>; close(): Promise<void>; diagnostics?: { provider: string; model: string; reranker: boolean } };
+export type { MemoryBackend };
 export async function verifyBasicMemoryScope(config: MemoryConfig): Promise<void> {
   const backend = JSON.parse(await readFile(join(config.configDirectory, 'config.json'), 'utf8'));
   const projects = backend.projects;
@@ -132,3 +133,13 @@ export async function connectBasicMemory(config: MemoryConfig, signal?: AbortSig
     async close() { signal?.removeEventListener('abort', abort); await close(); },
   };
 }
+
+export const basicMemoryBackend: MemoryBackendAdapter = {
+  connect: connectBasicMemory,
+  detect: detectBasicMemory,
+  install: installBasicMemory,
+  validate: validateBasicMemory,
+  configure: configureBasicMemory,
+};
+
+registerMemoryBackend(basicMemoryBackend);

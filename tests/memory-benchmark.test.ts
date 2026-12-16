@@ -16,11 +16,15 @@ import { preflight } from '../src/benchmark/preflight.js';
 import { hash, inventory } from '../src/benchmark/storage.js';
 import { familyComparisons, memorySummary } from '../src/benchmark/results.js';
 import type { AgentRunner } from "../src/core/agent.js";
+import { registerMemoryBackend } from '../src/core/memory/backend.js';
+import { basicMemoryBackend } from '../src/integrations/basic-memory.js';
 
 const backend = vi.hoisted(() => new Map<string, Map<string, string>>());
-vi.mock('../src/integrations/basic-memory.js', async original => ({ ...await original<typeof import('../src/integrations/basic-memory.js')>(),
-  detectBasicMemory: vi.fn(async () => ({ executable: '/mock/basic-memory' })), validateBasicMemory: vi.fn(async () => {}),
-  connectBasicMemory: vi.fn(async (config: { id: string; backendProject: string }) => {
+vi.mock('../src/integrations/basic-memory.js', async original => {
+  const actual = await original<typeof import('../src/integrations/basic-memory.js')>();
+  const detectBasicMemory = vi.fn(async () => ({ executable: '/mock/basic-memory' }));
+  const validateBasicMemory = vi.fn(async () => {});
+  const connectBasicMemory = vi.fn(async (config: { id: string; backendProject: string }) => {
     const notes = backend.get(config.id) ?? new Map<string, string>(); backend.set(config.id, notes);
     return { close: async () => {}, call: async (name: string, args: Record<string, any>) => {
       if (name === 'write_note') { notes.set(`pace/${args.title}`, args.content); return {}; }
@@ -29,10 +33,22 @@ vi.mock('../src/integrations/basic-memory.js', async original => ({ ...await ori
       if (name === 'list_memory_projects') return { projects: [{ name: config.backendProject }] };
       return {};
     } };
-  }),
-}));
+  });
+  return {
+    ...actual,
+    detectBasicMemory,
+    validateBasicMemory,
+    connectBasicMemory,
+    basicMemoryBackend: {
+      ...actual.basicMemoryBackend,
+      detect: detectBasicMemory,
+      validate: validateBasicMemory,
+      connect: connectBasicMemory,
+    },
+  };
+});
 let root: string;
-beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pace-memory-bench-test-')); backend.clear(); });
+beforeEach(async () => { registerMemoryBackend(basicMemoryBackend); root = await mkdtemp(join(tmpdir(), 'pace-memory-bench-test-')); backend.clear(); });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 it('previews Quick, Standard, Confirm and full-cycle with exact model counts without inference', async () => {
   const { pin, suite, suiteHash } = await dataset.memoryInputs();

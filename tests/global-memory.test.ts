@@ -30,7 +30,7 @@ it('defaults to absent, preserves disabled preferences, bounds UTF-8 bytes and r
 it('loads global-only settings in either repo without starting a backend and freezes them for the invocation', async () => {
   const base = await fixture(), project = join(base, 'repo'), other = join(base, 'other'); await mkdir(project); await mkdir(other);
   const config = await saveGlobalMemory({ enabled: true, content: 'Use Polish.' }, base, null);
-  const connect = vi.spyOn(backend, 'connectBasicMemory');
+  const connect = vi.spyOn(backend.basicMemoryBackend, 'connect');
   for (const path of [project, other]) {
     const session = newSession(path, 'manual'), runner = { run: vi.fn().mockResolvedValue({ completed: true, result: 'done' }) };
     await durableRunner(runner, new PaceStore(base), session, 'main', 'final', false).run('Task', path, { agent: 'codex', backend: 'acp' }, undefined, () => {}, undefined, 'main', [], 'limited', undefined, { recallQuery: 'Task' });
@@ -56,7 +56,7 @@ it('injects bounded global preferences once, preserves them on repo failure and 
   expect(JSON.stringify(inputs[2])).not.toContain('Prefer Polish.');
   const executable = join(base, 'missing-backend');
   const scope = { config: { version: 1 as const, id: randomUUID(), canonicalPath: base, backend: 'basic-memory' as const, backendVersion: '0.24.1' as const, backendProject: `pace-${randomUUID()}`, executable, configDirectory: join(base, 'backend'), dataDirectory: base, enabled: true, revision: randomUUID(), setup: 'ready' as const }, baseDir: base, sessionId: randomUUID(), taskId: 'task', attemptId: randomUUID(), role: 'main' as const, startedAt: new Date().toISOString() };
-  vi.spyOn(backend, 'connectBasicMemory').mockRejectedValue(Error('backend down'));
+  vi.spyOn(backend.basicMemoryBackend, 'connect').mockRejectedValue(Error('backend down'));
   const progress = vi.fn();
   await run('Repo failed', base, route, undefined, progress, undefined, 'main', [], 'limited', undefined, { global, scope, recallQuery: 'Task' });
   expect(JSON.stringify(inputs[3])).toContain('Prefer Polish.'); expect(progress).toHaveBeenCalledWith(expect.objectContaining({ kind: 'system', text: expect.stringContaining('unavailable') }));

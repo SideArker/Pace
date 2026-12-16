@@ -2,12 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, mkdir, readFile, realpath, rmdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { MemoryBackend } from '../../integrations/basic-memory.js';
+import { requireMemoryBackend, type MemoryBackend } from './backend.js';
 import { atomicJson, PaceStore } from '../sessions.js';
 import { MEMORY_POLICY, type MemoryConfig } from './config.js';
 import type { AgentRole, Session } from '../../shared/types.js';
 import { memoryPathsSchema, pathsInMemoryQuery, relatedMemoryPath } from './paths.js';
-const connectBasicMemory = async (...args: Parameters<typeof import('../../integrations/basic-memory.js').connectBasicMemory>) => (await import('../../integrations/basic-memory.js')).connectBasicMemory(...args);
+const connectDefaultMemory = (config: MemoryConfig, signal?: AbortSignal, timeoutMs?: number) => requireMemoryBackend().connect(config, signal, timeoutMs);
 
 export type MemoryScope = { config: MemoryConfig; baseDir: string; sessionId: string; taskId: string; attemptId: string; role: AgentRole; startedAt: string; projectPath?: string; branch?: string; commit?: string; paths?: string[]; recallQuery?: string };
 const sourceSchema = z.object({ sessionId: z.uuid(), taskId: z.string(), attemptId: z.uuid(), role: z.literal('main'), startedAt: z.string(), projectPath: z.string().optional(), branch: z.string().optional(), commit: z.string().optional() });
@@ -116,7 +116,7 @@ export class MemoryAccess {
   private paths: string[];
   private closed = false;
   private readonly signal: AbortSignal;
-  constructor(readonly scope: MemoryScope, private readonly connect = connectBasicMemory, signal?: AbortSignal) {
+  constructor(readonly scope: MemoryScope, private readonly connect = connectDefaultMemory, signal?: AbortSignal) {
     this.scope = structuredClone(scope);
     this.paths = memoryPathsSchema.parse(scope.paths ?? []);
     this.signal = AbortSignal.any([this.abort.signal, ...(signal ? [signal] : [])]);

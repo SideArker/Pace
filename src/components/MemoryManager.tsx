@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { BASIC_MEMORY_VERSION, memoryRoot, type MemoryState } from '../core/memory/config.js';
+import '../integrations/basic-memory.js';
 import { memorySetupService, type MemorySetupService } from '../core/memory/setup.js';
 import { GLOBAL_MEMORY_BYTES, type GlobalMemory } from '../core/memory/global.js';
 

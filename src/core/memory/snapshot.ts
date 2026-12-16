@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { exportMemory, memoryRecordSchema, memoryTransaction, noteText } from './access.js';
 import { MEMORY_POLICY, BASIC_MEMORY_VERSION, type MemoryConfig } from './config.js';
-import { connectBasicMemory } from '../../integrations/basic-memory.js';
+import { requireMemoryBackend } from './backend.js';
 import { PaceStore } from '../sessions.js';
 import { parseSession } from '../session-record.js';
 import type { Session } from '../../shared/types.js';
@@ -45,7 +45,7 @@ export async function importMemory(snapshotInput: unknown, config: MemoryConfig,
     sources.push(source);
   }
   validateSources(snapshot, sources);
-  const backend = await connectBasicMemory(config, signal);
+  const backend = await requireMemoryBackend().connect(config, signal);
   try {
     await memoryTransaction(config, async ledger => {
       for (const original of snapshot.records) {

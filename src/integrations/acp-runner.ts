@@ -16,6 +16,7 @@ import { artifactPrompt } from "../core/system/artifacts.js";
 import { globalMemoryPrompt } from "../core/memory/global.js";
 import { MemoryAccess } from "../core/memory/access.js";
 import { MEMORY_POLICY } from "../core/memory/config.js";
+import "./basic-memory.js";
 import { servePaceMemory } from "./pace-memory-mcp.js";
 import { reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
 import { acpContentText, acpToolPresentation } from "./acp-content.js";

@@ -3,18 +3,22 @@ import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicJson } from '../sessions.js';
 import { candidateMemory, loadMemory, memoryConfigPath, saveMemory, setMemoryEnabled, type MemoryConfig } from './config.js';
-import { configureBasicMemory, connectBasicMemory, detectBasicMemory, installBasicMemory, validateBasicMemory } from '../../integrations/basic-memory.js';
+import { requireMemoryBackend } from './backend.js';
 import { memoryWriterLocked, repairMemoryWriter } from './access.js';
 import { loadGlobalMemory, saveGlobalMemory } from './global.js';
 
 export const memorySetupService = {
-  load: loadMemory, detect: detectBasicMemory, install: installBasicMemory, toggle: setMemoryEnabled,
+  load: loadMemory,
+  detect: (base?: string, signal?: AbortSignal) => requireMemoryBackend().detect(base, signal),
+  install: (uv: string, base?: string, signal?: AbortSignal, onOutput?: (text: string) => void) => requireMemoryBackend().install(uv, base, signal, onOutput),
+  toggle: setMemoryEnabled,
   loadGlobal: loadGlobalMemory, saveGlobal: saveGlobalMemory,
   async check(config: MemoryConfig, signal?: AbortSignal, writeProbe = false) {
     try {
       if (await memoryWriterLocked(config)) throw new Error('Memory writer lock requires repair after verifying its process owner');
-      await validateBasicMemory(config.executable, signal);
-      const backend = await connectBasicMemory(config, signal, 60_000);
+      const adapter = requireMemoryBackend();
+      await adapter.validate(config.executable, signal);
+      const backend = await adapter.connect(config, signal, 60_000);
       const title = `pace-probe-${randomUUID()}`, identifier = `pace-setup/${title}`;
       let attemptedWrite = false;
       try {
@@ -34,7 +38,7 @@ export const memorySetupService = {
           } catch {
             // Cancellation may close the original transport. Delete only this owned probe.
             await backend.close();
-            const cleanup = await connectBasicMemory(config, AbortSignal.timeout(60_000), 60_000);
+            const cleanup = await adapter.connect(config, AbortSignal.timeout(60_000), 60_000);
             try { await cleanup.call('delete_note', { identifier }); }
             catch (error) { throw new Error(`Temporary probe ${identifier} could not be removed; user notes were preserved: ${String(error)}`); }
             finally { await cleanup.close(); }
@@ -54,7 +58,7 @@ export const memorySetupService = {
     const config = await candidateMemory(project, dataDirectory, executable, base);
     const file = await memoryConfigPath(project, base);
     await atomicJson(file + '.pending', { version: 1, config, startedAt: new Date().toISOString() });
-    await configureBasicMemory(config, signal, onOutput);
+    await requireMemoryBackend().configure(config, signal, onOutput);
     await memorySetupService.check(config, signal, true);
     signal?.throwIfAborted();
     await saveMemory(config, base, previous.config?.revision ?? null);
@@ -68,7 +72,7 @@ export const memorySetupService = {
     try { await memorySetupService.check(config, signal); }
     catch (error) {
       signal?.throwIfAborted();
-      const detected = await detectBasicMemory(base, signal);
+      const detected = await requireMemoryBackend().detect(base, signal);
       if (!detected.executable || detected.executable === config.executable) throw error;
       next = { ...config, executable: detected.executable, revision: randomUUID() };
       await memorySetupService.check(next, signal);

@@ -160,12 +160,12 @@ it('checks the real backend configuration before claiming a local provider or al
 });
 it('preserves ready settings after failed setup and repairs a moved runtime without changing the namespace', async () => {
   const f = await fixture(); await saveMemory(f.config, f.base);
-  vi.spyOn(basicMemory, 'configureBasicMemory').mockResolvedValue();
+  vi.spyOn(basicMemory.basicMemoryBackend, 'configure').mockResolvedValue();
   const check = vi.spyOn(memorySetupService, 'check').mockRejectedValue(new Error('cancelled probe'));
   await expect(memorySetupService.setup(f.project, join(f.root, 'candidate-notes'), '/candidate/basic-memory', f.base)).rejects.toThrow('cancelled probe');
   expect((await loadMemory(f.project, f.base)).config).toEqual(f.config);
   const broken = { ...f.config, executable: '/missing/basic-memory' }; await saveMemory(broken, f.base);
-  vi.spyOn(basicMemory, 'detectBasicMemory').mockResolvedValue({ executable: f.config.executable });
+  vi.spyOn(basicMemory.basicMemoryBackend, 'detect').mockResolvedValue({ executable: f.config.executable });
   check.mockRejectedValueOnce(new Error('runtime moved')).mockResolvedValueOnce();
   const repaired = await memorySetupService.repair(broken, f.base);
   expect(repaired).toMatchObject({ id: f.config.id, backendProject: f.config.backendProject, dataDirectory: f.config.dataDirectory, executable: f.config.executable });
@@ -178,7 +178,7 @@ it('denies side-role memory writes before opening the backend', async () => {
 });
 it('captures an existing validated checkpoint once and retracts all source stages on undo', async () => {
   const f = await fixture(); await saveMemory(f.config, f.base);
-  vi.spyOn(basicMemory, 'connectBasicMemory').mockImplementation(f.connect);
+  vi.spyOn(basicMemory.basicMemoryBackend, 'connect').mockImplementation(f.connect);
   f.session.attempts![0]!.memoryProvenance = { projectId: f.config.id, branch: 'main' };
   f.session.checkpoint = { createdAt: '2026-01-02', sourceTurnAt: 'source-turn', threadId: 'thread', route: { agent: "codex", backend: "acp" }, durationMs: 1,
     note: { complete: true, goal: 'Preserve ordering', constraints: [], findings: [{ file: 'queue.ts', detail: 'Ordering was verified in the source turn' }], changes: [], checks: [], unfinished: [], questions: [], risks: [] } };
