@@ -30,18 +30,34 @@ export function reserveAcpWorker(): () => void {
 }
 
 export async function stopAcp(child: ChildProcess, cancelled = false): Promise<void> {
+  const ownsGroup = Boolean(cancelled && child.pid && process.platform !== "win32" && child.spawnargs.length);
   const signal = (value: NodeJS.Signals) => {
-    if (cancelled && child.pid && process.platform !== "win32" && child.spawnargs.length) {
+    if (ownsGroup && child.pid) {
       // Only our detached worker is a process-group leader. Injected test processes need not be.
       try { process.kill(-child.pid, value); return; } catch { /* Already gone, or no owned group. */ }
     }
     if (child.exitCode === null && child.signalCode === null) child.kill(value);
   };
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit").catch(() => {});
-  signal("SIGTERM");
-  let timer: NodeJS.Timeout | undefined;
-  await Promise.race([exited, new Promise<void>(resolve => { timer = setTimeout(resolve, 1200); })]);
-  if (timer) clearTimeout(timer);
-  if (child.exitCode === null && child.signalCode === null) signal("SIGKILL");
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = once(child, "exit").catch(() => {});
+    signal("SIGTERM");
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([exited, new Promise<void>(resolve => { timer = setTimeout(resolve, 1200); })]);
+    if (timer) clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) signal("SIGKILL");
+  }
+  // Ensure any grandchild in our owned detached process group (e.g. codex-acp's native child holding
+  // a session lock) finishes exiting before the next session/load runs.
+  if (ownsGroup && child.pid) {
+    const deadline = Date.now() + 600;
+    const groupAlive = () => {
+      try { process.kill(-child.pid!, 0); return true; } catch { return false; }
+    };
+    while (groupAlive() && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    if (groupAlive()) {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* Already gone. */ }
+    }
+  }
 }

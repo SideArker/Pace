@@ -168,6 +168,9 @@ export class AcpRunner implements AgentRunner {
         const merged = mergeAcpState(priorState, replayDelta, { removedPlanIds: removed });
         await onProgress({ kind: "acpState", sessionId, state: merged, ...(removed ? { removedPlanIds: removed } : {}), merge: true });
       }
+      if (init.agentCapabilities?.sessionCapabilities?.close) {
+        await req(connection.agent.request(methods.agent.session.close, { sessionId })).catch(() => {});
+      }
       return { status: "session_reloaded", replayedUpdates };
     } catch {
       return { status: "failed", replayedUpdates };

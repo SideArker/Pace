@@ -66,7 +66,7 @@ export function recoveryDelayMs(policy: AcpResiliencePolicy, attempt: number): n
 const AUTH_PATTERN = /(?:authentication required|unauthenticated|unauthorized|not logged in|please log in|sign in|invalid[_ ]api[_ ]key|\b401\b|\b403\b)/i;
 const USAGE_LIMIT_PATTERN = /(?:usage|rate|quota|credit).{0,60}(?:limit|exhaust|exceed)|(?:limit|exhaust|exceed).{0,60}(?:usage|rate|quota|credit)|try again at .{1,30}(?:AM|PM)/i;
 const CAPACITY_PATTERN = /(?:model.{0,40}(?:at capacity|overloaded|unavailable)|(?:server|service).{0,30}(?:overloaded|at capacity)|(?:HTTP|status)\s*(?:429|503|529)\b|too many requests|temporarily unavailable)/i;
-const NETWORK_PATTERN = /(?:ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|EPIPE|ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|ConnectTimeoutError|socket hang up|fetch failed|broken pipe|network (?:error|unavailable|is unreachable|changed|change|offline)|internet connection|connection (?:error|lost|timed out|refused|reset|closed|dropped)|stream disconnected|DNS lookup|TLS handshake|SSL)/i;
+const NETWORK_PATTERN = /(?:ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|EPIPE|ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|ConnectTimeoutError|socket hang up|fetch failed|broken pipe|unexpected EOF|proxyconnect|http2:[^\n]*connection|network (?:error|unavailable|is unreachable|changed|change|offline)|internet connection|connection (?:error|lost|timed out|refused|reset|closed|dropped)|stream disconnected|DNS lookup|TLS handshake|SSL)/i;
 
 export function classifyAcpError(
   error: unknown,

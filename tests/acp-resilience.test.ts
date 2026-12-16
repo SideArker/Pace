@@ -15,7 +15,7 @@ import { createTurnRunner } from "../src/components/turn-runner.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
 import { PaceStore, newSession } from "../src/core/sessions.js";
-import { reserveAcpWorker } from "../src/integrations/acp-process.js";
+import { reserveAcpWorker, stopAcp } from "../src/integrations/acp-process.js";
 import type { Config } from "../src/shared/types.js";
 import { singleVex } from "./routing-fixture.js";
 
@@ -55,6 +55,9 @@ it("classifies ACP errors, timeout strings, and safe auto-retry boundaries truth
   expect(classifyAcpError(new Error("ACP request timed out"))).toBe("request_timeout");
   expect(classifyAcpError(new Error("ACP stream stalled without progress"))).toBe("stream_stall");
   expect(classifyAcpError(new Error("read ECONNRESET"))).toBe("network");
+  expect(classifyAcpError(new Error("unexpected EOF"))).toBe("network");
+  expect(classifyAcpError(new Error("proxyconnect tcp: dial tcp 127.0.0.1:443: EOF"))).toBe("network");
+  expect(classifyAcpError(new Error("http2: client connection lost"))).toBe("network");
   expect(classifyAcpError(new Error("HTTP 503 overloaded"))).toBe("capacity");
   expect(classifyAcpError(new Error("You've hit your usage limit"))).toBe("usage_limit");
   expect(classifyAcpError(Object.assign(new Error("Authentication required"), { code: -32000 }))).toBe("auth_required");
@@ -598,4 +601,54 @@ it("preserves prior ACP state on incomplete replay, respects explicit removals/n
   expect(acp?.userMessages?.u1?.content).toEqual([{ type: "text", text: "Hello" }]); // preserved!
   expect(acp?.info?.title).toBe("Original Title"); // late update ignored!
   expect(saved.attempts?.at(-1)?.observations.some(o => o.kind === "answer" && o.text.includes("Partial before stall"))).toBe(true);
+});
+
+it("closes reconciled sessions when session/close is advertised and drains detached worker process groups on stopAcp", async () => {
+  let closeCalls = 0;
+  const script = baseMockHeader(`
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } });
+    else if (req.method === "session/new") reply(req.id, { sessionId: "s-close", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/load") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/close") { process.stderr.write("METHOD:session/close\\n"); reply(req.id, {}); }
+    else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/prompt") { /* stall so reconcileSession runs */ }
+  `);
+  const runner = new AcpRunner("codex", () => {
+    const child = spawnMockAgent(script);
+    child.stderr!.setEncoding("utf8");
+    child.stderr!.on("data", (chunk: string) => {
+      for (const line of chunk.split("\n")) if (line === "METHOD:session/close") closeCalls++;
+    });
+    return child;
+  }, 2000, 4000, { streamIdleTimeoutMs: 50, streamStallKillMs: 110, reconcileTimeoutMs: 1000 });
+
+  await expect(runner.run("Check close", process.cwd(), route, undefined, () => {})).rejects.toMatchObject({
+    failure: { kind: "stream_stall", reconciliation: "session_reloaded" },
+  });
+  expect(closeCalls).toBe(1);
+
+  if (process.platform !== "win32") {
+    // Spawn a detached wrapper that forks a grandchild taking ~120ms to exit on SIGTERM,
+    // mimicking codex-acp's native child releasing a session lock after wrapper exit.
+    const child = spawn(process.execPath, ["-e", `
+      const { spawn } = require("node:child_process");
+      const gc = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 120)); setInterval(() => {}, 1000);"], { stdio: "ignore" });
+      process.stdout.write(String(gc.pid) + "\\n");
+      process.on("SIGTERM", () => process.exit(0));
+      setInterval(() => {}, 1000);
+    `], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    const grandchildPid = await new Promise<number>((resolve, reject) => {
+      let out = "";
+      child.stdout!.setEncoding("utf8");
+      child.stdout!.on("data", (c: string) => {
+        out += c;
+        if (out.includes("\n")) resolve(Number(out.trim()));
+      });
+      child.once("error", reject);
+    });
+    await stopAcp(child, true);
+    let alive = true;
+    try { process.kill(grandchildPid, 0); } catch { alive = false; }
+    expect(alive).toBe(false);
+  }
 });
