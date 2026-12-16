@@ -8,6 +8,7 @@ This directory holds the Stage P00 baseline, architecture audit, ACP protocol co
 - [01 · Repository Architecture Audit, Target Map & Rules (`00A` / `00B`)](01-architecture-audit-and-plan.md) — Module inventory, dependency graph, cycle and boundary violations, suspicious/dead-code classification, target folder map, migration plan, and enforceable component-first rules.
 - [02 · ACP Protocol-to-UI Coverage Matrix (`A01`)](02-acp-coverage-matrix.md) — Audited matrix across `@agentclientprotocol/sdk@2.12.1`, `@agentclientprotocol/codex-acp@2.13.0`, `agy acp@1.5.31`, runner, store, UI, remote, and tests.
 - [03 · Direct Native CLI & App Server Inventory (`A06`)](03-native-cli-inventory.md) — Exhaustive inventory of subprocesses, native agent calls, package dependencies, transitional data-only migrations, and P02–P11 exit criteria.
+- [04 · Quality Monitoring Baseline (`P05`–`P11`)](04-quality-baseline.md) — Blocking ESLint correctness rules, advisory ESLint/Knip/jscpd baseline counts, CI wiring, and tracked migration debt.
 
 ## Operational Guardrails
 

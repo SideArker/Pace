@@ -1,0 +1,16 @@
+{
+  "threshold": 100,
+  "minLines": 8,
+  "minTokens": 60,
+  "reporters": ["console"],
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/tools/**",
+    "**/benchmark/results/**",
+    "**/benchmark/reports/**",
+    "**/*.d.ts",
+    "tests/**"
+  ],
+  "path": ["src", "extensions/vscode/src"]
+}
