@@ -12,7 +12,7 @@ it('buffers notifications before session/new returns its ID', async () => {
   expect(state?.state.info?._meta).toEqual({ custom: 1 });
   expect(events).toContainEqual(expect.objectContaining({ kind: 'activity', category: 'thinking', detail: 'Initial thought' }));
   expect(state?.state.commands).toMatchObject([{ name: 'review', input: { hint: '<path>' } }]);
-  expect(events).toContainEqual({ kind: 'tasks', items: [{ text: 'Initial plan', completed: false }] });
+  expect(events).toContainEqual({ kind: 'tasks', items: [{ text: 'Initial plan', completed: false, priority: 'high', status: 'pending' }] });
 });
 
 it('retains state, tool payloads, multimodal output and isolated subagent traffic', async () => {
@@ -27,8 +27,8 @@ it('retains state, tool payloads, multimodal output and isolated subagent traffi
   expect(state.compactions.failed?.error).toBe('Compaction failed');
   expect(state.compactions.cancelled?.summary).toBeNull();
   expect(state.cursors.cursor).toMatchObject({ anchor: { type: 'agent_message', messageId: 'answer', position: 'after' } });
-  expect(events).toContainEqual({ kind: 'system', text: 'Agent elicitation completed: url-auth' });
-  expect(events.filter(e => e.kind === 'activity' && e.id === 'user:user').at(-1)).toMatchObject({ detail: 'User message' });
+  expect(events).toContainEqual({ kind: 'system', text: 'ACP unknown elicitation: elicitation/complete' });
+  expect(events.filter(e => e.kind === 'userMessage' && e.id === 'user').at(-1)).toMatchObject({ text: 'User message' });
   expect(state.subagents.child).toMatchObject({ title: 'Researcher', description: null });
   expect(state.messages.communication).toMatchObject({ recipientSessionId: 'child', content: [{ text: 'Please inspect' }, { text: ' this' }] });
   const tool = events.filter(e => e.kind === 'activity' && e.id === 'cmd').at(-1);

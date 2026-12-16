@@ -19,8 +19,8 @@ it('separates repeated replay from live text, tasks, usage and late updates', as
     const result = await runner().run('Continue', process.cwd(), route, 'saved-native-id', event => { events.push(event); });
     expect(result).toMatchObject({ result: 'Fresh answer', threadId: 'saved-native-id', agentSession: { agent: 'codex', backend: 'acp', id: 'saved-native-id' }, usageComplete: true, context: { tokens: 33 } });
     expect(result.usage).toEqual({ input_tokens: 33, cached_input_tokens: 20, cache_write_input_tokens: 3, output_tokens: 8, reasoning_output_tokens: 5 });
-    expect(events.filter(e => e.kind === 'tasks')).toEqual([{ kind: 'tasks', items: [{ text: 'Old task', completed: true }] }]);
-    expect(JSON.stringify(events)).not.toMatch(/OLD REPLAY|LATE|999/);
+    expect(events.filter(e => e.kind === 'tasks')).toEqual([{ kind: 'tasks', items: [{ text: 'Old task', completed: true, priority: 'medium', status: 'completed' }] }]);
+    expect(JSON.stringify(events.filter(e => e.kind !== "acpState"))).not.toMatch(/OLD REPLAY|LATE|999/);
     expect(events.filter(e => e.kind === 'message').at(-1)).toMatchObject({ text: 'Fresh answer' });
   }
 });

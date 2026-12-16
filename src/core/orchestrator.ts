@@ -645,7 +645,7 @@ export class Orchestrator {
       error = publicFailure(session, error);
       await finishFileEdits();
       if (error instanceof TransitionSaveError) throw error;
-      const cancelled = !!signal?.aborted;
+      const cancelled = !!signal?.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled";
       const previousFailure = session.turns.at(-1);
       const repeatedFailure = previousFailure?.failed && !previousFailure.cancelled && previousFailure.prompt === prompt;
       // A retry with no new edits can reuse the previous snapshot. Changed retries keep separate history.

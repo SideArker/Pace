@@ -5,7 +5,7 @@ it('keeps message identities, task replacements, tool failures and context with 
   const events: Progress[] = [];
   const result = await fixtureRunner('progress').run('Inspect', process.cwd(), acpRoute, undefined, event => { events.push(event); });
   expect(result.result).toBe('Second answer');
-  expect(events.filter(event => event.kind === 'tasks')).toEqual([{ kind: 'tasks', items: [{ text: 'Inspect fixture', completed: true }] }, { kind: 'tasks', items: [] }]);
+  expect(events.filter(event => event.kind === 'tasks')).toEqual([{ kind: 'tasks', items: [{ text: 'Inspect fixture', completed: true, priority: 'medium', status: 'completed' }] }, { kind: 'tasks', items: [] }]);
   expect(events).toContainEqual(expect.objectContaining({ kind: 'activity', id: 'command', category: 'command', title: 'Run check', completed: true, outcome: 'failure', detail: 'check failed' }));
   expect(events).toContainEqual(expect.objectContaining({ kind: 'activity', category: 'thinking', detail: 'PRIVATE_REASONING', completed: true }));
   expect(result.context).toMatchObject({ tokens: 33, windowTokens: 1000 });
@@ -63,11 +63,11 @@ it('replaces plans by ID and type, ignores unknown removals and retains other pl
   const events: Progress[] = [];
   await fixtureRunner('p0-plans').run('Plan', process.cwd(), acpRoute, undefined, e => { events.push(e); });
   expect(events.filter(e => e.kind === 'tasks').map(e => e.items)).toEqual([
-    [{ text: 'First task', completed: false }],
-    [{ text: 'First task', completed: false }, { text: 'Second task', completed: true }],
-    [{ text: 'Second task', completed: true }],
-    [{ text: 'Second task', completed: true }],
-    [{ text: 'Second task', completed: true }], [],
+    [{ text: 'First task', completed: false, priority: 'high', status: 'pending' }],
+    [{ text: 'First task', completed: false, priority: 'high', status: 'pending' }, { text: 'Second task', completed: true, priority: 'high', status: 'completed' }],
+    [{ text: 'Second task', completed: true, priority: 'high', status: 'completed' }],
+    [{ text: 'Second task', completed: true, priority: 'high', status: 'completed' }],
+    [{ text: 'Second task', completed: true, priority: 'high', status: 'completed' }], [],
   ]);
   expect(events.filter(e => e.kind === 'activity')).toMatchObject([
     { id: 'plan:first', detail: '# Plan\nFull plan', completed: false },

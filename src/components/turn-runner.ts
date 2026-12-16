@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { Config, Route, Session, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
+import { AgentRunError } from "../core/agent.js";
 import type { AgentRunner, Progress } from "../core/agent.js";
 import { Orchestrator, VexUnavailableError } from "../core/orchestrator.js";
 import { artifactLabel } from "../core/system/artifacts.js";
@@ -175,6 +176,8 @@ export function createTurnRunner({
             rememberSession(turnSession);
             if (activeSessionId.current === sessionId) setSession({ ...turnSession });
           }
+          if (progress.kind === "auth") setStatusFor(sessionId, `Agent authentication: ${progress.state}${progress.accounts.length ? ` — ${progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ")}` : ""}`);
+          if (progress.kind === "userMessage") addFor(sessionId, "you", progress.text, { sourceId: `turn-${turnId}-${progress.attemptId ?? "main"}-user-${progress.id}`, content: progress.content });
           if (progress.kind === "status") {
             setStatusFor(sessionId, progress.text);
             if (activeSessionId.current === sessionId) setSession({ ...turnSession });
@@ -303,7 +306,7 @@ export function createTurnRunner({
       const retryReason = error instanceof VexUnavailableError
         ? error.source === "connection" ? "network" : transientRetryReason(error)
         : isUsageLimitError(error) ? "usage" : transientRetryReason(error);
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled") {
         if (turnSession.deferredTurn?.prompt === text) {
           turnSession.deferredTurn = undefined;
           await store.saveChanges(turnSession, () => activeSessionId.current === sessionId).catch(() => {});

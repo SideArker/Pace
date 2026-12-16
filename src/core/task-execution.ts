@@ -123,6 +123,11 @@ export function durableRunner(
       if (!acceptingProgress) return;
       const event = recordPublicProgress(session, current(), raw);
       const attempt = current();
+      if (event.kind === "route") {
+        attempt.route = structuredClone(event.route);
+        if (role === "main") session.route = structuredClone(event.route);
+        if (role === "verifier" && session.verifier) session.verifier.route = structuredClone(event.route);
+      }
       if (event.kind === "process") return lease.registerChild(event.pid, event.worker).then(async () => { attempt.owner = structuredClone(lease.owner); await saveProgress(); });
       if (event.kind === "acpState") {
         (session.acpSessions ??= Object.create(null))[event.sessionId] = event.state;
@@ -182,12 +187,13 @@ export function durableRunner(
         acceptingProgress = false;
         error = publicFailure(session, error);
         const attempt = current();
-        attempt.status = signal?.aborted ? "cancelled" : "failed";
+        attempt.status = signal?.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled" ? "cancelled" : "failed";
         attempt.error = publicText(session, String(error));
         finishPublic(attempt);
         if (error instanceof AgentRunError) {
           attempt.usage = error.usage; attempt.knownUsage = error.accounting?.knownUsage ?? error.usage;
           attempt.usageComplete = error.accounting?.usageComplete ?? !!error.usage;
+          attempt.stopReason = error.accounting?.stopReason;
           attempt.threadId = error.accounting?.threadId ?? attempt.threadId; attempt.turnId = error.accounting?.turnId;
         }
         attempt.agentSession = rememberAgentSession(session, role, route, attempt.threadId, false);
@@ -208,6 +214,7 @@ export function durableRunner(
       execution = { ...execution, route: execution.route ?? route, result: publicText(session, execution.result) };
       finishPublic(attempt, execution.result);
       attempt.result = execution.result; attempt.threadId = execution.threadId ?? attempt.threadId; attempt.turnId = execution.turnId;
+      attempt.stopReason = execution.stopReason;
       attempt.usage = execution.usage; attempt.knownUsage = execution.knownUsage ?? execution.usage;
       attempt.usageComplete = execution.usageComplete ?? !!execution.usage;
       if (lastMessageObservation === undefined || attempt.observations[lastMessageObservation]?.text !== execution.result)

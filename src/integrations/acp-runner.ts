@@ -17,10 +17,11 @@ import { servePaceMemory } from "./pace-memory-mcp.js";
 import { reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
 import { acpContentText, acpToolPresentation } from "./acp-content.js";
 
-import { applyAcpState, newAcpState, patchAcp, acpSummary } from "./acp-state.js";
+import { mergeTool, effectiveRoute, configValue, stopMessage } from "./acp-semantics.js";
+import { applyAcpState, newAcpState, acpSummary } from "./acp-state.js";
 
 export function configValues(option: SessionConfigOption): SessionConfigSelectOption[] {
-  return option.type === "select" ? option.options.flatMap(item => "options" in item ? item.options : [item]) : [];
+  return option.type === "boolean" ? [{ value: "true", name: "On" }, { value: "false", name: "Off" }] : option.type === "select" ? option.options.flatMap(item => "options" in item ? item.options : [item]) : [];
 }
 
 /** Pinned ACP prompt usage excludes cache from input. Thought tokens are already in output. */
@@ -77,6 +78,8 @@ export class AcpRunner implements AgentRunner {
     let activeSessionId = threadId;
     let phase: "setup" | "load" | "live" | "done" = "setup";
     let usage: Usage | undefined;
+    let actualRoute = { ...route };
+    let stopReason: PromptResponse["stopReason"] | undefined;
     let context: Execution["context"];
     let failure: unknown;
     let promptEnded = false;
@@ -90,9 +93,25 @@ export class AcpRunner implements AgentRunner {
     const setupEvents: Progress[] = [];
     const sessionStates = new Map<string, ReturnType<typeof newAcpState>>();
     const childOwners = new Map<string, string>();
-    const childTools = new Map<string, ToolCallUpdate>();
+
     const childText = new Map<string, string>();
     const childContent = new Map<string, ContentBlock[]>();
+    const childWork = new Map<string, number>();
+    const childWasIdle = new Map<string, boolean>();
+    const lastChunkType = new Map<string, string>();
+    const chunkHeads = new Map<string, { id: string; explicit?: string | null }>();
+    let chunkIndex = 0;
+    const chunkId = (session: string, type: string, explicit?: string | null) => {
+      if (lastChunkType.get(session) !== type) { chunkHeads.delete(JSON.stringify([session, type])); lastChunkType.set(session, type); }
+      const key = JSON.stringify([session, type]);
+      const head = chunkHeads.get(key);
+      if (explicit !== undefined && explicit !== null) { chunkHeads.set(key, { id: explicit, explicit }); return explicit; }
+      if (head && head.explicit === undefined) return head.id;
+      const id = `anonymous:${turnId}:${chunkIndex++}`; chunkHeads.set(key, { id }); return id;
+    };
+    const chunkBoundary = (session: string) => {
+      for (const type of ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"]) chunkHeads.delete(JSON.stringify([session, type]));
+    };
     const sessionState = (id: string) => {
       if (!sessionStates.has(id)) sessionStates.set(id, newAcpState());
       return sessionStates.get(id)!;
@@ -109,8 +128,8 @@ export class AcpRunner implements AgentRunner {
       if (phase === "live") emit({ kind: "system", text });
       else if (phase !== "done") diagnostics.push(text);
     };
+    const elicitations = new Map<string, { id: string; url: string; completed: boolean; cancel?: () => void }>();
     const pending = new Set<() => void>();
-    let anonymousMessage = 0;
     let lastMessageId: string | undefined;
     let openMessageId: string | undefined;
     const plans = new Map<string, PlanUpdateContent>();
@@ -124,13 +143,13 @@ export class AcpRunner implements AgentRunner {
     };
     const publishPlans = () => {
       hasPlanState = true;
-      emit({ kind: "tasks", items: [...(legacyPlan ?? []), ...[...plans.values()].flatMap(plan => plan.type === "items" ? plan.entries.map(entry => ({ text: entry.content, completed: entry.status === "completed" })) : [])] });
+      emit({ kind: "tasks", items: [...(legacyPlan ?? []), ...[...plans.values()].flatMap(plan => plan.type === "items" ? plan.entries.map(entry => ({ text: entry.content, status: entry.status, priority: entry.priority, completed: entry.status === "completed" })) : [])] });
     };
     const publishMarkdown = (plan: PlanUpdateContent) => {
       if (plan.type === "markdown") emit({ kind: "activity", id: `plan:${plan.planId}`, category: "plan", title: "Plan", detail: plan.content, completed: false });
     };
     const toolData = new Map<string, ToolCallUpdate>();
-    const tools = new Map<string, { completed?: boolean; outcome?: "success" | "failure"; detail?: string; title: string; toolKind?: string; category: "command" | "files" | "tool" | "search" }>();
+
     let connection: ClientConnection | undefined;
     let memory: MemoryAccess | undefined;
     let memoryServer: Awaited<ReturnType<typeof servePaceMemory>> | undefined;
@@ -141,6 +160,10 @@ export class AcpRunner implements AgentRunner {
     const emitConnection = (event: Progress) => {
       if (phase === "live") emit(event);
       else if (phase !== "done") setupEvents.push(event);
+    };
+    const emitElicitation = (event: Progress) => {
+      if (phase === "live") emit(event);
+      else if (phase !== "done") updateChain = updateChain.then(() => onProgress(event)).then(() => {}).catch(error => { failure ??= error; });
     };
     const settleMessage = () => {
       if (openMessageId === undefined) return;
@@ -159,8 +182,9 @@ export class AcpRunner implements AgentRunner {
           if (update.sessionId === activeSessionId || (owner && owner !== params.sessionId)) { diagnostic("subagent_update", "invalid ownership"); return; }
           childOwners.set(update.sessionId, params.sessionId);
         }
-        if (applyAcpState(state, update)) {
-          emit({ kind: "acpState", sessionId: params.sessionId, state: structuredClone(state) });
+        const changed = applyAcpState(state, update);
+        if (changed) emit({ kind: "acpState", sessionId: params.sessionId, state: structuredClone(state) });
+        if (changed && !["plan", "plan_update", "plan_removed", "usage_update"].includes(update.sessionUpdate)) {
           if (update.sessionUpdate === "compaction_update" || update.sessionUpdate === "compaction_summary_chunk") {
             const item = state.compactions[update.compactionId]!;
             if (params.sessionId === activeSessionId && phase === "live" && update.sessionUpdate === "compaction_update") onCompacted?.(item.status, item.error);
@@ -170,35 +194,66 @@ export class AcpRunner implements AgentRunner {
             emit({ kind: "activity", id: `${params.sessionId}:communication:${item.messageId}`, category: "tool", title: `${item.senderSessionId ?? "Session"} → ${item.recipientSessionId ?? "Session"}`, detail: acpSummary(item.content), data: item, completed: false });
           } else if (update.sessionUpdate === "subagent_update") {
             const item = state.subagents[update.sessionId]!;
-            emit({ kind: "activity", id: `subagent:${item.sessionId}`, category: "tool", title: item.title ?? `Subagent ${item.sessionId}`, detail: [item.description, item.state ? JSON.stringify(item.state) : undefined].filter(Boolean).join("\n"), data: item, completed: false });
+            if (childWasIdle.get(item.sessionId) && item.state?.state !== "idle") childWork.set(item.sessionId, (childWork.get(item.sessionId) ?? 0) + 1);
+            childWasIdle.set(item.sessionId, item.state?.state === "idle");
+            emit({ kind: "activity", id: `subagent:${item.sessionId}:${childWork.get(item.sessionId) ?? 0}`, category: "tool", title: item.title ?? `Subagent ${item.sessionId}`, detail: [item.description, item.state ? JSON.stringify(item.state) : undefined].filter(Boolean).join("\n"), data: item, completed: item.state?.state === "idle", outcome: item.state?.state === "idle" && "stopReason" in item.state && ["error", "max_tokens", "max_turn_requests", "cancelled", "refusal"].includes(String(item.state.stopReason ?? "")) ? "failure" : undefined });
           } else if (update.sessionUpdate === "available_commands_update") {
             emit({ kind: "activity", id: `${params.sessionId}:commands`, category: "tool", title: "Agent commands", detail: state.commands!.map(command => `/${command.name}${command.input ? ` ${JSON.stringify(command.input)}` : ""} — ${command.description}`).join("\n"), completed: true });
+          }
+          if (params.sessionId === activeSessionId && (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update")) {
+            actualRoute = effectiveRoute(actualRoute, state.configOptions, state.currentModeId);
+            if (context) context = { ...context, model: actualRoute.model };
+            emit({ kind: "route", route: actualRoute });
           }
           if (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update") emit({ kind: "activity", id: `${params.sessionId}:configuration`, category: "tool", title: "Agent configuration", detail: [state.currentModeId ? `Mode: ${state.currentModeId}` : "", ...(state.configOptions ?? []).map(option => `${option.name}: ${option.currentValue}`)].filter(Boolean).join("\n"), completed: true });
           return;
         }
+        if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+          const main = params.sessionId === activeSessionId;
+          const key = JSON.stringify([params.sessionId, update.toolCallId]);
+          const data = mergeTool(toolData.get(key), update); toolData.set(key, data);
+          const toolKind = data.kind ?? "other";
+          const category = data.content?.some(item => item.type === "diff") || ["edit", "delete", "move"].includes(toolKind) ? "files" : toolKind === "execute" ? "command" : ["search", "fetch"].includes(toolKind) ? "search" : "tool";
+          if (update.sessionUpdate === "tool_call") chunkBoundary(params.sessionId);
+          if (main) {
+            settleThought();
+            if (update.sessionUpdate === "tool_call") { settleMessage(); }
+          }
+          emit({ kind: "activity", id: main ? update.toolCallId : `${params.sessionId}:tool:${update.toolCallId}`, category, title: main ? data.title ?? "Agent tool" : `[${params.sessionId}] ${data.title ?? "Agent tool"}`, toolKind, detail: acpToolPresentation(data), data,
+            completed: data.status === "completed" || data.status === "failed", outcome: data.status === "failed" ? "failure" : data.status === "completed" ? "success" : undefined });
+          return;
+        }
+        if (update.sessionUpdate === "user_message_chunk") {
+          const id = chunkId(params.sessionId, "user_message_chunk", update.messageId);
+          const prior = (state.userMessages ??= Object.create(null))[id];
+          const content = [...prior?.content ?? [], update.content];
+          state.userMessages![id] = { ...update, content };
+          emit({ kind: "acpState", sessionId: params.sessionId, state: structuredClone(state) });
+          if (params.sessionId === activeSessionId) emit({ kind: "userMessage", id, text: acpSummary(content), content });
+          else emit({ kind: "activity", id: `${params.sessionId}:user:${id}`, category: "tool", title: `[${params.sessionId}] User message`, detail: acpSummary(content), data: { content }, completed: false });
+          return;
+        }
+
         if (params.sessionId !== activeSessionId) {
-          const key = `${params.sessionId}:${"toolCallId" in update ? "tool" : update.sessionUpdate}:${"toolCallId" in update ? update.toolCallId : "messageId" in update ? update.messageId ?? update.sessionUpdate : update.sessionUpdate}`;
-          if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-            const tool = patchAcp(childTools.get(key), update); childTools.set(key, tool);
-            emit({ kind: "activity", id: key, category: "tool", title: `[${params.sessionId}] ${tool.title ?? "Agent tool"}`, toolKind: tool.kind ?? undefined, detail: acpToolPresentation(tool), data: tool, completed: tool.status === "completed" || tool.status === "failed", outcome: tool.status === "failed" ? "failure" : tool.status === "completed" ? "success" : undefined });
-          } else if (["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"].includes(update.sessionUpdate) && "content" in update) {
+          const key = `${params.sessionId}:${"toolCallId" in update ? "tool" : update.sessionUpdate}:${"toolCallId" in update ? update.toolCallId : "messageId" in update ? chunkId(params.sessionId, update.sessionUpdate, update.messageId) : update.sessionUpdate}`;
+          if (["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"].includes(update.sessionUpdate) && "content" in update) {
+            if (phase === "load") return;
             const text = (childText.get(key) ?? "") + acpContentText(update.content as ContentBlock); childText.set(key, text);
             childContent.set(key, [...childContent.get(key) ?? [], update.content as ContentBlock]);
             emit({ kind: "activity", id: key, category: update.sessionUpdate === "agent_thought_chunk" ? "thinking" : "tool", title: `[${params.sessionId}] ${update.sessionUpdate}`, detail: text, data: { ...update, content: childContent.get(key) }, completed: false });
           } else if (["plan", "plan_update", "plan_removed", "usage_update"].includes(update.sessionUpdate)) {
             emit({ kind: "activity", id: `${params.sessionId}:${"planId" in update ? update.planId : "plan" in update ? update.plan.planId : update.sessionUpdate}`, category: update.sessionUpdate === "usage_update" ? "tool" : "plan", title: `[${params.sessionId}] ${update.sessionUpdate}`, detail: JSON.stringify(update, null, 2), data: update, completed: update.sessionUpdate === "plan_removed" || update.sessionUpdate === "usage_update" });
-          } else if (update.sessionUpdate === "notice") emit({ kind: "system", text: `[${params.sessionId}] ${update.title} ${update.description ?? ""}` });
+          } else if (update.sessionUpdate === "notice") emit({ kind: "system", severity: update.severity, text: `[${update.severity}] [${params.sessionId}] ${update.title} ${update.description ?? ""}` });
           else diagnostic(update.sessionUpdate);
           return;
         }
         // Apply state even during replay. Only transcript events are gated by the live phase.
         if (update.sessionUpdate === "usage_update") {
-          if (Number.isFinite(update.used) && Number.isFinite(update.size)) context = { tokens: update.used, windowTokens: update.size, model: route.model };
+          if (Number.isFinite(update.used) && Number.isFinite(update.size)) context = { tokens: update.used, windowTokens: update.size, model: actualRoute.model, cost: state.usage?.cost };
           return;
         }
         if (update.sessionUpdate === "plan") {
-          legacyPlan = update.entries.map(entry => ({ text: entry.content, completed: entry.status === "completed" }));
+          legacyPlan = update.entries.map(entry => ({ text: entry.content, status: entry.status, priority: entry.priority, completed: entry.status === "completed" }));
           publishPlans();
           return;
         }
@@ -219,7 +274,7 @@ export class AcpRunner implements AgentRunner {
         }
         if (update.sessionUpdate === "agent_message_chunk" && (phase === "live" || (phase === "setup" && !threadId))) {
           settleThought();
-          const id = update.messageId ?? `answer-${anonymousMessage}`;
+          const id = chunkId(params.sessionId, "agent_message_chunk", update.messageId);
           const started = openMessageId !== id;
           if (started) settleMessage();
           openMessageId = id;
@@ -233,50 +288,34 @@ export class AcpRunner implements AgentRunner {
           if (thought?.id !== id) { settleThought(); settleMessage(); }
           thought = { id, text: (thought?.text ?? "") + acpContentText(update.content), content: [...thought?.content ?? [], update.content] };
           emit({ kind: "activity", id, category: "thinking", title: "Thinking", detail: thought.text, data: { content: thought.content }, completed: false });
-        } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-          settleThought();
-          const prior = tools.get(update.toolCallId);
-          const title = update.title ?? prior?.title ?? "Agent tool";
-          const toolKind = update.kind ?? prior?.toolKind ?? "other";
-          const hasDiff = update.content == null ? prior?.category === "files" : update.content.some(item => item.type === "diff");
-          const category = hasDiff ? "files" : toolKind === "execute" ? "command" : ["edit", "delete", "move"].includes(toolKind) ? "files" : ["search", "fetch"].includes(toolKind) ? "search" : "tool";
-          if (update.sessionUpdate === "tool_call") {
-            // A tool starts after the preceding prose; commit it before printing tool output.
-            settleMessage();
-            anonymousMessage++;
-          }
-          const data = patchAcp(toolData.get(update.toolCallId), Object.fromEntries(Object.entries(update).filter(([key, value]) => value !== null || !["kind", "status", "title", "content", "locations"].includes(key))) as ToolCallUpdate);
-          toolData.set(update.toolCallId, data);
-          const detail = acpToolPresentation(data);
-          const completed = update.status == null ? prior?.completed ?? false : update.status === "completed" || update.status === "failed";
-          const outcome = update.status == null ? prior?.outcome : update.status === "failed" ? "failure" as const : update.status === "completed" ? "success" as const : undefined;
-          tools.set(update.toolCallId, { title, toolKind, category, detail, completed, outcome });
-          emit({ kind: "activity", id: update.toolCallId, category, title, toolKind, detail, data, completed, outcome });
-        } else if (update.sessionUpdate === "notice") emit({ kind: "system", text: [update.title, update.description].filter(Boolean).join(" — ") });
-        else if (update.sessionUpdate === "user_message_chunk") {
-          if (phase === "live") {
-            const id = `user:${update.messageId ?? "message"}`;
-            const text = (childText.get(id) ?? "") + acpContentText(update.content); childText.set(id, text);
-            childContent.set(id, [...childContent.get(id) ?? [], update.content]);
-            emit({ kind: "activity", id, category: "tool", title: "Agent user message", detail: text, data: { ...update, content: childContent.get(id) }, completed: true });
-          }
-        } else if (update.sessionUpdate !== "agent_message_chunk" && update.sessionUpdate !== "agent_thought_chunk") diagnostic(update.sessionUpdate);
+        } else if (update.sessionUpdate === "notice") emit({ kind: "system", severity: update.severity, text: [`[${update.severity}] ${update.title}`, update.description].filter(Boolean).join(" — ") });
+        else if (update.sessionUpdate !== "agent_message_chunk" && update.sessionUpdate !== "agent_thought_chunk") diagnostic(update.sessionUpdate);
       };
     const clientApp = client({ name: "pace" })
       .onNotification(methods.client.session.update, ({ params }) => handleUpdate(params))
-      .onNotification(methods.client.elicitation.complete, ({ params }) => { emitConnection({ kind: "system", text: `Agent elicitation completed: ${params.elicitationId}` }); })
+      .onNotification(methods.client.elicitation.complete, ({ params }) => {
+        const item = elicitations.get(params.elicitationId);
+        if (!item) { diagnostic("elicitation/complete", "unknown elicitation"); return; }
+        if (item.completed) return;
+        item.completed = true;
+        emitElicitation({ kind: "questionResolved", id: item.id });
+        emitElicitation({ kind: "activity", id: item.id, category: "tool", title: "Elicitation completed", detail: item.url, completed: true, outcome: "success" });
+        item.cancel?.();
+      })
       .onNotification(methods.client.auth.statusUpdate, ({ params }) => {
         const known = ["authenticated", "unauthenticated", "not_required"].includes(params.state) ? params.state : "unknown";
+        emitConnection({ kind: "auth", state: known, accounts: params.accounts ?? [] });
         emitConnection({ kind: "system", text: `Agent authentication: ${known}${known === "unauthenticated" ? ". Open /agents to sign in." : ""}` });
       })
       .onNotification("*", ({ method }) => { diagnostic(method); })
       .onRequest("*", ({ method }) => { diagnostic(method); throw RequestError.methodNotFound(method); })
       .onRequest(methods.client.session.requestPermission, async ({ params }) => {
         if (phase !== "live" || (params.sessionId !== activeSessionId && !childOwners.has(params.sessionId)) || signal?.aborted) return { outcome: { outcome: "cancelled" } };
+        chunkBoundary(params.sessionId);
         handleUpdate({ sessionId: params.sessionId, update: { ...params.toolCall, sessionUpdate: "tool_call_update" } });
         settleThought();
         settleMessage();
-        anonymousMessage++;
+
         return new Promise(resolve => {
           const finish = (decision: ApprovalDecision) => {
             if (!pending.delete(cancel)) return;
@@ -289,11 +328,30 @@ export class AcpRunner implements AgentRunner {
         });
       })
       .onRequest(methods.client.elicitation.create, async ({ params }) => {
+        if (params.mode === "url" && typeof params.elicitationId === "string" && typeof params.url === "string") {
+          if (signal?.aborted || (!("requestId" in params) && (phase !== "live" || !("sessionId" in params) || typeof params.sessionId !== "string" || (params.sessionId !== activeSessionId && !childOwners.has(params.sessionId))))) return { action: "decline" };
+          const elicitationId = params.elicitationId;
+          if (elicitations.has(elicitationId)) return { action: "decline" };
+          const item = { id: `${turnId}:elicitation:${elicitationId}`, url: params.url, completed: false, cancel: undefined as (() => void) | undefined };
+          elicitations.set(elicitationId, item);
+          emitElicitation({ kind: "activity", id: item.id, category: "tool", title: "Elicitation awaiting user", detail: item.url, completed: false });
+          return new Promise(resolve => {
+            const finish = (accept: boolean) => {
+              if (!pending.delete(cancel)) return;
+              emitElicitation({ kind: "questionResolved", id: item.id });
+              if (!accept && !item.completed) { item.completed = true; emitElicitation({ kind: "activity", id: item.id, category: "tool", title: "Elicitation cancelled", detail: item.url, completed: true, outcome: "failure" }); }
+              resolve({ action: accept ? "accept" : "cancel" });
+            };
+            const cancel = () => finish(item.completed && phase !== "done");
+            item.cancel = cancel; pending.add(cancel);
+            emitElicitation({ kind: "question", id: item.id, message: `${params.message}\n${item.url}`, questions: [{ id: "open", header: "Agent URL", question: `Continue with ${item.url}?`, options: [{ label: "Continue", description: "Open the URL to complete the agent request" }], isOther: false, isSecret: false }], respond: answers => finish(answers.open?.answers.includes("Continue") ?? false) });
+          });
+        }
         if (phase !== "live" || params.mode !== "form" || (!("sessionId" in params) || typeof params.sessionId !== "string" || (params.sessionId !== activeSessionId && !childOwners.has(params.sessionId))) || signal?.aborted) return { action: "decline" };
         if (!isRecord(params.requestedSchema) || !isRecord(params.requestedSchema.properties)) return { action: "decline" };
         settleThought();
         settleMessage();
-        anonymousMessage++;
+
         const properties: Record<string, Record<string, unknown>> = Object.fromEntries(Object.entries(params.requestedSchema.properties).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1])));
         const required = Array.isArray(params.requestedSchema.required) ? params.requestedSchema.required : [];
         const questions: UserQuestion[] = Object.entries(properties).map(([id, field]) => {
@@ -383,10 +441,11 @@ export class AcpRunner implements AgentRunner {
       if (signal?.aborted) abort();
       if (child.pid) await onProgress({ kind: "process", pid: child.pid, worker: "acp" });
       const init = await request(agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, elicitation: { form: {} }, session: { compaction: {}, notices: {}, cursors: {} },
+        fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, elicitation: { form: {}, url: {} }, session: { compaction: {}, notices: {}, cursors: {} },
       } }));
       if (init.agentCapabilities?.auth?.status) {
         const auth = await request(agent.request(methods.agent.auth.status, {}));
+        emitConnection({ kind: "auth", state: ["authenticated", "unauthenticated", "not_required"].includes(auth.state) ? auth.state : "unknown", accounts: auth.accounts ?? [] });
         if (auth.state === "unauthenticated") throw new Error("Agent authentication required. Open /agents to sign in.");
       }
       const mcpServers: McpServer[] = [];
@@ -419,15 +478,14 @@ export class AcpRunner implements AgentRunner {
         await request(agent.request(methods.agent.session.setMode, { sessionId: activeSessionId, modeId }));
         initialState.currentModeId = modeId;
       }
-      let options = initialState.configOptions ?? [];
-      const selected: Record<string, string> = { ...(route.settings?.options ?? {}), model: route.model! };
+
+      const selected: Record<string, string | boolean> = { ...(route.settings?.options ?? {}), model: route.model! };
       if (route.effort) selected[this.identity.agent === "agy" ? "thought_level" : "reasoning_effort"] = route.effort;
       for (const [id, value] of Object.entries(selected)) {
-        const option = options.find(item => item.id === id);
-        if (!option || !configValues(option).some(item => item.value === value)) throw new Error(`ACP setting is unavailable: ${id}=${value}`);
-        const updated = await request(agent.request(methods.agent.session.setConfigOption, { sessionId: activeSessionId, configId: id, value }));
-        options = updated.configOptions;
-        initialState.configOptions = options;
+        const option: SessionConfigOption | undefined = initialState.configOptions?.find(item => item.id === id);
+        if (!option) throw new Error(`ACP setting is unavailable: ${id}=${value}`);
+        const updated: { configOptions: SessionConfigOption[] } = await request(agent.request(methods.agent.session.setConfigOption, { sessionId: activeSessionId, configId: id, value: configValue(option, value) }));
+        initialState.configOptions = updated.configOptions;
       }
       if (!memoryOptions?.disabled && (memoryOptions?.recallQuery || !threadId)) {
         const preferences = globalMemoryPrompt(memoryOptions?.global);
@@ -447,8 +505,9 @@ export class AcpRunner implements AgentRunner {
         ...await Promise.all(audio.map(async path => ({ type: "audio" as const, data: (await readFile(path)).toString("base64"), mimeType: ({ ".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".flac": "audio/flac", ".m4a": "audio/mp4" }[extname(path).toLowerCase()] ?? "application/octet-stream") }))),
         ...resources.map(uri => ({ type: "resource_link" as const, uri: new URL(uri).href, name: uri }))];
       await onProgress({ kind: "prompt", threadId: activeSessionId, input: content });
+      actualRoute = effectiveRoute(route, initialState.configOptions, initialState.currentModeId);
       phase = "live";
-      emit({ kind: "thread", text: activeSessionId }); emit({ kind: "route", route });
+      emit({ kind: "thread", text: activeSessionId }); emit({ kind: "route", route: actualRoute });
       for (const text of diagnostics.splice(0)) emit({ kind: "system", text });
       for (const event of setupEvents.splice(0)) emit(event);
       for (const [sessionId, snapshot] of sessionStates) emit({ kind: "acpState", sessionId, state: structuredClone(snapshot) });
@@ -469,28 +528,35 @@ export class AcpRunner implements AgentRunner {
         try { await delivered; } finally { steering.delete(delivered); }
       } });
       const result = await request(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId, prompt: content }), this.promptTimeout) as PromptResponse;
+      stopReason = result.stopReason;
       promptEnded = true;
       await Promise.allSettled([...steering]);
       usage = acpUsage(result.usage);
       if (usage) emit({ kind: "usage", usage });
       await updateChain;
-      if (signal?.aborted || result.stopReason === "cancelled") throw new Error("Agent turn cancelled");
+      if (signal?.aborted || result.stopReason === "cancelled") throw new Error(stopMessage.cancelled);
       if (failure) throw failure;
-      if (result.stopReason !== "end_turn") throw new Error(`ACP prompt stopped: ${result.stopReason}`);
+      if (result.stopReason !== "end_turn") throw new Error(stopMessage[result.stopReason]);
       if (isRecord(result._meta) && result._meta.error) throw new Error("ACP agent reported a failed turn");
       settleThought();
-      const final = lastMessageId ? messages.get(lastMessageId) ?? "" : "";
+      const final = lastMessageId !== undefined ? messages.get(lastMessageId) ?? "" : "";
       settleMessage();
       await updateChain;
-      return { result: final, completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, route, usage: agySteered ? undefined : usage, knownUsage: usage, usageComplete: !!usage && !agySteered, context };
+      return { result: final, completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, stopReason, route: actualRoute, usage: agySteered ? undefined : usage, knownUsage: usage, usageComplete: !!usage && !agySteered, context };
     } catch (error) {
+      if (phase !== "live") for (const event of setupEvents.splice(0)) if (event.kind === "auth") await onProgress(event);
       if (phase === "live" && !failure) {
         settleThought();
         settleMessage();
         await updateChain;
       }
-      throw new AgentRunError(String(error instanceof Error ? error.message : error), usage, context, { agentSession: activeSessionId ? ref(activeSessionId) : undefined, threadId: activeSessionId, turnId, route, knownUsage: usage, usageComplete: false });
+      throw new AgentRunError(String(error instanceof Error ? error.message : error), usage, context, { agentSession: activeSessionId ? ref(activeSessionId) : undefined, threadId: activeSessionId, turnId, route: actualRoute, stopReason, knownUsage: usage, usageComplete: false });
     } finally {
+      for (const item of elicitations.values()) if (!item.completed) {
+        item.completed = true;
+        emitElicitation({ kind: "activity", id: item.id, category: "tool", title: "Elicitation ended without completion", detail: item.url, completed: true, outcome: "failure" });
+      }
+      await updateChain;
       phase = "done";
       for (const cancel of [...pending]) cancel();
       signal?.removeEventListener("abort", abort);

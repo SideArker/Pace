@@ -65,7 +65,7 @@ export async function inspectAcp(agentName: "codex" | "agy", cwd = process.cwd()
         efforts: effort ? configValues(effort).map(item => item.value) : [],
         ...(effort?.type === "select" ? { defaultEffort: effort.currentValue } : {}),
         settings: Object.fromEntries(state.configOptions.filter(item => item.id !== "model").map(item => [item.id, {
-          id: item.id, values: configValues(item).map(option => option.value), ...(item.type === "select" ? { default: item.currentValue } : {}),
+          id: item.id, values: configValues(item).map(option => option.value), default: String(item.currentValue),
         }])),
       });
     }

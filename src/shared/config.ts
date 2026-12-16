@@ -56,7 +56,7 @@ export function isAgentIdentity(value: unknown): value is import("./types.js").A
 export function isNativeSettings(value: unknown): boolean {
   return isRecord(value) && (value.modeId === undefined || typeof value.modeId === "string") &&
     (value.profileId === undefined || typeof value.profileId === "string") &&
-    (value.options === undefined || isRecord(value.options) && Object.values(value.options).every(item => typeof item === "string"));
+    (value.options === undefined || isRecord(value.options) && Object.values(value.options).every(item => typeof item === "string" || typeof item === "boolean"));
 }
 export function isRoute(value: unknown): value is Route {
   return isAgentIdentity(value) && isRecord(value) &&
@@ -78,7 +78,7 @@ export function validRoute(route: Route, models: ModelOption[]): boolean {
   const option = models.find(item => sameAgent(item, route) && item.model === route.model);
   return !!option && (!route.effort || option.efforts.includes(route.effort)) &&
     (!route.settings?.options || Object.entries(route.settings.options).every(([id, value]) =>
-      Object.values(option.settings ?? {}).some(setting => setting.id === id && setting.values.includes(value))));
+      Object.values(option.settings ?? {}).some(setting => setting.id === id && setting.values.includes(String(value)))));
 }
 export function withModels(config: Config, models: ModelOption[]): Config {
   // Availability is transient; keep disabled/missing model preferences intact.

@@ -13,16 +13,18 @@ export type UserQuestion = { id: string; header: string; question: string; descr
 export type UserAnswers = Record<string, { answers: string[] }>;
 export type Progress = (
   | { kind: "acpState"; sessionId: string; state: import("../integrations/acp-state.js").AcpSessionState }
+  | { kind: "auth"; state: string; accounts: import("@agentclientprotocol/sdk/unstable").AuthAccount[] }
+  | { kind: "userMessage"; id: string; text: string; content: unknown[] }
   | { kind: "process"; pid: number; worker?: "acp" }
   | { kind: "prompt"; threadId: string; input: unknown[] }
   | { kind: "handoff"; text: string }
   | { kind: "steering"; steer?: (prompt: string) => Promise<void> }
-  | { kind: "status" | "error" | "thread" | "system"; text: string }
+  | { kind: "status" | "error" | "thread" | "system"; text: string; severity?: string }
   | { kind: "message"; text: string; id?: string; completed?: boolean; content?: unknown[] }
   | { kind: "route"; route: Route }
   | { kind: "usage"; usage: Usage }
   | { kind: "activity"; id: string; category: "thinking" | "command" | "files" | "tool" | "search" | "plan"; title: string; toolKind?: string; data?: unknown; detail?: string; completed: boolean; outcome?: "success" | "failure" }
-  | { kind: "tasks"; items: Pick<Task, "text" | "completed">[] }
+  | { kind: "tasks"; items: (Pick<Task, "text" | "completed"> & Pick<Partial<Task>, "priority" | "status">)[] }
   | { kind: "question"; id: string; message?: string; questions: UserQuestion[]; respond: (answers: UserAnswers) => void }
   | { kind: "questionResolved"; id: string }
   | { kind: "approval"; id: string; command: string; cwd?: string; reason?: string; toolCall?: unknown; network?: boolean; options?: { optionId: string; name: string; kind: string }[]; respond: (decision: ApprovalDecision) => void })
@@ -32,6 +34,7 @@ export type Execution = {
   threadId?: string;
   result: string;
   completed: boolean;
+  stopReason?: string;
   turnId?: string;
   route?: Route;
   knownUsage?: Usage;
@@ -40,7 +43,7 @@ export type Execution = {
   context?: ContextMeasurement;
 };
 export class AgentRunError extends Error {
-  constructor(message: string, readonly usage?: Usage, readonly context?: ContextMeasurement, readonly accounting?: { agentSession?: import("../shared/types.js").AgentSessionRef; threadId?: string; turnId?: string; route: Route; knownUsage?: Usage; usageComplete: boolean }) {
+  constructor(message: string, readonly usage?: Usage, readonly context?: ContextMeasurement, readonly accounting?: { agentSession?: import("../shared/types.js").AgentSessionRef; threadId?: string; turnId?: string; route: Route; stopReason?: string; knownUsage?: Usage; usageComplete: boolean }) {
     super(message);
     this.name = "Error";
   }

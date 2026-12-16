@@ -8,7 +8,7 @@ export type Usage = {
   reasoning_output_tokens: number;
 };
 export type AgentIdentity = { agent: string; backend: string };
-export type NativeSettings = { options?: Record<string, string>; modeId?: string; profileId?: string };
+export type NativeSettings = { options?: Record<string, string | boolean>; modeId?: string; profileId?: string };
 export type AgentSessionRef = AgentIdentity & { id: string };
 export type AgentSessionState = { ref: AgentSessionRef; settings?: NativeSettings; syncedThrough?: string; syncedAttempts?: string[] };
 export type ModelOption = AgentIdentity & {
@@ -26,7 +26,7 @@ export type ManualWorkflow = {
 };
 /** Transitional permissions for native Codex and Pace Bash, not a shared agent sandbox policy. */
 export type ApprovalMode = "full-access" | "request-approval" | "limited";
-export type Task = { id: string; text: string; completed: boolean; source: "user" | "agent" };
+export type Task = { status?: string; priority?: string; id: string; text: string; completed: boolean; source: "user" | "agent" };
 export type TurnActivity = {
   data?: unknown;
   category: "thinking" | "command" | "files" | "tool" | "search" | "plan";
@@ -40,6 +40,7 @@ export type TurnActivity = {
 export type ContextMeasurement = {
   tokens: number;
   windowTokens: number;
+  cost?: import("@agentclientprotocol/sdk/unstable").Cost | null;
   model?: string;
 };
 export type UsageDisplayMode = "smart" | "pinned" | "off";
@@ -63,7 +64,8 @@ export type Config = {
 };
 export type PublicEntry = {
   id: string; at: string; attemptId?: string; role: AgentRole;
-  kind: "message" | "activity" | "question" | "system";
+  kind: "message" | "user" | "activity" | "question" | "system";
+  severity?: string;
   text: string; content?: unknown[]; activity?: TurnActivity; streaming?: boolean;
 };
 export type TurnSummary = {
@@ -209,7 +211,7 @@ export type StageAttempt = {
   pricing?: import("../core/routing/pricing.js").PriceSnapshot;
   id: string; taskId: string; generation: number; stage: string; role: AgentRole;
   status: "pending" | "running" | "completed" | "failed" | "cancelled" | "awaiting_user";
-  route: Route; agentSession?: AgentSessionRef; threadId?: string; turnId?: string; startedAt: string; finishedAt?: string;
+  route: Route; agentSession?: AgentSessionRef; threadId?: string; turnId?: string; stopReason?: string; startedAt: string; finishedAt?: string;
   durationMs?: number; result?: string; error?: string; handoff?: string;
   usage?: Usage; knownUsage?: Usage; usageComplete?: boolean; estimatedCostUsd?: number; knownCostUsd?: number;
   observations: AttemptObservation[];

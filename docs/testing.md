@@ -121,3 +121,27 @@ npm test -- tests/acp-state.test.ts tests/acp-commands.test.ts tests/acp-content
 ```
 
 These are deterministic protocol fixtures and local persistence checks, not live Codex/AGY inference. They do not prove provider-specific emission of every optional event. The terminal describes media rather than playing audio or rendering image pixels. Native agent sign-in remains responsible for OAuth and credential storage. Client controls for child mutations, cursor navigation, fork/rewind and remote history editing are not added; announced child traffic is observational. ACP v1 has no rewind method. Prompt suggestions are not advertised and unknown extensions are diagnosed rather than interpreted.
+
+### ACP P1/P2 semantic corrections
+
+`acp-semantics.test.ts` checks the SDK v1 patch rules, shared main/child tool presentation, reusable child work states, interleaved session-message chunks and anonymous chunk boundaries. It also checks effective model configuration, cumulative session cost, all five prompt stop reasons, native JSON booleans, notice severity, account notifications and correlated URL elicitation completion. `streaming-transcript.test.ts` runs these events through the orchestrator and disk reload: plan priority/status, native user-message IDs, notice severity, cost and native cancellation survive; auth accounts remain ephemeral display data and are absent from stored conversations.
+
+The model and effort have dedicated route fields; other current config options synchronize generic route settings. Boolean options are discovered as On/Off choices, accept boolean route values (also textual `true`/`false`), and use JSON booleans for `session/set_config_option`, including remote route validation. Subagent `idle` finishes a work activity without deleting the child association; resumed work gets a new activity ID. `null` state clears confirmed activity. A URL elicitation must have a matching pending ID before `elicitation/complete` can complete it; unknown IDs produce diagnostics. URL requests are presented for user action and do not automatically launch a browser. Stop reasons are retained on attempts; limits and refusal remain unsuccessful task outcomes, while native cancellation remains cancellation even without a local abort signal. Refusal explains ACP's native history exclusion in the displayed error.
+
+The cumulative `usage_update.cost` is stored with session context and keeps its reported currency; it is not added as a per-turn charge. Tests use deterministic local ACP fixtures, not live inference or a live OAuth provider.
+
+| P1/P2 correction | Direct evidence |
+| --- | --- |
+| Nullable and omitted tool fields | `mergeTool` tests require preserved name/title/content for null, replacement by `[]`, and raw JSON null. |
+| Subagent work lifecycle | Running → idle → running → requires_action → null; new work activity ID, retained child association. |
+| Session message chunks | Interleaved message IDs, adjacent text concatenation, participant upsert after chunks, explicit content clear. |
+| Effective configuration | Native model update changes returned route/context; generic settings exclude dedicated model/effort; session route is synchronized. |
+| Usage cost and model | Cumulative USD amount and changed model survive runner output and disk reload. |
+| Prompt stop reasons | Parameterized checks cover end_turn, max_tokens, max_turn_requests, refusal and cancelled; cancellation also goes through the real turn path. |
+| Shared tools | Identical calls and nullable/empty updates on the root and child assert the same category, payload and completion rules. |
+| Notice severity | Warning remains present in progress and saved public transcript. |
+| Plan metadata | Legacy and ID-based plans retain priority and complete status through task updates and reload. |
+| Auth accounts | Typed notification includes display fields; saved conversations exclude the account's test email. |
+| Elicitation completion | Matching URL request closes its question and activity, including request-scoped elicitation before session setup; unknown ID is diagnosed. |
+| User history | Distinct message IDs and cumulative chunks become user entries and reload as user lines. |
+| Boolean config | True/false reach the native setter as JSON booleans; catalog advertises both values; remote schema accepts them. |

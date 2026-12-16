@@ -1,8 +1,11 @@
-import type { AvailableCommand, CompactionUpdate, ContentBlock, CursorUpdate, SessionConfigOption, SessionInfoUpdate, SessionMessage, SessionUpdate, SubagentUpdate } from '@agentclientprotocol/sdk/unstable';
+import type { UsageUpdate, ContentChunk, Plan, PlanUpdateContent, AvailableCommand, CompactionUpdate, ContentBlock, CursorUpdate, SessionConfigOption, SessionInfoUpdate, SessionMessage, SessionUpdate, SubagentUpdate } from '@agentclientprotocol/sdk/unstable';
 import { acpContentText } from './acp-content.js';
 
 export type AcpSessionState = {
   configOptions?: SessionConfigOption[]; currentModeId?: string;
+  usage?: UsageUpdate;
+  userMessages?: Record<string, Omit<ContentChunk, "content"> & { content: ContentBlock[] }>;
+  plan?: Plan; plans?: Record<string, PlanUpdateContent>;
   commands?: AvailableCommand[]; info?: SessionInfoUpdate;
   compactions: Record<string, CompactionUpdate>;
   subagents: Record<string, SubagentUpdate>;
@@ -17,6 +20,10 @@ export function patchAcp<T extends object>(prior: T | undefined, patch: Partial<
 }
 export function applyAcpState(state: AcpSessionState, update: SessionUpdate): boolean {
   switch (update.sessionUpdate) {
+    case 'usage_update': state.usage = patchAcp(state.usage, update); break;
+    case 'plan': state.plan = update; break;
+    case 'plan_update': (state.plans ??= Object.create(null))[update.plan.planId] = update.plan; break;
+    case 'plan_removed': if (state.plans) delete state.plans[update.planId]; break;
     case 'config_option_update': state.configOptions = update.configOptions; break;
     case 'current_mode_update': state.currentModeId = update.currentModeId; break;
     case 'available_commands_update': state.commands = update.availableCommands; break;
@@ -41,4 +48,4 @@ export function applyAcpState(state: AcpSessionState, update: SessionUpdate): bo
   }
   return true;
 }
-export const acpSummary = (content?: ContentBlock[] | null) => (content ?? []).map(acpContentText).join('\n');
+export const acpSummary = (content?: ContentBlock[] | null) => (content ?? []).map((block, index, blocks) => `${index && (block.type !== 'text' || blocks[index - 1]?.type !== 'text') ? '\n' : ''}${acpContentText(block)}`).join('');

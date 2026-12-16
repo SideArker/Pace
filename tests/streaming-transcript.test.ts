@@ -252,3 +252,28 @@ it('persists ACP session state, full tool data and multimodal content through th
   expect(transcript.find(entry => entry.kind === 'message')?.content).toMatchObject([{ type: 'image', data: 'aGVsbG8=' }, { type: 'audio' }, { type: 'resource_link' }]);
   expect(linesFromSession(loaded, 1, p => p).lines.some(line => line.text.includes('[Image: image/png]'))).toBe(true);
 });
+
+it('reloads effective ACP state, notice severity, full plan entries and user message IDs without saving accounts', async () => {
+  const env = await fixture();
+  env.session.route = acpRoute; env.config.defaultRoute = acpRoute; env.config.models = [{ ...acpRoute, efforts: [] }];
+  const acp = fixtureRunner('p12-events'); env.runner.run = (...args) => acp.run(...args);
+  expect(await env.runTurn('Work', env.session, env.config)).toBe(true);
+  const loaded = (await env.store.load(env.root, env.session.id))!;
+  expect(loaded.tasks).toMatchObject([{ priority: 'high', status: 'in_progress' }, { priority: 'low', status: 'pending' }]);
+  const entries = loaded.turns.at(-1)?.publicTranscript ?? [];
+  expect(entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['First user', 'Second user']);
+  expect(entries.find(e => e.kind === 'system' && e.text.includes('Notice'))?.severity).toBe('warning');
+  expect(loaded.acpSessions?.['native-session']?.usage?.cost).toEqual({ amount: 1.25, currency: 'USD' });
+  expect(JSON.stringify(loaded)).not.toContain('PRIVATE_ACCOUNT');
+  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.role === 'you').map(line => line.text)).toContain('First user');
+});
+
+it('persists native cancellation as cancelled even without a local AbortSignal', async () => {
+  const env = await fixture();
+  env.session.route = acpRoute; env.config.defaultRoute = acpRoute; env.config.models = [{ ...acpRoute, efforts: [] }];
+  const acp = fixtureRunner('p12-stop-cancelled'); env.runner.run = (...args) => acp.run(...args);
+  expect(await env.runTurn('Work', env.session, env.config)).toBe(false);
+  const loaded = (await env.store.load(env.root, env.session.id))!;
+  expect(loaded.turns.at(-1)?.cancelled).toBe(true);
+  expect(loaded.attempts?.find(attempt => attempt.role === 'main')).toMatchObject({ status: 'cancelled', stopReason: 'cancelled' });
+});

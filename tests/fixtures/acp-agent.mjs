@@ -4,6 +4,7 @@ let promptId;
 let sessionId = process.argv[3] || 'native-session';
 let mcpServers = [];
 let selectedMode;
+const configRequests = [];
 const modes = { currentModeId: 'native', availableModes: ['native', 'read-only', 'workspace-write', 'agent-full-access', 'permission-profile:user-profile', 'permission-profile:benchmark-profile'].map(id => ({ id, name: id })) };
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const reply = (id, result) => send({ id, result });
@@ -12,9 +13,12 @@ const options = [
   { id: 'model', name: 'Model', type: 'select', currentValue: 'same-model', options: [{ value: 'same-model', name: 'Same' }] },
   { id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] },
 ];
+if (scenario === 'p12-boolean') options.push({ id: 'flag', name: 'Flag', type: 'boolean', currentValue: false });
 const usage = { inputTokens: 10, cachedReadTokens: 20, cachedWriteTokens: 3, outputTokens: 8, thoughtTokens: 5, totalTokens: 41 };
 createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
+  if (request.id === 'url' && scenario === 'p12-setup-url') { send({ method: 'elicitation/complete', params: { elicitationId: 'url-test' } }); reply(promptId, { protocolVersion: 1, agentCapabilities: { loadSession: true } }); return; }
+  if (request.id === 'url') { send({ method: 'elicitation/complete', params: { elicitationId: 'url-test' } }); reply(promptId, { stopReason: 'end_turn', usage }); return; }
   if (request.id === 'permission') {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(request.result) } });
     reply(promptId, { stopReason: 'end_turn', usage }); return;
@@ -24,6 +28,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     reply(promptId, { stopReason: 'end_turn' }); return;
   }
   if (request.method === 'initialize') {
+    if (scenario === 'p12-setup-url') { promptId = request.id; send({ id: 'url', method: 'elicitation/create', params: { mode: 'url', requestId: request.id, elicitationId: 'url-test', url: 'https://example.com/auth', message: 'Sign in' } }); return; }
     if (scenario === 'timeout') return;
     if (scenario === 'exit') { process.exit(9); }
     if (scenario === 'malformed') { process.stdout.write('not json\n'); return; }
@@ -64,11 +69,34 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
     if (scenario === 'load-cancel') return;
     reply(request.id, { configOptions: options, modes });
-  } else if (request.method === 'session/set_config_option') reply(request.id, { configOptions: options });
+  } else if (request.method === 'session/set_config_option') { configRequests.push(request.params); if (scenario === 'p12-boolean') options.find(o => o.id === request.params.configId).currentValue = request.params.value; reply(request.id, { configOptions: options }); }
   else if (request.method === 'session/set_mode') { selectedMode = request.params.modeId; reply(request.id, {}); }
   else if (request.method === '_session/steering') reply(request.id, { outcome: request.params._meta?.steering?.idleBehavior === 'promptRequired' ? 'promptRequired' : 'startedNewTurn' });
   else if (request.method === 'session/cancel') reply(promptId, { stopReason: 'cancelled' });
   else if (request.method === 'session/prompt') {
+    if (scenario.startsWith('p12-stop-')) { reply(request.id, { stopReason: scenario.slice('p12-stop-'.length), usage }); return; }
+    if (scenario === 'p12-url') { promptId = request.id; send({ id: 'url', method: 'elicitation/create', params: { mode: 'url', sessionId, elicitationId: 'url-test', url: 'https://example.com/auth', message: 'Sign in' } }); return; }
+    if (scenario === 'p12-boolean') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(configRequests) } }); reply(request.id, { stopReason: 'end_turn', usage }); return; }
+    if (scenario === 'p12-events') {
+      update({ sessionUpdate: 'subagent_update', sessionId: 'child', state: { state: 'running' } });
+      for (const owner of [sessionId, 'child']) {
+        send({ method: 'session/update', params: { sessionId: owner, update: { sessionUpdate: 'tool_call', toolCallId: 'same', title: 'Run', name: 'shell', kind: 'execute', content: [{ type: 'content', content: { type: 'text', text: 'Before' } }] } } });
+        send({ method: 'session/update', params: { sessionId: owner, update: { sessionUpdate: 'tool_call_update', toolCallId: 'same', name: null, title: null, kind: null, content: null, rawOutput: null, status: 'completed' } } });
+        send({ method: 'session/update', params: { sessionId: owner, update: { sessionUpdate: 'tool_call_update', toolCallId: 'same', content: [] } } });
+      }
+      for (const state of [{ state: 'idle', stopReason: 'end_turn' }, { state: 'running' }, { state: 'requires_action' }, null]) update({ sessionUpdate: 'subagent_update', sessionId: 'child', state });
+      for (const [messageId, text] of [['one', 'Hello '], ['one', 'world'], ['two', 'Other'], ['one', '!']]) update({ sessionUpdate: 'session_message_chunk', messageId, content: { type: 'text', text } });
+      update({ sessionUpdate: 'session_message', messageId: 'one', senderSessionId: sessionId, recipientSessionId: 'child' });
+      for (const [messageId, text] of [[null, 'A'], ['named', 'B'], [null, 'C']]) send({ method: 'session/update', params: { sessionId: 'child', update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } } } });
+      update({ sessionUpdate: 'config_option_update', configOptions: [{ ...options[0], currentValue: 'changed-model' }] });
+      update({ sessionUpdate: 'usage_update', used: 40, size: 1000, cost: { amount: 1.25, currency: 'USD' } });
+      update({ sessionUpdate: 'notice', severity: 'warning', title: 'Notice' });
+      send({ method: 'auth/status_update', params: { state: 'authenticated', accounts: [{ label: 'Provider', active: true, email: 'PRIVATE_ACCOUNT' }] } });
+      for (const [messageId, text] of [['u1', 'First '], ['u1', 'user'], ['u2', 'Second user']]) update({ sessionUpdate: 'user_message_chunk', messageId, content: { type: 'text', text } });
+      update({ sessionUpdate: 'plan', entries: [{ content: 'Work', priority: 'high', status: 'in_progress' }] });
+      update({ sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'p', entries: [{ content: 'Next', priority: 'low', status: 'pending' }] } });
+      reply(request.id, { stopReason: 'end_turn', usage }); return;
+    }
     if (scenario === 'p1-events') {
       update({ sessionUpdate: 'config_option_update', configOptions: [{ ...options[0], currentValue: 'new-model' }] });
       update({ sessionUpdate: 'current_mode_update', currentModeId: 'read-only' });

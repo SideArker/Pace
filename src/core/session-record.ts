@@ -88,7 +88,7 @@ function isProjection(value: unknown): boolean {
 }
 function isPublicTranscript(value: unknown): boolean {
   return Array.isArray(value) && value.every(item => isRecord(item) && text(item.id) && typeof item.at === "string" && role(item.role) &&
-    ["message", "activity", "question", "system"].includes(String(item.kind)) && typeof item.text === "string" && optionalText(item.attemptId) &&
+    ["message", "user", "activity", "question", "system"].includes(String(item.kind)) && typeof item.text === "string" && optionalText(item.attemptId) &&
     (item.streaming === undefined || typeof item.streaming === "boolean") && (item.activity === undefined || isRecord(item.activity) &&
       ["thinking", "command", "files", "tool", "search", "plan"].includes(String(item.activity.category)) && typeof item.activity.text === "string" && optionalText(item.activity.toolKind) && optionalText(item.activity.detail) &&
       (item.activity.outcome === undefined || ["success", "failure"].includes(String(item.activity.outcome))) &&
