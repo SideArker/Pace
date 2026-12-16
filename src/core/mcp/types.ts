@@ -20,6 +20,7 @@ export type McpAuthStatus =
   | "env_configured"
   | "env_missing"
   | "oauth_authenticated"
+  | "oauth_expired"
   | "auth_required";
 
 export type McpVerificationStatus =
@@ -34,9 +35,13 @@ export type McpVerificationState = {
   tools?: string[];
   detail?: string;
   checkedAt?: string;
+  /** Config fingerprint at the time of verification so edits invalidate stale results. */
+  fingerprint?: string;
 };
 
 export type McpServerRecord = {
+  /** Stable unique identity used to bind credentials (never just the server name). */
+  id: string;
   name: string;
   enabled: boolean;
   scope: McpServerScope;
@@ -50,19 +55,30 @@ export type McpServerRecord = {
   updatedAt: string;
 };
 
+export type McpCredentialBinding = {
+  serverId: string;
+  transportType: McpTransportType;
+  /** Canonical endpoint fingerprint (origin + path + query for HTTP/SSE; executable for stdio). */
+  endpoint: string;
+};
+
 export type McpOAuthTokensRecord = {
   access_token: string;
   token_type: string;
   refresh_token?: string;
   expires_in?: number;
+  /** Absolute epoch ms when access_token expires (derived from obtainedAt + expires_in * 1000). */
+  expiresAt?: number;
   scope?: string;
   obtainedAt?: number;
   issuer?: string;
 };
 
 export type McpCredentialRecord = {
+  binding?: McpCredentialBinding;
   oauthTokens?: McpOAuthTokensRecord;
   oauthClient?: Record<string, unknown>;
+  oauthDiscovery?: Record<string, unknown>;
   /** Sensitive stdio environment values stored strictly in 0600 credentials file. */
   envSecrets?: Record<string, string>;
   /** Optional secret HTTP/SSE headers stored strictly in 0600 credentials file. */
@@ -79,12 +95,16 @@ export type McpCredentialsFile = {
   credentials: Record<string, McpCredentialRecord>;
 };
 
+export type McpAgentCompatibilityStatus = "supported" | "unsupported" | "unknown";
+
 export type McpAgentCompatibility = {
+  status: McpAgentCompatibilityStatus;
   supported: boolean;
   reason?: string;
 };
 
 export type McpServerView = {
+  id?: string;
   name: string;
   enabled: boolean;
   owner: "pace" | "codex-config";
@@ -95,6 +115,10 @@ export type McpServerView = {
   authStatus: McpAuthStatus;
   verification: McpVerificationState;
   migratedFrom?: "codex";
+  /** Set when a Codex config.toml entry with the same name shadows Pace's ACP entry on Codex. */
+  codexNativeCollision?: "enabled" | "disabled";
+  /** Stable fingerprint of config fields that affect runtime connectivity/auth. */
+  fingerprint?: string;
   compatibility: Record<AgentName, McpAgentCompatibility>;
 };
 
@@ -105,5 +129,6 @@ export type McpMigrationResult = {
   skippedExisting: string[];
   skippedReserved: string[];
   needsReauth: string[];
+  unsupportedOptions: Record<string, string[]>;
   warnings: string[];
 };

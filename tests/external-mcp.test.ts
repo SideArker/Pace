@@ -38,7 +38,7 @@ async function fixture() {
   return { paceHome, codexHome, pace };
 }
 
-it('serves Pace-owned MCP help, validation errors, and exit codes without calling native codex mcp', async () => {
+it('serves Pace-owned MCP help, validation errors, secret redaction, and exit codes without calling native codex mcp', async () => {
   const { paceHome, codexHome } = await fixture();
   const help = await executePaceMcpCommand(['--help'], process.cwd(), { baseDir: paceHome, codexHome });
   expect(help.code).toBe(0);
@@ -52,9 +52,14 @@ it('serves Pace-owned MCP help, validation errors, and exit codes without callin
   const missing = await executePaceMcpCommand(['get', 'missing'], process.cwd(), { baseDir: paceHome, codexHome });
   expect(missing.code).toBe(1);
   expect(missing.stderr).toContain('missing');
+
+  // Secrets passed on CLI must be redacted if command fails.
+  const badSecretCmd = await executePaceMcpCommand(['add', 'bad', '--env', 'SECRET=super-secret-cli-val', '--unknown-flag'], process.cwd(), { baseDir: paceHome, codexHome });
+  expect(badSecretCmd.code).toBe(1);
+  expect(badSecretCmd.stderr).not.toContain('super-secret-cli-val');
 });
 
-it('manages stdio and HTTP servers in Pace registry with literal arguments, masked secrets, and safe Codex migration', async () => {
+it('manages stdio and HTTP servers in Pace registry with literal arguments, masked secrets, edit, and safe Codex migration', async () => {
   const { paceHome, codexHome } = await fixture();
   const literal = 'space and "quotes" $(echo never-run); $HOME';
   const addLocal = await executePaceMcpCommand(
@@ -82,8 +87,16 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
     { baseDir: paceHome, codexHome },
   );
   expect(addHttp.code).toBe(0);
+  const editScope = await executePaceMcpCommand(
+    ['edit', 'http-test', '--scope', 'project', '--agent', 'agy'],
+    process.cwd(),
+    { baseDir: paceHome, codexHome },
+  );
+  expect(editScope.code).toBe(0);
   const httpRes = await executePaceMcpCommand(['get', 'http-test', '--json'], process.cwd(), { baseDir: paceHome, codexHome });
   expect(JSON.parse(httpRes.stdout)).toMatchObject({
+    scope: 'project',
+    agents: ['agy'],
     transport: { type: 'http', url: 'http://127.0.0.1:9/mcp', bearerTokenEnvVar: 'PACE_MCP_TEST_TOKEN' },
   });
 
@@ -96,13 +109,21 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   expect(verified.tools).toContain('pace_echo');
   expect(verified.detail).toContain('Not yet verified inside an agent session');
 
-  // Non-destructive Codex config migration preserves config.toml untouched.
-  const originalToml = 'model = "existing-model"\n\n[mcp_servers.from_codex]\nurl = "https://example.com/mcp"\n';
+  // Non-destructive Codex config migration preserves config.toml untouched and avoids duplicate ACP registration on Codex.
+  const originalToml = 'model = "existing-model"\n\n[mcp_servers.from_codex]\nurl = "https://public.example.com/mcp"\n';
   await writeFile(join(codexHome, 'config.toml'), originalToml);
   const mig = await executePaceMcpCommand(['migrate'], process.cwd(), { baseDir: paceHome, codexHome });
   expect(mig.code).toBe(0);
   expect(mig.stdout).toContain('from_codex');
   expect(await readFile(join(codexHome, 'config.toml'), 'utf8')).toBe(originalToml);
+
+  // On Codex, `from_codex` is skipped from ACP payload (preventing duplicate registration with Codex native config.toml).
+  // On AGY, `from_codex` (public HTTP server with no auth) IS passed cleanly!
+  const codexBuilt = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome });
+  expect(codexBuilt.servers.map(s => s.name)).not.toContain('from_codex');
+  expect(codexBuilt.notices.some(n => n.includes('from_codex') && n.includes('config.toml'))).toBe(true);
+  const agyBuilt = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome });
+  expect(agyBuilt.servers.map(s => s.name)).toContain('from_codex');
 
   expect((await executePaceMcpCommand(['remove', 'local-test'], process.cwd(), { baseDir: paceHome, codexHome })).code).toBe(0);
   expect((await executePaceMcpCommand(['remove', 'http-test'], process.cwd(), { baseDir: paceHome, codexHome })).code).toBe(0);
@@ -112,6 +133,22 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   // Original Codex config entry remains preserved untouched as read-only unmigrated entry.
   expect(afterRemove.map(s => `${s.owner}:${s.name}`)).toEqual(['codex-config:from_codex']);
 }, 30_000);
+
+it('surfaces corrupted MCP registry as an explicit session notice without wiping the file', async () => {
+  const { paceHome, codexHome } = await fixture();
+  const corrupt = '{ broken json';
+  await writeFile(mcpRegistryPath(paceHome), corrupt, 'utf8');
+  const built = await buildSessionMcpServers({
+    agent: 'codex',
+    capabilities: { http: true },
+    project: process.cwd(),
+    baseDir: paceHome,
+    codexHome,
+  });
+  expect(built.servers).toEqual([]);
+  expect(built.notices.some(n => /External MCP servers skipped/i.test(n) && /invalid JSON/i.test(n))).toBe(true);
+  expect(await readFile(mcpRegistryPath(paceHome), 'utf8')).toBe(corrupt);
+});
 
 it('cancels a pending Pace OAuth login cleanly on AbortSignal without hanging', async () => {
   const { paceHome } = await fixture();
@@ -139,8 +176,8 @@ it('cancels a pending Pace OAuth login cleanly on AbortSignal without hanging', 
   }
 }, 15_000);
 
-it('wires Pace-managed MCP servers into ACP session/new, session/load, and reconcileSession with capability filtering', async () => {
-  const { paceHome } = await fixture();
+it('wires Pace-managed MCP servers into ACP session/new, session/load, and reconcileSession with capability filtering and memory isolation', async () => {
+  const { paceHome, codexHome } = await fixture();
   await addMcpServer({
     name: 'echo-stdio',
     transport: { type: 'stdio', command: process.execPath, args: [resolve('tests/fixtures/external-mcp.mjs')] },
@@ -161,14 +198,17 @@ it('wires Pace-managed MCP servers into ACP session/new, session/load, and recon
     capabilities: { http: true, sse: false },
     project: process.cwd(),
     baseDir: paceHome,
+    codexHome,
   });
   expect(built.servers.map(s => s.name).sort()).toEqual(['echo-stdio', 'remote-http']);
   expect(built.notices.some(n => n.includes('unsupported-sse') && n.includes('SSE'))).toBe(true);
 
-  // Verify AcpRunner passes Pace-managed mcpServers into BOTH session/new AND reconcileSession() session/load!
-  const seenMcp: Record<string, string[]> = {};
+  // Verify AcpRunner passes Pace-managed mcpServers into session/new, resumed session/load, AND reconcileSession() session/load,
+  // while keeping internal pace_memory strictly attempt-scoped (never leaked into reconcileSession).
+  const seenMcp: { new?: string[]; resume?: string[]; reconcile?: string[] } = {};
   const script = `
     let buf = "";
+    const mode = process.argv[1];
     const send = o => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", c => {
@@ -188,17 +228,31 @@ it('wires Pace-managed MCP servers into ACP session/new, session/load, and recon
           send({ id: req.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }] } });
         }
         else if (req.method === "session/set_config_option") send({ id: req.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }] } });
-        else if (req.method === "session/prompt") { /* stall so reconcileSession runs session/load */ }
+        else if (req.method === "session/prompt") {
+          if (mode === "ok") {
+            send({ method: "session/update", params: { sessionId: req.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
+            send({ id: req.id, result: { stopReason: "end_turn" } });
+          }
+          // mode === "stall": stall so reconcileSession runs session/load
+        }
       }
     });
   `;
+
+  let spawnCount = 0;
   const runner = new AcpRunner('codex', () => {
-    const child = spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const mode = spawnCount === 0 ? 'stall' : spawnCount === 1 ? 'reconcile' : 'ok';
+    spawnCount++;
+    const child = spawn(process.execPath, ['-e', script, mode], { stdio: ['pipe', 'pipe', 'pipe'] });
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (chunk: string) => {
       for (const line of chunk.split('\n')) {
         if (line.startsWith('MCP:new:')) seenMcp.new = JSON.parse(line.slice(8));
-        if (line.startsWith('MCP:load:')) seenMcp.load = JSON.parse(line.slice(9));
+        if (line.startsWith('MCP:load:')) {
+          const names = JSON.parse(line.slice(9)) as string[];
+          if (mode === 'reconcile') seenMcp.reconcile = names;
+          else seenMcp.resume = names;
+        }
       }
     });
     return child;
@@ -208,7 +262,13 @@ it('wires Pace-managed MCP servers into ACP session/new, session/load, and recon
     failure: { kind: 'stream_stall', reconciliation: 'session_reloaded' },
   });
   expect(seenMcp.new?.sort()).toEqual(['echo-stdio', 'remote-http']);
-  expect(seenMcp.load?.sort()).toEqual(['echo-stdio', 'remote-http']);
+  expect(seenMcp.reconcile?.sort()).toEqual(['echo-stdio', 'remote-http']);
+  expect(seenMcp.reconcile).not.toContain('pace_memory');
+
+  // Resumed session also receives external MCP servers cleanly.
+  const resumed = await runner.run('Resume turn', process.cwd(), { agent: 'codex', backend: 'acp', model: 'm1' }, 's-mcp-wire', () => {});
+  expect(resumed.completed).toBe(true);
+  expect(seenMcp.resume?.sort()).toEqual(['echo-stdio', 'remote-http']);
 });
 
 it('enforces A06/A03 guard: zero native codex mcp or agy mcp CLI invocations remain in production sources', async () => {

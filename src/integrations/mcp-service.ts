@@ -1,34 +1,48 @@
 import { accessSync, constants as fsConstants } from "node:fs";
 import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { delimiter, isAbsolute, join } from "node:path";
 import type { McpServer } from "@agentclientprotocol/sdk/unstable";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { auth, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import {
+  auth,
+  discoverOAuthServerInfo,
+  refreshAuthorization,
+  selectResourceURL,
+  type OAuthClientProvider,
+  type OAuthDiscoveryState,
+} from "@modelcontextprotocol/sdk/client/auth.js";
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import {
-  DEFAULT_AGENT_MCP_CAPABILITIES,
   MCP_ENV_NAME_PATTERN,
   RESERVED_MCP_NAMES,
   addMcpServer,
   clearMcpServerOAuth,
   getMcpServer,
+  isCredentialCompatible,
+  isOAuthTokenExpired,
   isTransportSupportedForAgent,
   listMcpServerViews,
   listUnmigratedCodexViews,
   loadMcpCredentials,
   loadMcpRegistry,
+  mcpConfigFingerprint,
   migrateCodexMcpServers,
+  oauthTokenExpiresAt,
+  readCodexNativeMcpMap,
+  redactMcpSecrets,
   removeMcpServer,
+  resolveBoundCredential,
   serverAppliesToProject,
   setMcpServerCredentials,
   toMcpServerView,
   updateMcpServer,
   type McpAgentCapabilities,
   type McpCredentialRecord,
+  type McpOAuthTokensRecord,
   type McpServerRecord,
   type McpServerScope,
   type McpServerView,
@@ -36,6 +50,36 @@ import {
 } from "../core/mcp/index.js";
 import { openLink } from "../core/system/links.js";
 import type { AgentName } from "../shared/usage.js";
+
+const DEFAULT_OAUTH_TIMEOUT_MS = 120_000;
+const DEFAULT_REFRESH_TIMEOUT_MS = 15_000;
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function collectKnownSecrets(
+  record?: McpServerRecord,
+  credential?: McpCredentialRecord,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const secrets: string[] = [];
+  if (credential?.oauthTokens?.access_token) secrets.push(credential.oauthTokens.access_token);
+  if (credential?.oauthTokens?.refresh_token) secrets.push(credential.oauthTokens.refresh_token);
+  if (credential?.oauthClient && typeof credential.oauthClient.client_secret === "string") {
+    secrets.push(credential.oauthClient.client_secret);
+  }
+  for (const val of Object.values(credential?.envSecrets ?? {})) secrets.push(val);
+  for (const val of Object.values(credential?.headers ?? {})) secrets.push(val);
+  if (record && record.transport.type !== "stdio" && record.transport.bearerTokenEnvVar) {
+    const token = env[record.transport.bearerTokenEnvVar]?.trim();
+    if (token) secrets.push(token);
+  }
+  return secrets;
+}
 
 function isExecutable(filePath: string): boolean {
   try {
@@ -63,17 +107,173 @@ export function resolveMcpCommandPath(command: string, env: NodeJS.ProcessEnv = 
   return undefined;
 }
 
-function resolveHttpHeaders(
+function buildOAuthTokensRecord(tokens: OAuthTokens, previous?: McpOAuthTokensRecord, nowMs = Date.now()): McpOAuthTokensRecord {
+  const expiresIn = typeof tokens.expires_in === "number" && Number.isFinite(tokens.expires_in) ? tokens.expires_in : undefined;
+  const expiresAt = expiresIn !== undefined ? nowMs + expiresIn * 1000 : undefined;
+  const issuer = typeof (tokens as Record<string, unknown>).issuer === "string"
+    ? String((tokens as Record<string, unknown>).issuer)
+    : previous?.issuer;
+  return {
+    access_token: tokens.access_token,
+    token_type: tokens.token_type || "Bearer",
+    ...(tokens.refresh_token ? { refresh_token: tokens.refresh_token } : previous?.refresh_token ? { refresh_token: previous.refresh_token } : {}),
+    ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(tokens.scope ? { scope: tokens.scope } : previous?.scope ? { scope: previous.scope } : {}),
+    obtainedAt: nowMs,
+    ...(issuer ? { issuer } : {}),
+  };
+}
+
+/**
+ * Verify stored OAuth tokens are bound to this server's identity + endpoint and not expired.
+ * When expired and a refresh_token is available, performs a standards-compliant refresh via `@modelcontextprotocol/sdk`.
+ */
+export async function ensureFreshMcpOAuthTokens(
   record: McpServerRecord,
   credential: McpCredentialRecord | undefined,
-  env: NodeJS.ProcessEnv,
-): { headers: Record<string, string>; missingAuthNotice?: string } {
-  if (record.transport.type === "stdio") return { headers: {} };
-  const headers: Record<string, string> = { ...(credential?.headers ?? {}) };
-  if (credential?.oauthTokens?.access_token) {
-    headers.Authorization = `${credential.oauthTokens.token_type || "Bearer"} ${credential.oauthTokens.access_token}`;
-    return { headers };
+  options: {
+    baseDir?: string;
+    signal?: AbortSignal;
+    nowMs?: number;
+    timeoutMs?: number;
+    fetchFn?: typeof fetch;
+  } = {},
+): Promise<
+  | { status: "none" }
+  | { status: "valid" | "refreshed"; tokens: McpOAuthTokensRecord }
+  | { status: "auth_required"; reason: string }
+> {
+  if (record.transport.type === "stdio") return { status: "none" };
+  if (!credential?.oauthTokens?.access_token) return { status: "none" };
+  if (!isCredentialCompatible(record, credential)) {
+    return {
+      status: "auth_required",
+      reason: `Stored OAuth credentials for "${record.name}" do not match its current endpoint; re-run 'pace mcp login ${record.name}'.`,
+    };
   }
+  const nowMs = options.nowMs ?? Date.now();
+  if (!isOAuthTokenExpired(credential.oauthTokens, nowMs)) {
+    return { status: "valid", tokens: credential.oauthTokens };
+  }
+  const refreshToken = credential.oauthTokens.refresh_token;
+  if (!refreshToken) {
+    return {
+      status: "auth_required",
+      reason: `OAuth access token for "${record.name}" expired and has no refresh token; run 'pace mcp login ${record.name}'.`,
+    };
+  }
+  const clientInfo = credential.oauthClient as OAuthClientInformationMixed | undefined;
+  if (!clientInfo || typeof clientInfo.client_id !== "string") {
+    return {
+      status: "auth_required",
+      reason: `OAuth token for "${record.name}" expired and client registration metadata is missing; run 'pace mcp login ${record.name}'.`,
+    };
+  }
+
+  const abortCtrl = new AbortController();
+  const onAbort = () => abortCtrl.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => abortCtrl.abort(), options.timeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS);
+  timer.unref?.();
+  const baseFetch = options.fetchFn ?? fetch;
+  const fetchWithAbort: typeof fetch = (input, init) => {
+    const combined = init?.signal ? AbortSignal.any([init.signal, abortCtrl.signal]) : abortCtrl.signal;
+    return baseFetch(input, { ...init, signal: combined });
+  };
+
+  try {
+    const cachedDiscovery = credential.oauthDiscovery as OAuthDiscoveryState | undefined;
+    const discovery = cachedDiscovery?.authorizationServerUrl
+      ? cachedDiscovery
+      : await discoverOAuthServerInfo(record.transport.url, { fetchFn: fetchWithAbort });
+    const discoveredIssuer = discovery.authorizationServerMetadata?.issuer ?? discovery.authorizationServerUrl;
+    if (credential.oauthTokens.issuer && discoveredIssuer && credential.oauthTokens.issuer !== discoveredIssuer) {
+      return {
+        status: "auth_required",
+        reason: `OAuth issuer changed for "${record.name}"; run 'pace mcp login ${record.name}' to reauthorize.`,
+      };
+    }
+    const resource = await selectResourceURL(
+      record.transport.url,
+      {
+        get redirectUrl() { return undefined; },
+        get clientMetadata() { return { redirect_uris: [] }; },
+        clientInformation: () => clientInfo,
+        tokens: () => credential.oauthTokens as unknown as OAuthTokens,
+        saveTokens: () => {},
+        redirectToAuthorization: () => {},
+        saveCodeVerifier: () => {},
+        codeVerifier: () => "",
+      },
+      discovery.resourceMetadata,
+    );
+    const refreshed = await refreshAuthorization(discovery.authorizationServerUrl, {
+      metadata: discovery.authorizationServerMetadata,
+      clientInformation: clientInfo,
+      refreshToken,
+      resource,
+      fetchFn: fetchWithAbort,
+    });
+    const nextTokens = buildOAuthTokensRecord(
+      { ...refreshed, ...(discoveredIssuer ? { issuer: discoveredIssuer } : {}) } as OAuthTokens,
+      credential.oauthTokens,
+      options.nowMs ?? Date.now(),
+    );
+    await setMcpServerCredentials(record.name, {
+      oauthTokens: nextTokens,
+      oauthDiscovery: discovery as unknown as Record<string, unknown>,
+    }, options.baseDir);
+    return { status: "refreshed", tokens: nextTokens };
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const errorCode = typeof (error as { errorCode?: unknown })?.errorCode === "string"
+      ? (error as { errorCode: string }).errorCode
+      : "";
+    const safeMsg = redactMcpSecrets(rawMsg, collectKnownSecrets(record, credential));
+    // Clear rejected/revoked refresh tokens so Pace never retries invalid grants endlessly or reports authenticated.
+    if (/invalid_grant|invalid_token|invalid_client|unauthorized|\b400\b|\b401\b/i.test(`${errorCode} ${rawMsg}`)) {
+      await clearMcpServerOAuth(record.name, options.baseDir).catch(() => {});
+      await updateMcpServer(record.name, { requiresReauth: true }, options.baseDir).catch(() => {});
+    }
+    return {
+      status: "auth_required",
+      reason: `OAuth token refresh failed for "${record.name}" (${safeMsg.slice(0, 140)}); run 'pace mcp login ${record.name}'.`,
+    };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+async function resolveHttpHeaders(
+  record: McpServerRecord,
+  credential: McpCredentialRecord | undefined,
+  incompatibleCredential: boolean,
+  env: NodeJS.ProcessEnv,
+  options: { baseDir?: string; signal?: AbortSignal; nowMs?: number; fetchFn?: typeof fetch } = {},
+): Promise<{ headers: Record<string, string>; missingAuthNotice?: string }> {
+  if (record.transport.type === "stdio") return { headers: {} };
+  if (incompatibleCredential) {
+    return {
+      headers: {},
+      missingAuthNotice: `MCP server "${record.name}" credentials do not match its current endpoint; reauthorize before use.`,
+    };
+  }
+  const bound = credential && isCredentialCompatible(record, credential) ? credential : undefined;
+  const headers: Record<string, string> = { ...(bound?.headers ?? {}) };
+
+  if (bound?.oauthTokens?.access_token) {
+    const refreshed = await ensureFreshMcpOAuthTokens(record, bound, options);
+    if (refreshed.status === "valid" || refreshed.status === "refreshed") {
+      headers.Authorization = `${refreshed.tokens.token_type || "Bearer"} ${refreshed.tokens.access_token}`;
+      return { headers };
+    }
+    if (refreshed.status === "auth_required") {
+      return { headers: {}, missingAuthNotice: refreshed.reason };
+    }
+  }
+
   if (record.transport.bearerTokenEnvVar) {
     const token = env[record.transport.bearerTokenEnvVar]?.trim();
     if (!token) {
@@ -94,26 +294,50 @@ function resolveHttpHeaders(
 
 /**
  * Build ACP `McpServer[]` descriptors for `session/new`, `session/load`, and `reconcileSession()`.
- * Filters by enabled state, project scope, agent scope, negotiated `mcpCapabilities`, auth availability,
- * and prevents duplicates or shadowing of internal `pace_memory`.
+ * Filters by enabled state, project scope, agent scope, negotiated `mcpCapabilities`, auth validity/refresh,
+ * Codex native config.toml collision detection, and prevents duplicates or shadowing of internal `pace_memory`.
+ * Surfaces corrupted/unreadable registry or credential files as explicit notices without modifying them.
  */
 export async function buildSessionMcpServers(options: {
   agent: AgentName;
   capabilities?: McpAgentCapabilities;
   project: string;
   baseDir?: string;
+  codexHome?: string;
   env?: NodeJS.ProcessEnv;
   reservedNames?: ReadonlySet<string>;
+  signal?: AbortSignal;
+  nowMs?: number;
+  fetchFn?: typeof fetch;
 }): Promise<{ servers: McpServer[]; notices: string[] }> {
   const env = options.env ?? process.env;
   const reserved = new Set([...RESERVED_MCP_NAMES, ...(options.reservedNames ?? [])]);
-  const [registry, creds] = await Promise.all([
-    loadMcpRegistry(options.baseDir).catch(() => ({ schemaVersion: 1 as const, servers: [] as McpServerRecord[] })),
-    loadMcpCredentials(options.baseDir).catch(() => ({ schemaVersion: 1 as const, credentials: {} as Record<string, McpCredentialRecord> })),
-  ]);
+  const notices: string[] = [];
+
+  let registry;
+  let creds;
+  try {
+    [registry, creds] = await Promise.all([
+      loadMcpRegistry(options.baseDir),
+      loadMcpCredentials(options.baseDir),
+    ]);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    notices.push(`External MCP servers skipped: ${redactMcpSecrets(msg)}`);
+    return { servers: [], notices };
+  }
+
+  let codexNativeMap: Map<string, "enabled" | "disabled"> | undefined;
+  if (options.agent === "codex") {
+    try {
+      codexNativeMap = await readCodexNativeMcpMap(options.codexHome);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      notices.push(`Could not inspect Codex config.toml for MCP collisions: ${redactMcpSecrets(msg)}`);
+    }
+  }
 
   const servers: McpServer[] = [];
-  const notices: string[] = [];
   const seen = new Set<string>();
 
   for (const record of registry.servers) {
@@ -129,19 +353,28 @@ export async function buildSessionMcpServers(options: {
       notices.push(`Duplicate MCP server "${record.name}" skipped.`);
       continue;
     }
+    if (options.agent === "codex" && codexNativeMap?.has(lower)) {
+      const nativeState = codexNativeMap.get(lower);
+      notices.push(
+        nativeState === "disabled"
+          ? `MCP server "${record.name}" is disabled in Codex config.toml, which blocks Pace's ACP entry on Codex. Remove or enable it in Codex config.toml.`
+          : `MCP server "${record.name}" is already defined in Codex config.toml; Codex uses its native entry (not sent again via ACP). Remove it from Codex config.toml to let Pace manage it on Codex.`,
+      );
+      continue;
+    }
     const compat = isTransportSupportedForAgent(record.transport.type, options.capabilities);
     if (!compat.supported) {
       notices.push(`MCP server "${record.name}" skipped for ${options.agent}: ${compat.reason}.`);
       continue;
     }
-    const cred = creds.credentials[record.name];
+    const resolvedCred = resolveBoundCredential(record, creds);
     if (record.transport.type === "stdio") {
       const command = resolveMcpCommandPath(record.transport.command, env);
       if (!command) {
         notices.push(`MCP server "${record.name}" executable "${record.transport.command}" was not found; skipped.`);
         continue;
       }
-      const envEntries = Object.entries(cred?.envSecrets ?? {}).map(([name, value]) => ({ name, value }));
+      const envEntries = Object.entries(resolvedCred.credential?.envSecrets ?? {}).map(([name, value]) => ({ name, value }));
       servers.push({
         name: record.name,
         command,
@@ -152,9 +385,15 @@ export async function buildSessionMcpServers(options: {
       continue;
     }
 
-    const { headers, missingAuthNotice } = resolveHttpHeaders(record, cred, env);
+    const { headers, missingAuthNotice } = await resolveHttpHeaders(
+      record,
+      resolvedCred.credential,
+      resolvedCred.incompatible,
+      env,
+      { baseDir: options.baseDir, signal: options.signal, nowMs: options.nowMs, fetchFn: options.fetchFn },
+    );
     if (missingAuthNotice) {
-      notices.push(missingAuthNotice);
+      notices.push(redactMcpSecrets(missingAuthNotice, collectKnownSecrets(record, resolvedCred.credential, env)));
       continue;
     }
     const headerList = Object.entries(headers).map(([name, value]) => ({ name, value }));
@@ -172,18 +411,29 @@ export async function buildSessionMcpServers(options: {
 
 /**
  * Independent MCP tool discovery and health check directly via `@modelcontextprotocol/sdk`.
- * Clearly labels results as `verified_independent` (not `verified_in_session`).
+ * Clearly labels results as `verified_independent` (not `verified_in_session`) and attaches a config fingerprint.
  */
 export async function testMcpServer(
   name: string,
-  options: { baseDir?: string; signal?: AbortSignal; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
+  options: {
+    baseDir?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
+    nowMs?: number;
+    fetchFn?: typeof fetch;
+  } = {},
 ): Promise<McpVerificationState> {
   const checkedAt = new Date().toISOString();
   const record = await getMcpServer(name, options.baseDir);
   if (!record) return { status: "failed", detail: `MCP server "${name}" was not found.`, checkedAt };
 
-  const creds = (await loadMcpCredentials(options.baseDir)).credentials[name];
+  const credsFile = await loadMcpCredentials(options.baseDir);
+  const resolvedCred = resolveBoundCredential(record, credsFile);
   const env = options.env ?? process.env;
+  const knownSecrets = collectKnownSecrets(record, resolvedCred.credential, env);
+  const fingerprint = mcpConfigFingerprint(record);
+
   const timeoutMs = options.timeoutMs ?? 15_000;
   const controller = new AbortController();
   const onAbort = () => controller.abort();
@@ -202,7 +452,7 @@ export async function testMcpServer(
       const transport = new StdioClientTransport({
         command,
         args: record.transport.args,
-        env: { ...inheritedEnv, ...(creds?.envSecrets ?? {}) },
+        env: { ...inheritedEnv, ...(resolvedCred.credential?.envSecrets ?? {}) },
         stderr: "ignore",
       });
       await Promise.race([
@@ -210,14 +460,25 @@ export async function testMcpServer(
         new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error(options.signal?.aborted ? "MCP operation cancelled." : "MCP server test timed out.")), { once: true })),
       ]);
     } else {
-      const { headers, missingAuthNotice } = resolveHttpHeaders(record, creds, env);
+      const { headers, missingAuthNotice } = await resolveHttpHeaders(
+        record,
+        resolvedCred.credential,
+        resolvedCred.incompatible,
+        env,
+        { baseDir: options.baseDir, signal: controller.signal, nowMs: options.nowMs, fetchFn: options.fetchFn },
+      );
       if (missingAuthNotice) {
-        return { status: "auth_required", detail: missingAuthNotice, checkedAt };
+        return {
+          status: "auth_required",
+          detail: redactMcpSecrets(missingAuthNotice, knownSecrets),
+          checkedAt,
+          fingerprint,
+        };
       }
       const url = new URL(record.transport.url);
       const transport = record.transport.type === "http"
-        ? new StreamableHTTPClientTransport(url, { requestInit: { headers } })
-        : new SSEClientTransport(url, { requestInit: { headers } });
+        ? new StreamableHTTPClientTransport(url, { requestInit: { headers }, ...(options.fetchFn ? { fetch: options.fetchFn } : {}) })
+        : new SSEClientTransport(url, { requestInit: { headers }, ...(options.fetchFn ? { fetch: options.fetchFn } : {}) });
       await Promise.race([
         client.connect(transport),
         new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error(options.signal?.aborted ? "MCP operation cancelled." : "MCP server test timed out.")), { once: true })),
@@ -233,16 +494,18 @@ export async function testMcpServer(
       tools,
       detail: `Verified independently (${tools.length} tool${tools.length === 1 ? "" : "s"}). Not yet verified inside an agent session.`,
       checkedAt,
+      fingerprint,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (options.signal?.aborted || /cancelled/i.test(message)) {
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redactMcpSecrets(rawMessage, knownSecrets);
+    if (options.signal?.aborted || /cancelled/i.test(rawMessage)) {
       throw new Error("MCP operation cancelled.");
     }
-    if (/\b401\b|\b403\b|unauthoriz|invalid_token|auth/i.test(message)) {
-      return { status: "auth_required", detail: `Authentication required (${message.slice(0, 140)}).`, checkedAt };
+    if (/\b401\b|\b403\b|unauthoriz|invalid_token|auth/i.test(rawMessage)) {
+      return { status: "auth_required", detail: `Authentication required (${message.slice(0, 140)}).`, checkedAt, fingerprint };
     }
-    return { status: "failed", detail: message.slice(0, 200), checkedAt };
+    return { status: "failed", detail: message.slice(0, 200), checkedAt, fingerprint };
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
@@ -252,7 +515,8 @@ export async function testMcpServer(
 
 /**
  * Cancellable OAuth 2.1 + PKCE login for Pace-managed HTTP/SSE MCP servers via `@modelcontextprotocol/sdk`.
- * Stores tokens strictly in `~/.pace/mcp-credentials.json` (0600) and never spawns native agent CLIs.
+ * Enforces exact `state` matching (rejecting missing or mismatched state), bounded timeouts,
+ * endpoint-bound credential storage in `~/.pace/mcp-credentials.json` (0600), and full cleanup.
  */
 export async function loginMcpServer(
   name: string,
@@ -261,6 +525,9 @@ export async function loginMcpServer(
     signal?: AbortSignal;
     onOutput?: (text: string) => void;
     openBrowser?: boolean;
+    timeoutMs?: number;
+    fetchFn?: typeof fetch;
+    onAuthorizationUrl?: (url: URL) => void | Promise<void>;
   } = {},
 ): Promise<string> {
   options.signal?.throwIfAborted();
@@ -270,30 +537,46 @@ export async function loginMcpServer(
     throw new Error(`MCP server "${name}" uses stdio and does not support OAuth login.`);
   }
 
-  let savedClient: OAuthClientInformationMixed | undefined = (await loadMcpCredentials(options.baseDir)).credentials[name]?.oauthClient as OAuthClientInformationMixed | undefined;
-  let savedTokens: OAuthTokens | undefined = (await loadMcpCredentials(options.baseDir)).credentials[name]?.oauthTokens as OAuthTokens | undefined;
+  const credsFile = await loadMcpCredentials(options.baseDir);
+  const resolved = resolveBoundCredential(record, credsFile);
+  let savedClient: OAuthClientInformationMixed | undefined = resolved.credential?.oauthClient as OAuthClientInformationMixed | undefined;
+  let savedTokens: OAuthTokens | undefined = resolved.credential?.oauthTokens as OAuthTokens | undefined;
+  let savedDiscovery: OAuthDiscoveryState | undefined = resolved.credential?.oauthDiscovery as OAuthDiscoveryState | undefined;
   let codeVerifier = "";
   const expectedState = randomBytes(16).toString("hex");
 
+  let settled = false;
   let resolveCode!: (code: string) => void;
   let rejectCode!: (error: Error) => void;
-  const codePromise = new Promise<string>((resolve, reject) => { resolveCode = resolve; rejectCode = reject; });
+  const codePromise = new Promise<string>((resolve, reject) => {
+    resolveCode = code => { if (!settled) { settled = true; resolve(code); } };
+    rejectCode = error => { if (!settled) { settled = true; reject(error); } };
+  });
   void codePromise.catch(() => {});
 
   const callbackServer = createServer((req, res) => {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "content-type": "text/plain" }).end("Method not allowed.");
+      return;
+    }
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
     if (reqUrl.pathname !== "/callback") { res.writeHead(404).end(); return; }
+    if (settled) {
+      res.writeHead(409, { "content-type": "text/plain" }).end("Authorization callback already processed.");
+      return;
+    }
     const err = reqUrl.searchParams.get("error");
     const code = reqUrl.searchParams.get("code");
     const state = reqUrl.searchParams.get("state");
     if (err) {
       res.writeHead(400, { "content-type": "text/plain" }).end("Authorization failed. You may close this tab.");
-      rejectCode(new Error(`OAuth authorization failed: ${err}`));
+      rejectCode(new Error(`OAuth authorization failed: ${redactMcpSecrets(err)}`));
       return;
     }
-    if (!code || (state && state !== expectedState)) {
-      res.writeHead(400, { "content-type": "text/plain" }).end("Invalid OAuth callback.");
-      rejectCode(new Error("Invalid OAuth callback parameters."));
+    // Require exact non-empty state match; missing or mismatched state MUST be rejected (CSRF protection).
+    if (!code || !state || !timingSafeEqualString(state, expectedState)) {
+      res.writeHead(400, { "content-type": "text/plain" }).end("Invalid OAuth callback (missing or mismatched state/code).");
+      rejectCode(new Error("Invalid OAuth callback: missing or mismatched state parameter."));
       return;
     }
     res.writeHead(200, { "content-type": "text/plain" }).end("Pace MCP authorization complete. You may close this tab.");
@@ -312,15 +595,25 @@ export async function loginMcpServer(
   const redirectUrl = `http://127.0.0.1:${addr.port}/callback`;
 
   const abortCtrl = new AbortController();
+  let timedOut = false;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_OAUTH_TIMEOUT_MS;
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    abortCtrl.abort();
+    rejectCode(new Error("OAuth authorization timed out."));
+  }, timeoutMs);
+  timeoutTimer.unref?.();
+
   const onAbort = () => {
     abortCtrl.abort();
     rejectCode(new Error("MCP operation cancelled."));
   };
   options.signal?.addEventListener("abort", onAbort, { once: true });
 
+  const baseFetch = options.fetchFn ?? fetch;
   const fetchWithAbort: typeof fetch = (input, init) => {
     const combined = init?.signal ? AbortSignal.any([init.signal, abortCtrl.signal]) : abortCtrl.signal;
-    return fetch(input, { ...init, signal: combined });
+    return baseFetch(input, { ...init, signal: combined });
   };
 
   let authUrlShown = false;
@@ -341,23 +634,34 @@ export async function loginMcpServer(
       savedClient = info;
       await setMcpServerCredentials(name, { oauthClient: info as unknown as Record<string, unknown> }, options.baseDir);
     },
-    tokens: () => savedTokens,
+    tokens: () => {
+      if (!savedTokens) return undefined;
+      const rec = savedTokens as unknown as McpOAuthTokensRecord;
+      // Do not hand SDK an already-expired token without a refresh_token as if it were still valid.
+      if (isOAuthTokenExpired(rec) && !rec.refresh_token) return undefined;
+      return savedTokens;
+    },
     saveTokens: async tokens => {
-      savedTokens = tokens;
-      await setMcpServerCredentials(name, {
-        oauthTokens: {
-          access_token: tokens.access_token,
-          token_type: tokens.token_type,
-          ...(tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}),
-          ...(tokens.expires_in !== undefined ? { expires_in: tokens.expires_in } : {}),
-          ...(tokens.scope ? { scope: tokens.scope } : {}),
-          obtainedAt: Date.now(),
-        },
-      }, options.baseDir);
+      const normalized = buildOAuthTokensRecord(tokens, savedTokens as unknown as McpOAuthTokensRecord | undefined);
+      savedTokens = normalized as unknown as OAuthTokens;
+      await setMcpServerCredentials(name, { oauthTokens: normalized }, options.baseDir);
+    },
+    discoveryState: () => savedDiscovery,
+    saveDiscoveryState: async state => {
+      savedDiscovery = state;
+      await setMcpServerCredentials(name, { oauthDiscovery: state as unknown as Record<string, unknown> }, options.baseDir);
+    },
+    invalidateCredentials: async scope => {
+      if (scope === "all" || scope === "tokens") savedTokens = undefined;
+      if (scope === "all" || scope === "client") savedClient = undefined;
+      if (scope === "all" || scope === "discovery") savedDiscovery = undefined;
+      if (scope === "verifier") codeVerifier = "";
+      if (scope === "all") await clearMcpServerOAuth(name, options.baseDir);
     },
     redirectToAuthorization: async url => {
       authUrlShown = true;
       options.onOutput?.(`Authenticate: ${url.toString()}\n`);
+      if (options.onAuthorizationUrl) await options.onAuthorizationUrl(url);
       if (options.openBrowser !== false) {
         await openLink(url.toString()).catch(() => {});
       }
@@ -367,6 +671,24 @@ export async function loginMcpServer(
   };
 
   try {
+    // If existing tokens are expired with a refresh_token, try refresh first via SDK; if tokens are valid & unexpired, allow re-auth if caller explicitly invoked login.
+    const existing = savedTokens as unknown as McpOAuthTokensRecord | undefined;
+    if (existing && isOAuthTokenExpired(existing)) {
+      if (existing.refresh_token) {
+        const refreshed = await ensureFreshMcpOAuthTokens(record, resolved.credential, {
+          baseDir: options.baseDir,
+          signal: abortCtrl.signal,
+          fetchFn: fetchWithAbort,
+        });
+        if (refreshed.status === "refreshed") {
+          if (record.requiresReauth) await updateMcpServer(name, { requiresReauth: false }, options.baseDir);
+          return `Refreshed OAuth credentials for "${name}". Credentials saved securely in Pace.`;
+        }
+      }
+      // Expired token cannot be reused; clear in-memory token so SDK initiates full interactive auth.
+      savedTokens = undefined;
+    }
+
     const first = await auth(provider, { serverUrl: record.transport.url, fetchFn: fetchWithAbort });
     if (first === "REDIRECT") {
       if (!authUrlShown) options.onOutput?.("Waiting for OAuth browser callback…\n");
@@ -374,14 +696,22 @@ export async function loginMcpServer(
       const second = await auth(provider, { serverUrl: record.transport.url, authorizationCode: code, fetchFn: fetchWithAbort });
       if (second !== "AUTHORIZED") throw new Error("OAuth authorization did not complete.");
     }
+    // Verify we actually ended up with a non-expired access token bound to this server.
+    const persisted = resolveBoundCredential(record, await loadMcpCredentials(options.baseDir));
+    if (!persisted.credential?.oauthTokens?.access_token || isOAuthTokenExpired(persisted.credential.oauthTokens)) {
+      throw new Error("OAuth authorization did not produce a valid, unexpired access token.");
+    }
     if (record.requiresReauth) {
       await updateMcpServer(name, { requiresReauth: false }, options.baseDir);
     }
     return `Authenticated MCP server "${name}". Credentials saved securely in Pace.`;
   } catch (error) {
     if (options.signal?.aborted) throw new Error("MCP operation cancelled.");
-    throw error;
+    if (timedOut) throw new Error("OAuth authorization timed out.");
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    throw new Error(redactMcpSecrets(rawMsg, collectKnownSecrets(record, resolved.credential)));
   } finally {
+    clearTimeout(timeoutTimer);
     options.signal?.removeEventListener("abort", onAbort);
     callbackServer.closeAllConnections?.();
     await new Promise<void>(resolve => callbackServer.close(() => resolve()));
@@ -402,18 +732,22 @@ export async function listAllMcpViews(options: {
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
   verifications?: ReadonlyMap<string, McpVerificationState>;
   includeUnmigratedCodex?: boolean;
+  nowMs?: number;
 } = {}): Promise<McpServerView[]> {
+  const codexCollisions = await readCodexNativeMcpMap(options.codexHome);
   const paceViews = await listMcpServerViews({
     baseDir: options.baseDir,
     project: options.project,
-    capabilitiesByAgent: options.capabilitiesByAgent ?? DEFAULT_AGENT_MCP_CAPABILITIES,
+    capabilitiesByAgent: options.capabilitiesByAgent,
     verifications: options.verifications,
+    codexCollisions,
+    nowMs: options.nowMs,
   });
   if (options.includeUnmigratedCodex === false) return paceViews;
   const unmigrated = await listUnmigratedCodexViews({
     baseDir: options.baseDir,
     codexHome: options.codexHome,
-    capabilitiesByAgent: options.capabilitiesByAgent ?? DEFAULT_AGENT_MCP_CAPABILITIES,
+    capabilitiesByAgent: options.capabilitiesByAgent,
   });
   return [...paceViews, ...unmigrated];
 }
@@ -426,8 +760,10 @@ export function formatMcpListText(views: readonly McpServerView[]): string {
       : v.transport.url;
     const ownerTag = v.owner === "codex-config" ? "codex-config (unmigrated)" : `pace/${v.scope}`;
     const state = v.enabled ? "enabled" : "disabled";
-    const compat = `codex:${v.compatibility.codex.supported ? "ok" : "no"} agy:${v.compatibility.agy.supported ? "ok" : "no"}`;
-    return `${v.name} · ${v.transport.type} · ${state} · ${ownerTag} · auth:${v.authStatus} · ${compat} · ${endpoint}`;
+    const compatLabel = (a: AgentName) => v.compatibility[a].status === "supported" ? "ok" : v.compatibility[a].status === "unknown" ? "?" : "no";
+    const compat = `codex:${compatLabel("codex")} agy:${compatLabel("agy")}`;
+    const collision = v.codexNativeCollision ? ` · codex-native:${v.codexNativeCollision}` : "";
+    return `${v.name} · ${v.transport.type} · ${state} · ${ownerTag} · auth:${v.authStatus} · ${compat}${collision} · ${endpoint}`;
   }).join("\n");
 }
 
@@ -438,7 +774,7 @@ Usage:
   pace mcp get <name> [--json]
   pace mcp add <name> [--env KEY=VALUE ...] [--scope global|project] [--agent codex|agy ...] -- <command> [args...]
   pace mcp add <name> --url <http(s)-url> [--transport http|sse] [--bearer-token-env-var VAR] [--scope global|project] [--agent codex|agy ...]
-  pace mcp edit <name> [--url <url>] [--command <cmd>] [--bearer-token-env-var VAR] [--enable|--disable]
+  pace mcp edit <name> [--url <url>] [--command <cmd>] [--arg <val> ...] [--env KEY=VALUE ...] [--bearer-token-env-var VAR] [--scope global|project] [--agent codex|agy ... | --all-agents] [--enable|--disable]
   pace mcp enable <name> | disable <name>
   pace mcp remove <name>
   pace mcp test <name>
@@ -534,17 +870,32 @@ function parseAddArgs(args: string[], project: string) {
 export async function executePaceMcpCommand(
   args: string[],
   project = process.cwd(),
-  options: { baseDir?: string; codexHome?: string; signal?: AbortSignal; onOutput?: (text: string) => void; openBrowser?: boolean } = {},
+  options: {
+    baseDir?: string;
+    codexHome?: string;
+    signal?: AbortSignal;
+    onOutput?: (text: string) => void;
+    openBrowser?: boolean;
+    capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
+    timeoutMs?: number;
+    fetchFn?: typeof fetch;
+  } = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const sub = args[0] ?? "list";
   const rest = args.slice(1);
   if (sub === "--help" || sub === "-h" || sub === "help") {
     return { code: 0, stdout: MCP_HELP, stderr: "" };
   }
+  const argSecrets = args.filter(a => a.includes("=")).map(a => a.slice(a.indexOf("=") + 1));
   try {
     if (sub === "list") {
       const json = rest.includes("--json");
-      const views = await listAllMcpViews({ project, baseDir: options.baseDir, codexHome: options.codexHome });
+      const views = await listAllMcpViews({
+        project,
+        baseDir: options.baseDir,
+        codexHome: options.codexHome,
+        capabilitiesByAgent: options.capabilitiesByAgent,
+      });
       const out = json ? JSON.stringify(views, null, 2) : formatMcpListText(views);
       return { code: 0, stdout: out, stderr: "" };
     }
@@ -554,8 +905,15 @@ export async function executePaceMcpCommand(
       if (!name) return { code: 2, stdout: "", stderr: "Usage: pace mcp get <name> [--json]" };
       const record = await getMcpServer(name, options.baseDir);
       if (!record) return { code: 1, stdout: "", stderr: `MCP server "${name}" was not found.` };
-      const creds = (await loadMcpCredentials(options.baseDir)).credentials[name];
-      const view = toMcpServerView(record, { credential: creds });
+      const credsFile = await loadMcpCredentials(options.baseDir);
+      const resolved = resolveBoundCredential(record, credsFile);
+      const codexCollisions = await readCodexNativeMcpMap(options.codexHome);
+      const view = toMcpServerView(record, {
+        credential: resolved.credential,
+        incompatibleCredential: resolved.incompatible,
+        capabilitiesByAgent: options.capabilitiesByAgent,
+        codexNativeCollision: codexCollisions.get(record.name.toLowerCase()),
+      });
       return { code: 0, stdout: json ? JSON.stringify(view, null, 2) : formatMcpListText([view]), stderr: "" };
     }
     if (sub === "add") {
@@ -568,22 +926,73 @@ export async function executePaceMcpCommand(
     }
     if (sub === "edit") {
       const name = rest[0];
-      if (!name || name.startsWith("-")) return { code: 2, stdout: "", stderr: "Usage: pace mcp edit <name> [--url ... | --command ... | --bearer-token-env-var ... | --enable | --disable]" };
+      if (!name || name.startsWith("-")) {
+        return {
+          code: 2,
+          stdout: "",
+          stderr: "Usage: pace mcp edit <name> [--url ... | --command ... | --arg ... | --env K=V | --bearer-token-env-var ... | --scope global|project | --agent codex|agy | --all-agents | --enable | --disable]",
+        };
+      }
       const existing = await getMcpServer(name, options.baseDir);
       if (!existing) return { code: 1, stdout: "", stderr: `MCP server "${name}" was not found.` };
       let enabled: boolean | undefined;
+      let scope: McpServerScope | undefined;
+      let agents: AgentName[] | null | undefined;
       let nextTransport = structuredClone(existing.transport);
+      const envSecrets: Record<string, string> = {};
+      let replaceArgs: string[] | undefined;
+
       for (let i = 1; i < rest.length; i++) {
         const tok = rest[i]!;
         if (tok === "--enable") enabled = true;
         else if (tok === "--disable") enabled = false;
-        else if (tok === "--url" && nextTransport.type !== "stdio") nextTransport = { ...nextTransport, url: rest[++i] ?? "" };
-        else if (tok === "--bearer-token-env-var" && nextTransport.type !== "stdio") nextTransport = { ...nextTransport, bearerTokenEnvVar: rest[++i] || undefined };
-        else if (tok === "--command" && nextTransport.type === "stdio") nextTransport = { ...nextTransport, command: rest[++i] ?? "" };
-        else throw new Error(`Unsupported edit option for ${nextTransport.type} server: ${tok}`);
+        else if (tok === "--scope") {
+          const val = rest[++i];
+          if (val !== "global" && val !== "project") throw new Error("Invalid --scope: use global or project.");
+          scope = val;
+        } else if (tok === "--all-agents") {
+          agents = null;
+        } else if (tok === "--agent") {
+          const val = rest[++i];
+          if (val !== "codex" && val !== "agy") throw new Error("Invalid --agent: use codex or agy.");
+          agents = [...(Array.isArray(agents) ? agents : []), val];
+        } else if (tok === "--url" && nextTransport.type !== "stdio") {
+          nextTransport = { ...nextTransport, url: rest[++i] ?? "" };
+        } else if (tok === "--bearer-token-env-var" && nextTransport.type !== "stdio") {
+          const val = rest[++i] ?? "";
+          nextTransport = { ...nextTransport, bearerTokenEnvVar: val || undefined };
+        } else if (tok === "--command" && nextTransport.type === "stdio") {
+          nextTransport = { ...nextTransport, command: rest[++i] ?? "" };
+        } else if (tok === "--arg" && nextTransport.type === "stdio") {
+          replaceArgs ??= [];
+          replaceArgs.push(rest[++i] ?? "");
+        } else if (tok === "--clear-args" && nextTransport.type === "stdio") {
+          replaceArgs = [];
+        } else if (tok === "--env" && nextTransport.type === "stdio") {
+          const pair = rest[++i] ?? "";
+          const eq = pair.indexOf("=");
+          if (eq <= 0 || !MCP_ENV_NAME_PATTERN.test(pair.slice(0, eq))) {
+            throw new Error("Invalid --env entry. Use NAME=value.");
+          }
+          envSecrets[pair.slice(0, eq)] = pair.slice(eq + 1);
+        } else {
+          throw new Error(`Unsupported edit option for ${nextTransport.type} server: ${tok}`);
+        }
       }
-      await updateMcpServer(name, { ...(enabled !== undefined ? { enabled } : {}), transport: nextTransport }, options.baseDir);
-      const msg = `Updated Pace MCP server "${name}".`;
+      if (replaceArgs !== undefined && nextTransport.type === "stdio") {
+        nextTransport = { ...nextTransport, args: replaceArgs };
+      }
+      const updated = await updateMcpServer(name, {
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(scope !== undefined ? { scope, ...(scope === "project" ? { projectPath: project } : {}) } : {}),
+        ...(agents !== undefined ? { agents } : {}),
+        transport: nextTransport,
+        ...(Object.keys(envSecrets).length ? { envSecrets } : {}),
+      }, options.baseDir);
+      const reauthNote = updated.requiresReauth && !existing.requiresReauth
+        ? " Endpoint changed: previous OAuth/header credentials were invalidated; reauthorize before use."
+        : "";
+      const msg = `Updated Pace MCP server "${name}".${reauthNote}`;
       options.onOutput?.(msg + "\n");
       return { code: 0, stdout: msg, stderr: "" };
     }
@@ -607,7 +1016,7 @@ export async function executePaceMcpCommand(
     if (sub === "test") {
       const name = rest[0];
       if (!name) return { code: 2, stdout: "", stderr: "Usage: pace mcp test <name>" };
-      const res = await testMcpServer(name, { baseDir: options.baseDir, signal: options.signal });
+      const res = await testMcpServer(name, { baseDir: options.baseDir, signal: options.signal, fetchFn: options.fetchFn });
       const msg = res.status === "verified_independent"
         ? `${name}: ${res.detail}${res.tools?.length ? ` Tools: ${res.tools.join(", ")}` : ""}`
         : `${name}: ${res.status} — ${res.detail ?? "Check server configuration."}`;
@@ -635,7 +1044,7 @@ export async function executePaceMcpCommand(
         res.imported.length ? `Imported: ${res.imported.join(", ")}` : "Imported: none",
         ...(res.skippedExisting.length ? [`Already in Pace: ${res.skippedExisting.join(", ")}`] : []),
         ...(res.skippedReserved.length ? [`Skipped reserved: ${res.skippedReserved.join(", ")}`] : []),
-        ...(res.needsReauth.length ? [`Needs OAuth login if auth is required: ${res.needsReauth.join(", ")} (run pace mcp login <name>)`] : []),
+        ...(res.needsReauth.length ? [`Requires Pace OAuth reauthorization: ${res.needsReauth.join(", ")} (run pace mcp login <name>)`] : []),
         ...res.warnings,
       ];
       const msg = lines.join("\n");
@@ -644,8 +1053,8 @@ export async function executePaceMcpCommand(
     }
     return { code: 2, stdout: "", stderr: `unrecognized subcommand '${sub}'. Run 'pace mcp --help' for usage.` };
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return { code: 1, stdout: "", stderr: msg };
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    return { code: 1, stdout: "", stderr: redactMcpSecrets(rawMsg, argSecrets) };
   }
 }
 
@@ -659,7 +1068,6 @@ export async function runPaceMcpCli(args: string[], project = process.cwd()): Pr
       signal: controller.signal,
       onOutput: text => { process.stdout.write(text); },
     });
-    // Avoid duplicating output already streamed via onOutput for interactive commands.
     if (res.stdout && !["add", "edit", "enable", "disable", "remove", "test", "login", "logout", "migrate"].includes(args[0] ?? "list")) {
       console.log(res.stdout);
     }

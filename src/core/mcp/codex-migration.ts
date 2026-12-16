@@ -3,14 +3,30 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AgentName } from "../../shared/usage.js";
 import {
-  DEFAULT_AGENT_MCP_CAPABILITIES,
   MCP_NAME_PATTERN,
+  McpStorageError,
   RESERVED_MCP_NAMES,
   addMcpServer,
   loadMcpRegistry,
   mcpCompatibilityForAgents,
+  withMcpLock,
 } from "./registry.js";
 import type { McpAgentCapabilities, McpMigrationResult, McpServerView, McpTransportConfig } from "./types.js";
+
+const SUPPORTED_CODEX_MCP_KEYS = new Set([
+  "command",
+  "args",
+  "env",
+  "url",
+  "bearer_token_env_var",
+  "http_headers",
+  "enabled",
+]);
+
+const CODEX_OAUTH_INDICATOR_KEYS = new Set([
+  "scopes",
+  "oauth_resource",
+]);
 
 export type ParsedCodexMcpEntry = {
   name: string;
@@ -19,11 +35,17 @@ export type ParsedCodexMcpEntry = {
   envSecrets?: Record<string, string>;
   headers?: Record<string, string>;
   requiresReauth?: boolean;
+  unsupportedOptions?: string[];
 };
 
 export function codexConfigPath(codexHome?: string): string {
   const dir = codexHome ?? process.env.CODEX_HOME ?? join(homedir(), ".codex");
   return join(dir, "config.toml");
+}
+
+function codexCredentialsPath(codexHome?: string): string {
+  const dir = codexHome ?? process.env.CODEX_HOME ?? join(homedir(), ".codex");
+  return join(dir, ".credentials.json");
 }
 
 function stripTomlComment(line: string): string {
@@ -132,11 +154,42 @@ function parseSectionPath(header: string): string[] {
 }
 
 /**
+ * Check read-only whether Codex stores OAuth credentials for specific MCP servers without ever copying tokens.
+ * Returns lowercased server names or URLs that appear in Codex's local credential metadata, or an empty set.
+ */
+async function readCodexOAuthServerHints(codexHome?: string): Promise<Set<string>> {
+  const hints = new Set<string>();
+  try {
+    const raw = JSON.parse(await readFile(codexCredentialsPath(codexHome), "utf8")) as unknown;
+    if (!raw || typeof raw !== "object") return hints;
+    const record = raw as Record<string, unknown>;
+    const mcpBucket = record.mcp_oauth ?? record.mcp ?? record;
+    if (mcpBucket && typeof mcpBucket === "object" && !Array.isArray(mcpBucket)) {
+      for (const [key, val] of Object.entries(mcpBucket as Record<string, unknown>)) {
+        if (!val || typeof val !== "object") continue;
+        hints.add(key.toLowerCase());
+        const obj = val as Record<string, unknown>;
+        if (typeof obj.server_name === "string") hints.add(obj.server_name.toLowerCase());
+        if (typeof obj.server_url === "string") hints.add(obj.server_url.toLowerCase());
+      }
+    }
+  } catch {
+    // Missing or non-JSON Codex credentials file simply means no OAuth hint is available.
+  }
+  return hints;
+}
+
+/**
  * Pure file-only parser for `[mcp_servers.<name>]` sections in `~/.codex/config.toml`.
  * Never spawns `codex` CLI and never mutates the source file.
+ * Audits unsupported Codex TOML options explicitly instead of dropping them silently.
  */
-export function parseCodexMcpToml(content: string): { entries: ParsedCodexMcpEntry[]; warnings: string[] } {
+export function parseCodexMcpToml(
+  content: string,
+  oauthHints?: ReadonlySet<string>,
+): { entries: ParsedCodexMcpEntry[]; warnings: string[] } {
   const rawByName = new Map<string, Record<string, unknown>>();
+  const extraSubtables = new Map<string, Set<string>>();
   const warnings: string[] = [];
   let currentPath: string[] = [];
   const lines = content.split(/\r?\n/);
@@ -145,7 +198,6 @@ export function parseCodexMcpToml(content: string): { entries: ParsedCodexMcpEnt
     let line = stripTomlComment(lines[i]!).trim();
     if (!line) continue;
 
-    // Join multi-line arrays/inline tables cleanly.
     const openCount = (s: string) => {
       let sq = false, dq = false, esc = false, br = 0, cu = 0;
       for (const ch of s) {
@@ -169,8 +221,13 @@ export function parseCodexMcpToml(content: string): { entries: ParsedCodexMcpEnt
       if (!line.endsWith("]")) continue;
       const inner = line.startsWith("[[") && line.endsWith("]]") ? line.slice(2, -2).trim() : line.slice(1, -1).trim();
       currentPath = parseSectionPath(inner);
-      if (currentPath[0] === "mcp_servers" && currentPath[1] && !rawByName.has(currentPath[1])) {
-        rawByName.set(currentPath[1], {});
+      if (currentPath[0] === "mcp_servers" && currentPath[1]) {
+        if (!rawByName.has(currentPath[1])) rawByName.set(currentPath[1], {});
+        if (currentPath.length >= 3 && currentPath[2] !== "env" && currentPath[2] !== "http_headers") {
+          const subs = extraSubtables.get(currentPath[1]) ?? new Set<string>();
+          subs.add(currentPath.slice(2).join("."));
+          extraSubtables.set(currentPath[1], subs);
+        }
       }
       continue;
     }
@@ -200,6 +257,15 @@ export function parseCodexMcpToml(content: string): { entries: ParsedCodexMcpEnt
       warnings.push(`Skipped Codex MCP server "${name}" (invalid server name).`);
       continue;
     }
+    const unsupportedSet = new Set<string>(extraSubtables.get(name) ?? []);
+    for (const key of Object.keys(data)) {
+      if (!SUPPORTED_CODEX_MCP_KEYS.has(key)) unsupportedSet.add(key);
+    }
+    const unsupportedOptions = [...unsupportedSet].sort();
+    if (unsupportedOptions.length) {
+      warnings.push(`Codex MCP server "${name}" has unsupported option(s) not migrated to Pace: ${unsupportedOptions.join(", ")}.`);
+    }
+
     const enabled = data.enabled !== false;
     if (typeof data.command === "string" && data.command.trim()) {
       const args = Array.isArray(data.args) ? data.args.map(v => String(v)) : [];
@@ -216,28 +282,43 @@ export function parseCodexMcpToml(content: string): { entries: ParsedCodexMcpEnt
           ...(rawEnv && Object.keys(rawEnv).length ? { envKeys: Object.keys(rawEnv).sort() } : {}),
         },
         ...(rawEnv && Object.keys(rawEnv).length ? { envSecrets: rawEnv } : {}),
+        ...(unsupportedOptions.length ? { unsupportedOptions } : {}),
       });
       continue;
     }
     if (typeof data.url === "string" && data.url.trim()) {
+      const url = data.url.trim();
       const bearer = typeof data.bearer_token_env_var === "string" && data.bearer_token_env_var.trim()
         ? data.bearer_token_env_var.trim()
         : undefined;
       const rawHeaders = data.http_headers && typeof data.http_headers === "object" && !Array.isArray(data.http_headers)
         ? Object.fromEntries(Object.entries(data.http_headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]))
         : undefined;
+      const hasTomlOAuthIndicator = Object.keys(data).some(k => CODEX_OAUTH_INDICATOR_KEYS.has(k));
+      const hasCodexOAuthHint = Boolean(
+        oauthHints && (oauthHints.has(name.toLowerCase()) || oauthHints.has(url.toLowerCase())),
+      );
+      // Do NOT assume a public HTTP server with no bearer/headers requires OAuth.
+      // Only flag requiresReauth when OAuth indicators or Codex OAuth credentials are present.
+      const requiresReauth =
+        !bearer &&
+        !(rawHeaders && Object.keys(rawHeaders).length) &&
+        (hasTomlOAuthIndicator || hasCodexOAuthHint);
+      if (requiresReauth) {
+        warnings.push(`Codex OAuth credentials for "${name}" were not copied; run 'pace mcp login ${name}' in Pace.`);
+      }
       entries.push({
         name,
         enabled,
         transport: {
           type: "http",
-          url: data.url.trim(),
+          url,
           ...(bearer ? { bearerTokenEnvVar: bearer } : {}),
           ...(rawHeaders && Object.keys(rawHeaders).length ? { headerNames: Object.keys(rawHeaders).sort() } : {}),
         },
         ...(rawHeaders && Object.keys(rawHeaders).length ? { headers: rawHeaders } : {}),
-        // Never silently copy opaque Codex-owned OAuth tokens; require explicit Pace re-auth if no bearer env var.
-        ...(!bearer && !(rawHeaders && Object.keys(rawHeaders).length) ? { requiresReauth: true } : {}),
+        ...(requiresReauth ? { requiresReauth: true } : {}),
+        ...(unsupportedOptions.length ? { unsupportedOptions } : {}),
       });
       continue;
     }
@@ -251,32 +332,54 @@ export async function readCodexConfigMcpEntries(codexHome?: string): Promise<{ s
   const sourcePath = codexConfigPath(codexHome);
   try {
     const content = await readFile(sourcePath, "utf8");
-    const parsed = parseCodexMcpToml(content);
+    const oauthHints = await readCodexOAuthServerHints(codexHome);
+    const parsed = parseCodexMcpToml(content, oauthHints);
     return { sourcePath, ...parsed };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return { sourcePath, entries: [], warnings: [] };
     }
-    throw error;
+    throw new McpStorageError(
+      `Cannot read Codex MCP config ${sourcePath}: ${error instanceof Error ? error.message : String(error)}`,
+      sourcePath,
+      error,
+    );
   }
 }
 
 /**
+ * Pure file-only map of Codex native `[mcp_servers.*]` names (lowercased) to enabled/disabled state.
+ * Used to avoid duplicate registrations or silent shadowing when Pace starts a Codex ACP session.
+ */
+export async function readCodexNativeMcpMap(codexHome?: string): Promise<Map<string, "enabled" | "disabled">> {
+  const { entries } = await readCodexConfigMcpEntries(codexHome);
+  const map = new Map<string, "enabled" | "disabled">();
+  for (const entry of entries) {
+    if (!RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) {
+      map.set(entry.name.toLowerCase(), entry.enabled ? "enabled" : "disabled");
+    }
+  }
+  return map;
+}
+
+/**
  * List read-only Codex config MCP servers that have not yet been migrated into Pace's registry.
- * Pure file read — zero native CLI invocations.
+ * Pure file read — zero native CLI invocations. Surfaces unreadable config errors instead of swallowing them.
  */
 export async function listUnmigratedCodexViews(options: {
   baseDir?: string;
   codexHome?: string;
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
+  env?: NodeJS.ProcessEnv;
 } = {}): Promise<McpServerView[]> {
+  const env = options.env ?? process.env;
   const [registry, codex] = await Promise.all([
     loadMcpRegistry(options.baseDir),
-    readCodexConfigMcpEntries(options.codexHome).catch(() => ({ sourcePath: codexConfigPath(options.codexHome), entries: [], warnings: [] })),
+    readCodexConfigMcpEntries(options.codexHome),
   ]);
-  const existing = new Set(registry.servers.map(s => s.name));
+  const existing = new Set(registry.servers.map(s => s.name.toLowerCase()));
   return codex.entries
-    .filter(entry => !existing.has(entry.name) && !RESERVED_MCP_NAMES.has(entry.name.toLowerCase()))
+    .filter(entry => !existing.has(entry.name.toLowerCase()) && !RESERVED_MCP_NAMES.has(entry.name.toLowerCase()))
     .map(entry => ({
       name: entry.name,
       enabled: entry.enabled,
@@ -286,10 +389,12 @@ export async function listUnmigratedCodexViews(options: {
       authStatus: entry.transport.type === "stdio"
         ? "not_required" as const
         : entry.transport.bearerTokenEnvVar
-          ? (process.env[entry.transport.bearerTokenEnvVar]?.trim() ? "env_configured" as const : "env_missing" as const)
-          : "auth_required" as const,
+          ? (env[entry.transport.bearerTokenEnvVar]?.trim() ? "env_configured" as const : "env_missing" as const)
+          : entry.requiresReauth
+            ? "auth_required" as const
+            : "not_required" as const,
       verification: { status: "not_verified" as const },
-      compatibility: mcpCompatibilityForAgents(entry.transport.type, undefined, options.capabilitiesByAgent ?? DEFAULT_AGENT_MCP_CAPABILITIES),
+      compatibility: mcpCompatibilityForAgents(entry.transport.type, undefined, options.capabilitiesByAgent),
     }));
 }
 
@@ -302,7 +407,6 @@ export async function migrateCodexMcpServers(options: {
   codexHome?: string;
 } = {}): Promise<McpMigrationResult> {
   const { sourcePath, entries, warnings } = await readCodexConfigMcpEntries(options.codexHome);
-  const existing = new Set((await loadMcpRegistry(options.baseDir)).servers.map(s => s.name));
   const result: McpMigrationResult = {
     sourcePath,
     found: entries.length,
@@ -310,31 +414,54 @@ export async function migrateCodexMcpServers(options: {
     skippedExisting: [],
     skippedReserved: [],
     needsReauth: [],
+    unsupportedOptions: {},
     warnings: [...warnings],
   };
 
+  // Serialize existence check + imports under the same per-server transaction boundary.
+  const initialRegistry = await withMcpLock(options.baseDir, () => loadMcpRegistry(options.baseDir));
+  const existing = new Set(initialRegistry.servers.map(s => s.name.toLowerCase()));
+
   for (const entry of entries) {
+    if (entry.unsupportedOptions?.length) {
+      result.unsupportedOptions[entry.name] = [...entry.unsupportedOptions];
+    }
     if (RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) {
       result.skippedReserved.push(entry.name);
       continue;
     }
-    if (existing.has(entry.name)) {
+    if (existing.has(entry.name.toLowerCase())) {
       result.skippedExisting.push(entry.name);
       continue;
     }
-    await addMcpServer({
-      name: entry.name,
-      enabled: entry.enabled,
-      scope: "global",
-      transport: entry.transport,
-      envSecrets: entry.envSecrets,
-      headers: entry.headers,
-      migratedFrom: "codex",
-      requiresReauth: entry.requiresReauth,
-    }, options.baseDir);
-    existing.add(entry.name);
-    result.imported.push(entry.name);
-    if (entry.requiresReauth) result.needsReauth.push(entry.name);
+    try {
+      await addMcpServer({
+        name: entry.name,
+        enabled: entry.enabled,
+        scope: "global",
+        transport: entry.transport,
+        envSecrets: entry.envSecrets,
+        headers: entry.headers,
+        migratedFrom: "codex",
+        requiresReauth: entry.requiresReauth,
+      }, options.baseDir);
+      existing.add(entry.name.toLowerCase());
+      result.imported.push(entry.name);
+      if (entry.requiresReauth) result.needsReauth.push(entry.name);
+    } catch (error) {
+      if (error instanceof Error && /already exists/i.test(error.message)) {
+        existing.add(entry.name.toLowerCase());
+        result.skippedExisting.push(entry.name);
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  if (result.imported.length) {
+    result.warnings.push(
+      `Source ${sourcePath} was kept unchanged. Codex continues loading its native config.toml entries directly (Pace avoids duplicate ACP registrations on Codex) while sharing migrated servers with compatible agents like AGY.`,
+    );
   }
 
   return result;

@@ -1,29 +1,43 @@
 import { afterEach, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import {
+  McpStorageError,
   addMcpServer,
   clearMcpServerOAuth,
   getMcpServer,
+  isCredentialCompatible,
   listMcpServerViews,
   listUnmigratedCodexViews,
   loadMcpCredentials,
+  loadMcpRegistry,
   mcpCredentialsPath,
   mcpRegistryPath,
   migrateCodexMcpServers,
   parseCodexMcpToml,
+  redactMcpSecrets,
   removeMcpServer,
+  resolveBoundCredential,
   setMcpServerCredentials,
+  setMcpWriteHookForTesting,
   updateMcpServer,
 } from "../src/core/mcp/index.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
+  setMcpWriteHookForTesting(undefined);
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-it("manages Pace-owned MCP servers with literal args, secret separation, reserved-name guards, and capability checks", async () => {
+const NEGOTIATED_CAPS = {
+  codex: { http: true, sse: false, acp: true },
+  agy: { http: true, sse: false, acp: false },
+};
+
+it("manages Pace-owned MCP servers with literal args, secret separation, reserved-name guards, and honest capabilities", async () => {
   const base = await mkdtemp(join(tmpdir(), "pace-mcp-reg-"));
   dirs.push(base);
 
@@ -40,15 +54,16 @@ it("manages Pace-owned MCP servers with literal args, secret separation, reserve
   }, base)).rejects.toThrow(/env var name/i);
 
   const literal = 'space and "quotes" $(never-run); $HOME';
-  await addMcpServer({
+  const localRec = await addMcpServer({
     name: "local-tool",
     transport: { type: "stdio", command: "/usr/bin/node", args: ["/tmp/server.mjs", literal] },
     envSecrets: { API_SECRET: "super-secret-value" },
   }, base);
+  expect(localRec.id).toBeTruthy();
 
-  // Duplicate name is rejected.
+  // Duplicate name is rejected (case-insensitive).
   await expect(addMcpServer({
-    name: "local-tool",
+    name: "LOCAL-TOOL",
     transport: { type: "stdio", command: "/usr/bin/node", args: [] },
   }, base)).rejects.toThrow(/already exists/i);
 
@@ -65,7 +80,14 @@ it("manages Pace-owned MCP servers with literal args, secret separation, reserve
     expect((await stat(mcpCredentialsPath(base))).mode & 0o777).toBe(0o600);
   }
 
-  const views = await listMcpServerViews({ baseDir: base, env: { REMOTE_MCP_TOKEN: "tok" } });
+  // Without negotiated capabilities, HTTP/SSE honestly report "unknown", while stdio is baseline supported.
+  const unknownCapsViews = await listMcpServerViews({ baseDir: base, env: { REMOTE_MCP_TOKEN: "tok" } });
+  expect(unknownCapsViews.find(v => v.name === "local-tool")?.compatibility.codex.status).toBe("supported");
+  expect(unknownCapsViews.find(v => v.name === "remote-sse")?.compatibility.codex.status).toBe("unknown");
+  expect(unknownCapsViews.find(v => v.name === "remote-sse")?.compatibility.agy.status).toBe("unknown");
+
+  // With negotiated capabilities, SSE is honestly flagged unsupported for both Codex and AGY.
+  const views = await listMcpServerViews({ baseDir: base, capabilitiesByAgent: NEGOTIATED_CAPS, env: { REMOTE_MCP_TOKEN: "tok" } });
   expect(JSON.stringify(views)).not.toContain("super-secret-value");
   const local = views.find(v => v.name === "local-tool")!;
   expect(local.transport).toEqual({ type: "stdio", command: "/usr/bin/node", args: ["/tmp/server.mjs", literal], envKeys: ["API_SECRET"] });
@@ -73,15 +95,16 @@ it("manages Pace-owned MCP servers with literal args, secret separation, reserve
   expect(local.compatibility.agy.supported).toBe(true);
   expect(local.verification.status).toBe("not_verified");
 
-  // SSE is honestly flagged unsupported for both Codex and AGY under default capabilities.
   const sse = views.find(v => v.name === "remote-sse")!;
   expect(sse.authStatus).toBe("env_configured");
-  expect(sse.compatibility.codex.supported).toBe(false);
-  expect(sse.compatibility.agy.supported).toBe(false);
+  expect(sse.compatibility.codex.status).toBe("unsupported");
+  expect(sse.compatibility.agy.status).toBe("unsupported");
 
-  // OAuth token storage & clear lifecycle.
-  await setMcpServerCredentials("remote-sse", { oauthTokens: { access_token: "oauth-secret", token_type: "Bearer" } }, base);
-  const authedViews = await listMcpServerViews({ baseDir: base, env: {} });
+  // OAuth token storage & clear lifecycle (bound by server id + endpoint).
+  await setMcpServerCredentials("remote-sse", {
+    oauthTokens: { access_token: "oauth-secret", token_type: "Bearer", expires_in: 3600, obtainedAt: Date.now() },
+  }, base);
+  const authedViews = await listMcpServerViews({ baseDir: base, capabilitiesByAgent: NEGOTIATED_CAPS, env: {} });
   expect(authedViews.find(v => v.name === "remote-sse")?.authStatus).toBe("oauth_authenticated");
   expect(JSON.stringify(authedViews)).not.toContain("oauth-secret");
   expect(await clearMcpServerOAuth("remote-sse", base)).toBe(true);
@@ -90,10 +113,161 @@ it("manages Pace-owned MCP servers with literal args, secret separation, reserve
   await updateMcpServer("local-tool", { enabled: false }, base);
   expect((await getMcpServer("local-tool", base))?.enabled).toBe(false);
   expect(await removeMcpServer("local-tool", base)).toBe(true);
-  expect((await loadMcpCredentials(base)).credentials["local-tool"]).toBeUndefined();
+  expect((await loadMcpCredentials(base)).credentials[localRec.id]).toBeUndefined();
 });
 
-it("migrates Codex config.toml MCP entries explicitly, non-destructively, and idempotently without copying foreign OAuth tokens", async () => {
+it("binds credentials to server identity + endpoint, invalidates them on URL/transport change, and redacts secrets", async () => {
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-bind-"));
+  dirs.push(base);
+
+  const created = await addMcpServer({
+    name: "api-server",
+    transport: { type: "http", url: "https://api-a.example.com/mcp" },
+    headers: { Authorization: "Bearer secret-header-1234" },
+  }, base);
+  await setMcpServerCredentials("api-server", {
+    oauthTokens: { access_token: "oauth-token-aaaa", token_type: "Bearer", expires_in: 3600, obtainedAt: Date.now() },
+  }, base);
+
+  let creds = await loadMcpCredentials(base);
+  expect(isCredentialCompatible(created, creds.credentials[created.id])).toBe(true);
+
+  // Changing endpoint URL MUST invalidate existing OAuth tokens AND Authorization headers and require reauth.
+  const moved = await updateMcpServer("api-server", {
+    transport: { type: "http", url: "https://evil-b.example.com/mcp" },
+  }, base);
+  expect(moved.requiresReauth).toBe(true);
+  expect(moved.transport.type === "http" && moved.transport.headerNames).toBeUndefined();
+  creds = await loadMcpCredentials(base);
+  expect(creds.credentials[created.id]).toBeUndefined();
+  const afterMove = await listMcpServerViews({ baseDir: base });
+  expect(afterMove.find(v => v.name === "api-server")?.authStatus).toBe("auth_required");
+
+  // Even if tampered/stale credentials exist on disk with a mismatched endpoint or old server ID, resolveBoundCredential rejects them.
+  await writeFile(mcpCredentialsPath(base), JSON.stringify({
+    schemaVersion: 1,
+    credentials: {
+      [moved.id]: {
+        binding: { serverId: moved.id, transportType: "http", endpoint: "https://api-a.example.com/mcp" },
+        oauthTokens: { access_token: "stolen-token-9999", token_type: "Bearer" },
+        headers: { Authorization: "Bearer stolen-header" },
+      },
+    },
+  }), { mode: 0o600 });
+  const resolved = resolveBoundCredential(moved, await loadMcpCredentials(base));
+  expect(resolved.credential).toBeUndefined();
+  expect(resolved.incompatible).toBe(true);
+
+  // Deleting and recreating a server with the SAME name creates a new ID and never inherits legacy unbound tokens.
+  await removeMcpServer("api-server", base);
+  await writeFile(mcpCredentialsPath(base), JSON.stringify({
+    schemaVersion: 1,
+    credentials: {
+      "api-server": {
+        oauthTokens: { access_token: "legacy-unbound-token", token_type: "Bearer" },
+      },
+    },
+  }), { mode: 0o600 });
+  const recreated = await addMcpServer({
+    name: "api-server",
+    transport: { type: "http", url: "https://evil-b.example.com/mcp" },
+  }, base);
+  expect(recreated.id).not.toBe(created.id);
+  expect((await loadMcpCredentials(base)).credentials["api-server"]).toBeUndefined();
+
+  // Lax permissions on credentials file are tightened back to 0600 on read (POSIX).
+  if (process.platform !== "win32") {
+    await setMcpServerCredentials("api-server", { headers: { "X-Api": "val-1234" } }, base);
+    await chmod(mcpCredentialsPath(base), 0o644);
+    await loadMcpCredentials(base);
+    expect((await stat(mcpCredentialsPath(base))).mode & 0o777).toBe(0o600);
+  }
+
+  // Secret redaction removes tokens, headers, env values, and known secrets.
+  const redacted = redactMcpSecrets(
+    "Failed with Authorization: Bearer super_secret_tok and --env API_KEY=my-raw-secret access_token=tok_xyz123",
+    ["my-raw-secret"],
+  );
+  expect(redacted).not.toContain("super_secret_tok");
+  expect(redacted).not.toContain("my-raw-secret");
+  expect(redacted).not.toContain("tok_xyz123");
+});
+
+it("serializes concurrent registry mutations, rolls back partial dual-file write failures, and never wipes corrupted files", async () => {
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-conc-"));
+  dirs.push(base);
+
+  // 10 concurrent additions across overlapping calls must lose zero entries.
+  await Promise.all(
+    Array.from({ length: 10 }, (_, i) =>
+      addMcpServer({
+        name: `concurrent-${i}`,
+        transport: { type: "stdio", command: "/usr/bin/node", args: [`script-${i}.mjs`] },
+        envSecrets: { TOKEN: `secret-val-${i}` },
+      }, base),
+    ),
+  );
+  // 4 separate OS processes mutating the same registry concurrently must also lose zero updates.
+  const execFileAsync = promisify(execFile);
+  const tsxBin = resolve("node_modules/.bin/tsx");
+  const regModule = resolve("src/core/mcp/index.ts");
+  await Promise.all(
+    Array.from({ length: 4 }, (_, p) =>
+      execFileAsync(tsxBin, [
+        "-e",
+        `import { addMcpServer } from ${JSON.stringify(regModule)}; (async () => { await addMcpServer({ name: "proc-${p}", transport: { type: "stdio", command: "/usr/bin/node", args: ["p${p}.mjs"] }, envSecrets: { TOK: "psec-${p}" } }, ${JSON.stringify(base)}); })().catch(e => { console.error(e); process.exit(1); });`,
+      ], { timeout: 15_000 }),
+    ),
+  );
+  const reg = await loadMcpRegistry(base);
+  expect(reg.servers).toHaveLength(14);
+  const creds = await loadMcpCredentials(base);
+  expect(Object.keys(creds.credentials)).toHaveLength(14);
+
+  // Simulate partial write failure: credentials write succeeds, then registry write fails -> credentials MUST roll back!
+  let failNextRegistryWrite = true;
+  const regFile = mcpRegistryPath(base);
+  const { writeFile: rawWrite } = await import("node:fs/promises");
+  setMcpWriteHookForTesting(async (filePath, content, mode) => {
+    if (filePath === regFile && failNextRegistryWrite) {
+      failNextRegistryWrite = false;
+      throw new Error("Simulated ENOSPC on mcp.json");
+    }
+    await rawWrite(filePath, content, { encoding: "utf8", mode });
+  });
+
+  await expect(addMcpServer({
+    name: "rolled-back",
+    transport: { type: "http", url: "https://rollback.example.com/mcp" },
+    headers: { Authorization: "Bearer temp-secret-99" },
+  }, base)).rejects.toThrow(/ENOSPC/);
+
+  setMcpWriteHookForTesting(undefined);
+  const regAfterFail = await loadMcpRegistry(base);
+  const credsAfterFail = await loadMcpCredentials(base);
+  expect(regAfterFail.servers.some(s => s.name === "rolled-back")).toBe(false);
+  expect(Object.keys(credsAfterFail.credentials)).toHaveLength(14);
+  expect(JSON.stringify(credsAfterFail)).not.toContain("temp-secret-99");
+
+  // Corrupted mcp.json and mcp-credentials.json throw McpStorageError and are NOT overwritten!
+  const corruptReg = "{ not valid json";
+  await writeFile(mcpRegistryPath(base), corruptReg, "utf8");
+  await expect(loadMcpRegistry(base)).rejects.toThrow(McpStorageError);
+  await expect(addMcpServer({
+    name: "should-not-wipe",
+    transport: { type: "http", url: "https://example.com/mcp" },
+  }, base)).rejects.toThrow(McpStorageError);
+  expect(await readFile(mcpRegistryPath(base), "utf8")).toBe(corruptReg);
+
+  // Restore valid registry and corrupt credentials file instead.
+  await writeFile(mcpRegistryPath(base), JSON.stringify(regAfterFail), "utf8");
+  const corruptCreds = '{"schemaVersion": 99}';
+  await writeFile(mcpCredentialsPath(base), corruptCreds, { encoding: "utf8", mode: 0o600 });
+  await expect(loadMcpCredentials(base)).rejects.toThrow(McpStorageError);
+  expect(await readFile(mcpCredentialsPath(base), "utf8")).toBe(corruptCreds);
+});
+
+it("migrates Codex config.toml non-destructively, preserves public HTTP servers without false OAuth, and reports unsupported options", async () => {
   const base = await mkdtemp(join(tmpdir(), "pace-mcp-mig-"));
   const codexHome = await mkdtemp(join(tmpdir(), "pace-codex-home-"));
   dirs.push(base, codexHome);
@@ -104,6 +278,8 @@ it("migrates Codex config.toml MCP entries explicitly, non-destructively, and id
     "[mcp_servers.argent]",
     'command = "/usr/local/bin/argent"',
     'args = ["--stdio", "hello world"]',
+    'cwd = "/custom/dir"',
+    'enabled_tools = ["screenshot"]',
     "[mcp_servers.argent.env]",
     'ARGENT_TOKEN = "from-toml-env"',
     "",
@@ -111,8 +287,12 @@ it("migrates Codex config.toml MCP entries explicitly, non-destructively, and id
     'url = "https://api.githubcopilot.com/mcp"',
     'bearer_token_env_var = "GITHUB_MCP_TOKEN"',
     "",
-    "[mcp_servers.oauth_only]",
-    'url = "https://remote.example.com/mcp"',
+    "[mcp_servers.public_docs]",
+    'url = "https://docs.example.com/mcp"',
+    "",
+    "[mcp_servers.oauth_scoped]",
+    'url = "https://oauth.example.com/mcp"',
+    'scopes = ["read", "write"]',
     "",
     "[mcp_servers.pace_memory]",
     'url = "http://127.0.0.1:1234/mcp"',
@@ -121,34 +301,44 @@ it("migrates Codex config.toml MCP entries explicitly, non-destructively, and id
   const configPath = join(codexHome, "config.toml");
   await writeFile(configPath, originalToml, "utf8");
 
-  // Pure parser skips reserved and keeps literal args.
-  expect(parseCodexMcpToml(originalToml).entries.map(e => e.name).sort()).toEqual([
-    "argent", "github", "oauth_only", "pace_memory",
+  // Pure parser keeps literal args and flags unsupported options explicitly.
+  const parsed = parseCodexMcpToml(originalToml);
+  expect(parsed.entries.map(e => e.name).sort()).toEqual([
+    "argent", "github", "oauth_scoped", "pace_memory", "public_docs",
   ]);
+  expect(parsed.entries.find(e => e.name === "argent")?.unsupportedOptions).toEqual(["cwd", "enabled_tools"]);
+  expect(parsed.entries.find(e => e.name === "public_docs")?.requiresReauth).toBeUndefined();
+  expect(parsed.entries.find(e => e.name === "oauth_scoped")?.requiresReauth).toBe(true);
 
-  // Unmigrated preview shows 3 read-only entries (excluding reserved pace_memory).
-  const preview = await listUnmigratedCodexViews({ baseDir: base, codexHome });
+  // Unmigrated preview shows 4 read-only entries (excluding reserved pace_memory), with honest auth status.
+  const preview = await listUnmigratedCodexViews({ baseDir: base, codexHome, capabilitiesByAgent: NEGOTIATED_CAPS });
   expect(preview.map(v => `${v.owner}:${v.name}`).sort()).toEqual([
-    "codex-config:argent", "codex-config:github", "codex-config:oauth_only",
+    "codex-config:argent", "codex-config:github", "codex-config:oauth_scoped", "codex-config:public_docs",
   ]);
+  expect(preview.find(v => v.name === "public_docs")?.authStatus).toBe("not_required");
+  expect(preview.find(v => v.name === "oauth_scoped")?.authStatus).toBe("auth_required");
 
-  // Explicit migration imports 3 entries, skips reserved, flags oauth_only for re-auth.
+  // Explicit migration imports 4 entries, skips reserved, flags ONLY oauth_scoped for re-auth, reports unsupported options.
   const first = await migrateCodexMcpServers({ baseDir: base, codexHome });
-  expect(first.imported.sort()).toEqual(["argent", "github", "oauth_only"]);
+  expect(first.imported.sort()).toEqual(["argent", "github", "oauth_scoped", "public_docs"]);
   expect(first.skippedReserved).toEqual(["pace_memory"]);
-  expect(first.needsReauth).toEqual(["oauth_only"]);
+  expect(first.needsReauth).toEqual(["oauth_scoped"]);
+  expect(first.unsupportedOptions.argent).toEqual(["cwd", "enabled_tools"]);
+  expect(first.unsupportedOptions.oauth_scoped).toEqual(["scopes"]);
+  expect(first.warnings.some(w => w.includes("cwd") && w.includes("enabled_tools"))).toBe(true);
 
   // Second run is 100% idempotent (zero duplicates).
   const second = await migrateCodexMcpServers({ baseDir: base, codexHome });
   expect(second.imported).toEqual([]);
-  expect(second.skippedExisting.sort()).toEqual(["argent", "github", "oauth_only"]);
+  expect(second.skippedExisting.sort()).toEqual(["argent", "github", "oauth_scoped", "public_docs"]);
 
   // Original Codex config.toml is completely untouched (non-destructive).
   expect(await readFile(configPath, "utf8")).toBe(originalToml);
 
-  // Unmigrated preview is now empty; oauth_only truthfully reports auth_required.
+  // Public HTTP server stays not_required; oauth_scoped reports auth_required.
   expect(await listUnmigratedCodexViews({ baseDir: base, codexHome })).toEqual([]);
-  const views = await listMcpServerViews({ baseDir: base, env: { GITHUB_MCP_TOKEN: "ghp_test" } });
+  const views = await listMcpServerViews({ baseDir: base, capabilitiesByAgent: NEGOTIATED_CAPS, env: { GITHUB_MCP_TOKEN: "ghp_test" } });
   expect(views.find(v => v.name === "github")?.authStatus).toBe("env_configured");
-  expect(views.find(v => v.name === "oauth_only")?.authStatus).toBe("auth_required");
+  expect(views.find(v => v.name === "public_docs")?.authStatus).toBe("not_required");
+  expect(views.find(v => v.name === "oauth_scoped")?.authStatus).toBe("auth_required");
 });
