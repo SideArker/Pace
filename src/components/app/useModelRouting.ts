@@ -6,7 +6,8 @@ import type { PaceStore } from "../../core/sessions.js";
 import { saveRoutingSelection } from "../../core/operations.js";
 import { EFFORTS, sameAgent, withModels } from "../../shared/config.js";
 import { currentVersionManifest, refreshVersionManifest } from "../../core/routing/pricing.js";
-import { modelFromKey, modelKey, modelLabel, groupModels, inspectAcp, readAvailableModels, type AvailableModel, type AgentSetup } from "../../integrations/models.js";
+import { validateCatalogEntry } from "../../shared/agent-catalog.js";
+import { isAgentSetupSelectable, modelFromKey, modelKey, modelLabel, groupModels, inspectAcp, readAvailableModels, type AvailableModel, type AgentSetup } from "../../integrations/models.js";
 import { projectSessionAgentState } from "../../core/agent-service.js";
 import type { Line } from "../Transcript.js";
 import type { TurnJob } from "../turn-runner.js";
@@ -61,15 +62,24 @@ export function useModelRouting({
   const [menuModel, setMenuModel] = useState("");
   const [menuIndex, setMenuIndex] = useState(0);
 
+  const setupByAgent = new Map(agentSetups.map(setup => [setup.agent, setup]));
+  const isAgentSelectable = (agent: string) =>
+    validateCatalogEntry(agent).ok && isAgentSetupSelectable(agent, setupByAgent.get(agent as "codex" | "agy"));
+
   const allModels = (() => {
     const catalog: AvailableModel[] = [
-      ...availableModels,
-      ...knownModels.map(model => ({ agent: "codex", backend: "acp", model,
-        efforts: [...(currentVersionManifest().models?.[model]?.efforts ?? EFFORTS)],
-        defaultEffort: currentVersionManifest().models?.[model]?.efforts[0] ?? "medium" })),
+      ...availableModels.filter(model => isAgentSelectable(model.agent)),
+      ...knownModels
+        .filter(() => isAgentSelectable("codex"))
+        .map(model => ({ agent: "codex", backend: "acp", model,
+          efforts: [...(currentVersionManifest().models?.[model]?.efforts ?? EFFORTS)],
+          defaultEffort: currentVersionManifest().models?.[model]?.efforts[0] ?? "medium" })),
     ];
     const byKey = new Map(catalog.map(model => [modelKey(model), model]));
-    for (const saved of config?.models ?? []) byKey.set(modelKey(saved), { ...byKey.get(modelKey(saved)), ...saved });
+    for (const saved of config?.models ?? []) {
+      if (!isAgentSelectable(saved.agent)) continue;
+      byKey.set(modelKey(saved), { ...byKey.get(modelKey(saved)), ...saved });
+    }
     return groupModels([...byKey.values()]);
   })();
   const menuModels = allModels.map(modelKey);
@@ -113,8 +123,8 @@ export function useModelRouting({
         if (request !== modelCatalogRequest.current) return;
         const [codexAcp, agyAcp] = results;
         const models = [
-          ...(codexAcp.status === "fulfilled" ? codexAcp.value.models : []),
-          ...(agyAcp.status === "fulfilled" ? agyAcp.value.models : []),
+          ...(codexAcp.status === "fulfilled" && isAgentSetupSelectable("codex", codexAcp.value) ? codexAcp.value.models : []),
+          ...(agyAcp.status === "fulfilled" && isAgentSetupSelectable("agy", agyAcp.value) ? agyAcp.value.models : []),
         ];
         const agents = (["codex", "agy"] as const).map((agent, index): AgentSetup => {
           const result = results[index]!;
@@ -124,6 +134,10 @@ export function useModelRouting({
             status: "unavailable",
             detail: String(result.reason),
             login: agent === "codex" ? "ACP authenticate" : "agy acp --login",
+            installed: false,
+            compatiblePlatform: validateCatalogEntry(agent).compatiblePlatform,
+            compatibleProtocol: false,
+            compatibleVersion: false,
             models: [],
             modes: [],
             capabilities: {
@@ -171,7 +185,7 @@ export function useModelRouting({
     if (!config) return;
     const route = modelFromKey(key);
     const discovered = allModels.find(model => modelKey(model) === key);
-    if (!route || !discovered) return;
+    if (!route || !discovered || !isAgentSelectable(route.agent)) return;
     const found = config.models.find((model) => sameAgent(model, route) && model.model === route.model);
     const enabled = found?.enabled === false || !found;
     const models = found
@@ -238,7 +252,7 @@ export function useModelRouting({
       if (!config || !session || !menuModel) return;
       const base = modelFromKey(menuModel);
       const discovered = allModels.find(model => modelKey(model) === menuModel);
-      if (!base || !discovered) return;
+      if (!base || !discovered || !isAgentSelectable(base.agent)) return;
       if (jobs.current.has(session.id)) { add("error", "Wait for the current turn to finish before changing its manual route."); return; }
       if (effort === "Use native defaults") {
         try {
@@ -276,6 +290,11 @@ export function useModelRouting({
     const route = target;
     setManualMenu(false);
     if (!session) return;
+    if (!isAgentSelectable(route.agent)) {
+      const setup = setupByAgent.get(route.agent as "codex" | "agy");
+      add("error", setup?.detail ?? `${route.agent} is incompatible or unavailable.`);
+      return;
+    }
     try {
       await saveRouting(session, route);
       add("info", `Manual routing enabled: ${modelLabel(route)}.`);
@@ -283,7 +302,7 @@ export function useModelRouting({
       add("error", `Could not save manual route: ${String(error)}`);
     }
   };
-  const enabledModels = (config?.models ?? []).filter((m) => m.enabled !== false);
+  const enabledModels = (config?.models ?? []).filter((m) => m.enabled !== false && isAgentSelectable(m.agent));
   const manualRoutes: Route[] = enabledModels.flatMap((m) =>
     m.efforts.length ? m.efforts.map((e) => ({ agent: m.agent, backend: m.backend, model: m.model, effort: e })) : [{ agent: m.agent, backend: m.backend, model: m.model }],
   );

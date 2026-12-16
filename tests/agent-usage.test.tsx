@@ -270,7 +270,7 @@ it('verifies /status and /usage via available_commands_update and NEVER sends se
         if (!line) continue;
         const req = JSON.parse(line);
         if (req.id === undefined) continue;
-        if (req.method === "initialize") send({ id: req.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } } });
+        if (req.method === "initialize") send({ id: req.id, result: { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { sessionCapabilities: { close: {} } } } });
         else if (req.method === "session/new") {
           if (process.argv[1] === "omit") {
             send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "review", description: "Review" }] } } });

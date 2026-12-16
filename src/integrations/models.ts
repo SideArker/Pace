@@ -1,4 +1,4 @@
-import { reserveAcpWorker, spawnAcp, stopAcp, type AcpProcessFactory } from "./acp-process.js";
+import { checkAcpInitCompatibility, reserveAcpWorker, spawnAcp, stopAcp, type AcpProcessFactory } from "./acp-process.js";
 import { configValues } from "./acp-runner.js";
 import type { AgentCapabilities } from "../core/agent.js";
 import { AcpRunner } from "./acp-runner.js";
@@ -6,7 +6,7 @@ import { classifyAcpError } from "../core/acp-resilience.js";
 import { Readable, Writable } from "node:stream";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, type AuthAccount, type AuthMethod, type AvailableCommand, type InitializeResponse, type NewSessionResponse, type SessionConfigOption } from "@agentclientprotocol/sdk/unstable";
 import type { AgentAuthMethod, AgentAuthSnapshot, AgentAuthState, AgentReadyState } from "../shared/acp-contracts.js";
-import { getCatalogAgent, isVersionCompatible, type AgentInstallOwnership } from "../shared/agent-catalog.js";
+import { getCatalogAgent, validateCatalogEntry, type AgentInstallOwnership } from "../shared/agent-catalog.js";
 import { isRecord } from "../shared/config.js";
 import type { ModelOption } from "../shared/types.js";
 import type { McpAgentCapabilities } from "../core/mcp/index.js";
@@ -43,6 +43,7 @@ export type AgentSetup = {
   installed?: boolean;
   ownership?: AgentInstallOwnership;
   compatiblePlatform?: boolean;
+  compatibleProtocol?: boolean;
   compatibleVersion?: boolean;
   models: AvailableModel[];
   modes: { id: string; name: string; description?: string }[];
@@ -52,6 +53,21 @@ export type AgentSetup = {
   configOptions?: SessionConfigOption[];
   commands?: AvailableCommand[];
 };
+
+/** Returns true iff an agent catalog entry and probed setup satisfy platform, protocol, and version compatibility. */
+export function isAgentSetupSelectable(
+  agent: string,
+  setup?: Pick<AgentSetup, "status" | "installed" | "compatiblePlatform" | "compatibleProtocol" | "compatibleVersion">,
+): boolean {
+  if (!validateCatalogEntry(agent).ok) return false;
+  if (!setup) return true;
+  return (
+    setup.installed !== false &&
+    setup.compatiblePlatform !== false &&
+    setup.compatibleProtocol !== false &&
+    setup.compatibleVersion !== false
+  );
+}
 
 export function normalizeAuthMethods(raw: readonly AuthMethod[] | undefined): AgentAuthMethod[] {
   return (raw ?? []).map(method => {
@@ -162,7 +178,11 @@ export async function inspectAcp(
         session: { compaction: {}, notices: {}, cursors: {} },
       },
     }));
-    const version = init.agentInfo?.version || undefined;
+    const fallbackVersion = processFactory === spawnAcp
+      ? resolveAgentLaunchDescriptorSync(agentName).packageVersion
+      : undefined;
+    const compat = checkAcpInitCompatibility(agentName, init.protocolVersion, init.agentInfo?.version || undefined, { fallbackVersion });
+    const version = compat.version;
     const authMethods = normalizeAuthMethods(init.authMethods);
     const capabilities = projectCapabilitiesFromInit(agentName, init, authMethods);
     const mcpCapabilities: McpAgentCapabilities = {
@@ -170,6 +190,25 @@ export async function inspectAcp(
       sse: Boolean(init.agentCapabilities?.mcpCapabilities?.sse),
       acp: Boolean(init.agentCapabilities?.mcpCapabilities?.acp),
     };
+    if (!compat.ok) {
+      const catalog = getCatalogAgent(agentName);
+      return {
+        agent: agentName,
+        status: "unavailable",
+        detail: compat.error ?? `${catalog?.name ?? agentName} ACP compatibility check failed.`,
+        login: catalog?.authGuidance ?? (agentName === "codex" ? "ACP authenticate" : "agy acp --login"),
+        ...(version ? { version } : {}),
+        installed: true,
+        compatiblePlatform: compat.compatiblePlatform,
+        compatibleProtocol: compat.compatibleProtocol,
+        compatibleVersion: compat.compatibleVersion,
+        models: [],
+        modes: [],
+        capabilities,
+        mcpCapabilities,
+        auth: { state: "unknown", accounts: [], methods: [], canCheckStatus: false, canLogout: false },
+      };
+    }
     const canCheckStatus = Boolean(init.agentCapabilities?.auth?.status);
     const canLogout = Boolean(init.agentCapabilities?.auth?.logout);
     const readAuthStatus = async () => {
@@ -194,6 +233,10 @@ export async function inspectAcp(
           detail: "Authentication required via ACP before session catalog can be read",
           login: loginHint(agentName, authMethods),
           ...(version ? { version } : {}),
+          installed: true,
+          compatiblePlatform: true,
+          compatibleProtocol: true,
+          compatibleVersion: true,
           models: [],
           modes: [],
           capabilities,
@@ -227,6 +270,10 @@ export async function inspectAcp(
       detail: "ACP session and catalog available; model access is verified on use",
       login: loginHint(agentName, authMethods),
       ...(version ? { version } : {}),
+      installed: true,
+      compatiblePlatform: true,
+      compatibleProtocol: true,
+      compatibleVersion: true,
       models,
       modes: session.modes?.availableModes.map(item => ({ id: item.id, name: item.name, ...(item.description ? { description: item.description } : {}) })) ?? [],
       capabilities,
@@ -254,17 +301,20 @@ export async function readAgentSetup(cwd = process.cwd(), signal?: AbortSignal):
     try {
       const setup = await inspectAcp(agent, cwd, spawnAcp, signal);
       const version = setup.version ?? descriptor.packageVersion;
-      const compatibleVersion = isVersionCompatible(version, catalog?.minVersion) && descriptor.compatibleVersion;
+      const compatibleProtocol = setup.compatibleProtocol ?? true;
+      const compatibleVersion = (setup.compatibleVersion ?? true) && descriptor.compatibleVersion;
+      const compatible = compatibleProtocol && compatibleVersion && descriptor.compatiblePlatform;
       return {
         ...setup,
         ...(version ? { version } : {}),
         installed: true,
         ownership: descriptor.ownership,
         compatiblePlatform: descriptor.compatiblePlatform,
+        compatibleProtocol,
         compatibleVersion,
-        ...(!compatibleVersion ? {
+        ...(!compatible ? {
           status: "unavailable" as const,
-          detail: `${catalog?.name ?? agent} version ${version ?? "unknown"} is below minimum ${catalog?.minVersion}.`,
+          detail: setup.detail || descriptor.reason || `${catalog?.name ?? agent} is incompatible.`,
           models: [],
         } : {}),
       };
@@ -274,9 +324,10 @@ export async function readAgentSetup(cwd = process.cwd(), signal?: AbortSignal):
         status: "unavailable" as const,
         detail: !descriptor.installed ? (descriptor.reason ?? String(error)) : String(error),
         login: catalog?.authGuidance ?? (agent === "codex" ? "ACP authenticate" : "agy acp --login"),
-        installed: false,
+        installed: descriptor.installed,
         ownership: descriptor.ownership,
         compatiblePlatform: descriptor.compatiblePlatform,
+        compatibleProtocol: false,
         compatibleVersion: false,
         ...(descriptor.packageVersion ? { version: descriptor.packageVersion } : {}),
         models: [],

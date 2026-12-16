@@ -85,7 +85,12 @@ export async function inspectAgentInstallation(
     };
   }
   const version = inspection.version ?? descriptor.packageVersion;
-  const compatibleVersion = isVersionCompatible(version, catalog?.minVersion) && descriptor.compatibleVersion;
+  const compatibleProtocol = inspection.compatibleProtocol ?? true;
+  const compatibleVersion =
+    compatibleProtocol &&
+    (inspection.compatibleVersion ?? true) &&
+    isVersionCompatible(version, catalog?.minVersion) &&
+    descriptor.compatibleVersion;
   return {
     agent,
     installed: true,
@@ -93,8 +98,8 @@ export async function inspectAgentInstallation(
     compatiblePlatform: descriptor.compatiblePlatform,
     compatibleVersion,
     ...(version ? { version } : {}),
-    ...(!compatibleVersion ? { installGuidance: catalog?.installGuidance ?? `${agent} version ${version ?? "unknown"} is below minimum ${catalog?.minVersion}.` } : {}),
-    loginStatus: checkLogin ? toLoginStatus(inspection.auth.state) : "unknown",
+    ...(!compatibleVersion ? { installGuidance: inspection.detail ?? catalog?.installGuidance ?? `${agent} version ${version ?? "unknown"} is below minimum ${catalog?.minVersion}.` } : {}),
+    loginStatus: compatibleVersion && checkLogin ? toLoginStatus(inspection.auth.state) : "unknown",
     authState: inspection.auth.state,
     authMethods: inspection.auth.methods,
     canCheckStatus: inspection.auth.canCheckStatus,

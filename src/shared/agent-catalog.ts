@@ -150,3 +150,104 @@ export function isVersionCompatible(version: string | undefined, minVersion: str
   const cmp = compareSemver(version, minVersion);
   return cmp !== undefined && cmp >= 0;
 }
+
+export type CatalogEntryValidationResult = {
+  ok: boolean;
+  entry?: AgentCatalogEntry;
+  compatiblePlatform: boolean;
+  reason?: string;
+};
+
+/** Validate that an agent ID is verified, selectable, and supported on the current platform/arch. */
+export function validateCatalogEntry(
+  agent: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): CatalogEntryValidationResult {
+  const entry = getCatalogAgent(agent);
+  if (!entry || !entry.verified || !entry.selectable || !isSelectableAgentId(agent)) {
+    return {
+      ok: false,
+      ...(entry ? { entry } : {}),
+      compatiblePlatform: entry ? isPlatformCompatible(entry, platform, arch) : false,
+      reason: entry?.installGuidance ?? `Agent '${agent}' is not verified or selectable in Pace.`,
+    };
+  }
+  const compatiblePlatform = isPlatformCompatible(entry, platform, arch);
+  if (!compatiblePlatform) {
+    return {
+      ok: false,
+      entry,
+      compatiblePlatform: false,
+      reason: `${entry.name} is not supported on ${platform}/${arch}.`,
+    };
+  }
+  return { ok: true, entry, compatiblePlatform: true };
+}
+
+export type AcpCompatibilityCheckInput = {
+  agent: string;
+  expectedProtocolVersion: number;
+  protocolVersion: unknown;
+  agentVersion?: string;
+  fallbackVersion?: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+};
+
+export type AcpCompatibilityResult = {
+  ok: boolean;
+  compatibleProtocol: boolean;
+  compatiblePlatform: boolean;
+  compatibleVersion: boolean;
+  version?: string;
+  error?: string;
+};
+
+/**
+ * Single source of truth for ACP protocol and agent minimum-version compatibility across
+ * installation, discovery, routing, auth, and execution.
+ */
+export function validateAcpCompatibility(input: AcpCompatibilityCheckInput): AcpCompatibilityResult {
+  const catalog = validateCatalogEntry(input.agent, input.platform, input.arch);
+  const name = catalog.entry?.name ?? input.agent;
+  if (!catalog.ok || !catalog.entry) {
+    return {
+      ok: false,
+      compatibleProtocol: false,
+      compatiblePlatform: catalog.compatiblePlatform,
+      compatibleVersion: false,
+      error: catalog.reason,
+    };
+  }
+  const version = input.agentVersion ?? input.fallbackVersion;
+  const compatibleProtocol = input.protocolVersion === input.expectedProtocolVersion;
+  if (!compatibleProtocol) {
+    return {
+      ok: false,
+      compatibleProtocol: false,
+      compatiblePlatform: true,
+      compatibleVersion: false,
+      ...(version ? { version } : {}),
+      error: `${name} ACP protocol version ${String(input.protocolVersion)} does not match expected ${input.expectedProtocolVersion}.`,
+    };
+  }
+  const compatibleVersion = isVersionCompatible(version, catalog.entry.minVersion);
+  if (!compatibleVersion) {
+    return {
+      ok: false,
+      compatibleProtocol: true,
+      compatiblePlatform: true,
+      compatibleVersion: false,
+      ...(version ? { version } : {}),
+      error: `${name} version ${version ?? "unknown"} is below minimum ${catalog.entry.minVersion}.`,
+    };
+  }
+  return {
+    ok: true,
+    compatibleProtocol: true,
+    compatiblePlatform: true,
+    compatibleVersion: true,
+    ...(version ? { version } : {}),
+  };
+}

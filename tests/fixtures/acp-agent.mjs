@@ -17,7 +17,7 @@ if (scenario === 'p12-boolean') options.push({ id: 'flag', name: 'Flag', type: '
 const usage = { inputTokens: 10, cachedReadTokens: 20, cachedWriteTokens: 3, outputTokens: 8, thoughtTokens: 5, totalTokens: 41 };
 createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
-  if (request.id === 'url' && scenario === 'p12-setup-url') { send({ method: 'elicitation/complete', params: { elicitationId: 'url-test' } }); reply(promptId, { protocolVersion: 1, agentCapabilities: { loadSession: true } }); return; }
+  if (request.id === 'url' && scenario === 'p12-setup-url') { send({ method: 'elicitation/complete', params: { elicitationId: 'url-test' } }); reply(promptId, { protocolVersion: 1, agentInfo: { name: 'pace-test-acp', version: '2.13.0' }, agentCapabilities: { loadSession: true } }); return; }
   if (request.id === 'url') { send({ method: 'elicitation/complete', params: { elicitationId: 'url-test' } }); reply(promptId, { stopReason: 'end_turn', usage }); return; }
   if (request.id === 'permission') {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(request.result) } });
@@ -34,6 +34,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (scenario === 'malformed') { process.stdout.write('not json\n'); return; }
     reply(request.id, {
       protocolVersion: 1,
+      agentInfo: { name: 'pace-test-acp', version: '2.13.0' },
       agentCapabilities: {
         loadSession: true,
         ...(scenario.startsWith('p1-auth') ? { auth: { status: {} } } : {}),

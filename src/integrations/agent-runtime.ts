@@ -1,5 +1,8 @@
 import type { AgentRunner, CompactionResult, Execution, Progress, RunnerMode } from "../core/agent.js";
+import { validateCatalogEntry } from "../shared/agent-catalog.js";
 import { AcpRunner } from "./acp-runner.js";
+import { resolveAgentLaunchDescriptorSync } from "./install/descriptors.js";
+import { verifyAgentHandshake } from "./install/installer.js";
 import { createCachedUsageReader } from "./usage.js";
 import type { ApprovalMode, Route } from "../shared/types.js";
 
@@ -11,6 +14,22 @@ export class AgentRuntime implements AgentRunner {
   resumeReference(ref: import("../shared/types.js").AgentSessionRef, route: Route) {
     if (ref.agent === "codex" && route.agent === "codex" && ref.backend === "app-server" && route.backend === "acp") return { agent: route.agent, backend: route.backend, id: ref.id };
     return undefined;
+  }
+
+  async checkCompatibility(agent: string): Promise<{ compatible: boolean; reason?: string }> {
+    const catalog = validateCatalogEntry(agent);
+    if (!catalog.ok || !catalog.entry || (agent !== "codex" && agent !== "agy")) {
+      return { compatible: false, reason: catalog.reason ?? `Agent '${agent}' is not verified.` };
+    }
+    const descriptor = resolveAgentLaunchDescriptorSync(agent);
+    if (!descriptor.compatiblePlatform || !descriptor.installed || !descriptor.compatibleVersion) {
+      return { compatible: false, reason: descriptor.reason ?? `${catalog.entry.name} is unavailable or incompatible.` };
+    }
+    const check = await verifyAgentHandshake(agent, { descriptor });
+    return {
+      compatible: check.ok,
+      ...(check.error ? { reason: check.error } : {}),
+    };
   }
 
   private forRoute(route: Route): AgentRunner {

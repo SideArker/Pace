@@ -3,13 +3,17 @@ import { Readable, Writable } from "node:stream";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, type AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import { classifyAcpError } from "../core/acp-resilience.js";
 import type { AgentAuthMethod, AgentAuthSnapshot, AgentAuthState } from "../shared/acp-contracts.js";
-import { acpLaunchSpec, AgentNotInstalledError, reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
+import { acpLaunchSpec, AgentNotInstalledError, checkAcpInitCompatibility, reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
+import { resolveAgentLaunchDescriptorSync } from "./install/descriptors.js";
 import { normalizeAuthMethods, normalizeAuthState } from "./models.js";
 
 export type AcpAuthInspection = {
   agent: AcpAgent;
   installed: boolean;
   version?: string;
+  compatiblePlatform?: boolean;
+  compatibleProtocol?: boolean;
+  compatibleVersion?: boolean;
   auth: AgentAuthSnapshot;
   detail?: string;
 };
@@ -142,7 +146,23 @@ export async function inspectAcpAuth(
         elicitation: { form: {}, url: {} },
       },
     }));
-    const version = init.agentInfo?.version || undefined;
+    const fallbackVersion = processFactory === spawnAcp
+      ? resolveAgentLaunchDescriptorSync(agent).packageVersion
+      : undefined;
+    const compat = checkAcpInitCompatibility(agent, init.protocolVersion, init.agentInfo?.version || undefined, { fallbackVersion });
+    const version = compat.version;
+    if (!compat.ok) {
+      return {
+        agent,
+        installed: true,
+        ...(version ? { version } : {}),
+        compatiblePlatform: compat.compatiblePlatform,
+        compatibleProtocol: compat.compatibleProtocol,
+        compatibleVersion: compat.compatibleVersion,
+        auth: { state: "unknown", accounts: [], methods: [], canCheckStatus: false, canLogout: false },
+        detail: compat.error,
+      };
+    }
     const authMethods = normalizeAuthMethods(init.authMethods);
     const canCheckStatus = Boolean(init.agentCapabilities?.auth?.status);
     const canLogout = Boolean(init.agentCapabilities?.auth?.logout);
@@ -174,6 +194,9 @@ export async function inspectAcpAuth(
       agent,
       installed: true,
       ...(version ? { version } : {}),
+      compatiblePlatform: true,
+      compatibleProtocol: true,
+      compatibleVersion: true,
       auth: {
         state: observed.state,
         accounts: observed.accounts,
@@ -302,6 +325,17 @@ export async function authenticateAcpAgent(
         elicitation: { form: {}, url: {} },
       },
     }));
+    const fallbackVersion = processFactory === spawnAcp
+      ? resolveAgentLaunchDescriptorSync(agent).packageVersion
+      : undefined;
+    const compat = checkAcpInitCompatibility(agent, init.protocolVersion, init.agentInfo?.version || undefined, { fallbackVersion });
+    if (!compat.ok) {
+      return {
+        ok: false,
+        outcome: "failed",
+        message: compat.error ?? `${agent} ACP compatibility check failed`,
+      };
+    }
     const authMethods = normalizeAuthMethods(init.authMethods);
     chosenMethod = selectAuthMethod(authMethods, methodId);
     if (!chosenMethod) {
@@ -405,6 +439,17 @@ export async function logoutAcpAgent(
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     }));
+    const fallbackVersion = processFactory === spawnAcp
+      ? resolveAgentLaunchDescriptorSync(agent).packageVersion
+      : undefined;
+    const compat = checkAcpInitCompatibility(agent, init.protocolVersion, init.agentInfo?.version || undefined, { fallbackVersion });
+    if (!compat.ok) {
+      return {
+        ok: false,
+        outcome: "failed",
+        message: compat.error ?? `${agent} ACP compatibility check failed`,
+      };
+    }
     if (!init.agentCapabilities?.auth?.logout) {
       return { ok: false, outcome: "unsupported", message: `${agent} does not advertise ACP logout` };
     }

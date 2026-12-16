@@ -71,8 +71,8 @@ export async function runStartupSetup(): Promise<boolean> {
     instance.clear();
     if (loginRequest) {
       const descriptor = resolveAgentLaunchDescriptorSync(loginRequest);
-      if (!descriptor.installed || !descriptor.compatiblePlatform) {
-        console.error(descriptor.reason ?? `${loginRequest} ACP adapter is not installed.`);
+      if (!descriptor.installed || !descriptor.compatiblePlatform || !descriptor.compatibleVersion) {
+        console.error(descriptor.reason ?? `${loginRequest} ACP adapter is not installed or incompatible.`);
       } else {
         try { await runAgentLogin(loginRequest, process.cwd()); }
         catch (error) { console.error(`ACP login unavailable: ${String(error)}`); }

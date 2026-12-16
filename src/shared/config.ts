@@ -1,4 +1,5 @@
 import { COLOR_SCHEMES, type ColorScheme } from "./colors.js";
+import { validateCatalogEntry } from "./agent-catalog.js";
 import type { Config, Effort, ModelOption, Route, UsageDisplayConfig, UsageDisplayMode } from "./types.js";
 export const EFFORTS: readonly Effort[] = [
   "minimal",
@@ -180,7 +181,7 @@ export function parseConfig(value: unknown): Config {
   };
 }
 
-/** Only supported native ACP harnesses participate in automatic routing. */
+/** Only verified, platform-compatible native ACP harnesses participate in automatic routing. */
 export function automaticModels(models: ModelOption[]): ModelOption[] {
-  return models.filter(model => model.enabled !== false && ["codex", "agy"].includes(model.agent) && model.backend === "acp");
+  return models.filter(model => model.enabled !== false && validateCatalogEntry(model.agent).ok && model.backend === "acp");
 }

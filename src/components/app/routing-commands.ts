@@ -52,7 +52,7 @@ export async function configureRouting(command: string, parts: string[], {
     return;
   }
   if (command === "/manual") {
-    const enabled = (config?.models ?? []).filter((m) => m.enabled !== false);
+    const enabled = enabledModels ?? (config?.models ?? []).filter((m) => m.enabled !== false);
     if (!enabled.length) {
       add("error", "No models enabled. Open /models and enable one first.");
       return;

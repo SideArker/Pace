@@ -20,7 +20,8 @@ import { MEMORY_POLICY } from "../core/memory/config.js";
 import "./basic-memory.js";
 import { buildSessionMcpServers } from "./mcp-service.js";
 import { servePaceMemory } from "./pace-memory-mcp.js";
-import { reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
+import { checkAcpInitCompatibility, reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
+import { resolveAgentLaunchDescriptorSync } from "./install/descriptors.js";
 import { acpContentText, acpToolPresentation } from "./acp-content.js";
 
 import { mergeTool, effectiveRoute, configValue, stopMessage } from "./acp-semantics.js";
@@ -160,6 +161,13 @@ export class AcpRunner implements AgentRunner {
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, session: { compaction: {}, notices: {}, cursors: {} } },
       }));
+      const compat = checkAcpInitCompatibility(
+        this.identity.agent,
+        init.protocolVersion,
+        init.agentInfo?.version || undefined,
+        { fallbackVersion: this.processFactory === spawnAcp ? resolveAgentLaunchDescriptorSync(this.identity.agent as AcpAgent).packageVersion : undefined },
+      );
+      if (!compat.ok) return { status: "failed", replayedUpdates: 0 };
       if (!init.agentCapabilities?.loadSession) return { status: "failed", replayedUpdates: 0 };
       const externalMcp = await buildSessionMcpServers({
         agent: this.identity.agent as AcpAgent,
@@ -918,6 +926,15 @@ export class AcpRunner implements AgentRunner {
       const init = await request(agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, elicitation: { form: {}, url: {} }, session: { compaction: {}, notices: {}, cursors: {} },
       } }));
+      const compat = checkAcpInitCompatibility(
+        this.identity.agent,
+        init.protocolVersion,
+        init.agentInfo?.version || undefined,
+        { fallbackVersion: this.processFactory === spawnAcp ? resolveAgentLaunchDescriptorSync(this.identity.agent as AcpAgent).packageVersion : undefined },
+      );
+      if (!compat.ok) {
+        throw new Error(compat.error ?? `${this.identity.agent} ACP compatibility check failed.`);
+      }
       supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
       if (init.agentCapabilities?.auth?.status) {
         const auth = await request(agent.request(methods.agent.auth.status, {}));

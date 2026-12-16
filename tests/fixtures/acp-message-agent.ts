@@ -11,7 +11,7 @@ export function messageHistoryAgent(boundary: 'tool' | 'message' = 'tool') {
   stdin.on('data', data => {
     for (const line of data.toString().trim().split('\n')) {
       const request = JSON.parse(line);
-      if (request.method === 'initialize') send({ id: request.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      if (request.method === 'initialize') send({ id: request.id, result: { protocolVersion: 1, agentInfo: { version: '2.13.0' }, agentCapabilities: {} } });
       else if (request.method === 'session/new') send({ id: request.id, result: { sessionId: 'session', configOptions: [{ id: 'model', type: 'select', currentValue: 'test', options: [{ value: 'test', name: 'Test' }] }] } });
       else if (request.method === 'session/prompt') {
         const messageId = boundary === 'message' ? 'comment' : undefined;

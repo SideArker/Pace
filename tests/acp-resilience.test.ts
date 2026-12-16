@@ -86,7 +86,7 @@ it("classifies ACP errors, timeout strings, and safe auto-retry boundaries truth
 it("monitors a brief stream pause and keeps the same worker when activity resumes", async () => {
   let spawns = 0;
   const script = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-recover", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") {
@@ -116,7 +116,7 @@ it("detects a blackholed stream after partial output, reconciles via session/loa
   let promptCalls = 0;
   let loadCalls = 0;
   const script = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-blackhole", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/load") {
       process.stderr.write("METHOD:session/load\\n");
@@ -189,7 +189,7 @@ it("recovers safely when a pre-prompt connection fails before session/prompt is 
     }
   `);
   const okScript = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-ok", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") {
@@ -221,7 +221,7 @@ it("recovers safely when a pre-prompt connection fails before session/prompt is 
 
 it("does not kill a turn during pending user approval or slow healthy tool execution", async () => {
   const script = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-slow-ok", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") {
@@ -260,7 +260,7 @@ it("marks interruption after tool execution as non-auto-retryable and preserves 
   const dir = await mkdtemp(join(tmpdir(), "pace-resilience-"));
   tempDirs.push(dir);
   const script = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: false } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-tool-drop", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") {
@@ -322,7 +322,7 @@ it("cancels cleanly during pre-prompt recovery backoff and does not retry auth_r
 
   let authAttempts = 0;
   const authScript = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { auth: { status: {} } } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { auth: { status: {} } } });
     else if (req.method === "auth/status") reply(req.id, { state: "unauthenticated", accounts: [] });
   `);
   const authRunner = new AcpRunner("codex", () => { authAttempts++; return spawnMockAgent(authScript); }, 1500, 4000, { maxPrePromptRecoveries: 2 });
@@ -334,13 +334,13 @@ it("cancels cleanly during pre-prompt recovery backoff and does not retry auth_r
 
 it("isolates a network stall in one session from a concurrent healthy session", async () => {
   const stallScript = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: false } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-stall", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") { /* blackhole */ }
   `);
   const okScript = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: false } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-healthy", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") {
@@ -409,7 +409,7 @@ it("prevents duplicate side effects when remote tool notifications never reach P
   ] as const) {
     const script = baseMockHeader(`
       const fs = require("node:fs");
-      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: false } });
       else if (req.method === "session/new") reply(req.id, { sessionId: "s-${label}", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/prompt") {
@@ -491,7 +491,7 @@ it("reports uncertain interrupted execution in headless execTurn without auto-re
   let promptCalls = 0;
   try {
     const script = baseMockHeader(`
-      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: false } });
       else if (req.method === "session/new") reply(req.id, { sessionId: "s-exec", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/prompt") {
@@ -557,7 +557,7 @@ it("preserves prior ACP state on incomplete replay, respects explicit removals/n
 
   let spawns = 0;
   const script = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/load") {
       // Incomplete replay: only removes p-drop and sends one cursor update; omits commands, p-keep, userMessages, compactions!
       update("s-reconcile", { sessionUpdate: "plan_removed", planId: "p-drop" });
@@ -618,7 +618,7 @@ it("preserves prior ACP state on incomplete replay, respects explicit removals/n
 it("closes reconciled sessions when session/close is advertised and drains detached worker process groups on stopAcp", async () => {
   let closeCalls = 0;
   const script = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-close", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/load") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/close") { process.stderr.write("METHOD:session/close\\n"); reply(req.id, {}); }
@@ -697,7 +697,7 @@ it("preserves explicit protocol removals and null/empty clears during both sessi
   await store.saveChanges(session, false);
 
   const script = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/load") {
       update("s-live-rm", { sessionUpdate: "plan_removed", planId: "p-load-drop" });
       update("s-live-rm", { sessionUpdate: "session_info_update", title: null });
@@ -739,7 +739,7 @@ it("prevents false-positive termination during VPN activation, unrelated interfa
     });
     let spawns = 0;
     const script = baseMockHeader(`
-      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
       else if (req.method === "session/new") reply(req.id, { sessionId: "s-${scenario}", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/prompt") {
@@ -795,7 +795,7 @@ it("prevents false-positive termination during VPN activation, unrelated interfa
     });
     let spawns = 0;
     const script = baseMockHeader(`
-      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
       else if (req.method === "session/new") reply(req.id, { sessionId: "s-tool-safe", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
       else if (req.method === "session/prompt") {
@@ -834,7 +834,7 @@ it("accelerates confirmed link-loss detection on a dead session while keeping a 
   });
 
   const deadScript = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-dead-net", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/load") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
@@ -844,7 +844,7 @@ it("accelerates confirmed link-loss detection on a dead session while keeping a 
     }
   `);
   const healthyScript = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: false } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-live-net", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") {
@@ -903,7 +903,7 @@ it("distinguishes host network availability from adapter-to-provider stalls", as
   expect(await monitor.checkAvailability({ force: true })).toBe(true);
 
   const script = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: false } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-provider-stall", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") { /* provider blackhole while host stays online */ }
@@ -921,7 +921,7 @@ it("distinguishes host network availability from adapter-to-provider stalls", as
 
 it("verifies production-default detection latency and >15s silent reasoning survival after unrelated interface change", async () => {
   const blackholeScript = baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-prod-offline", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/load") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
@@ -931,7 +931,7 @@ it("verifies production-default detection latency and >15s silent reasoning surv
   `);
 
   const silentReasoningScript = (delayMs: number) => baseMockHeader(`
-    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-prod-reason", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
     else if (req.method === "session/prompt") {

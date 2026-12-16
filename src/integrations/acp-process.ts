@@ -1,5 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
+import {
+  validateAcpCompatibility,
+  type AcpCompatibilityResult,
+} from "../shared/agent-catalog.js";
 import {
   AgentNotInstalledError,
   resolveAgentLaunchDescriptorSync,
@@ -30,6 +35,40 @@ export function acpLaunchSpec(
   return [descriptor.executable, [...(descriptor.args ?? []), ...extraArgs]];
 }
 
+export function checkAcpInitCompatibility(
+  agent: string,
+  protocolVersion: unknown,
+  agentVersion?: string,
+  options: {
+    fallbackVersion?: string;
+    descriptor?: AgentLaunchDescriptor;
+    expectedProtocolVersion?: number;
+    platform?: NodeJS.Platform;
+    arch?: string;
+  } = {},
+): AcpCompatibilityResult {
+  if (options.descriptor && options.descriptor.installed && !options.descriptor.compatibleVersion) {
+    const version = agentVersion || options.fallbackVersion || options.descriptor.packageVersion;
+    return {
+      ok: false,
+      compatibleProtocol: protocolVersion === (options.expectedProtocolVersion ?? PROTOCOL_VERSION),
+      compatiblePlatform: options.descriptor.compatiblePlatform,
+      compatibleVersion: false,
+      ...(version ? { version } : {}),
+      error: options.descriptor.reason ?? `${agent} version ${version ?? "unknown"} is incompatible.`,
+    };
+  }
+  return validateAcpCompatibility({
+    agent,
+    expectedProtocolVersion: options.expectedProtocolVersion ?? PROTOCOL_VERSION,
+    protocolVersion,
+    agentVersion: agentVersion || undefined,
+    fallbackVersion: options.fallbackVersion ?? options.descriptor?.packageVersion,
+    platform: options.platform,
+    arch: options.arch,
+  });
+}
+
 export function spawnAcpFromDescriptor(
   descriptor: AgentLaunchDescriptor,
   project: string,
@@ -41,6 +80,9 @@ export function spawnAcpFromDescriptor(
   }
   if (!descriptor.installed || !descriptor.executable) {
     throw new AgentNotInstalledError(descriptor.agent, descriptor.reason ?? `${descriptor.agent} ACP adapter is not installed.`);
+  }
+  if (!descriptor.compatibleVersion) {
+    throw new Error(descriptor.reason ?? `${descriptor.agent} ACP adapter version is incompatible.`);
   }
   const args = [...(descriptor.args ?? []), ...extraArgs];
   const command = descriptor.entrypoint && args[0] !== descriptor.entrypoint

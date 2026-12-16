@@ -1,6 +1,7 @@
 import { Readable, Writable } from 'node:stream';
 import { client, methods, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk/unstable';
-import { reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from './acp-process.js';
+import { checkAcpInitCompatibility, reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from './acp-process.js';
+import { resolveAgentLaunchDescriptorSync } from './install/descriptors.js';
 
 const DEFAULT_COMMAND_DISCOVERY_WAIT_MS = 2_000;
 
@@ -59,6 +60,13 @@ async function readAcpLocalCommand(
   try {
     const read = async () => {
       const init = await connection.agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+      const fallbackVersion = factory === spawnAcp
+        ? resolveAgentLaunchDescriptorSync(agent).packageVersion
+        : undefined;
+      const compat = checkAcpInitCompatibility(agent, init.protocolVersion, init.agentInfo?.version || undefined, { fallbackVersion });
+      if (!compat.ok) {
+        throw new Error(`${label} unavailable: ${compat.error ?? `${agent} ACP compatibility check failed`}`);
+      }
       const session = await connection.agent.request(methods.agent.session.new, { cwd: project, mcpServers: [] });
       if (!advertisedCommands) {
         await Promise.race([

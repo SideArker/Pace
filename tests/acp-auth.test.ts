@@ -102,6 +102,7 @@ it("runs negotiated ACP terminal auth (agy acp --login) without calling authenti
       if (req.method === "initialize") {
         reply(req.id, {
           protocolVersion: 1,
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.32" },
           authMethods: [{ id: "terminal-login", name: "Terminal", type: "terminal", args: ["--login"], env: { ACP_TERMINAL: "1" } }],
           agentCapabilities: { auth: { logout: {} } },
         });
@@ -142,7 +143,7 @@ it("runs ACP agent authenticate with URL elicitation/complete, cancellation, and
     methodId: "chat-gpt",
     processFactory: () => spawnMock(`
       if (req.method === "initialize") {
-        reply(req.id, { protocolVersion: 1, authMethods: [{ id: "chat-gpt", name: "ChatGPT" }], agentCapabilities: { auth: { status: {}, logout: {} } } });
+        reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, authMethods: [{ id: "chat-gpt", name: "ChatGPT" }], agentCapabilities: { auth: { status: {}, logout: {} } } });
       } else if (req.method === "authenticate") {
         send({ id: "e1", method: "elicitation/create", params: { mode: "url", requestId: req.id, elicitationId: "auth-url-1", message: "Sign in", url: "https://example.invalid/device" } });
         setTimeout(() => {
@@ -167,7 +168,7 @@ it("runs ACP agent authenticate with URL elicitation/complete, cancellation, and
     methodId: "chat-gpt",
     signal: abort.signal,
     processFactory: () => spawnMock(`
-      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, authMethods: [{ id: "chat-gpt", name: "ChatGPT" }] });
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, authMethods: [{ id: "chat-gpt", name: "ChatGPT" }] });
       else if (req.method === "authenticate") { /* hangs until aborted */ }
     `),
   });
@@ -176,7 +177,7 @@ it("runs ACP agent authenticate with URL elicitation/complete, cancellation, and
   // Logout supported vs unsupported.
   const loggedOut = await logoutAcpAgent("codex", process.cwd(), {
     processFactory: () => spawnMock(`
-      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { auth: { logout: {} } } });
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { auth: { logout: {} } } });
       else if (req.method === "logout") reply(req.id, {});
     `),
   });
@@ -184,7 +185,7 @@ it("runs ACP agent authenticate with URL elicitation/complete, cancellation, and
 
   const noLogout = await logoutAcpAgent("codex", process.cwd(), {
     processFactory: () => spawnMock(`
-      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: {} });
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: {} });
     `),
   });
   expect(noLogout).toMatchObject({ ok: false, outcome: "unsupported" });

@@ -32,6 +32,7 @@ import { operation, preparePlanExecution, retiredOperation, currentPlan, validat
 import { beginFileEdits } from "./file-edits.js";
 import { artifactSnapshot, changedArtifacts } from "./system/artifacts.js";
 import { validRoute } from "../shared/config.js";
+import { validateCatalogEntry } from "../shared/agent-catalog.js";
 import { prepareTurnPrompt, prepareRunnerPrompt } from "./orchestrator-prompts.js";
 import { resolveMemory, initializeMemory } from './memory/resolved.js';
 import { prepareTurnArtifacts, finishPlanArtifact } from "./orchestrator-artifacts.js";
@@ -140,7 +141,31 @@ export class Orchestrator {
     if ("outcome" in preparedSkills) return preparedSkills.outcome;
     const { skills, routingTurns } = preparedSkills;
     let { request } = preparedSkills;
-    const enabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
+    const rawEnabled = session.routingMode === "auto" ? automaticModels(config.models) : config.models.filter(model => model.enabled !== false);
+    const compatibilityCache = new Map<string, Promise<{ compatible: boolean; reason?: string }>>();
+    const checkAgentCompatibility = (agent: string): Promise<{ compatible: boolean; reason?: string }> => {
+      let pending = compatibilityCache.get(agent);
+      if (!pending) {
+        pending = (async () => {
+          const catalog = validateCatalogEntry(agent);
+          if (!catalog.ok) return { compatible: false, reason: catalog.reason };
+          if (typeof this.runner.checkCompatibility === "function") {
+            return this.runner.checkCompatibility(agent);
+          }
+          return { compatible: true };
+        })();
+        compatibilityCache.set(agent, pending);
+      }
+      return pending;
+    };
+    const agentChecks = new Map<string, { compatible: boolean; reason?: string }>();
+    for (const agent of new Set(rawEnabled.map(model => model.agent))) {
+      agentChecks.set(agent, await checkAgentCompatibility(agent));
+    }
+    const incompatibleReasons = [...agentChecks.entries()]
+      .filter(([, res]) => !res.compatible && res.reason)
+      .map(([agent, res]) => `${agent}: ${res.reason}`);
+    const enabled = rawEnabled.filter(model => agentChecks.get(model.agent)?.compatible);
     const savedTask = retainedTask(session);
     // Legacy data supplies evidence, never a guessed workflow or completed scout.
     if (!session.activeTask && savedTask) session.activeTask = savedTask;
@@ -240,6 +265,42 @@ export class Orchestrator {
     }
     let resolvedUsage = usageProviders;
     try {
+      if (!enabled.length)
+        throw new Error(
+          incompatibleReasons.length
+            ? `No compatible agents available (${incompatibleReasons.join("; ")}).`
+            : "No models enabled. Open /models and enable one before running a turn.",
+        );
+      if (!auto && !manualWorkflow) {
+        const compat = await checkAgentCompatibility(route.agent);
+        if (!compat.compatible) {
+          throw new Error(compat.reason ?? `Agent '${route.agent}' is incompatible.`);
+        }
+        if (!validRoute(session.route, enabled)) {
+          throw new Error("Saved manual route is no longer enabled. Use /models or /auto.");
+        }
+      }
+      if (manualWorkflow) {
+        shape = manualWorkflow.shape === "scout_plan_execute" ? "scout_plan"
+          : manualWorkflow.shape === "plan_execute" || manualWorkflow.shape === "plan_verify" ? "plan"
+          : manualWorkflow.shape;
+        note = `Manual ${shape} workflow`;
+        for (const selected of Object.values(manualWorkflow.routes)) {
+          if (selected !== "vex") {
+            const compat = await checkAgentCompatibility(selected.agent);
+            if (!compat.compatible) {
+              throw new Error(compat.reason ?? `Agent '${selected.agent}' in manual workflow is incompatible.`);
+            }
+            if (!validRoute(selected, enabled)) {
+              throw new Error("A manual workflow route is no longer enabled. Reopen /manual.");
+            }
+          }
+        }
+        if (delegated) {
+          if (Object.values(manualWorkflow.routes).includes("vex") && automaticModels(enabled).reduce((count, model) => count + Math.max(1, model.efforts.length), 0) > 64)
+            throw new Error("Vex routing supports at most 64 model and effort pairs. Narrow /models.");
+        }
+      }
       const usagePromise = (auto || delegated) && resolvedUsage === undefined
         ? this.resolveUsage(session.projectPath, undefined, signal)
         : undefined;
@@ -259,31 +320,6 @@ export class Orchestrator {
         }
       }
       if (usagePromise) resolvedUsage = await usagePromise;
-      if (!enabled.length)
-        throw new Error(
-          "No models enabled. Open /models and enable one before running a turn.",
-        );
-      if (
-        !auto && !manualWorkflow &&
-        !validRoute(session.route, enabled)
-      )
-        throw new Error(
-          "Saved manual route is no longer enabled. Use /models or /auto.",
-        );
-      if (manualWorkflow) {
-        shape = manualWorkflow.shape === "scout_plan_execute" ? "scout_plan"
-          : manualWorkflow.shape === "plan_execute" || manualWorkflow.shape === "plan_verify" ? "plan"
-          : manualWorkflow.shape;
-        note = `Manual ${shape} workflow`;
-        for (const selected of Object.values(manualWorkflow.routes)) {
-          if (selected !== "vex" && !validRoute(selected, enabled))
-            throw new Error("A manual workflow route is no longer enabled. Reopen /manual.");
-        }
-        if (delegated) {
-          if (Object.values(manualWorkflow.routes).includes("vex") && automaticModels(enabled).reduce((count, model) => count + Math.max(1, model.efforts.length), 0) > 64)
-            throw new Error("Vex routing supports at most 64 model and effort pairs. Narrow /models.");
-        }
-      }
       const { models: usageEligible, excludedExhaustedPools } = (auto || delegated) && vexAvailable
         ? filterModelsByUsage(enabled, resolvedUsage)
         : { models: enabled, excludedExhaustedPools: [] as string[] };
@@ -438,6 +474,10 @@ export class Orchestrator {
       }
       signal?.throwIfAborted();
       if (preserveRoute) note = "Vex retained the task stage and lead route";
+      const finalRouteCompat = await checkAgentCompatibility(route.agent);
+      if (!finalRouteCompat.compatible) {
+        throw new Error(finalRouteCompat.reason ?? `Agent '${route.agent}' is incompatible.`);
+      }
       if (!planningTurn && !verifierTurn && route.model === "gpt-6-luna" && route.effort === "low")
         throw new Error("Luna low cannot run a completion turn. Select Sol or Luna at medium or higher reasoning.");
       route = effectiveAgentRoute(session, verifierTurn ? "verifier" : "main", route);

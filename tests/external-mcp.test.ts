@@ -219,7 +219,7 @@ it('wires Pace-managed MCP servers into ACP session/new, session/load, and recon
         if (!line) continue;
         const req = JSON.parse(line);
         if (req.id === undefined) continue;
-        if (req.method === "initialize") send({ id: req.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false } } } });
+        if (req.method === "initialize") send({ id: req.id, result: { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false } } } });
         else if (req.method === "session/new") {
           process.stderr.write("MCP:new:" + JSON.stringify((req.params.mcpServers || []).map(s => s.name)) + "\\n");
           send({ id: req.id, result: { sessionId: "s-mcp-wire", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }] } });

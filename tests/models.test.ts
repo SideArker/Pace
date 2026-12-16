@@ -13,7 +13,7 @@ it("reads native ACP model and effort settings and keeps provider identity in mo
       for (let index; (index = buffer.indexOf("\\n")) >= 0;) {
         const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
         const request = JSON.parse(line); if (request.id === undefined) continue;
-        const result = request.method === "initialize" ? { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+        const result = request.method === "initialize" ? { protocolVersion: 1, agentInfo: { version: "1.5.32" }, agentCapabilities: { loadSession: true } }
           : request.method === "session/new" ? { sessionId: "catalog", configOptions: [
             { id: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] },
             { id: "thought_level", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },

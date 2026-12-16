@@ -13,13 +13,12 @@ import {
   getCatalogAgent,
   isPlatformCompatible,
   isSelectableAgentId,
-  isVersionCompatible,
   type AgentCatalogEntry,
   type AgentInstallOwnership,
   type SelectableAgentId,
 } from "../../shared/agent-catalog.js";
 import { isRecord } from "../../shared/config.js";
-import { reserveAcpWorker, spawnAcpFromDescriptor, stopAcp, type AcpProcessFactory } from "../acp-process.js";
+import { reserveAcpWorker, spawnAcpFromDescriptor, stopAcp, checkAcpInitCompatibility, type AcpProcessFactory } from "../acp-process.js";
 import {
   resolveAgentLaunchDescriptorSync,
   resolveBinaryOnPath,
@@ -428,27 +427,20 @@ export async function verifyAgentHandshake(
     const init = await Promise.race(
       aborted ? [initPromise, timeout, exited, aborted] : [initPromise, timeout, exited],
     );
-    if (init.protocolVersion !== PROTOCOL_VERSION) {
-      return {
-        ok: false,
-        agent,
-        ownership: descriptor.ownership,
-        compatibleVersion: false,
-        authMethods: [],
-        error: `${entry?.name ?? agent} ACP protocol version ${String(init.protocolVersion)} does not match expected ${PROTOCOL_VERSION}.`,
-      };
-    }
-    const version = init.agentInfo?.version || descriptor.packageVersion;
-    const compatibleVersion = isVersionCompatible(version, entry?.minVersion) && descriptor.compatibleVersion;
-    const authMethods = normalizeHandshakeAuthMethods(init.authMethods);
+    const compat = checkAcpInitCompatibility(agent, init.protocolVersion, init.agentInfo?.version || undefined, {
+      descriptor,
+      platform: options.resolveOptions?.platform,
+      arch: options.resolveOptions?.arch,
+    });
+    const authMethods = compat.ok ? normalizeHandshakeAuthMethods(init.authMethods) : [];
     return {
-      ok: compatibleVersion,
+      ok: compat.ok,
       agent,
       ownership: descriptor.ownership,
-      ...(version ? { version } : {}),
-      compatibleVersion,
+      ...(compat.version ? { version: compat.version } : {}),
+      compatibleVersion: compat.compatibleVersion,
       authMethods,
-      ...(!compatibleVersion ? { error: `${entry?.name ?? agent} version ${version ?? "unknown"} is below minimum ${entry?.minVersion}.` } : {}),
+      ...(compat.error ? { error: compat.error } : {}),
     };
   } catch (error) {
     return {
