@@ -1,6 +1,6 @@
 import { modelLabel } from "../shared/agents.js";
 import { automaticModels } from "../shared/config.js";
-import { filterModelsByUsage, usagePoolId, type AgentUsage } from "../integrations/usage.js";
+import { filterModelsByUsage, usagePoolId, type AgentUsage } from "../shared/usage.js";
 import { effectiveAgentRoute } from "./agent-context.js";
 import { contextKey } from "./context.js";
 import { transferPublic, publicText, publicFailure, publicAt } from "./public-transcript.js";

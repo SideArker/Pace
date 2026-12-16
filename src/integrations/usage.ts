@@ -1,22 +1,37 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { agentLabel } from '../shared/agents.js';
-import type { ModelOption, Route, Session, UsageDisplayConfig } from '../shared/types.js';
-import { readCodexStatus } from './agent-status.js';
+import type { Route, Session, UsageDisplayConfig } from '../shared/types.js';
+import {
+  activeUsageTarget,
+  filterModelsByUsage,
+  isPoolExhausted,
+  isWindowExhausted,
+  usageGroupLabel,
+  usageLimitsForRoute,
+  usagePoolId,
+  usagePoolWindows,
+  type AgentUsage,
+  type UsageLimits,
+  type UsageWindow,
+} from '../shared/usage.js';
+import { readAgyUsage, readCodexStatus } from './agent-status.js';
 import { inspectAgentInstallation } from './agent-login.js';
 import type { AcpAgent } from './acp-process.js';
 
+export {
+  activeUsageTarget,
+  filterModelsByUsage,
+  isPoolExhausted,
+  isWindowExhausted,
+  usageGroupLabel,
+  usageLimitsForRoute,
+  usagePoolId,
+  usagePoolWindows,
+  type AgentUsage,
+  type UsageLimits,
+  type UsageWindow,
+};
+
 export const DEFAULT_USAGE_MAX_BARS = 4;
 export const LOW_QUOTA_THRESHOLD = 25;
-
-export type UsageWindow = {
-  label?: string;
-  group?: string;
-  usedPercent: number;
-  windowDurationMins: number | null;
-  resetsAt?: number;
-  resetText?: string;
-};
 
 export function usageWindowShortLabel(window: UsageWindow): string {
   const minutes = window.windowDurationMins;
@@ -30,7 +45,6 @@ export function usageWindowLabel(window: UsageWindow): string {
   return minutes === null ? duration : `${duration} limit`;
 }
 
-export type UsageLimits = { primary?: UsageWindow; secondary?: UsageWindow; windows?: UsageWindow[] };
 export function usageGroups(limits?: UsageLimits): [string, UsageWindow[]][] {
   const groups = new Map<string, UsageWindow[]>();
   const windows = limits?.windows ?? [limits?.primary, limits?.secondary].filter((item): item is UsageWindow => !!item);
@@ -47,11 +61,6 @@ export function usageBarKey(agent: AcpAgent, window: UsageWindow): string {
   const group = window.group?.trim() || 'default';
   const duration = window.windowDurationMins ?? (window.label?.trim().toLowerCase() || 'unknown');
   return `${agent}:${group}:${duration}`;
-}
-
-export function usageGroupLabel(agent: AcpAgent, group?: string): string {
-  const base = agentLabel(agent);
-  return group ? `${base} ${group}` : base;
 }
 
 export type UsageBarEntry = {
@@ -106,79 +115,6 @@ export function sessionUsageRoute(session?: Pick<Session, "routingMode" | "route
     }
   }
   return session.route;
-}
-
-export function activeUsageTarget(route?: Pick<Route, "agent" | "model">): { agent: AcpAgent; group: string } | undefined {
-  if (!route) return undefined;
-  if (route.agent === "codex") return { agent: "codex", group: "" };
-  if (route.agent === "agy") {
-    const model = route.model ?? "";
-    const group = /claude|gpt/i.test(model) ? "Claude" : "";
-    return { agent: "agy", group };
-  }
-  return undefined;
-}
-
-export function usagePoolId(route?: Pick<Route, "agent" | "model">): string | undefined {
-  const target = activeUsageTarget(route);
-  return target ? `${target.agent}:${target.group || "default"}` : undefined;
-}
-
-export function usageLimitsForRoute(limits: UsageLimits | undefined, route?: Pick<Route, "agent" | "model">): UsageLimits | undefined {
-  const target = activeUsageTarget(route);
-  if (!limits || !target) return limits;
-  const all = limits.windows?.length ? limits.windows : [limits.primary, limits.secondary].filter((item): item is UsageWindow => !!item);
-  if (!all.length) return undefined;
-  const matching = all.filter(window => (window.group ?? "") === target.group);
-  return matching.length ? { primary: matching[0], secondary: matching[1], windows: matching } : undefined;
-}
-
-export function usagePoolWindows(
-  providers: readonly AgentUsage[] | undefined,
-  route: Pick<Route, "agent" | "model">,
-): { pool: string; agent: AcpAgent; label: string; windows: UsageWindow[]; error?: string } | undefined {
-  const target = activeUsageTarget(route);
-  if (!target || !providers?.length) return undefined;
-  const reading = providers.find(item => item.agent === target.agent);
-  if (!reading) return undefined;
-  const scoped = usageLimitsForRoute(reading.limits, route);
-  const windows = scoped?.windows ?? [];
-  return {
-    pool: `${target.agent}:${target.group || "default"}`,
-    agent: target.agent,
-    label: usageGroupLabel(target.agent, target.group || undefined),
-    windows,
-    ...(reading.error ? { error: reading.error } : {}),
-  };
-}
-
-export function isWindowExhausted(window: UsageWindow, nowMs = Date.now()): boolean {
-  if (window.usedPercent < 99.9) return false;
-  if (window.resetsAt !== undefined && Number.isFinite(window.resetsAt) && window.resetsAt * 1000 <= nowMs) return false;
-  return true;
-}
-
-export function isPoolExhausted(windows: readonly UsageWindow[], nowMs = Date.now()): boolean {
-  return windows.some(window => isWindowExhausted(window, nowMs));
-}
-
-export function filterModelsByUsage<T extends Pick<ModelOption, "agent" | "model">>(
-  models: readonly T[],
-  providers?: readonly AgentUsage[],
-  nowMs = Date.now(),
-): { models: T[]; excludedExhaustedPools: string[] } {
-  if (!providers?.length) return { models: [...models], excludedExhaustedPools: [] };
-  const exhaustedPools = new Set<string>();
-  const available = models.filter(model => {
-    const pool = usagePoolWindows(providers, model);
-    if (pool && pool.windows.length > 0 && isPoolExhausted(pool.windows, nowMs)) {
-      exhaustedPools.add(pool.pool);
-      return false;
-    }
-    return true;
-  });
-  if (!available.length) return { models: [...models], excludedExhaustedPools: [] };
-  return { models: available, excludedExhaustedPools: [...exhaustedPools] };
 }
 
 export type SelectedUsageBars = {
@@ -391,13 +327,76 @@ export function parseAgyUsage(value: unknown): UsageLimits | undefined {
   return windows.length ? { primary: windows[0], secondary: windows[1], windows } : undefined;
 }
 
-export async function readUsageLimits(agent: AcpAgent = 'codex', project = process.cwd(), signal?: AbortSignal): Promise<UsageLimits | undefined> {
-  if (agent === 'codex') return parseCodexStatus(await readCodexStatus(project, undefined, signal));
-  const result = await promisify(execFile)('agy', ['usage', '--json'], { cwd: project, timeout: 15_000, maxBuffer: 256 * 1024, signal });
-  return parseAgyUsage(parseJsonPayload(result.stdout));
+function parseAgyReset(raw?: string): { resetsAt?: number; resetText?: string } {
+  const cleaned = raw?.trim().replace(/^resets?\s+/i, '').trim();
+  if (!cleaned) return {};
+  // AGY ACP `/usage` formats timestamps like "2026-12-22 22:51 CET" or ISO timestamps.
+  const parsed = Date.parse(cleaned);
+  if (Number.isFinite(parsed)) return { resetsAt: parsed / 1000 };
+  const strippedTz = cleaned.replace(/\s+[A-Z]{2,5}$/, '');
+  const localMatch = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(strippedTz);
+  if (localMatch) {
+    const dt = new Date(
+      Number(localMatch[1]),
+      Number(localMatch[2]) - 1,
+      Number(localMatch[3]),
+      Number(localMatch[4]),
+      Number(localMatch[5]),
+      Number(localMatch[6] ?? 0),
+    );
+    if (Number.isFinite(dt.getTime())) return { resetsAt: dt.getTime() / 1000 };
+  }
+  return { resetText: cleaned };
 }
 
-export type AgentUsage = { agent: AcpAgent; limits?: UsageLimits; error?: string };
+/**
+ * Parse the `### Quota` section returned by AGY ACP `/usage` (zero model inference).
+ * Ignores `### Session` token counts so context/token totals are never substituted for account quotas.
+ */
+export function parseAgyAcpUsage(text: string): UsageLimits | undefined {
+  const quotaIdx = text.search(/^###\s+Quota\b/im);
+  if (quotaIdx < 0) return undefined;
+  const rest = text.slice(quotaIdx);
+  const nextSection = rest.slice(3).search(/^###\s+/m);
+  const section = nextSection >= 0 ? rest.slice(0, nextSection + 3) : rest;
+
+  const windows: UsageWindow[] = [];
+  let currentGroup: string | undefined;
+  for (const rawLine of section.split('\n')) {
+    const groupMatch = /^\s*-\s+\*\*([^*]+)\*\*\s*$/.exec(rawLine);
+    if (groupMatch) {
+      const name = groupMatch[1]!.trim();
+      currentGroup = /claude/i.test(name) ? 'Claude' : /gemini/i.test(name) ? undefined : name;
+      continue;
+    }
+    const bucketMatch = /^\s*-\s+([^:]+):\s*(\d+(?:\.\d+)?)%(?:\s*\(([^)\n]+)\))?/i.exec(rawLine);
+    if (!bucketMatch) continue;
+    const label = bucketMatch[1]!.trim();
+    if (!/remaining|left/i.test(label)) continue;
+    const remaining = Number(bucketMatch[2]);
+    if (!Number.isFinite(remaining) || remaining < 0 || remaining > 100) continue;
+    const minutes = /weekly|7\s*d/i.test(label)
+      ? 10080
+      : /five\s*hour|5\s*h/i.test(label)
+        ? 300
+        : null;
+    const resetRaw = bucketMatch[3] && /reset/i.test(bucketMatch[3]) ? bucketMatch[3] : undefined;
+    windows.push({
+      ...(currentGroup ? { group: currentGroup } : {}),
+      label,
+      usedPercent: 100 - remaining,
+      windowDurationMins: minutes,
+      ...parseAgyReset(resetRaw),
+    });
+  }
+  return windows.length ? { primary: windows[0], secondary: windows[1], windows } : undefined;
+}
+
+export async function readUsageLimits(agent: AcpAgent = 'codex', project = process.cwd(), signal?: AbortSignal): Promise<UsageLimits | undefined> {
+  if (agent === 'codex') return parseCodexStatus(await readCodexStatus(project, undefined, signal));
+  return parseAgyAcpUsage(await readAgyUsage(project, undefined, signal));
+}
+
 export async function readInstalledUsage(project = process.cwd(), signal?: AbortSignal): Promise<AgentUsage[]> {
   const readings = await Promise.all((['codex', 'agy'] as const).map(async agent => {
     const installation = await inspectAgentInstallation(agent, project, false, signal);

@@ -1,9 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderToString } from 'ink';
-import { parseAgyUsage, parseCodexStatus, parseJsonPayload, readInstalledUsage, selectUsageBars, sessionUsageRoute, usageBarKey } from '../src/integrations/usage.js';
+import { parseAgyAcpUsage, parseAgyUsage, parseCodexStatus, parseJsonPayload, readInstalledUsage, selectUsageBars, sessionUsageRoute, usageBarKey } from '../src/integrations/usage.js';
 import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
 import { UsageBar } from '../src/components/UsageBar.js';
 import * as login from '../src/integrations/agent-login.js';
@@ -198,4 +199,47 @@ it.each([30, 80])('standardizes native quota names, uses compact single-line met
   );
   expect(claudeText).toContain('Agy Claude Usage');
   expect(claudeText.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
+});
+
+it('parses AGY ACP /usage quota sections strictly without inferring limits from session token totals or calling native CLI', async () => {
+  const sample = [
+    '### Session',
+    '- Context: 250000 / 1048576 tokens (24%)',
+    '- Total tokens: 250000',
+    '',
+    '### Quota',
+    '- **Gemini Models**',
+    '  - Weekly Limit Remaining: 71% (resets 2026-12-22 22:51 CET)',
+    '  - Five Hour Limit Remaining: 50% (resets 2026-12-16 19:08 CET)',
+    '- **Claude and GPT models**',
+    '  - Weekly Limit Remaining: 38% (resets 2026-12-20 19:50 CET)',
+    '  - Five Hour Limit Remaining: 100%',
+  ].join('\n');
+  const parsed = parseAgyAcpUsage(sample);
+  expect(parsed?.windows).toHaveLength(4);
+  expect(parsed?.windows?.[0]).toMatchObject({ usedPercent: 29, windowDurationMins: 10080 });
+  expect(parsed?.windows?.[0]?.group).toBeUndefined();
+  expect(parsed?.windows?.[0]?.resetsAt).toBeGreaterThan(0);
+  expect(parsed?.windows?.[1]).toMatchObject({ usedPercent: 50, windowDurationMins: 300 });
+  expect(parsed?.windows?.[1]?.group).toBeUndefined();
+  expect(parsed?.windows?.[2]).toMatchObject({ group: 'Claude', usedPercent: 62, windowDurationMins: 10080 });
+  expect(parsed?.windows?.[3]).toMatchObject({ group: 'Claude', usedPercent: 0, windowDurationMins: 300 });
+
+  // Session token totals alone must NEVER be treated as account quota.
+  expect(parseAgyAcpUsage('### Session\n- Context: 500000 / 1048576 tokens (48%)\n- Total tokens: 500000')).toBeUndefined();
+  expect(parseAgyAcpUsage('### Quota\n- **Gemini Models**\n  - Unexpected format')).toBeUndefined();
+
+  // Verify readAgyUsage runs `/usage` over ACP and closes the disposable worker.
+  const file = fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url));
+  const children: ReturnType<typeof spawn>[] = [];
+  const raw = await status.readAgyUsage('/tmp', () => {
+    const child = spawn(process.execPath, [file, 'echo'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    children.push(child); return child;
+  });
+  expect(JSON.parse(raw).prompt).toEqual([{ type: 'text', text: '/usage' }]);
+  expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null).toBe(true);
+
+  // Static A06/A07 guard: usage.ts must NOT spawn native `agy usage --json` CLI.
+  const usageSource = readFileSync(fileURLToPath(new URL('../src/integrations/usage.ts', import.meta.url)), 'utf8');
+  expect(usageSource).not.toMatch(/child_process|execFile|\['usage',\s*'--json'\]/);
 });

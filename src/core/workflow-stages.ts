@@ -1,6 +1,6 @@
 import { modelLabel } from "../shared/agents.js";
 import { automaticModels } from "../shared/config.js";
-import { filterModelsByUsage, type AgentUsage } from "../integrations/usage.js";
+import { filterModelsByUsage, type AgentUsage } from "../shared/usage.js";
 import type { ModelOption, Route, Session, TurnSummary } from "../shared/types.js";
 import type { AgentRunner, Progress } from "./agent.js";
 import { AgentRunError } from "./agent.js";

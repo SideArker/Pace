@@ -3,7 +3,6 @@ import { Orchestrator } from "./orchestrator.js";
 import type { AgentRunner } from "./agent.js";
 import { classifyTurnRetry } from "./usage-retry.js";
 import { VexRouter } from "./vex/client.js";
-import { createCachedUsageReader } from "../integrations/usage.js";
 
 const missingRunner: AgentRunner = {
   run: async () => { throw new Error("AgentRunner must be injected into execTurn"); },
@@ -23,7 +22,7 @@ export async function execTurn(prompt: string, project = process.cwd(), runner: 
   try {
     const config = await store.loadConfig();
     const session = await store.latest(project) ?? newSession(project, config.routingMode, undefined, config.autoLaunchSkills);
-    const outcome = await new Orchestrator(store, runner, vex, createCachedUsageReader()).turn(prompt, session, config, progress => {
+    const outcome = await new Orchestrator(store, runner, vex, runner.readUsage).turn(prompt, session, config, progress => {
       if (progress.kind === "connection" && (progress.state === "stalled" || progress.state === "reconnecting" || progress.state === "interrupted")) {
         console.error(`Connection (${progress.state})${progress.detail ? `: ${progress.detail}` : ""}`);
       }

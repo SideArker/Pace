@@ -1,4 +1,4 @@
-import type { UsageLimits } from "../integrations/usage.js";
+import type { UsageLimits } from "../shared/usage.js";
 import type { AcpFailureMetadata } from "../shared/acp-contracts.js";
 import type { Session } from "../shared/types.js";
 import { AgentRunError } from "./agent.js";

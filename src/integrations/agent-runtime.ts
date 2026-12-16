@@ -1,10 +1,12 @@
 import type { AgentRunner, CompactionResult, Execution, Progress, RunnerMode } from "../core/agent.js";
 import { AcpRunner } from "./acp-runner.js";
+import { createCachedUsageReader } from "./usage.js";
 import type { ApprovalMode, Route } from "../shared/types.js";
 
 /** Dispatches a concrete route to its native harness. It never falls back to another agent. */
 export class AgentRuntime implements AgentRunner {
   private readonly acp = new Map<string, AcpRunner>();
+  readonly readUsage = createCachedUsageReader();
 
   resumeReference(ref: import("../shared/types.js").AgentSessionRef, route: Route) {
     if (ref.agent === "codex" && route.agent === "codex" && ref.backend === "app-server" && route.backend === "acp") return { agent: route.agent, backend: route.backend, id: ref.id };

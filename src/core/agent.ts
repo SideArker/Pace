@@ -66,6 +66,7 @@ export class SteeringNotInjectedError extends Error {}
 export interface AgentRunner {
   readonly identity?: import("../shared/types.js").AgentIdentity;
   readonly capabilities?: AgentCapabilities;
+  readUsage?(project?: string): Promise<readonly import("../shared/usage.js").AgentUsage[]>;
   resumeReference?(ref: import("../shared/types.js").AgentSessionRef, route: Route): import("../shared/types.js").AgentSessionRef | undefined;
   compact?(threadId: string, project: string, route: Route, onProgress: (progress: Progress) => void | Promise<void>, signal?: AbortSignal): Promise<CompactionResult>;
   run(

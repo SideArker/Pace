@@ -47,14 +47,6 @@
   ],
   "violations": [
     {
-      "from": "src/core/exec.ts",
-      "to": "src/integrations/usage.ts",
-      "kind": "runtime",
-      "rule": "core -> integrations",
-      "owningStage": "P03",
-      "removalCriterion": "Consume usage/quota capability service via core port"
-    },
-    {
       "from": "src/core/memory/access.ts",
       "to": "src/integrations/basic-memory.ts",
       "kind": "runtime",
@@ -77,30 +69,6 @@
       "rule": "core -> integrations",
       "owningStage": "P03",
       "removalCriterion": "Move Basic Memory snapshot behind core memory backend interface"
-    },
-    {
-      "from": "src/core/orchestrator.ts",
-      "to": "src/integrations/usage.ts",
-      "kind": "runtime",
-      "rule": "core -> integrations",
-      "owningStage": "P03",
-      "removalCriterion": "Consume quota filter via core usage port"
-    },
-    {
-      "from": "src/core/workflow-stages.ts",
-      "to": "src/integrations/usage.ts",
-      "kind": "runtime",
-      "rule": "core -> integrations",
-      "owningStage": "P03",
-      "removalCriterion": "Consume quota filter via core usage port"
-    },
-    {
-      "from": "src/core/usage-retry.ts",
-      "to": "src/integrations/usage.ts",
-      "kind": "typeOnly",
-      "rule": "core -> integrations",
-      "owningStage": "P03",
-      "removalCriterion": "Move UsageLimits type into shared/usage.ts"
     }
   ]
 }
