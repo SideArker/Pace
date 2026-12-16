@@ -17,7 +17,7 @@ async function mount(width = 100, height = 28, files: RuleFile[] = [
   const stdout = Object.assign(new Terminal(), { columns: width, rows: height + 1 });
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   const instance = render(<RulesManager project="/project" width={width} height={height} service={service} onClose={onClose} onMemory={onMemory} onNewConversation={onNewConversation} />,
-    { stdin, stdout, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, maxFps: 1000 }); instances.push(instance);
+    { stdin, stdout, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, maxFps: 1000, interactive: true }); instances.push(instance);
   const settle = async () => { await new Promise(resolve => setTimeout(resolve, 10)); await instance.waitUntilRenderFlush(); };
   await settle();
   return { service, stdout, onClose, onMemory, onNewConversation, instance, frame: () => stdout.writes.join(''), async send(text: string) { stdin.write(text); if (text === '\x1b') await new Promise(resolve => setTimeout(resolve, 70)); await settle(); } };

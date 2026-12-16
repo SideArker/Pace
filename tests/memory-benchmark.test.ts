@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -48,7 +48,7 @@ vi.mock('../src/integrations/basic-memory.js', async original => {
   };
 });
 let root: string;
-beforeEach(async () => { registerMemoryBackend(basicMemoryBackend); root = await mkdtemp(join(tmpdir(), 'pace-memory-bench-test-')); backend.clear(); });
+beforeEach(async () => { registerMemoryBackend(basicMemoryBackend); root = await realpath(await mkdtemp(join(tmpdir(), 'pace-memory-bench-test-'))); backend.clear(); });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 it('previews Quick, Standard, Confirm and full-cycle with exact model counts without inference', async () => {
   const { pin, suite, suiteHash } = await dataset.memoryInputs();

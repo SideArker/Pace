@@ -28,8 +28,11 @@ it("renders the Linux logo without querying unsupported Kitty keyboard mode", as
     await instance.waitUntilRenderFlush();
     const output = stdout.writes.join("");
     expect(output).toContain("██████");
-    expect(output).not.toContain("\x1b[?u");
-    expect(output).not.toContain("\x1b[?0u");
+    expect(interactiveInkOptions.kittyKeyboard.mode).toBe(process.platform === "linux" ? "disabled" : "auto");
+    if (process.platform === "linux") {
+      expect(output).not.toContain("\x1b[?u");
+      expect(output).not.toContain("\x1b[?0u");
+    }
   } finally { instance.unmount(); }
 });
 

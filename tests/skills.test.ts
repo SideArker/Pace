@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configuredSkills, defaultSkillFolder, discoverSkills, enabledSkills, skillCommand, skillPrompt, updateAutoLaunchSkills } from '../src/core/system/skills.js';
@@ -15,7 +15,7 @@ let dir: string;
 afterEach(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
 
 it('discovers only direct skills in the selected folder and handles folded descriptions', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-skills-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-skills-')));
   await mkdir(join(dir, 'review'));
   await mkdir(join(dir, 'invalid'));
   await writeFile(join(dir, 'review', 'SKILL.md'), '---\nname: review\ndescription: >\n  Review changes\n  before release.\n---\nInstructions');
@@ -27,7 +27,7 @@ it('discovers only direct skills in the selected folder and handles folded descr
 });
 
 it('ignores legacy trusted folders and passes skill names plus only the artifact root to the runner', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-skills-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-skills-')));
   const trusted = await existingFolder(dir);
   const skillFolder = join(dir, 'skills');
   await mkdir(join(skillFolder, 'review'), { recursive: true });
@@ -66,7 +66,7 @@ it('uses the home skills folder by default and allows disabling it', async () =>
 });
 
 it('bundles grill-me, allows disabling it, and prefers a user copy', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-bundled-skill-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-bundled-skill-')));
   const bundled = await configuredSkills({ ...DEFAULT_CONFIG, skillFolder: dir });
   expect(bundled.some(skill => skill.name === 'grill-me')).toBe(true);
   expect(skillCommand('/grill-me review this idea', bundled)?.name).toBe('grill-me');
@@ -79,7 +79,7 @@ it('bundles grill-me, allows disabling it, and prefers a user copy', async () =>
 });
 
 it('invokes enabled skill commands with their file path and user arguments', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-skills-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-skills-')));
   await mkdir(join(dir, 'caveman'));
   await writeFile(join(dir, 'caveman', 'SKILL.md'), '---\nname: caveman\ndescription: Respond briefly.\n---\nInstructions');
   const config = parseConfig({ ...DEFAULT_CONFIG, skillFolder: dir });
@@ -92,7 +92,7 @@ it('invokes enabled skill commands with their file path and user arguments', asy
 });
 
 it('keeps a skill active across turns and routes only user requests', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-skills-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-skills-')));
   await mkdir(join(dir, 'caveman'));
   await writeFile(join(dir, 'caveman', 'SKILL.md'), '---\nname: caveman\ndescription: Respond briefly.\n---\nInstructions');
   const config = parseConfig({ ...DEFAULT_CONFIG, skillFolder: dir });
@@ -125,7 +125,7 @@ it('keeps a skill active across turns and routes only user requests', async () =
 });
 
 it('routes an @skill mention unchanged and applies the skill for that turn', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-mentions-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-mentions-')));
   await mkdir(join(dir, 'rigorous-code-review'));
   await writeFile(join(dir, 'rigorous-code-review', 'SKILL.md'), '---\nname: rigorous-code-review\ndescription: Review Git changes.\n---\nReview instructions');
   const config = parseConfig({ ...DEFAULT_CONFIG, skillFolder: dir });
@@ -156,7 +156,7 @@ it('routes an @skill mention unchanged and applies the skill for that turn', asy
 });
 
 it('selects multiple ON-LAUNCH skills and applies them once per new main thread', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-auto-skills-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-auto-skills-')));
   for (const name of ['review', 'format', 'test']) {
     await mkdir(join(dir, name));
     await writeFile(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} work.\n---\nInstructions`);
@@ -205,7 +205,7 @@ it('selects multiple ON-LAUNCH skills and applies them once per new main thread'
 });
 
 it('loads saved ON-LAUNCH defaults into new conversations without changing existing ones', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-auto-defaults-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-auto-defaults-')));
   await mkdir(join(dir, 'review'));
   await writeFile(join(dir, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review work.\n---\nInstructions');
   const store = new PaceStore(join(dir, 'store'));
@@ -229,7 +229,7 @@ it('loads saved ON-LAUNCH defaults into new conversations without changing exist
 });
 
 it('keeps ON-LAUNCH pending before thread start and records a thread returned without progress', async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pace-auto-skills-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'pace-auto-skills-')));
   await mkdir(join(dir, 'review'));
   await writeFile(join(dir, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review code.\n---\nInstructions');
   const config = parseConfig({ ...DEFAULT_CONFIG, skillFolder: dir });

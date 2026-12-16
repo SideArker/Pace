@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -17,7 +17,7 @@ import { pathsInMemoryQuery } from '../src/core/memory/paths.js';
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), 'pace-memory-test-')); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pace-memory-test-'))); roots.push(root);
   const project = join(root, 'project'), base = join(root, 'store'); await mkdir(project);
   const config = await candidateMemory(project, join(root, 'notes'), '/fake/basic-memory', base);
   const store = new PaceStore(base), session = newSession(project, 'manual');

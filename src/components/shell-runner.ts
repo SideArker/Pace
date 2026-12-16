@@ -162,9 +162,14 @@ export function createShellRunner(options: ShellRunnerOptions) {
       const reportDirectory = process.platform === "win32"
         ? 'builtin printf "%s\\0" "$(builtin pwd -W)" "$(cygpath -am -- "${OLDPWD-}" 2>/dev/null)" > "$PACE_SHELL_CWD_FILE"'
         : 'builtin printf "%s\\0" "$PWD" "${OLDPWD-}" > "$PACE_SHELL_CWD_FILE"';
-      child = spawn(executable, ["--noprofile", "--norc", "-c", `trap '${reportDirectory}' EXIT\n${command}`], {
+      // macOS bash 3.2 drops inherited OLDPWD from env; restore it explicitly before running the user command.
+      const restoreOldpwd = process.platform !== "win32" && directory?.oldpwd
+        ? 'OLDPWD="$PACE_SHELL_OLDPWD"; unset PACE_SHELL_OLDPWD\n'
+        : "";
+      child = spawn(executable, ["--noprofile", "--norc", "-c", `${restoreOldpwd}trap '${reportDirectory}' EXIT\n${command}`], {
         cwd,
         env: { ...process.env, PWD: cwd, OLDPWD: directory?.oldpwd,
+          ...(process.platform !== "win32" && directory?.oldpwd ? { PACE_SHELL_OLDPWD: directory.oldpwd } : {}),
           PACE_SHELL_CWD_FILE: process.platform === "win32" ? directoryFile.replace(/\\/g, "/") : directoryFile },
         windowsHide: true,
         detached: process.platform !== "win32",

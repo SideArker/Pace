@@ -13,7 +13,7 @@ const questions = [{ id: 'long', header: 'Scope', question: 'Long question '.rep
 class Output extends Writable { isTTY = true; columns = 80; rows = 24; writes: string[] = []; override _write(chunk: Buffer, _encoding: BufferEncoding, done: () => void) { this.writes.push(chunk.toString()); done(); } }
 async function mount(node: React.ReactNode, columns: number, rows: number) {
   const stdout = Object.assign(new Output(), { columns, rows }); const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
-  const instance = render(node, { stdout, stdin, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, maxFps: 1000 }); await instance.waitUntilRenderFlush();
+  const instance = render(node, { stdout, stdin, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, maxFps: 1000, interactive: true }); await instance.waitUntilRenderFlush();
   return { instance, stdout, async send(text: string) { stdout.writes.length = 0; stdin.write(text); await new Promise(resolve => setTimeout(resolve, text === '\x1b' ? 100 : 10)); await instance.waitUntilRenderFlush(); }, frame: () => stripVTControlCharacters(stdout.writes.join('')) };
 }
 it('chooses a single foreground panel and lets an intentionally focused picker suspend pending questions', () => {

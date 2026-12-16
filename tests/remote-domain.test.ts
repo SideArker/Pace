@@ -1,7 +1,7 @@
 import { wireRoute } from "../src/remote/session-projection.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RemoteDomain, type RemoteBridge } from "../src/remote/domain.js";
@@ -21,7 +21,7 @@ const roots: string[] = [], domains: RemoteDomain[] = [];
 afterEach(async () => { await Promise.all(domains.splice(0).map(domain => domain.close())); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium"] }], skillFolder: null };
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "pace-remote-domain-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-remote-domain-"))); roots.push(root);
   const store = new PaceStore(join(root, "storage")); await store.saveConfig(config);
   const session = newSession(root, "manual", "planning"); session.route = config.defaultRoute;
   session.plan = "# Original plan\nImplement all three requirements.";

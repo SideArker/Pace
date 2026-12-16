@@ -38,7 +38,7 @@ async function mount(props: Partial<React.ComponentProps<typeof FileDiffPanel>> 
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const instance = render(<FileDiffPanel store={store} session={session} width={100} height={24} onClose={onClose} onChange={onChange} isActive={() => false} onComment={onComment} {...props} />, {
     stdin: stdin as unknown as ReadStream, stdout: output as unknown as WriteStream,
-    stderr: new PassThrough() as unknown as WriteStream, patchConsole: false, alternateScreen: false, maxFps: 1000,
+    stderr: new PassThrough() as unknown as WriteStream, patchConsole: false, alternateScreen: false, maxFps: 1000, interactive: true,
   });
   instances.push(instance);
   const frame = () => stripVTControlCharacters(output.writes.join(""));

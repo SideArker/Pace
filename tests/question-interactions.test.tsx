@@ -41,7 +41,7 @@ async function panel(items: UserQuestion[] = questions, isActive = true, draftSt
     stdin: stdin as unknown as ReadStream,
     stdout: output as unknown as WriteStream,
     stderr: new PassThrough() as unknown as WriteStream,
-    patchConsole: false, alternateScreen: false, maxFps: 1000,
+    patchConsole: false, alternateScreen: false, maxFps: 1000, interactive: true,
   });
   instances.push(instance);
   await instance.waitUntilRenderFlush();

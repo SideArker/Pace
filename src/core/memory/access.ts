@@ -102,7 +102,17 @@ async function validSource(scope: MemoryScope, record: MemoryRecord): Promise<bo
   if (record.projectId !== scope.config.id) return false;
   if (record.source.branch && record.source.branch !== scope.branch) return false;
   try {
-    const session = JSON.parse(await readFile(join(new PaceStore(scope.baseDir).sessionDir(record.source.projectPath ?? scope.config.canonicalPath), `${record.source.sessionId}.json`), 'utf8')) as Session;
+    const store = new PaceStore(scope.baseDir);
+    const candidateProjects = [...new Set([record.source.projectPath, scope.projectPath, scope.config.canonicalPath].filter((value): value is string => Boolean(value)))];
+    let raw: string | undefined;
+    for (const candidate of candidateProjects) {
+      try {
+        raw = await readFile(join(store.sessionDir(candidate), `${record.source.sessionId}.json`), 'utf8');
+        break;
+      } catch { /* try next candidate path */ }
+    }
+    if (!raw) return false;
+    const session = JSON.parse(raw) as Session;
     return session.schemaVersion === 2 && await realpath(session.projectPath) === scope.config.canonicalPath && !session.memoryRetractedAttempts?.includes(record.source.attemptId) &&
       !!session.attempts?.some(attempt => attempt.id === record.source.attemptId && attempt.taskId === record.source.taskId && attempt.role === 'main' && attempt.status === 'completed');
   } catch { return false; }

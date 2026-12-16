@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -139,7 +139,7 @@ it("computes lightweight session state with waiting interactions taking preceden
 const roots: string[] = []; const domains: RemoteDomain[] = [];
 afterEach(async () => { await Promise.all(domains.splice(0).map(domain => domain.close())); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 async function fixture(run?: Orchestrator["turn"]) {
-  const root = await mkdtemp(join(tmpdir(), "pace-projection-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-projection-"))); roots.push(root);
   const store = new PaceStore(join(root, "store")); await store.saveConfig(config);
   const value = newSession(root, "manual");
   value.turns = Array.from({ length: 25 }, (_, index) => ({ at: new Date(Date.parse(at) + index * 1000).toISOString(), prompt: `Prompt ${index}`, result: "x".repeat(100_000) }));
@@ -302,7 +302,7 @@ it("retains approval/question resolutions and expiry after restart without journ
 });
 
 it("surfaces interaction-history disk failures on reads and shutdown", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pace-history-failure-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-history-failure-"))); roots.push(root);
   const blocked = join(root, "blocked"); await writeFile(blocked, "not a directory");
   const logs: string[] = [];
   const history = new RemoteInteractionHistory(new PaceStore(blocked), message => logs.push(message));

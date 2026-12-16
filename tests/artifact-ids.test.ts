@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PaceStore, newSession } from '../src/core/sessions.js';
@@ -12,7 +12,7 @@ import * as links from '../src/core/system/links.js';
 let root: string;
 afterEach(async () => { vi.restoreAllMocks(); if (root) await rm(root, { recursive: true, force: true }); });
 async function fixture() {
-  root = await mkdtemp(join(tmpdir(), 'pace-artifact-ids-'));
+  root = await realpath(await mkdtemp(join(tmpdir(), 'pace-artifact-ids-')));
   const store = new PaceStore(join(root, 'store'));
   const session = newSession(root, 'manual', 'normal');
   const directory = artifactDirectory(store, session);

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createShellRunner, displayCommand, formatCommandActivity, oneOffShellCommand, previewLines, summarizeCommand, type RunningShell } from "../src/components/shell-runner.js";
 import { commandRisk } from "../src/core/command-protection.js";
 import type { Progress } from "../src/core/agent.js";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
@@ -26,7 +26,7 @@ function execution(project = process.cwd(), sessionId = "origin", directories = 
 }
 
 it.skipIf(process.platform === "win32")("keeps cd across recreated runners and isolates working directories by conversation", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pace-shell-cwd-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-shell-cwd-"))); roots.push(root);
   await mkdir(join(root, "child directory"));
   await writeFile(join(root, "child directory", "only-in-child"), "");
   const directories = { current: new Map<string, { cwd: string; oldpwd?: string }>() };
@@ -52,7 +52,7 @@ it.skipIf(process.platform === "win32")("keeps cd across recreated runners and i
 });
 
 it.skipIf(process.platform === "win32")("uses Bash expansion and preserves cwd through failed commands and explicit exit", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pace-cd-cases-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-cd-cases-"))); roots.push(root);
   const child = join(root, "child\ndirectory"); await mkdir(child);
   const env = execution(root);
   for (const [command, expected, code] of [
@@ -74,7 +74,7 @@ it.skipIf(process.platform === "win32")("uses Bash expansion and preserves cwd t
 });
 
 it.skipIf(process.platform === "win32").each([false, true])("does not let an older concurrent command reset a newer working directory (older changes cwd: %s)", async changesCwd => {
-  const root = await mkdtemp(join(tmpdir(), "pace-cd-concurrent-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-cd-concurrent-"))); roots.push(root);
   await mkdir(join(root, "child"));
   await mkdir(join(root, "older"));
   const directories = { current: new Map<string, { cwd: string; oldpwd?: string }>() };
@@ -93,7 +93,7 @@ it.skipIf(process.platform === "win32").each([false, true])("does not let an old
 });
 
 it.skipIf(process.platform === "win32")("cancels during preparation without starting the command", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pace-shell-prepare-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-shell-prepare-"))); roots.push(root);
   const env = execution(root);
   const pending = env.run("printf started > started");
   expect(env.jobs()).toBe(1);
@@ -115,7 +115,7 @@ it.skipIf(process.platform === "win32")("does not signal a completed command thr
 });
 
 it.skipIf(process.platform === "win32")("keeps the previous cwd when a command is cancelled", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pace-cd-cancel-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-cd-cancel-"))); roots.push(root);
   await mkdir(join(root, "child"));
   const env = execution(root);
   await env.run("cd child; printf ready; sleep 30");

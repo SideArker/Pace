@@ -1,7 +1,7 @@
 import React from "react";
 import { PassThrough, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
@@ -77,7 +77,7 @@ async function mount(dimensions?: { columns: number; rows: number }) {
 }
 
 it.skipIf(process.platform === "win32")("remembers cd for ls, shows the cwd, and restores it after toggling and switching conversations", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pace-bash-directory-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-bash-directory-")));
   const child = join(root, "child directory"); await mkdir(child);
   await writeFile(join(child, "directory-content-marker"), "");
   const ui = await mount();
@@ -116,7 +116,7 @@ it.skipIf(process.platform === "win32")("remembers cd for ls, shows the cwd, and
 });
 
 it.skipIf(process.platform === "win32").each([40, 80, 120])("shows Bash output before exit and after completion at width %s", async columns => {
-  const root = await mkdtemp(join(tmpdir(), "pace-bash-output-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-bash-output-")));
   const release = join(root, "release");
   const ui = await mount({ columns, rows: 40 });
   try {
@@ -179,7 +179,7 @@ it.skipIf(process.platform === "win32")("Ctrl+C stops Bash while keeping Pace an
 });
 
 it.skipIf(process.platform === "win32")("keeps running Bash output in its original conversation after switching", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pace-bash-switch-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-bash-switch-")));
   const release = join(root, "release");
   const ui = await mount();
   try {

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -8,7 +8,7 @@ import { loadRules, saveRule } from '../src/core/rules.js';
 const roots: string[] = [];
 afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), 'pace-rules-')); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pace-rules-'))); roots.push(root);
   const project = join(root, 'project'), home = join(root, 'codex');
   await mkdir(project); await mkdir(home);
   return { root, project, home };

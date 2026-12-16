@@ -1,6 +1,6 @@
 import { contextKey } from "../src/core/context.js";
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTurnRunner } from "../src/components/turn-runner.js";
@@ -21,7 +21,7 @@ vi.mock("../src/core/routing/pricing.js", async original => {
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "pace-ui-workflow-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pace-ui-workflow-"))); roots.push(root);
   const store = new PaceStore(join(root, "storage")); const source = newSession(root, "manual", "planning");
   const config: Config = { schemaVersion: 2, routingMode: "manual", models: [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium"] }], defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "medium" }, skillFolder: null };
   source.route = config.defaultRoute; source.plan = "# Full current plan\nImplement all requirements."; source.title = "Plan";
@@ -45,7 +45,7 @@ async function fixture() {
   const runTurn = createTurnRunner({
     restoreTranscript: restored,
     turnSequence: { current: 0 }, activeSessionId: selected, jobs, promptQueue: { current: queue }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() }, pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() }, sessionLines: { current: new Map() },
-    runner, orchestrator, store, rememberSession: session => sessions.push(session), onTurnStart: () => {}, setRunningIds: () => {}, addFor: (_id, role, text) => lines.push({ role, text }), activityFor: () => {}, recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: (_id, value) => { statuses.push(value); }, showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, setQueueVersion: () => {}, setProcesses: () => {}, setLiveUsage: () => {}, getConfig: () => config,
+    runner, orchestrator, store, rememberSession: session => sessions.push(session), onTurnStart: () => {}, setRunningIds: () => {}, addFor: (_id, role, text) => lines.push({ role, text }), activityFor: () => {}, recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: (_id, value) => { statuses.push(value); }, showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, readLimits: async () => undefined, setQueueVersion: () => {}, setProcesses: () => {}, setLiveUsage: () => {}, getConfig: () => config,
   });
   return { store, root, source, config, runner, calls, orchestrator, queue, sessions, statuses, lines, runTurn, jobs, restored };
 }

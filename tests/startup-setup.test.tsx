@@ -35,7 +35,7 @@ async function mount(config = structuredClone(DEFAULT_CONFIG), save = vi.fn(asyn
   const finish = vi.fn(), cancel = vi.fn();
   const instance = render(<StartupSetup config={config} width={width} height={height} hasRoutingKey={hasRoutingKey}
     onSave={save} onFinish={finish} onCancel={cancel} />, {
-    stdin, stdout, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, exitOnCtrlC: false, maxFps: 1000,
+    stdin, stdout, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, exitOnCtrlC: false, maxFps: 1000, interactive: true,
   });
   instances.push(instance);
   await instance.waitUntilRenderFlush();
