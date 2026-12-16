@@ -4,7 +4,20 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderToString } from 'ink';
-import { parseAgyAcpUsage, parseAgyUsage, parseCodexStatus, parseJsonPayload, readInstalledUsage, selectUsageBars, sessionUsageRoute, usageBarKey } from '../src/integrations/usage.js';
+import {
+  createCachedUsageReader,
+  filterModelsByUsage,
+  flattenUsageBars,
+  parseAgyAcpUsage,
+  parseAgyUsage,
+  parseCodexStatus,
+  parseJsonPayload,
+  parseResetTimestamp,
+  readInstalledUsage,
+  selectUsageBars,
+  sessionUsageRoute,
+  usageBarKey,
+} from '../src/integrations/usage.js';
 import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
 import { UsageBar } from '../src/components/UsageBar.js';
 import * as login from '../src/integrations/agent-login.js';
@@ -151,11 +164,11 @@ it('exposes installation, native version and login status through /agents', asyn
   expect(lines.join('\n')).toContain('Login unconfirmed');
 });
 
-it('uses only native /status in a disposable ACP session and closes the worker', async () => {
+it('uses only advertised /status in a disposable ACP session and closes the worker', async () => {
   const file = fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url));
   const children: ReturnType<typeof spawn>[] = [];
   const result = await status.readCodexStatus('/tmp', () => {
-    const child = spawn(process.execPath, [file, 'echo'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [file, 'echo-quota-commands'], { stdio: ['pipe', 'pipe', 'pipe'] });
     children.push(child); return child;
   });
   expect(JSON.parse(result).prompt).toEqual([{ type: 'text', text: '/status' }]);
@@ -229,11 +242,11 @@ it('parses AGY ACP /usage quota sections strictly without inferring limits from 
   expect(parseAgyAcpUsage('### Session\n- Context: 500000 / 1048576 tokens (48%)\n- Total tokens: 500000')).toBeUndefined();
   expect(parseAgyAcpUsage('### Quota\n- **Gemini Models**\n  - Unexpected format')).toBeUndefined();
 
-  // Verify readAgyUsage runs `/usage` over ACP and closes the disposable worker.
+  // Verify readAgyUsage runs `/usage` over ACP when advertised and closes the disposable worker.
   const file = fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url));
   const children: ReturnType<typeof spawn>[] = [];
   const raw = await status.readAgyUsage('/tmp', () => {
-    const child = spawn(process.execPath, [file, 'echo'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [file, 'echo-quota-commands'], { stdio: ['pipe', 'pipe', 'pipe'] });
     children.push(child); return child;
   });
   expect(JSON.parse(raw).prompt).toEqual([{ type: 'text', text: '/usage' }]);
@@ -242,4 +255,125 @@ it('parses AGY ACP /usage quota sections strictly without inferring limits from 
   // Static A06/A07 guard: usage.ts must NOT spawn native `agy usage --json` CLI.
   const usageSource = readFileSync(fileURLToPath(new URL('../src/integrations/usage.ts', import.meta.url)), 'utf8');
   expect(usageSource).not.toMatch(/child_process|execFile|\['usage',\s*'--json'\]/);
+});
+
+it('verifies /status and /usage via available_commands_update and NEVER sends session/prompt when unavailable', async () => {
+  let promptDispatched = false;
+  const noCommandScript = `
+    let buf = "";
+    const send = o => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", c => {
+      buf += c;
+      for (let i; (i = buf.indexOf("\\n")) >= 0;) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        const req = JSON.parse(line);
+        if (req.id === undefined) continue;
+        if (req.method === "initialize") send({ id: req.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } } });
+        else if (req.method === "session/new") {
+          if (process.argv[1] === "omit") {
+            send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "review", description: "Review" }] } } });
+          }
+          send({ id: req.id, result: { sessionId: "s1" } });
+        }
+        else if (req.method === "session/close") send({ id: req.id, result: {} });
+        else if (req.method === "session/prompt") {
+          process.stderr.write("PROMPT_DISPATCHED\\n");
+          send({ id: req.id, result: { stopReason: "end_turn" } });
+        }
+      }
+    });
+  `;
+  const makeFactory = (mode: 'omit' | 'silent') => () => {
+    const child = spawn(process.execPath, ['-e', noCommandScript, mode], { stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', (chunk: string) => { if (chunk.includes('PROMPT_DISPATCHED')) promptDispatched = true; });
+    return child;
+  };
+
+  await expect(status.readAgyUsage('/tmp', makeFactory('omit'), undefined, 200)).rejects.toThrow(/did not advertise \/usage/i);
+  await expect(status.readCodexStatus('/tmp', makeFactory('omit'), undefined, 200)).rejects.toThrow(/did not advertise \/status/i);
+  await expect(status.readAgyUsage('/tmp', makeFactory('silent'), undefined, 80)).rejects.toThrow(/did not advertise \/usage/i);
+  expect(promptDispatched).toBe(false);
+});
+
+it('parses reset timestamps strictly by timezone and NEVER reinterprets unrecognized or ambiguous zones as local time', () => {
+  // Known unambiguous zones & explicit offsets produce exact UTC epoch seconds independent of host TZ.
+  expect(parseResetTimestamp('resets 2026-12-22 22:51 CET')).toEqual({ resetsAt: Date.UTC(2026, 11, 22, 21, 51) / 1000 });
+  expect(parseResetTimestamp('resets 2026-12-22 22:51 CEST')).toEqual({ resetsAt: Date.UTC(2026, 11, 22, 20, 51) / 1000 });
+  expect(parseResetTimestamp('resets 2026-12-22 22:51 UTC+2')).toEqual({ resetsAt: Date.UTC(2026, 11, 22, 20, 51) / 1000 });
+  expect(parseResetTimestamp('2026-12-22T22:51:00Z')).toEqual({ resetsAt: Date.UTC(2026, 11, 22, 22, 51) / 1000 });
+  expect(parseResetTimestamp('2026-12-22 22:51 JST')).toEqual({ resetsAt: Date.UTC(2026, 11, 22, 13, 51) / 1000 });
+
+  // Unrecognized or ambiguous explicit timezones MUST keep resetText only (resetsAt === undefined).
+  expect(parseResetTimestamp('resets 2026-12-22 22:51 XYZ')).toEqual({ resetText: '2026-12-22 22:51 XYZ' });
+  expect(parseResetTimestamp('resets 2026-12-22 22:51 CST')).toEqual({ resetText: '2026-12-22 22:51 CST' });
+  expect(parseResetTimestamp('resets 2026-12-22 22:51 IST')).toEqual({ resetText: '2026-12-22 22:51 IST' });
+
+  // Partial/malformed AGY response keeps valid windows and drops malformed/out-of-range lines.
+  const partial = parseAgyAcpUsage([
+    '### Quota',
+    '- **Gemini Models**',
+    '  - Weekly Limit Remaining: 150% (resets 2026-12-22 22:51 CET)',
+    '  - Five Hour Limit Remaining: 40% (resets 2026-12-22 22:51 XYZ)',
+    '  - Garbage line without percentage',
+  ].join('\n'));
+  expect(partial?.windows).toHaveLength(1);
+  expect(partial?.windows?.[0]).toMatchObject({ usedPercent: 60, windowDurationMins: 300, resetText: '2026-12-22 22:51 XYZ' });
+  expect(partial?.windows?.[0]?.resetsAt).toBeUndefined();
+});
+
+it('preserves stale last-known quota on refresh failure and routes conservatively with expired/unknown windows in Vex', async () => {
+  // Stale retention in createCachedUsageReader
+  let call = 0;
+  const cachedReader = createCachedUsageReader(1, 2000, async () => {
+    call++;
+    if (call === 1) return [{ agent: 'agy', limits: { primary: { usedPercent: 40, windowDurationMins: 300 } } }];
+    if (call === 2) return [{ agent: 'agy', error: 'Account limits unavailable' }];
+    throw new Error('network down');
+  });
+  const fresh = await cachedReader('/tmp');
+  expect(flattenUsageBars(fresh)[0]).toMatchObject({ remainingPercent: 60, stale: false });
+  await new Promise(r => setTimeout(r, 10));
+  const staleFromError = await cachedReader('/tmp');
+  expect(staleFromError[0]).toMatchObject({ agent: 'agy', error: 'Account limits unavailable' });
+  expect(flattenUsageBars(staleFromError)[0]).toMatchObject({ remainingPercent: 60, stale: true });
+  await new Promise(r => setTimeout(r, 10));
+  const staleFromThrow = await cachedReader('/tmp');
+  expect(flattenUsageBars(staleFromThrow)[0]).toMatchObject({ remainingPercent: 60, stale: true });
+
+  // Vex model filtering: active exhausted pool excluded, expired reset window restored, unknown quota kept conservatively.
+  const models = [
+    { agent: 'codex' as const, model: 'gpt-6.1-sol' },
+    { agent: 'agy' as const, model: 'gemini-4-neon' },
+    { agent: 'agy' as const, model: 'claude-sonnet-4' },
+  ];
+  const nowMs = Date.UTC(2026, 11, 16, 16, 0, 0);
+  const futureResetSec = (nowMs + 3600_000) / 1000;
+  const pastResetSec = (nowMs - 60_000) / 1000;
+
+  // Codex exhausted (future reset), AGY default exhausted BUT reset window expired, AGY Claude unknown -> Codex excluded, both AGY pools kept!
+  const filtered = filterModelsByUsage(models, [
+    { agent: 'codex', limits: { windows: [{ usedPercent: 100, windowDurationMins: 300, resetsAt: futureResetSec }] } },
+    { agent: 'agy', limits: { windows: [{ usedPercent: 100, windowDurationMins: 300, resetsAt: pastResetSec }] } },
+  ], nowMs);
+  expect(filtered.models.map(m => m.model)).toEqual(['gemini-4-neon', 'claude-sonnet-4']);
+  expect(filtered.excludedExhaustedPools).toEqual(['codex:default']);
+
+  // Unknown quota error on all providers -> keeps all models conservatively.
+  const unknownFiltered = filterModelsByUsage(models, [
+    { agent: 'codex', error: 'Account limits unavailable' },
+    { agent: 'agy', error: 'Account limits unavailable' },
+  ], nowMs);
+  expect(unknownFiltered.models).toHaveLength(3);
+  expect(unknownFiltered.excludedExhaustedPools).toEqual([]);
+
+  // Exhausted window with unknown resetsAt (e.g., unrecognized TZ) stays conservatively excluded while another pool is available.
+  const unknownResetFiltered = filterModelsByUsage(models, [
+    { agent: 'codex', limits: { windows: [{ usedPercent: 100, windowDurationMins: 300, resetText: '2026-12-22 22:51 XYZ' }] } },
+    { agent: 'agy', limits: { windows: [{ usedPercent: 20, windowDurationMins: 300 }] } },
+  ], nowMs);
+  expect(unknownResetFiltered.excludedExhaustedPools).toEqual(['codex:default']);
+  expect(unknownResetFiltered.models.map(m => m.model)).toEqual(['gemini-4-neon', 'claude-sonnet-4']);
 });

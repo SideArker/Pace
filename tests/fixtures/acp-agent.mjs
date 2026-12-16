@@ -50,6 +50,15 @@ createInterface({ input: process.stdin }).on('line', line => {
       update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'Review changes', input: { hint: '<path>' } }] });
       update({ sessionUpdate: 'plan', entries: [{ content: 'Initial plan', status: 'pending', priority: 'high' }] });
     }
+    if (scenario === 'echo-quota-commands') {
+      update({ sessionUpdate: 'available_commands_update', availableCommands: [
+        { name: 'status', description: 'Show local status' },
+        { name: 'usage', description: 'Show local usage and quota' },
+      ] });
+    }
+    if (scenario === 'no-quota-commands') {
+      update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'Review changes' }] });
+    }
     reply(request.id, { sessionId, configOptions: options, modes });
   }
   else if (request.method === 'session/load') {

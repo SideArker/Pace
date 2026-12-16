@@ -266,14 +266,79 @@ export function parseUsageLimits(value: unknown): UsageLimits | undefined {
   return primary || secondary ? { primary, secondary } : undefined;
 }
 
-function parseCodexReset(raw?: string): { resetsAt?: number; resetText?: string } {
+/** Strictly unambiguous fixed-offset timezone abbreviations (in minutes from UTC). Ambiguous ones like CST/IST are intentionally omitted. */
+const UNAMBIGUOUS_TZ_OFFSETS_MIN: Record<string, number> = {
+  UTC: 0,
+  GMT: 0,
+  Z: 0,
+  WET: 0,
+  WEST: 60,
+  CET: 60,
+  CEST: 120,
+  EET: 120,
+  EEST: 180,
+  PST: -480,
+  PDT: -420,
+  MST: -420,
+  MDT: -360,
+  EST: -300,
+  EDT: -240,
+  JST: 540,
+  KST: 540,
+};
+
+function parseTimezoneOffsetMinutes(tz: string): number | undefined {
+  const upper = tz.trim().toUpperCase();
+  if (upper in UNAMBIGUOUS_TZ_OFFSETS_MIN) return UNAMBIGUOUS_TZ_OFFSETS_MIN[upper];
+  const numeric = /^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$/.exec(upper);
+  if (numeric) {
+    const sign = numeric[1] === '-' ? -1 : 1;
+    const hours = Number(numeric[2]);
+    const mins = Number(numeric[3] ?? 0);
+    if (hours <= 14 && mins < 60) return sign * (hours * 60 + mins);
+  }
+  return undefined;
+}
+
+/**
+ * Parse a reset timestamp strictly without ever reinterpreting an unrecognized or ambiguous
+ * explicit timezone suffix as host local time.
+ */
+export function parseResetTimestamp(raw?: string): { resetsAt?: number; resetText?: string } {
   const cleaned = raw?.trim().replace(/^resets?\s+/i, '').trim();
   if (!cleaned) return {};
-  if (/\d{4}-\d{2}-\d{2}/.test(cleaned)) {
-    const parsed = Date.parse(cleaned);
-    if (Number.isFinite(parsed)) return { resetsAt: parsed / 1000 };
+
+  // Match YYYY-MM-DD[T ]HH:MM(:SS(.sss)?) with optional explicit timezone suffix (offset or name).
+  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:(Z|[+-]\d{2}:?\d{2})|\s+([A-Za-z0-9_/:+-]+))?$/.exec(cleaned);
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6] ?? 0);
+    const tzToken = match[7] ?? match[8];
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+      return { resetText: cleaned };
+    }
+    if (tzToken) {
+      const offsetMin = parseTimezoneOffsetMinutes(tzToken);
+      if (offsetMin === undefined) {
+        // Explicit timezone present but unrecognized or ambiguous — preserve text only, never guess local time.
+        return { resetText: cleaned };
+      }
+      const utcMs = Date.UTC(year, month - 1, day, hour, minute, second) - offsetMin * 60_000;
+      return Number.isFinite(utcMs) ? { resetsAt: utcMs / 1000 } : { resetText: cleaned };
+    }
+    // No timezone designator at all: interpret as local wall clock.
+    const localDt = new Date(year, month - 1, day, hour, minute, second);
+    return Number.isFinite(localDt.getTime()) ? { resetsAt: localDt.getTime() / 1000 } : { resetText: cleaned };
   }
   return { resetText: cleaned };
+}
+
+function parseCodexReset(raw?: string): { resetsAt?: number; resetText?: string } {
+  return parseResetTimestamp(raw);
 }
 
 export function parseCodexStatus(text: string): UsageLimits | undefined {
@@ -328,25 +393,7 @@ export function parseAgyUsage(value: unknown): UsageLimits | undefined {
 }
 
 function parseAgyReset(raw?: string): { resetsAt?: number; resetText?: string } {
-  const cleaned = raw?.trim().replace(/^resets?\s+/i, '').trim();
-  if (!cleaned) return {};
-  // AGY ACP `/usage` formats timestamps like "2026-12-22 22:51 CET" or ISO timestamps.
-  const parsed = Date.parse(cleaned);
-  if (Number.isFinite(parsed)) return { resetsAt: parsed / 1000 };
-  const strippedTz = cleaned.replace(/\s+[A-Z]{2,5}$/, '');
-  const localMatch = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(strippedTz);
-  if (localMatch) {
-    const dt = new Date(
-      Number(localMatch[1]),
-      Number(localMatch[2]) - 1,
-      Number(localMatch[3]),
-      Number(localMatch[4]),
-      Number(localMatch[5]),
-      Number(localMatch[6] ?? 0),
-    );
-    if (Number.isFinite(dt.getTime())) return { resetsAt: dt.getTime() / 1000 };
-  }
-  return { resetText: cleaned };
+  return parseResetTimestamp(raw);
 }
 
 /**
@@ -409,6 +456,23 @@ export async function readInstalledUsage(project = process.cwd(), signal?: Abort
   return readings.filter((item): item is NonNullable<typeof item> => !!item);
 }
 
+export function mergeStaleUsageReadings(previous: readonly AgentUsage[] | undefined, next: readonly AgentUsage[]): AgentUsage[] {
+  if (!previous?.length) return [...next];
+  const prevByAgent = new Map(previous.map(item => [item.agent, item]));
+  return next.map(reading => {
+    if (reading.limits) return reading;
+    const prev = prevByAgent.get(reading.agent);
+    if (prev?.limits) {
+      return {
+        agent: reading.agent,
+        limits: prev.limits,
+        error: reading.error ?? 'Stale quota (refresh unavailable)',
+      };
+    }
+    return reading;
+  });
+}
+
 export function createCachedUsageReader(
   ttlMs = 60_000,
   timeoutMs = 15_000,
@@ -424,10 +488,19 @@ export function createCachedUsageReader(
       probe = Promise.resolve()
         .then(() => reader(project))
         .then(result => {
-          cache.set(project, { at: Date.now(), value: result });
-          return result;
+          const merged = mergeStaleUsageReadings(cached?.value, result);
+          cache.set(project, { at: Date.now(), value: merged });
+          return merged;
         })
-        .catch(() => cached?.value ?? [])
+        .catch(() => {
+          if (!cached?.value.length) return [];
+          const stale = cached.value.map(item => ({
+            ...item,
+            error: item.error ?? 'Stale quota (refresh failed)',
+          }));
+          cache.set(project, { at: Date.now(), value: stale });
+          return stale;
+        })
         .finally(() => {
           if (inflight.get(project) === probe) inflight.delete(project);
         });
