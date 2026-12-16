@@ -6,6 +6,7 @@ import {
   planAgentActions,
   verifyAgentHandshake,
   type AgentInstallPlan,
+  type AgentInstallProgress,
   type AgentPlanAction,
   type HandshakeVerificationResult,
   type HandshakeVerifier,
@@ -24,7 +25,7 @@ function formatHelp(): string {
     "Usage: pace agents <command> [options]",
     "",
     "Commands:",
-    "  list [--json]                             Show supported agents, ownership, versions, and compatibility",
+    "  list [--json]                             Show supported agents, ownership, versions, and ACP compatibility",
     "  plan <install|update|repair|remove> <agent...> [--json]",
     "                                            Preview exact installation plan without modifying files",
     "  install <agent...> [--yes] [--json]       Install selected optional agent(s) after plan confirmation",
@@ -48,13 +49,17 @@ function formatPlanText(plan: AgentInstallPlan): string {
   return lines.join("\n");
 }
 
-async function defaultConfirmPrompt(plan: AgentInstallPlan): Promise<boolean> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+async function defaultConfirmPrompt(plan: AgentInstallPlan, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted || !process.stdin.isTTY || !process.stdout.isTTY) return false;
   console.log(formatPlanText(plan));
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = await rl.question("Proceed with this plan? [y/N] ");
+    const answer = signal
+      ? await rl.question("Proceed with this plan? [y/N] ", { signal })
+      : await rl.question("Proceed with this plan? [y/N] ");
     return /^y(?:es)?$/i.test(answer.trim());
+  } catch {
+    return false;
   } finally {
     rl.close();
   }
@@ -66,7 +71,8 @@ export async function executePaceAgentsCommand(
     baseDir?: string;
     cwd?: string;
     signal?: AbortSignal;
-    confirm?: (plan: AgentInstallPlan) => Promise<boolean>;
+    onProgress?: (event: AgentInstallProgress) => void;
+    confirm?: (plan: AgentInstallPlan, signal?: AbortSignal) => Promise<boolean>;
     runNpm?: NpmInstallRunner;
     verifyHandshake?: HandshakeVerifier;
     resolveOptions?: DescriptorResolveOptions;
@@ -85,9 +91,10 @@ export async function executePaceAgentsCommand(
     const statuses = await inspectCatalogAgents({
       cwd: options.cwd,
       baseDir: options.baseDir,
-      checkHandshake: false,
+      checkHandshake: true,
       signal: options.signal,
       resolveOptions: options.resolveOptions,
+      verifyHandshake: options.verifyHandshake,
     });
     if (json) return { exitCode: 0, stdout: JSON.stringify(statuses, null, 2), stderr: "" };
     const lines = statuses.map(item => {
@@ -95,9 +102,11 @@ export async function executePaceAgentsCommand(
         ? "unverified (not selectable)"
         : !item.compatiblePlatform
           ? "unsupported platform"
-          : item.installed
-            ? `${item.ownership}${item.version ? ` v${item.version}` : ""}${item.compatibleVersion ? "" : " (incompatible version)"}`
-            : "not installed";
+          : !item.installed
+            ? "not installed"
+            : item.ready
+              ? `${item.ownership}${item.version ? ` v${item.version}` : ""} (ready)`
+              : `${item.ownership}${item.version ? ` v${item.version}` : ""} (incompatible / ACP check failed)`;
       return `${item.entry.id} (${item.entry.name}): ${state}\n  ${item.detail}\n  auth: ${item.entry.authGuidance}`;
     });
     return { exitCode: 0, stdout: lines.join("\n\n"), stderr: "" };
@@ -171,7 +180,14 @@ export async function executePaceAgentsCommand(
 
     let confirmed = yes;
     if (!confirmed) {
-      confirmed = await (options.confirm ?? defaultConfirmPrompt)(plan);
+      confirmed = await (options.confirm ?? defaultConfirmPrompt)(plan, options.signal);
+    }
+    if (options.signal?.aborted) {
+      return {
+        exitCode: 130,
+        stdout: json ? JSON.stringify({ confirmed: false, cancelled: true, plan }, null, 2) : "",
+        stderr: json ? "" : "Cancelled.",
+      };
     }
     if (!confirmed) {
       const msg = "Plan not confirmed; no changes made. Preview with 'pace agents plan ...' or pass --yes after reviewing the plan.";
@@ -187,15 +203,17 @@ export async function executePaceAgentsCommand(
       baseDir: options.baseDir,
       cwd: options.cwd,
       signal: options.signal,
+      onProgress: options.onProgress,
       runNpm: options.runNpm,
       verifyHandshake: options.verifyHandshake,
       resolveOptions: options.resolveOptions,
     });
+    const exitCode = result.cancelled ? 130 : result.ok ? 0 : 1;
     if (json) {
-      return { exitCode: result.ok ? 0 : 1, stdout: JSON.stringify(result, null, 2), stderr: "" };
+      return { exitCode, stdout: JSON.stringify(result, null, 2), stderr: "" };
     }
     return {
-      exitCode: result.ok ? 0 : 1,
+      exitCode,
       stdout: result.outcomes.map(o => `${o.agent}: [${o.status}] ${o.message}`).join("\n"),
       stderr: "",
     };
@@ -204,9 +222,45 @@ export async function executePaceAgentsCommand(
   return { exitCode: 2, stdout: "", stderr: `Unknown 'pace agents' subcommand '${sub}'. Run 'pace agents --help'.` };
 }
 
-export async function runPaceAgentsCli(args: readonly string[]): Promise<number> {
-  const res = await executePaceAgentsCommand(args);
-  if (res.stdout) console.log(res.stdout);
-  if (res.stderr) console.error(res.stderr);
-  return res.exitCode;
+export async function runPaceAgentsCli(
+  args: readonly string[],
+  deps: {
+    processObj?: Pick<NodeJS.Process, "on" | "off">;
+    log?: (line: string) => void;
+    err?: (line: string) => void;
+    execute?: typeof executePaceAgentsCommand;
+  } = {},
+): Promise<number> {
+  const controller = new AbortController();
+  const proc = deps.processObj ?? process;
+  const log = deps.log ?? console.log;
+  const err = deps.err ?? console.error;
+  const json = args.includes("--json");
+  const onSignal = (sig: string) => {
+    if (!controller.signal.aborted) {
+      controller.abort(new Error(`Interrupted by ${sig}`));
+    }
+  };
+  const sigintHandler = () => onSignal("SIGINT");
+  const sigtermHandler = () => onSignal("SIGTERM");
+  proc.on("SIGINT", sigintHandler);
+  proc.on("SIGTERM", sigtermHandler);
+  try {
+    const res = await (deps.execute ?? executePaceAgentsCommand)(args, {
+      signal: controller.signal,
+      ...(!json
+        ? {
+            onProgress: event => {
+              log(`[${event.agent}] ${event.phase}: ${event.message}`);
+            },
+          }
+        : {}),
+    });
+    if (res.stdout) log(res.stdout);
+    if (res.stderr) err(res.stderr);
+    return res.exitCode;
+  } finally {
+    proc.off("SIGINT", sigintHandler);
+    proc.off("SIGTERM", sigtermHandler);
+  }
 }

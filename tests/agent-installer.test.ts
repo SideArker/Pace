@@ -1,4 +1,6 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,12 +17,25 @@ import {
   resolveAgentLaunchDescriptorSync,
 } from "../src/integrations/install/descriptors.js";
 import {
+  AgentInstallStorageError,
+  agentInstallDir,
+  agentsRootDir,
+  installTxPath,
+  readInstallTxJournal,
+  readManagedAgentsManifest,
+  recoverPendingInstallTxLocked,
+  writeInstallTxJournal,
+  writeManagedAgentsManifest,
+} from "../src/integrations/install/manifest.js";
+import {
+  assertTrustedNpmEntry,
+  defaultNpmInstallRunner,
   executeAgentPlan,
   inspectCatalogAgents,
   planAgentActions,
   verifyAgentHandshake,
 } from "../src/integrations/install/installer.js";
-import { executePaceAgentsCommand } from "../src/integrations/install/cli.js";
+import { executePaceAgentsCommand, runPaceAgentsCli } from "../src/integrations/install/cli.js";
 import { acpLaunchSpec } from "../src/integrations/acp-process.js";
 
 const tempDirs: string[] = [];
@@ -322,6 +337,412 @@ it("supports pace agents CLI list, plan, confirmation gate, install, verify, and
   });
   expect(removed.exitCode).toBe(0);
   expect(resolveAgentLaunchDescriptorSync("codex", noAmbient).installed).toBe(false);
+});
+
+it("recovers crash-consistent WAL transactions across prepared, swapped install, and swapped remove phases", async () => {
+  const paceHome = await makeTempDir("pace-wal-home-");
+  const targetDir = agentInstallDir("codex", paceHome);
+  const rootDir = agentsRootDir(paceHome);
+  await mkdir(rootDir, { recursive: true });
+
+  // 1. Crash in 'prepared' phase after backup moved aside -> recovery restores backup & cleans staging
+  const backupPrepared = join(rootDir, ".backup-codex-prepared");
+  const stagePrepared = join(rootDir, ".staging-codex-prepared");
+  const restoredEntry = await writeFakeAcpCodexPackage(backupPrepared, "2.13.0");
+  await writeFakeAcpCodexPackage(stagePrepared, "2.13.0");
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-prepared",
+    agent: "codex",
+    action: "repair",
+    phase: "prepared",
+    targetDir,
+    stageDir: stagePrepared,
+    backupDir: backupPrepared,
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+
+  await recoverPendingInstallTxLocked(paceHome);
+  expect(existsSync(targetDir)).toBe(true);
+  expect(existsSync(backupPrepared)).toBe(false);
+  expect(existsSync(stagePrepared)).toBe(false);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+  expect(restoredEntry).toBeTruthy();
+
+  // 2. Crash in 'target_swapped' phase for install/repair -> recovery completes forward commit to manifest.json
+  const backupSwapped = join(rootDir, ".backup-codex-swapped");
+  await mkdir(backupSwapped, { recursive: true });
+  const nextRecord = {
+    agent: "codex" as const,
+    packageName: "@agentclientprotocol/codex-acp",
+    version: "2.13.0",
+    ownership: "pace-managed" as const,
+    installDir: targetDir,
+    entrypoint: join(targetDir, "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js"),
+    installedAt: "2026-12-16T00:00:00.000Z",
+    updatedAt: "2026-12-16T00:00:00.000Z",
+    source: "@agentclientprotocol/codex-acp@2.13.0",
+  };
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-swapped",
+    agent: "codex",
+    action: "install",
+    phase: "target_swapped",
+    targetDir,
+    backupDir: backupSwapped,
+    nextRecord,
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+
+  await recoverPendingInstallTxLocked(paceHome);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex).toEqual(nextRecord);
+  expect(existsSync(backupSwapped)).toBe(false);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+
+  // 3. Crash in 'target_swapped' phase for remove -> recovery deletes manifest entry & backup
+  const backupRemove = join(rootDir, ".backup-codex-remove");
+  await rename(targetDir, backupRemove);
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-remove",
+    agent: "codex",
+    action: "remove",
+    phase: "target_swapped",
+    targetDir,
+    backupDir: backupRemove,
+    previousRecord: nextRecord,
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+
+  await recoverPendingInstallTxLocked(paceHome);
+  expect((await readManagedAgentsManifest(paceHome)).managed.codex).toBeUndefined();
+  expect(existsSync(backupRemove)).toBe(false);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+
+  // 4. Fail-closed if journal unlink fails
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-unlink-fail",
+    agent: "codex",
+    action: "install",
+    phase: "manifest_committed",
+    targetDir,
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+  await expect(
+    recoverPendingInstallTxLocked(paceHome, {
+      unlink: async () => {
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      },
+    }),
+  ).rejects.toThrow(AgentInstallStorageError);
+  expect(existsSync(installTxPath(paceHome))).toBe(true);
+});
+
+it("preserves backup directory and journal when rollback restore fails on repair or remove", async () => {
+  const paceHome = await makeTempDir("pace-rollback-preserve-");
+  const noAmbient = {
+    baseDir: paceHome,
+    pathEnv: "",
+    requireResolve: () => {
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+  await executeAgentPlan(planAgentActions([{ agent: "codex", action: "install" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+    },
+  });
+
+  // Fail manifest write AND fail rollback rename during repair -> backup must remain on disk!
+  const repairPlan = planAgentActions([{ agent: "codex", action: "repair" }], noAmbient);
+  let renameCount = 0;
+  const repairRes = await executeAgentPlan(repairPlan, {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+    },
+    fileOps: {
+      writeManifest: async () => {
+        throw new Error("simulated disk full during manifest commit");
+      },
+      rename: async (from, to) => {
+        renameCount++;
+        if (renameCount === 3) throw new Error("EIO during rollback rename");
+        await rename(from, to);
+      },
+    },
+  });
+  expect(repairRes.ok).toBe(false);
+  const repairOutcome = repairRes.outcomes[0]!;
+  expect(repairOutcome.preservedBackupDir).toBeTruthy();
+  expect(existsSync(repairOutcome.preservedBackupDir!)).toBe(true);
+  expect(existsSync(installTxPath(paceHome))).toBe(true);
+  // Clean recovery restores the preserved backup automatically!
+  await recoverPendingInstallTxLocked(paceHome);
+  expect(resolveAgentLaunchDescriptorSync("codex", noAmbient)).toMatchObject({
+    installed: true,
+    ownership: "pace-managed",
+    packageVersion: "2.13.0",
+  });
+
+  // Fail manifest write AND fail rollback rename during remove -> backup must remain on disk!
+  const removePlan = planAgentActions([{ agent: "codex", action: "remove" }], noAmbient);
+  let removeRenames = 0;
+  const removeRes = await executeAgentPlan(removePlan, {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    fileOps: {
+      writeManifest: async () => {
+        throw new Error("simulated manifest error on remove");
+      },
+      rename: async (from, to) => {
+        removeRenames++;
+        if (removeRenames === 2) throw new Error("EIO restoring removed backup");
+        await rename(from, to);
+      },
+    },
+  });
+  expect(removeRes.ok).toBe(false);
+  const removeOutcome = removeRes.outcomes[0]!;
+  expect(removeOutcome.preservedBackupDir).toBeTruthy();
+  expect(existsSync(removeOutcome.preservedBackupDir!)).toBe(true);
+  expect(existsSync(installTxPath(paceHome))).toBe(true);
+});
+
+it("revalidates ownership under the installation lock before install, repair, or remove", async () => {
+  const paceHome = await makeTempDir("pace-lock-reval-");
+  const noAmbient = {
+    baseDir: paceHome,
+    pathEnv: "",
+    requireResolve: () => {
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+
+  // Plan install while codex is missing
+  const installPlan = planAgentActions([{ agent: "codex", action: "install" }], noAmbient);
+  expect(installPlan.steps[0]?.action).toBe("install");
+
+  // User independently installs codex before execution acquires the lock
+  const userCodexRoot = await makeTempDir("pace-concurrent-user-codex-");
+  await writeFakeAcpCodexPackage(userCodexRoot, "2.13.0");
+  const userAddedOptions = {
+    baseDir: paceHome,
+    pathEnv: "",
+    requireResolve: (spec: string) => {
+      if (spec === "@agentclientprotocol/codex-acp/package.json") {
+        return join(userCodexRoot, "node_modules", "@agentclientprotocol", "codex-acp", "package.json");
+      }
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+
+  const runNpm = vi.fn(async () => {});
+  const installRes = await executeAgentPlan(installPlan, {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: userAddedOptions,
+    runNpm,
+  });
+  expect(installRes.ok).toBe(false);
+  expect(installRes.outcomes[0]).toMatchObject({
+    agent: "codex",
+    status: "blocked",
+    ownership: "user-managed",
+  });
+  expect(installRes.outcomes[0]?.message).toContain("Ownership changed under lock");
+  expect(runNpm).not.toHaveBeenCalled();
+
+  // Plan remove while Pace-managed, then user-managed appears under lock (with Pace-managed absent)
+  await executeAgentPlan(planAgentActions([{ agent: "codex", action: "install" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+    },
+  });
+  const removePlan = planAgentActions([{ agent: "codex", action: "remove" }], noAmbient);
+  await rm(agentInstallDir("codex", paceHome), { recursive: true, force: true });
+  await writeManagedAgentsManifest({ version: 1, managed: {} }, paceHome);
+
+  const removeRes = await executeAgentPlan(removePlan, {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: userAddedOptions,
+  });
+  expect(removeRes.ok).toBe(false);
+  expect(removeRes.outcomes[0]).toMatchObject({
+    agent: "codex",
+    status: "blocked",
+    ownership: "user-managed",
+  });
+  expect(existsSync(join(userCodexRoot, "node_modules", "@agentclientprotocol", "codex-acp", "package.json"))).toBe(true);
+});
+
+it("wires real CLI SIGINT cancellation and progress reporting in runPaceAgentsCli", async () => {
+  const proc = new EventEmitter() as unknown as Pick<NodeJS.Process, "on" | "off">;
+  const logs: string[] = [];
+  const errs: string[] = [];
+  let seenAborted = false;
+
+  const exitCode = await runPaceAgentsCli(["install", "codex", "--yes"], {
+    processObj: proc,
+    log: line => logs.push(line),
+    err: line => errs.push(line),
+    execute: async (_args, opts) => {
+      opts?.onProgress?.({ agent: "codex", phase: "installing", message: "Installing pinned codex…" });
+      (proc as unknown as EventEmitter).emit("SIGINT");
+      seenAborted = Boolean(opts?.signal?.aborted);
+      return { exitCode: seenAborted ? 130 : 0, stdout: "", stderr: "Cancelled." };
+    },
+  });
+
+  expect(seenAborted).toBe(true);
+  expect(exitCode).toBe(130);
+  expect(logs).toContain("[codex] installing: Installing pinned codex…");
+  expect((proc as unknown as EventEmitter).listenerCount("SIGINT")).toBe(0);
+  expect((proc as unknown as EventEmitter).listenerCount("SIGTERM")).toBe(0);
+});
+
+it("enforces trusted npm sources and exact pinned package versions", async () => {
+  const paceHome = await makeTempDir("pace-trusted-npm-");
+  const noAmbient = {
+    baseDir: paceHome,
+    pathEnv: "",
+    requireResolve: () => {
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+
+  expect(() => assertTrustedNpmEntry({
+    ...getCatalogAgent("codex")!,
+    trustedSource: { kind: "npm", registry: "http://evil.example.com", packageSpec: "@agentclientprotocol/codex-acp@2.13.0", docsUrl: "x" },
+  })).toThrow(/Untrusted npm registry/);
+  expect(() => assertTrustedNpmEntry({
+    ...getCatalogAgent("codex")!,
+    trustedSource: { kind: "npm", registry: "https://registry.npmjs.org", packageSpec: "@agentclientprotocol/codex-acp@latest", docsUrl: "x" },
+  })).toThrow(/Unpinned/);
+
+  await expect(defaultNpmInstallRunner({
+    packageSpec: "@agentclientprotocol/codex-acp@2.13.0",
+    registry: "https://untrusted.npmjs.example",
+    prefixDir: join(paceHome, "tmp"),
+  })).rejects.toThrow(/untrusted npm registry/i);
+
+  // Reject tampered plan step registry/spec
+  const tamperedPlan = planAgentActions([{ agent: "codex", action: "install" }], noAmbient);
+  tamperedPlan.steps[0]!.registry = "https://untrusted.example";
+  const tamperedRes = await executeAgentPlan(tamperedPlan, {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async () => {},
+  });
+  expect(tamperedRes.ok).toBe(false);
+  expect(tamperedRes.outcomes[0]?.message).toContain("does not match trusted");
+
+  // Reject staged package version mismatch (e.g., 2.14.0 when pinned is 2.13.0)
+  const validPlan = planAgentActions([{ agent: "codex", action: "install" }], noAmbient);
+  let seenRegistry = "";
+  const unpinnedRes = await executeAgentPlan(validPlan, {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async req => {
+      seenRegistry = req.registry;
+      await writeFakeAcpCodexPackage(req.prefixDir, "2.14.0", "2.14.0");
+    },
+  });
+  expect(seenRegistry).toBe("https://registry.npmjs.org");
+  expect(unpinnedRes.ok).toBe(false);
+  expect(unpinnedRes.outcomes[0]?.message).toContain("does not match pinned 2.13.0");
+});
+
+it("validates external agent compatibility through ACP before declaring readiness", async () => {
+  const paceHome = await makeTempDir("pace-ext-acp-");
+  const binDir = await makeTempDir("pace-ext-bin-");
+  const agyBin = join(binDir, "agy");
+  const resolveOpts = {
+    baseDir: paceHome,
+    pathEnv: binDir,
+    requireResolve: () => {
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+
+  // 1. Non-ACP stub binary on PATH must NOT be declared ready
+  await writeFile(agyBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await chmod(agyBin, 0o755);
+  const stubStatus = (await inspectCatalogAgents({ resolveOptions: resolveOpts })).find(s => s.entry.id === "agy")!;
+  expect(stubStatus.installed).toBe(true);
+  expect(stubStatus.ready).toBe(false);
+  expect(stubStatus.compatibleVersion).toBe(false);
+
+  // 2. Incompatible external version (< 1.5.31) over ACP initialize must NOT be declared ready
+  const writeAgyScript = async (version: string, protocolVersion = 1) => {
+    await writeFile(
+      agyBin,
+      `#!${process.execPath}
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", chunk => {
+  buf += chunk;
+  for (let i; (i = buf.indexOf("\\n")) >= 0;) {
+    const line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (!line.trim()) continue;
+    const req = JSON.parse(line);
+    if (req.id === undefined) continue;
+    if (req.method === "initialize") {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          protocolVersion: ${protocolVersion},
+          agentInfo: { name: "Antigravity ACP Server", version: ${JSON.stringify(version)} },
+          agentCapabilities: { auth: { logout: {} } },
+          authMethods: []
+        }
+      }) + "\\n");
+    }
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+    await chmod(agyBin, 0o755);
+  };
+
+  await writeAgyScript("1.5.30");
+  const oldStatus = (await inspectCatalogAgents({ resolveOptions: resolveOpts })).find(s => s.entry.id === "agy")!;
+  expect(oldStatus.ready).toBe(false);
+  expect(oldStatus.compatibleVersion).toBe(false);
+  expect(oldStatus.detail).toContain("below minimum 1.5.31");
+
+  // 3. Mismatched ACP protocolVersion must NOT be declared ready
+  await writeAgyScript("1.5.32", 99);
+  const badProto = await verifyAgentHandshake("agy", { resolveOptions: resolveOpts });
+  expect(badProto.ok).toBe(false);
+  expect(badProto.error).toContain("protocol version");
+
+  // 4. Compatible external ACP binary (>= 1.5.31, protocolVersion 1) passes readiness
+  await writeAgyScript("1.5.32", 1);
+  const listRes = await executePaceAgentsCommand(["list", "--json"], { baseDir: paceHome, resolveOptions: resolveOpts });
+  const listParsed = JSON.parse(listRes.stdout) as Array<{ entry: { id: string }; ready: boolean; version?: string; compatibleVersion: boolean }>;
+  expect(listParsed.find(i => i.entry.id === "agy")).toMatchObject({
+    ready: true,
+    compatibleVersion: true,
+    version: "1.5.32",
+  });
 });
 
 it("enforces A06 static guard: installer and launcher modules contain no native CLI probes or shell=true", async () => {

@@ -42,7 +42,11 @@ export function spawnAcpFromDescriptor(
   if (!descriptor.installed || !descriptor.executable) {
     throw new AgentNotInstalledError(descriptor.agent, descriptor.reason ?? `${descriptor.agent} ACP adapter is not installed.`);
   }
-  return spawn(descriptor.executable, [...(descriptor.args ?? []), ...extraArgs], {
+  const args = [...(descriptor.args ?? []), ...extraArgs];
+  const command = descriptor.entrypoint && args[0] !== descriptor.entrypoint
+    ? descriptor.entrypoint
+    : descriptor.executable;
+  return spawn(command, args, {
     cwd: project,
     stdio: ["pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",

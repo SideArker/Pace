@@ -1,4 +1,4 @@
-import { constants, existsSync, readFileSync, statSync } from "node:fs";
+import { constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { accessSync } from "node:fs";
 import { createRequire } from "node:module";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -9,7 +9,11 @@ import {
   type AgentInstallOwnership,
   type SelectableAgentId,
 } from "../../shared/agent-catalog.js";
-import { agentInstallDir, readManagedAgentsManifestSync } from "./manifest.js";
+import {
+  agentInstallDir,
+  readInstallTxJournalSync,
+  readManagedAgentsManifestSync,
+} from "./manifest.js";
 
 export type AgentLaunchDescriptor = {
   agent: SelectableAgentId;
@@ -87,6 +91,12 @@ function resolvePackageEntrypoint(pkgDir: string): { version?: string; entrypoin
       return { version, error: `Unsafe package entrypoint outside ${pkgDir}: ${relEntry}` };
     }
     if (!existsSync(absEntry)) return { version, error: `Entrypoint missing on disk: ${absEntry}` };
+    const realPkg = realpathSync(pkgDir);
+    const realEntry = realpathSync(absEntry);
+    const realRel = relative(realPkg, realEntry);
+    if (!realRel || realRel.startsWith("..") || isAbsolute(realRel)) {
+      return { version, error: `Unsafe symlinked package entrypoint outside ${pkgDir}: ${relEntry}` };
+    }
     return { version, entrypoint: absEntry };
   } catch (error) {
     return { error: `Failed to inspect ${pkgJsonPath}: ${String(error)}` };
@@ -102,11 +112,15 @@ export type DescriptorResolveOptions = {
   requireResolve?: (specifier: string) => string;
 };
 
+export type ResolvePackageOptions = Pick<DescriptorResolveOptions, "platform" | "arch" | "execPath"> & {
+  requireExactPinned?: boolean;
+};
+
 export function resolvePackageDescriptorInDir(
   agent: SelectableAgentId,
   installDir: string,
   ownership: "pace-managed" | "user-managed",
-  options: Pick<DescriptorResolveOptions, "platform" | "arch" | "execPath"> = {},
+  options: ResolvePackageOptions = {},
 ): AgentLaunchDescriptor {
   const entry = getCatalogAgent(agent);
   if (!entry || !entry.packageName) {
@@ -146,7 +160,27 @@ export function resolvePackageDescriptorInDir(
       reason: resolved.error ?? `${entry.packageName} entrypoint is missing.`,
     };
   }
-  const compatibleVersion = isVersionCompatible(resolved.version, entry.minVersion);
+  let pkgName: string | undefined;
+  try {
+    pkgName = (JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { name?: string }).name;
+  } catch {
+    pkgName = undefined;
+  }
+  if (pkgName !== entry.packageName) {
+    return {
+      agent,
+      ownership,
+      installed: false,
+      compatiblePlatform: true,
+      compatibleVersion: false,
+      installDir,
+      ...(resolved.version ? { packageVersion: resolved.version } : {}),
+      reason: `Unexpected package name ${pkgName ?? "unknown"}; expected ${entry.packageName}.`,
+    };
+  }
+  const compatibleVersion = options.requireExactPinned && entry.pinnedVersion
+    ? resolved.version === entry.pinnedVersion
+    : isVersionCompatible(resolved.version, entry.minVersion);
   return {
     agent,
     ownership,
@@ -159,7 +193,11 @@ export function resolvePackageDescriptorInDir(
     installDir,
     entrypoint: resolved.entrypoint,
     ...(!compatibleVersion
-      ? { reason: `${entry.name} version ${resolved.version ?? "unknown"} is below minimum ${entry.minVersion}.` }
+      ? {
+          reason: options.requireExactPinned && entry.pinnedVersion
+            ? `${entry.name} version ${resolved.version ?? "unknown"} does not match pinned ${entry.pinnedVersion}.`
+            : `${entry.name} version ${resolved.version ?? "unknown"} is below minimum ${entry.minVersion}.`,
+        }
       : {}),
   };
 }
@@ -201,9 +239,16 @@ export function resolveAgentLaunchDescriptorSync(
     } catch {
       manifestRecordExists = false;
     }
+    let pendingTx: ReturnType<typeof readInstallTxJournalSync>;
+    try {
+      pendingTx = readInstallTxJournalSync(options.baseDir);
+    } catch {
+      pendingTx = undefined;
+    }
+    const pendingRemoval = pendingTx?.agent === "codex" && pendingTx.action === "remove" && pendingTx.phase !== "prepared";
 
     const managedPkgJson = join(managedDir, "node_modules", "@agentclientprotocol", "codex-acp", "package.json");
-    if (existsSync(managedPkgJson) || manifestRecordExists) {
+    if (!pendingRemoval && (existsSync(managedPkgJson) || manifestRecordExists)) {
       const managedDescriptor = resolvePackageDescriptorInDir("codex", managedDir, "pace-managed", options);
       if (managedDescriptor.installed) return managedDescriptor;
       if (manifestRecordExists) return managedDescriptor;

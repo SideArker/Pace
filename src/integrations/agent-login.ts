@@ -69,16 +69,31 @@ export async function inspectAgentInstallation(
     };
   }
   const inspection = await inspectAcpAuth(agent, project, { checkAuth: checkLogin, signal });
+  if (!inspection.installed) {
+    return {
+      agent,
+      installed: false,
+      ownership: descriptor.ownership,
+      compatiblePlatform: descriptor.compatiblePlatform,
+      compatibleVersion: false,
+      installGuidance: inspection.detail ?? descriptor.reason ?? catalog?.installGuidance,
+      loginStatus: "unknown",
+      authState: "unknown",
+      authMethods: [],
+      canCheckStatus: false,
+      canLogout: false,
+    };
+  }
   const version = inspection.version ?? descriptor.packageVersion;
   const compatibleVersion = isVersionCompatible(version, catalog?.minVersion) && descriptor.compatibleVersion;
   return {
     agent,
-    installed: inspection.installed,
+    installed: true,
     ownership: descriptor.ownership,
     compatiblePlatform: descriptor.compatiblePlatform,
     compatibleVersion,
     ...(version ? { version } : {}),
-    ...(!compatibleVersion && catalog?.installGuidance ? { installGuidance: catalog.installGuidance } : {}),
+    ...(!compatibleVersion ? { installGuidance: catalog?.installGuidance ?? `${agent} version ${version ?? "unknown"} is below minimum ${catalog?.minVersion}.` } : {}),
     loginStatus: checkLogin ? toLoginStatus(inspection.auth.state) : "unknown",
     authState: inspection.auth.state,
     authMethods: inspection.auth.methods,

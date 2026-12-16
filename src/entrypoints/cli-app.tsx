@@ -91,14 +91,16 @@ else if (args[0] === "doctor") {
     );
   }
   const { inspectCatalogAgents } = await import("../integrations/install/installer.js");
-  const catalogStatuses = await inspectCatalogAgents({ checkHandshake: false });
+  const catalogStatuses = await inspectCatalogAgents({ checkHandshake: true });
   for (const item of catalogStatuses) {
     if (!item.entry.selectable) continue;
     const status = !item.compatiblePlatform
       ? "unsupported platform"
-      : item.installed
-        ? `${item.ownership}${item.version ? ` v${item.version}` : ""}${item.compatibleVersion ? "" : " (incompatible version)"}`
-        : "not installed";
+      : !item.installed
+        ? "not installed"
+        : item.ready
+          ? `${item.ownership}${item.version ? ` v${item.version}` : ""} (ready)`
+          : `${item.ownership}${item.version ? ` v${item.version}` : ""} (incompatible / ACP check failed)`;
     console.log(`Agent (${item.entry.id}): ${status} · ${item.detail}`);
   }
 } else if (args[0] === "sessions" && args.length === 1) {

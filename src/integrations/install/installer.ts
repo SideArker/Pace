@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, type AuthMethod } from "@agentclientprotocol/sdk/unstable";
@@ -15,7 +15,6 @@ import {
   isVersionCompatible,
   type AgentCatalogEntry,
   type AgentInstallOwnership,
-  type CatalogAgentId,
   type SelectableAgentId,
 } from "../../shared/agent-catalog.js";
 import { isRecord } from "../../shared/config.js";
@@ -28,10 +27,16 @@ import {
   type DescriptorResolveOptions,
 } from "./descriptors.js";
 import {
+  AgentInstallRollbackError,
   agentInstallDir,
   agentsRootDir,
   readManagedAgentsManifest,
+  recoverPendingInstallTxLocked,
+  removeInstallTxJournal,
+  writeInstallTxJournal,
   writeManagedAgentsManifest,
+  type InstallFileOps,
+  type ManagedAgentRecord,
 } from "./manifest.js";
 
 export type AgentPlanAction = "install" | "update" | "repair" | "remove";
@@ -54,6 +59,7 @@ export type AgentInstallPlanStep = {
   ownership: AgentInstallOwnership;
   targetDir?: string;
   packageSpec?: string;
+  registry?: string;
   fromVersion?: string;
   toVersion?: string;
   operations: string[];
@@ -88,6 +94,7 @@ export type HandshakeVerificationResult = {
 export type CatalogAgentStatus = {
   entry: AgentCatalogEntry;
   installed: boolean;
+  ready: boolean;
   ownership: AgentInstallOwnership;
   compatiblePlatform: boolean;
   compatibleVersion: boolean;
@@ -99,6 +106,7 @@ export type CatalogAgentStatus = {
 
 export type NpmInstallRequest = {
   packageSpec: string;
+  registry: string;
   prefixDir: string;
   signal?: AbortSignal;
   onOutput?: (line: string) => void;
@@ -116,6 +124,7 @@ export type AgentStepOutcome = {
   status: "completed" | "skipped" | "blocked" | "failed" | "cancelled";
   ownership: AgentInstallOwnership;
   version?: string;
+  preservedBackupDir?: string;
   message: string;
 };
 
@@ -124,6 +133,34 @@ export type AgentPlanExecutionResult = {
   cancelled: boolean;
   outcomes: AgentStepOutcome[];
 };
+
+const TRUSTED_NPM_REGISTRY = "https://registry.npmjs.org";
+
+export function assertTrustedNpmEntry(entry: AgentCatalogEntry): {
+  packageName: string;
+  pinnedVersion: string;
+  packageSpec: string;
+  registry: string;
+} {
+  if (entry.installMethod !== "npm" || entry.trustedSource.kind !== "npm" || !entry.packageName || !entry.pinnedVersion) {
+    throw new Error(`Agent '${entry.id}' does not declare a trusted npm source.`);
+  }
+  const { registry, packageSpec } = entry.trustedSource;
+  let parsed: URL;
+  try {
+    parsed = new URL(registry);
+  } catch {
+    throw new Error(`Invalid npm registry URL for '${entry.id}': ${registry}`);
+  }
+  if (parsed.protocol !== "https:" || parsed.origin !== TRUSTED_NPM_REGISTRY) {
+    throw new Error(`Untrusted npm registry for '${entry.id}': ${registry}`);
+  }
+  const expectedSpec = `${entry.packageName}@${entry.pinnedVersion}`;
+  if (packageSpec !== expectedSpec) {
+    throw new Error(`Unpinned or mismatched package spec for '${entry.id}': ${packageSpec} (expected ${expectedSpec})`);
+  }
+  return { packageName: entry.packageName, pinnedVersion: entry.pinnedVersion, packageSpec, registry: TRUSTED_NPM_REGISTRY };
+}
 
 function normalizeHandshakeAuthMethods(raw: readonly AuthMethod[] | undefined): AgentAuthMethod[] {
   return (raw ?? []).map(method => {
@@ -151,11 +188,32 @@ function resolveNpmExecutable(pathEnv: string = process.env.PATH ?? "", platform
 
 export async function defaultNpmInstallRunner(request: NpmInstallRequest): Promise<void> {
   if (request.signal?.aborted) throw new Error("Agent installation cancelled");
+  let registryUrl: URL;
+  try {
+    registryUrl = new URL(request.registry);
+  } catch {
+    throw new Error(`Invalid npm registry URL: ${request.registry}`);
+  }
+  if (registryUrl.protocol !== "https:" || registryUrl.origin !== TRUSTED_NPM_REGISTRY) {
+    throw new Error(`Refusing untrusted npm registry: ${request.registry}`);
+  }
+
   await mkdir(request.prefixDir, { recursive: true, mode: 0o700 });
   const npmExe = resolveNpmExecutable();
   const child = spawn(
     npmExe,
-    ["install", "--prefix", request.prefixDir, "--no-save", "--no-audit", "--no-fund", "--loglevel=error", request.packageSpec],
+    [
+      "install",
+      "--prefix",
+      request.prefixDir,
+      `--registry=${TRUSTED_NPM_REGISTRY}`,
+      "--ignore-scripts",
+      "--no-save",
+      "--no-audit",
+      "--no-fund",
+      "--loglevel=error",
+      request.packageSpec,
+    ],
     {
       cwd: request.prefixDir,
       stdio: ["ignore", "pipe", "pipe"],
@@ -256,9 +314,14 @@ export async function verifyAgentHandshake(
   const release = reserveAcpWorker();
   let child;
   try {
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...(options.resolveOptions?.pathEnv !== undefined ? { PATH: options.resolveOptions.pathEnv } : {}),
+      ...(options.baseDir ?? options.resolveOptions?.baseDir ? { PACE_HOME: options.baseDir ?? options.resolveOptions?.baseDir } : {}),
+    };
     child = options.processFactory
-      ? options.processFactory(agent, cwd)
-      : spawnAcpFromDescriptor(descriptor, cwd, process.env, descriptor.sessionArgs ?? []);
+      ? options.processFactory(agent, cwd, childEnv)
+      : spawnAcpFromDescriptor(descriptor, cwd, childEnv, descriptor.sessionArgs ?? []);
   } catch (error) {
     release();
     return {
@@ -296,27 +359,28 @@ export async function verifyAgentHandshake(
   void aborted?.catch(() => {});
 
   try {
+    const initPromise = connection.agent.request(methods.agent.initialize, {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        auth: { terminal: true },
+        elicitation: { form: {}, url: {} },
+      },
+    });
     const init = await Promise.race(
-      aborted
-        ? [connection.agent.request(methods.agent.initialize, {
-            protocolVersion: PROTOCOL_VERSION,
-            clientCapabilities: {
-              fs: { readTextFile: false, writeTextFile: false },
-              terminal: false,
-              auth: { terminal: true },
-              elicitation: { form: {}, url: {} },
-            },
-          }), timeout, exited, aborted]
-        : [connection.agent.request(methods.agent.initialize, {
-            protocolVersion: PROTOCOL_VERSION,
-            clientCapabilities: {
-              fs: { readTextFile: false, writeTextFile: false },
-              terminal: false,
-              auth: { terminal: true },
-              elicitation: { form: {}, url: {} },
-            },
-          }), timeout, exited],
+      aborted ? [initPromise, timeout, exited, aborted] : [initPromise, timeout, exited],
     );
+    if (init.protocolVersion !== PROTOCOL_VERSION) {
+      return {
+        ok: false,
+        agent,
+        ownership: descriptor.ownership,
+        compatibleVersion: false,
+        authMethods: [],
+        error: `${entry?.name ?? agent} ACP protocol version ${String(init.protocolVersion)} does not match expected ${PROTOCOL_VERSION}.`,
+      };
+    }
     const version = init.agentInfo?.version || descriptor.packageVersion;
     const compatibleVersion = isVersionCompatible(version, entry?.minVersion) && descriptor.compatibleVersion;
     const authMethods = normalizeHandshakeAuthMethods(init.authMethods);
@@ -397,8 +461,8 @@ export function planAgentActions(
           action: "reuse-user-managed",
           ownership: "user-managed",
           operations: [
-            `Inspect user-managed ${entry.name} at ${descriptor.executable}`,
-            "Verify ACP initialize handshake (no ownership takeover)",
+            `Inspect user-managed ${entry.name} at ${descriptor.entrypoint ?? descriptor.executable}`,
+            "Verify ACP initialize handshake and compatibility (no ownership takeover)",
           ],
           guidance: entry.authGuidance,
         });
@@ -429,7 +493,7 @@ export function planAgentActions(
     }
 
     // Pace-manageable npm agent (`codex`)
-    const packageSpec = entry.trustedSource.kind === "npm" ? entry.trustedSource.packageSpec : undefined;
+    const trusted = assertTrustedNpmEntry(entry);
     if (descriptor.ownership === "user-managed") {
       if (req.action === "install") {
         steps.push({
@@ -492,7 +556,7 @@ export function planAgentActions(
       descriptor.ownership === "pace-managed" &&
       descriptor.installed &&
       descriptor.compatibleVersion &&
-      descriptor.packageVersion === entry.pinnedVersion
+      descriptor.packageVersion === trusted.pinnedVersion
     ) {
       steps.push({
         agent: req.agent,
@@ -502,7 +566,7 @@ export function planAgentActions(
         ownership: "pace-managed",
         targetDir: managedDir,
         fromVersion: descriptor.packageVersion,
-        toVersion: entry.pinnedVersion,
+        toVersion: trusted.pinnedVersion,
         operations: [
           `Pace-managed ${entry.name} (${descriptor.packageVersion}) is already installed`,
           "Verify ACP initialize handshake",
@@ -518,12 +582,13 @@ export function planAgentActions(
       action: req.action,
       ownership: descriptor.ownership,
       targetDir: managedDir,
-      ...(packageSpec ? { packageSpec } : {}),
+      packageSpec: trusted.packageSpec,
+      registry: trusted.registry,
       ...(descriptor.packageVersion ? { fromVersion: descriptor.packageVersion } : {}),
-      ...(entry.pinnedVersion ? { toVersion: entry.pinnedVersion } : {}),
+      toVersion: trusted.pinnedVersion,
       operations: [
         `Inspect existing installation (${descriptor.ownership})`,
-        `${req.action === "install" ? "Install" : req.action === "update" ? "Update" : "Repair"} ${packageSpec ?? entry.name} in ${managedDir}`,
+        `${req.action === "install" ? "Install" : req.action === "update" ? "Update" : "Repair"} ${trusted.packageSpec} from ${trusted.registry} into ${managedDir}`,
         "Verify ACP initialize handshake before activating",
       ],
     });
@@ -549,6 +614,7 @@ export async function executeAgentPlan(
     runNpm?: NpmInstallRunner;
     verifyHandshake?: HandshakeVerifier;
     resolveOptions?: DescriptorResolveOptions;
+    fileOps?: Partial<InstallFileOps>;
   },
 ): Promise<AgentPlanExecutionResult> {
   if (!options.confirmed) {
@@ -559,10 +625,20 @@ export async function executeAgentPlan(
   const lock = await acquireProcessLock(join(root, ".install.lock"), true);
   const runNpm = options.runNpm ?? defaultNpmInstallRunner;
   const verify = options.verifyHandshake ?? ((agent, opts) => verifyAgentHandshake(agent, { ...opts, resolveOptions: options.resolveOptions }));
+  const ops: InstallFileOps = {
+    rename,
+    rm,
+    unlink,
+    writeManifest: writeManagedAgentsManifest,
+    ...options.fileOps,
+  };
   const outcomes: AgentStepOutcome[] = [];
   let cancelled = Boolean(options.signal?.aborted);
 
   try {
+    // Recover any interrupted prior transaction under the exclusive install lock.
+    await recoverPendingInstallTxLocked(options.baseDir, ops);
+
     for (const step of plan.steps) {
       if (options.signal?.aborted) {
         cancelled = true;
@@ -598,20 +674,79 @@ export async function executeAgentPlan(
         continue;
       }
       const agent = step.agent;
+      const entry = step.catalogEntry ?? getCatalogAgent(agent)!;
 
+      // Revalidate ownership and state under the exclusive installation lock before mutating.
+      options.onProgress?.({ agent, phase: "inspecting", message: `Revalidating ${agent} ownership under lock…` });
+      const liveDescriptor = resolveAgentLaunchDescriptorSync(agent, {
+        baseDir: options.baseDir,
+        ...options.resolveOptions,
+      });
+
+      let effectiveAction: AgentInstallPlanStepAction = step.action;
       if (step.action === "reuse-user-managed" || step.action === "noop") {
-        options.onProgress?.({ agent, phase: "verifying", message: `Verifying ${agent} ACP handshake…` });
-        const check = await verify(agent, { cwd: options.cwd, baseDir: options.baseDir, signal: options.signal });
-        if (options.signal?.aborted) {
-          cancelled = true;
-          outcomes.push({ agent, action: step.action, status: "cancelled", ownership: step.ownership, message: "Verification cancelled." });
-        } else if (!check.ok) {
-          options.onProgress?.({ agent, phase: "failed", message: check.error ?? "ACP handshake failed" });
+        if (!liveDescriptor.installed) {
           outcomes.push({
             agent,
             action: step.action,
             status: "failed",
-            ownership: step.ownership,
+            ownership: liveDescriptor.ownership,
+            message: liveDescriptor.reason ?? `${agent} installation disappeared before verification.`,
+          });
+          continue;
+        }
+      } else if (step.action === "remove") {
+        if (liveDescriptor.ownership === "user-managed") {
+          outcomes.push({
+            agent,
+            action: "unsupported",
+            status: "blocked",
+            ownership: "user-managed",
+            message: `Ownership changed under lock: ${agent} is user-managed; refusing to remove.`,
+          });
+          continue;
+        }
+      } else {
+        // install / update / repair
+        if (liveDescriptor.ownership === "user-managed") {
+          outcomes.push({
+            agent,
+            action: "unsupported",
+            status: "blocked",
+            ownership: "user-managed",
+            message: `Ownership changed under lock: ${agent} is user-managed; refusing to modify.`,
+          });
+          continue;
+        }
+        if (
+          step.action === "install" &&
+          liveDescriptor.ownership === "pace-managed" &&
+          liveDescriptor.installed &&
+          liveDescriptor.compatibleVersion &&
+          liveDescriptor.packageVersion === entry.pinnedVersion
+        ) {
+          effectiveAction = "noop";
+        }
+      }
+
+      if (effectiveAction === "reuse-user-managed" || effectiveAction === "noop") {
+        options.onProgress?.({ agent, phase: "verifying", message: `Verifying ${agent} ACP handshake…` });
+        const check = await verify(agent, {
+          cwd: options.cwd,
+          baseDir: options.baseDir,
+          descriptor: liveDescriptor,
+          signal: options.signal,
+        });
+        if (options.signal?.aborted) {
+          cancelled = true;
+          outcomes.push({ agent, action: effectiveAction, status: "cancelled", ownership: liveDescriptor.ownership, message: "Verification cancelled." });
+        } else if (!check.ok) {
+          options.onProgress?.({ agent, phase: "failed", message: check.error ?? "ACP handshake failed" });
+          outcomes.push({
+            agent,
+            action: effectiveAction,
+            status: "failed",
+            ownership: liveDescriptor.ownership,
             ...(check.version ? { version: check.version } : {}),
             message: check.error ?? "ACP handshake verification failed.",
           });
@@ -619,62 +754,165 @@ export async function executeAgentPlan(
           options.onProgress?.({ agent, phase: "completed", message: `Verified ${agent} (${check.version ?? "ACP ready"})` });
           outcomes.push({
             agent,
-            action: step.action,
+            action: effectiveAction,
             status: "completed",
-            ownership: step.ownership,
+            ownership: liveDescriptor.ownership,
             ...(check.version ? { version: check.version } : {}),
-            message: `${step.ownership === "user-managed" ? "Reused user-managed" : "Verified"} ${agent}${check.version ? ` (${check.version})` : ""}.`,
+            message: `${liveDescriptor.ownership === "user-managed" ? "Reused user-managed" : "Verified"} ${agent}${check.version ? ` (${check.version})` : ""}.`,
           });
         }
         continue;
       }
 
-      if (step.action === "remove") {
+      if (effectiveAction === "remove") {
         const targetDir = step.targetDir ?? agentInstallDir(agent, options.baseDir);
         const manifest = await readManagedAgentsManifest(options.baseDir);
-        const existingDescriptor = resolveAgentLaunchDescriptorSync(agent, { baseDir: options.baseDir, ...options.resolveOptions });
-        if (existingDescriptor.ownership === "user-managed") {
+        const previousRecord = manifest.managed[agent];
+        if (!existsSync(targetDir) && !previousRecord) {
           outcomes.push({
             agent,
-            action: "unsupported",
-            status: "blocked",
-            ownership: "user-managed",
-            message: `${agent} is user-managed; refusing to remove.`,
+            action: "noop",
+            status: "skipped",
+            ownership: "missing",
+            message: `${agent} has no Pace-managed installation to remove.`,
           });
           continue;
         }
-        options.onProgress?.({ agent, phase: "removing", message: `Removing Pace-managed ${agent}…` });
-        await rm(targetDir, { recursive: true, force: true });
-        delete manifest.managed[agent];
-        await writeManagedAgentsManifest(manifest, options.baseDir);
-        options.onProgress?.({ agent, phase: "completed", message: `Removed Pace-managed ${agent}; sessions and credentials preserved.` });
+        const backupDir = join(root, `.backup-${agent}-${randomUUID()}`);
+        const txId = randomUUID();
+        let movedToBackup = false;
+        let manifestCommitted = false;
+
+        try {
+          options.onProgress?.({ agent, phase: "removing", message: `Removing Pace-managed ${agent}…` });
+          await writeInstallTxJournal({
+            version: 1,
+            txId,
+            agent,
+            action: "remove",
+            phase: "prepared",
+            targetDir,
+            ...(existsSync(targetDir) ? { backupDir } : {}),
+            ...(previousRecord ? { previousRecord } : {}),
+            updatedAt: new Date().toISOString(),
+          }, options.baseDir);
+
+          if (existsSync(targetDir)) {
+            await ops.rename(targetDir, backupDir);
+            movedToBackup = true;
+            await writeInstallTxJournal({
+              version: 1,
+              txId,
+              agent,
+              action: "remove",
+              phase: "target_swapped",
+              targetDir,
+              backupDir,
+              ...(previousRecord ? { previousRecord } : {}),
+              updatedAt: new Date().toISOString(),
+            }, options.baseDir);
+          }
+
+          delete manifest.managed[agent];
+          await ops.writeManifest(manifest, options.baseDir);
+          manifestCommitted = true;
+
+          await writeInstallTxJournal({
+            version: 1,
+            txId,
+            agent,
+            action: "remove",
+            phase: "manifest_committed",
+            targetDir,
+            ...(movedToBackup ? { backupDir } : {}),
+            ...(previousRecord ? { previousRecord } : {}),
+            updatedAt: new Date().toISOString(),
+          }, options.baseDir);
+
+          if (movedToBackup && existsSync(backupDir)) {
+            await ops.rm(backupDir, { recursive: true, force: true });
+          }
+          await removeInstallTxJournal(options.baseDir, ops.unlink);
+
+          options.onProgress?.({ agent, phase: "completed", message: `Removed Pace-managed ${agent}; sessions and credentials preserved.` });
+          outcomes.push({
+            agent,
+            action: "remove",
+            status: "completed",
+            ownership: "missing",
+            message: `Removed Pace-managed ${agent} (sessions, config, and credentials preserved).`,
+          });
+        } catch (error) {
+          let preservedBackupDir: string | undefined;
+          if (!manifestCommitted && movedToBackup && existsSync(backupDir) && !existsSync(targetDir)) {
+            try {
+              await ops.rename(backupDir, targetDir);
+              await removeInstallTxJournal(options.baseDir, ops.unlink).catch(() => {});
+            } catch (rollbackErr) {
+              preservedBackupDir = backupDir;
+              const msg = `Remove failed and rollback restore failed; preserved backup at ${backupDir}: ${String(rollbackErr)}`;
+              options.onProgress?.({ agent, phase: "failed", message: msg });
+              outcomes.push({
+                agent,
+                action: "remove",
+                status: "failed",
+                ownership: liveDescriptor.ownership,
+                preservedBackupDir,
+                message: msg,
+              });
+              continue;
+            }
+          } else if (movedToBackup && existsSync(backupDir)) {
+            preservedBackupDir = backupDir;
+          }
+          options.onProgress?.({ agent, phase: "failed", message: String(error) });
+          outcomes.push({
+            agent,
+            action: "remove",
+            status: "failed",
+            ownership: liveDescriptor.ownership,
+            ...(preservedBackupDir ? { preservedBackupDir } : {}),
+            message: String(error),
+          });
+        }
+        continue;
+      }
+
+      // install / update / repair into isolated staging dir, enforce trusted source & pinned version, verify ACP handshake, then commit atomically with WAL
+      let trusted: ReturnType<typeof assertTrustedNpmEntry>;
+      try {
+        trusted = assertTrustedNpmEntry(entry);
+        if (step.packageSpec && step.packageSpec !== trusted.packageSpec) {
+          throw new Error(`Plan packageSpec '${step.packageSpec}' does not match pinned '${trusted.packageSpec}'.`);
+        }
+        if (step.registry && step.registry !== trusted.registry) {
+          throw new Error(`Plan registry '${step.registry}' does not match trusted '${trusted.registry}'.`);
+        }
+      } catch (error) {
+        options.onProgress?.({ agent, phase: "failed", message: String(error) });
         outcomes.push({
           agent,
-          action: "remove",
-          status: "completed",
-          ownership: "missing",
-          message: `Removed Pace-managed ${agent} (sessions, config, and credentials preserved).`,
+          action: effectiveAction,
+          status: "failed",
+          ownership: liveDescriptor.ownership,
+          message: String(error),
         });
         continue;
       }
 
-      // install / update / repair into isolated staging dir, verify ACP handshake, then promote atomically
-      const entry = step.catalogEntry ?? getCatalogAgent(agent)!;
       const targetDir = step.targetDir ?? agentInstallDir(agent, options.baseDir);
-      const packageSpec = step.packageSpec ?? (entry.trustedSource.kind === "npm" ? entry.trustedSource.packageSpec : undefined);
-      if (!packageSpec || !entry.packageName) {
-        outcomes.push({ agent, action: step.action, status: "failed", ownership: step.ownership, message: "Missing npm package specification." });
-        continue;
-      }
-
       const stageDir = join(root, `.staging-${agent}-${randomUUID()}`);
       const backupDir = join(root, `.backup-${agent}-${randomUUID()}`);
+      const txId = randomUUID();
       let backedUp = false;
+      let swapped = false;
+      let manifestCommitted = false;
 
       try {
-        options.onProgress?.({ agent, phase: "installing", message: `Installing ${packageSpec}…` });
+        options.onProgress?.({ agent, phase: "installing", message: `Installing ${trusted.packageSpec} from ${trusted.registry}…` });
         await runNpm({
-          packageSpec,
+          packageSpec: trusted.packageSpec,
+          registry: trusted.registry,
           prefixDir: stageDir,
           signal: options.signal,
           onOutput: line => options.onProgress?.({ agent, phase: "installing", message: line }),
@@ -685,9 +923,10 @@ export async function executeAgentPlan(
           platform: options.resolveOptions?.platform,
           arch: options.resolveOptions?.arch,
           execPath: options.resolveOptions?.execPath,
+          requireExactPinned: true,
         });
         if (!stagedDescriptor.installed || !stagedDescriptor.compatibleVersion) {
-          throw new Error(stagedDescriptor.reason ?? `Staged ${packageSpec} failed package validation.`);
+          throw new Error(stagedDescriptor.reason ?? `Staged ${trusted.packageSpec} failed pinned package validation.`);
         }
 
         options.onProgress?.({ agent, phase: "verifying", message: `Verifying ${agent} ACP handshake…` });
@@ -701,66 +940,146 @@ export async function executeAgentPlan(
           throw new Error(check.error ?? `${agent} ACP handshake verification failed.`);
         }
 
-        options.onProgress?.({ agent, phase: "promoting", message: `Activating Pace-managed ${agent}…` });
-        if (existsSync(targetDir)) {
-          await rename(targetDir, backupDir);
-          backedUp = true;
-        }
-        await rename(stageDir, targetDir);
-
-        const promotedDescriptor = resolvePackageDescriptorInDir(agent, targetDir, "pace-managed", {
+        const manifest = await readManagedAgentsManifest(options.baseDir);
+        const prior = manifest.managed[agent];
+        const expectedPromoted = resolvePackageDescriptorInDir(agent, stageDir, "pace-managed", {
           platform: options.resolveOptions?.platform,
           arch: options.resolveOptions?.arch,
           execPath: options.resolveOptions?.execPath,
+          requireExactPinned: true,
         });
+        const relEntry = expectedPromoted.entrypoint!.slice(stageDir.length);
         const now = new Date().toISOString();
-        const manifest = await readManagedAgentsManifest(options.baseDir);
-        const prior = manifest.managed[agent];
-        manifest.managed[agent] = {
+        const nextRecord: ManagedAgentRecord = {
           agent,
-          packageName: entry.packageName,
-          version: promotedDescriptor.packageVersion ?? check.version ?? entry.pinnedVersion ?? "unknown",
+          packageName: trusted.packageName,
+          version: expectedPromoted.packageVersion ?? trusted.pinnedVersion,
           ownership: "pace-managed",
           installDir: targetDir,
-          entrypoint: promotedDescriptor.entrypoint!,
+          entrypoint: `${targetDir}${relEntry}`,
           installedAt: prior?.installedAt ?? now,
           updatedAt: now,
           verifiedHandshakeAt: now,
-          source: packageSpec,
+          source: trusted.packageSpec,
         };
-        await writeManagedAgentsManifest(manifest, options.baseDir);
-        if (backedUp) {
-          await rm(backupDir, { recursive: true, force: true }).catch(() => {});
-          backedUp = false;
+
+        options.onProgress?.({ agent, phase: "promoting", message: `Activating Pace-managed ${agent}…` });
+        await writeInstallTxJournal({
+          version: 1,
+          txId,
+          agent,
+          action: effectiveAction as "install" | "update" | "repair",
+          phase: "prepared",
+          targetDir,
+          stageDir,
+          ...(existsSync(targetDir) ? { backupDir } : {}),
+          ...(prior ? { previousRecord: prior } : {}),
+          nextRecord,
+          updatedAt: now,
+        }, options.baseDir);
+
+        if (existsSync(targetDir)) {
+          await ops.rename(targetDir, backupDir);
+          backedUp = true;
         }
-        options.onProgress?.({ agent, phase: "completed", message: `Installed ${agent} (${manifest.managed[agent]!.version}).` });
+        await ops.rename(stageDir, targetDir);
+        swapped = true;
+
+        await writeInstallTxJournal({
+          version: 1,
+          txId,
+          agent,
+          action: effectiveAction as "install" | "update" | "repair",
+          phase: "target_swapped",
+          targetDir,
+          ...(backedUp ? { backupDir } : {}),
+          ...(prior ? { previousRecord: prior } : {}),
+          nextRecord,
+          updatedAt: new Date().toISOString(),
+        }, options.baseDir);
+
+        manifest.managed[agent] = nextRecord;
+        await ops.writeManifest(manifest, options.baseDir);
+        manifestCommitted = true;
+
+        await writeInstallTxJournal({
+          version: 1,
+          txId,
+          agent,
+          action: effectiveAction as "install" | "update" | "repair",
+          phase: "manifest_committed",
+          targetDir,
+          ...(backedUp ? { backupDir } : {}),
+          ...(prior ? { previousRecord: prior } : {}),
+          nextRecord,
+          updatedAt: new Date().toISOString(),
+        }, options.baseDir);
+
+        if (backedUp && existsSync(backupDir)) {
+          await ops.rm(backupDir, { recursive: true, force: true });
+        }
+        await removeInstallTxJournal(options.baseDir, ops.unlink);
+
+        options.onProgress?.({ agent, phase: "completed", message: `Installed ${agent} (${nextRecord.version}).` });
         outcomes.push({
           agent,
-          action: step.action,
+          action: effectiveAction,
           status: "completed",
           ownership: "pace-managed",
-          version: manifest.managed[agent]!.version,
-          message: `Installed ${agent} (${manifest.managed[agent]!.version}) via verified ACP handshake.`,
+          version: nextRecord.version,
+          message: `Installed ${agent} (${nextRecord.version}) via verified ACP handshake.`,
         });
       } catch (error) {
-        if (backedUp && !existsSync(targetDir) && existsSync(backupDir)) {
-          await rename(backupDir, targetDir).catch(() => {});
+        let preservedBackupDir: string | undefined;
+        let rollbackErrorMsg: string | undefined;
+
+        if (!manifestCommitted) {
+          if (swapped && existsSync(targetDir)) {
+            await ops.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+          }
+          if (backedUp && existsSync(backupDir)) {
+            if (!existsSync(targetDir)) {
+              try {
+                await ops.rename(backupDir, targetDir);
+                await removeInstallTxJournal(options.baseDir, ops.unlink).catch(() => {});
+              } catch (rollbackErr) {
+                // Preserve backupDir and .install-tx.json on rollback failure!
+                preservedBackupDir = backupDir;
+                rollbackErrorMsg = new AgentInstallRollbackError(
+                  `Install failed (${String(error)}) and rollback restore failed; preserved backup at ${backupDir}: ${String(rollbackErr)}`,
+                  backupDir,
+                  rollbackErr,
+                ).message;
+              }
+            } else {
+              preservedBackupDir = backupDir;
+              rollbackErrorMsg = `Install failed (${String(error)}); preserved backup at ${backupDir} because ${targetDir} could not be cleared.`;
+            }
+          } else if (!swapped) {
+            await removeInstallTxJournal(options.baseDir, ops.unlink).catch(() => {});
+          }
+          if (!swapped && existsSync(stageDir)) {
+            await ops.rm(stageDir, { recursive: true, force: true }).catch(() => {});
+          }
+        } else if (backedUp && existsSync(backupDir)) {
+          preservedBackupDir = backupDir;
         }
-        await rm(stageDir, { recursive: true, force: true }).catch(() => {});
-        await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+
         const wasCancelled = Boolean(options.signal?.aborted) || /cancelled/i.test(String(error));
         if (wasCancelled) cancelled = true;
+        const message = rollbackErrorMsg ?? String(error);
         options.onProgress?.({
           agent,
           phase: wasCancelled ? "cancelled" : "failed",
-          message: String(error),
+          message,
         });
         outcomes.push({
           agent,
-          action: step.action,
+          action: effectiveAction,
           status: wasCancelled ? "cancelled" : "failed",
-          ownership: step.ownership,
-          message: String(error),
+          ownership: liveDescriptor.ownership,
+          ...(preservedBackupDir ? { preservedBackupDir } : {}),
+          message,
         });
       }
     }
@@ -785,6 +1104,7 @@ export async function inspectCatalogAgents(
     verifyHandshake?: HandshakeVerifier;
   } = {},
 ): Promise<CatalogAgentStatus[]> {
+  const checkHandshake = options.checkHandshake ?? true;
   const verify = options.verifyHandshake ?? ((agent, opts) => verifyAgentHandshake(agent, { ...opts, resolveOptions: options.resolveOptions }));
   const results: CatalogAgentStatus[] = [];
   for (const entry of AGENT_CATALOG) {
@@ -792,6 +1112,7 @@ export async function inspectCatalogAgents(
       results.push({
         entry,
         installed: false,
+        ready: false,
         ownership: "missing",
         compatiblePlatform: isPlatformCompatible(entry, options.resolveOptions?.platform, options.resolveOptions?.arch),
         compatibleVersion: false,
@@ -805,7 +1126,7 @@ export async function inspectCatalogAgents(
       ...options.resolveOptions,
     });
     let handshake: HandshakeVerificationResult | undefined;
-    if (options.checkHandshake && descriptor.installed && descriptor.compatiblePlatform) {
+    if (checkHandshake && descriptor.installed && descriptor.compatiblePlatform) {
       handshake = await verify(entry.id, {
         cwd: options.cwd,
         baseDir: options.baseDir,
@@ -815,19 +1136,28 @@ export async function inspectCatalogAgents(
     }
     const version = handshake?.version ?? descriptor.packageVersion;
     const compatibleVersion = handshake ? handshake.compatibleVersion : descriptor.compatibleVersion;
+    const ready = Boolean(
+      descriptor.installed &&
+      descriptor.compatiblePlatform &&
+      compatibleVersion &&
+      (handshake ? handshake.ok : entry.installMethod !== "external"),
+    );
     const detail = !descriptor.compatiblePlatform
       ? (descriptor.reason ?? "Unsupported platform")
       : !descriptor.installed
         ? (descriptor.reason ?? entry.installGuidance)
         : handshake && !handshake.ok
-          ? (handshake.error ?? "ACP handshake failed")
+          ? (handshake.error ?? "ACP compatibility verification failed")
           : !compatibleVersion
             ? (descriptor.reason ?? `Version ${version ?? "unknown"} below minimum ${entry.minVersion}`)
-            : `${descriptor.ownership === "pace-managed" ? "Pace-managed" : "User-managed"}${version ? ` (${version})` : ""}`;
+            : entry.installMethod === "external" && !handshake
+              ? "External binary detected; ACP compatibility unverified"
+              : `${descriptor.ownership === "pace-managed" ? "Pace-managed" : "User-managed"}${version ? ` (${version})` : ""}`;
 
     results.push({
       entry,
       installed: descriptor.installed,
+      ready,
       ownership: descriptor.ownership,
       compatiblePlatform: descriptor.compatiblePlatform,
       compatibleVersion,
