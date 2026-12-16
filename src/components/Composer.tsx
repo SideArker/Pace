@@ -2,7 +2,7 @@ import { ColorSchemeContext, useTheme } from "../shared/colors.js";
 import { StatusBadge } from "../ui/primitives/StatusBadge.js";
 import { useContext, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { Box, Text, usePaste, useStdout } from "ink";
-import { useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { matchesKeybinding, useFocusScope, useIsModalTrapped, useScopedInput } from "../ui/input/index.js";
 import {
   deleteDraftRange, deleteWordBackward, deleteWordForward, displayPastedBlocks,
   insertDraftText, insertPastedBlock, isAltBackspaceKey, isAltDeleteKey,
@@ -80,7 +80,12 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
   const previousValue = useRef(value);
   const expectedValue = useRef(value);
   useEffect(() => {
-    if (!previousValue.current && value) setCursor(value.length);
+    if (!value) {
+      setCursor(0);
+      setHistoryIndex(undefined);
+    } else if (!previousValue.current && value) {
+      setCursor(value.length);
+    }
     if (value !== expectedValue.current) setPastedBlocks([]);
     previousValue.current = value;
     expectedValue.current = value;
@@ -99,22 +104,24 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
   insertLatest.current = insert;
   const active = useRef(true);
   useEffect(() => () => { active.current = false; }, []);
+  const modalTrapped = useIsModalTrapped();
   useFocusScope("composer", !disabled);
   usePaste((text) => {
     if (acceptInput?.() === false) return;
     if (!disabled && text) changeDraft(insertPastedBlock(value, cursor, text.replace(/\r\n?/g, "\n"), pastedBlocks));
-  }, { isActive: !disabled });
+  }, { isActive: !disabled && !modalTrapped });
   useScopedInput((input, key) => {
-    if (acceptInput?.() === false) return;
-    if (key.ctrl && input === "c") {
+    if (acceptInput?.() === false) return false;
+    if (matchesKeybinding("composer.clearDraft", input, key)) {
       if (value) {
         onChange("");
         setCursor(0);
         setHistoryIndex(undefined);
+        return true;
       }
-      return;
+      return false;
     }
-    if (!shellMode && onImagePaste && key.ctrl && input === "v") {
+    if (!shellMode && onImagePaste && matchesKeybinding("composer.pasteImage", input, key)) {
       void onImagePaste().then(pasted => {
         if (!active.current || !pasted) return;
         if (pasted.startsWith("[Pace image: ")) {
@@ -123,67 +130,77 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
           changeDraft(insertPastedBlock(value, cursor, pasted.replace(/\r\n?/g, "\n"), pastedBlocks));
         }
       });
-      return;
+      return true;
     }
-    if (key.meta && input.toLowerCase() === "a") { onAutoLaunchToggle?.(); return; }
-    if (isSteerShortcut(input, key)) {
-      if (multiline) return;
+    if (matchesKeybinding("composer.autoLaunchSkill", input, key)) {
+      onAutoLaunchToggle?.();
+      return true;
+    }
+    if (matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
+      if (multiline) return true;
       if (value.trim()) {
         onSubmit(value, { steer: true });
         setCursor(0);
         setPastedBlocks([]);
         setHistoryIndex(undefined);
       }
-      return;
+      return true;
     }
-    if (isNewlineKey(input, key)) { insert("\n"); return; }
+    if (matchesKeybinding("composer.newline", input, key) || isNewlineKey(input, key)) {
+      insert("\n");
+      return true;
+    }
     if (key.upArrow || key.downArrow) {
       const nextCursor = verticalCursor(value, cursor, key.upArrow ? "up" : "down");
-      if (nextCursor !== undefined) { setCursor(skipPastedBlock(nextCursor, key.upArrow ? "left" : "right", pastedBlocks)); return; }
-      if (onHistory?.(key.upArrow ? "up" : "down")) return;
-      if (key.downArrow && historyIndex === undefined && onMoveDown?.()) return;
-      if (!history.length) return;
+      if (nextCursor !== undefined) { setCursor(skipPastedBlock(nextCursor, key.upArrow ? "left" : "right", pastedBlocks)); return true; }
+      if (onHistory?.(key.upArrow ? "up" : "down")) return true;
+      if (key.downArrow && historyIndex === undefined && onMoveDown?.()) return true;
+      if (!history.length) return false;
       const next = key.upArrow ? Math.min((historyIndex ?? history.length) - 1, history.length - 1) : Math.min((historyIndex ?? history.length) + 1, history.length);
-      if (next < 0) return;
+      if (next < 0) return false;
       if (historyIndex === undefined) setSavedDraft(value);
       const recalled = next === history.length ? savedDraft : history[next]!;
       onChange(recalled);
       setCursor(recalled.length);
       setPastedBlocks([]);
       setHistoryIndex(next === history.length ? undefined : next);
-      return;
+      return true;
     }
-    if (key.tab) { if (multiline) insert('  '); else if (completion && completionStart !== undefined) { onComplete(); setCursor(completionStart + completion.length); } return; }
-    if (key.return) {
-      if (multiline) { insert('\n'); return; }
+    if (matchesKeybinding("composer.complete", input, key)) {
+      if (multiline) insert("  ");
+      else if (completion && completionStart !== undefined) { onComplete(); setCursor(completionStart + completion.length); }
+      return true;
+    }
+    if (matchesKeybinding("composer.submit", input, key)) {
+      if (multiline) { insert("\n"); return true; }
       if (completion && completionStart === 0 && value.trim() !== completion.trimEnd() && (value.startsWith("/") || value.startsWith("@"))) {
         onComplete();
         setCursor(completion.length);
-        return;
+        return true;
       }
       if (value.trim()) onSubmit(value);
       setCursor(0);
       setPastedBlocks([]);
       setHistoryIndex(undefined);
-      return;
+      return true;
     }
-    if (key.leftArrow) {
+    if (matchesKeybinding("composer.openReview", input, key)) {
       if (cursor === 0) onMoveLeft?.();
       else setCursor(skipPastedBlock(cursor - 1, "left", pastedBlocks));
-      return;
+      return true;
     }
-    if (key.rightArrow) {
+    if (matchesKeybinding("composer.focusQueue", input, key)) {
       if (!value) {
-        if (onMoveRight?.()) return;
+        if (onMoveRight?.()) return true;
       }
       setCursor(skipPastedBlock(Math.min(value.length, cursor + 1), "right", pastedBlocks));
-      return;
+      return true;
     }
-    if (key.home) { setCursor(skipPastedBlock(value.lastIndexOf("\n", cursor - 1) + 1, "left", pastedBlocks)); return; }
-    if (key.end) { const end = value.indexOf("\n", cursor); setCursor(skipPastedBlock(end < 0 ? value.length : end, "right", pastedBlocks)); return; }
-    if (isAltDeleteKey(input, key)) {
+    if (key.home) { setCursor(skipPastedBlock(value.lastIndexOf("\n", cursor - 1) + 1, "left", pastedBlocks)); return true; }
+    if (key.end) { const end = value.indexOf("\n", cursor); setCursor(skipPastedBlock(end < 0 ? value.length : end, "right", pastedBlocks)); return true; }
+    if (matchesKeybinding("composer.deleteQueued", input, key) || isAltDeleteKey(input, key)) {
       if (!value) {
-        if (onDeleteQueued?.()) return;
+        if (onDeleteQueued?.()) return true;
       }
       if (cursor < value.length) {
         const next = deleteWordForward(value, cursor);
@@ -192,21 +209,25 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
         const next = deleteWordBackward(value, cursor);
         changeDraft(deleteDraftRange(value, next.cursor, cursor, pastedBlocks));
       }
-      return;
+      return true;
     }
     if (isAltBackspaceKey(input, key)) {
       if (cursor > 0) {
         const next = deleteWordBackward(value, cursor);
         changeDraft(deleteDraftRange(value, next.cursor, cursor, pastedBlocks));
       }
-      return;
+      return true;
     }
     if (key.backspace || key.delete) {
       if (key.backspace && cursor > 0) changeDraft(deleteDraftRange(value, cursor - 1, cursor, pastedBlocks));
       if (key.delete && cursor < value.length) changeDraft(deleteDraftRange(value, cursor, cursor + 1, pastedBlocks));
-      return;
+      return true;
     }
-    if (!key.escape && !key.ctrl && !key.meta && input) insert(input);
+    if (!key.escape && !key.ctrl && !key.meta && !key.f1 && !key.f6 && !key.fn && input) {
+      insert(input);
+      return true;
+    }
+    return false;
   }, { isActive: !disabled, scope: "composer" });
   const display = displayPastedBlocks(value, cursor, pastedBlocks);
   const ranges = shellMode ? [] : commandRanges(display.value, registeredCommands);

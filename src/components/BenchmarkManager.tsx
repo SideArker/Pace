@@ -3,7 +3,7 @@ import { PanelFrame } from "./PanelFrame.js";
 import { terminalLayout } from "./layout.js";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text } from 'ink';
-import { useFocusScope, useScopedInput } from '../ui/input/index.js';
+import { matchesKeybinding, useFocusScope, useIsModalTrapped, useScopedInput } from '../ui/input/index.js';
 import stringWidth from 'string-width';
 import { TextInput } from '@inkjs/ui';
 import { catalog, categories } from '../benchmark/catalog.js';
@@ -67,10 +67,11 @@ export function BenchmarkManager({width,height,onClose,canStart=()=>undefined,se
     :screen==='files'?files.concat('Back')
     :screen==='reviews'?items.map(i=>`${i.review?'reviewed':'missing grade'} · ${i.label}`).concat('Back')
     :screen==='review'?['Execution quality: '+(review.pass?'pass':'fail'),'Context preserved: '+(review.preservedContext===undefined?'ungraded':review.preservedContext?'yes':'no'),'Severity: '+review.severity,'View answer / diff / checks','Add notes and evidence','Back']:[];
+  const modalTrapped = useIsModalTrapped();
   useFocusScope('manager');
   useScopedInput((input,key)=>{
-    if (screen === 'memory-setup') return;
-    if(key.escape||(key.ctrl&&input==='c')) {if(operation.current)operation.current.abort();else if(busy)return;else if(screen==='home')onClose();else if(screen==='result')void perform(async()=>{setRuns(await service.listResults());go('results');});else go(screen==='file'?fileBack:screen==='review'?'reviews':'home');return;}
+    if (screen === 'memory-setup') return false;
+    if(matchesKeybinding('manager.close',input,key)) {if(operation.current)operation.current.abort();else if(busy)return true;else if(screen==='home')onClose();else if(screen==='result')void perform(async()=>{setRuns(await service.listResults());go('results');});else go(screen==='file'?fileBack:screen==='review'?'reviews':'home');return true;}
     if(busy)return;
     if(screen==='file'){if(key.downArrow)setOffset(v=>Math.min(Math.max(0,outputLines.length-outputRows),v+1));if(key.upArrow)setOffset(v=>Math.max(0,v-1));return;}
     if(key.upArrow||key.downArrow||key.tab){setIndex(i=>(i+(key.upArrow||key.shift?-1:1)+choices.length)%Math.max(1,choices.length));return;}
@@ -122,7 +123,7 @@ export function BenchmarkManager({width,height,onClose,canStart=()=>undefined,se
     {screen==='reviews'&&!items.length?<Text>No compatible review format found. Preserve and inspect raw artifacts; no automatic import.</Text>:null}
     {screen==='file'?<Text>{outputLines.slice(offset,offset+outputRows).join('\n')}</Text>:null}
     {screen==='progress'?<Text>{outputLines.slice(-outputRows).join('\n')}</Text>:null}
-    {field&&!busy?<Box flexDirection="column"><Text>{field}</Text><TextInput key={screen} onSubmit={submitField}/></Box>:null}
+    {field&&!busy?<Box flexDirection="column"><Text>{field}</Text><TextInput key={screen} isDisabled={modalTrapped} onSubmit={submitField}/></Box>:null}
 
   </PanelFrame>;
 }

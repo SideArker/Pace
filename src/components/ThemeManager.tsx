@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Box, Text } from "ink";
-import { useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { COLOR_SCHEMES, ColorSchemeContext, getTheme, type ColorScheme } from "../shared/colors.js";
 import { parseDiffRows } from "./FileDiffPanel.js";
 import { PanelFrame } from "./PanelFrame.js";
@@ -43,18 +43,22 @@ export function ThemeManager({ scheme, width, height, onSave, onClose }: {
 
   useFocusScope("manager");
   useScopedInput((input, key) => {
-    if (pending.current) return;
-    if (key.escape || (key.ctrl && input === "c")) { onClose(); return; }
+    if (pending.current) return false;
+    if (matchesKeybinding("manager.close", input, key)) { onClose(); return true; }
     if (key.upArrow || key.downArrow || key.tab) {
       const direction = key.upArrow || (key.tab && key.shift) ? -1 : 1;
       setIndex(value => (value + direction + COLOR_SCHEMES.length) % COLOR_SCHEMES.length);
       setError(undefined);
-    } else if (key.return) {
+      return true;
+    }
+    if (key.return) {
       pending.current = true; setSaving(true); setError(undefined);
       void onSave(selected).catch(error => {
         setError(`Could not save color scheme: ${String(error)}`);
       }).finally(() => { pending.current = false; setSaving(false); });
+      return true;
     }
+    return false;
   }, { scope: "manager" });
 
   return <ColorSchemeContext value={selected}>

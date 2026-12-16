@@ -159,19 +159,19 @@ export function useAppInput(options: {
     if (!["passive", "search", "question"].includes(foreground) || foreground === "question" && (key.escape || key.shift && key.tab)) consumePanelInput(options.inputConsumed);
     if (!key.escape) clearEscape();
     else if (pickerFocused || modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu) clearEscape();
-    if (key.ctrl && input === "c") {
+    if (matchesKeybinding("app.interrupt", input, key)) {
       if (draft) {
         setDraft("");
-        return;
+        return true;
       }
       interrupt();
-      return;
+      return true;
     }
-    if (["question", "approval", "picker", "resume"].includes(foreground) && key.ctrl && (input.toLowerCase() === "o" || input === "\x0f")) return;
-    if (key.ctrl && (input.toLowerCase() === "o" || input === "\x0f")) {
+    if (["question", "approval", "picker", "resume"].includes(foreground) && matchesKeybinding("transcript.toggleOutputs", input, key)) return true;
+    if (matchesKeybinding("transcript.toggleOutputs", input, key)) {
       redrawTranscript();
       setOutputsExpanded(value => !value);
-      return;
+      return true;
     }
     if (pickerFocused) {
       const query = (pickerSearch ?? "").trim().toLowerCase();
@@ -192,15 +192,15 @@ export function useAppInput(options: {
         } else {
           setPickerFocused(false);
         }
-      } else if (key.tab) {
+      } else if (matchesKeybinding("dock.back", input, key)) {
         setPickerFocused(false);
-      } else if (key.upArrow) {
+      } else if (matchesKeybinding("dock.prev", input, key)) {
         if (pickerIndex === 0) setPickerFocused(false);
         else setPickerIndex(value => value - 1);
-      } else if (key.downArrow) {
+      } else if (matchesKeybinding("dock.next", input, key)) {
         const maxLen = effectiveSessions.length || 1;
         setPickerIndex(value => (value + 1) % maxLen);
-      } else if (key.return) {
+      } else if (matchesKeybinding("dock.select", input, key)) {
         const chosen = effectiveSessions[pickerIndex];
         setPickerFocused(false);
         setPickerSearch?.("");
@@ -210,36 +210,42 @@ export function useAppInput(options: {
       } else if (key.backspace || key.delete) {
         setPickerSearch?.(s => s.slice(0, -1));
         setPickerIndex(0);
-      } else if (input && !key.ctrl && !key.meta && !key.pageUp && !key.pageDown) {
+      } else if (input && !key.ctrl && !key.meta && !key.pageUp && !key.pageDown && !key.f1 && !key.f6 && !key.fn) {
         setPickerSearch?.(s => s + input);
         setPickerIndex(0);
       }
-      return;
+      return true;
     }
     if (approval) {
-      if (key.downArrow && focusPicker()) return;
+      if (matchesKeybinding("review.switchApproval", input, key) && focusPicker()) return true;
       const pending = activeSessionId.current ? pendingApprovals.current.get(activeSessionId.current) : undefined;
       if (approval.options) {
         const index = Number(input) - 1;
         const option = /^\d$/.test(input) ? approval.options[index] : undefined;
         if (option) pending?.respond({ outcome: "selected", optionId: option.optionId });
-        else if (input.toLowerCase() === "n") pending?.respond({ outcome: "cancelled" });
-      } else if (input.toLowerCase() === "y") pending?.respond("accept");
-      else if (input.toLowerCase() === "n") pending?.respond("decline");
+        else if (matchesKeybinding("review.decline", input, key)) pending?.respond({ outcome: "cancelled" });
+      } else if (matchesKeybinding("review.approve", input, key)) pending?.respond("accept");
+      else if (matchesKeybinding("review.decline", input, key)) pending?.respond("decline");
       else if (key.escape) handleCancelEscape();
-      return;
+      return true;
     }
     if (question) {
-      if (key.shift && key.tab) focusPicker();
-      else if (key.escape) handleCancelEscape();
-      return;
+      if (matchesKeybinding("review.switchQuestion", input, key)) {
+        focusPicker();
+        return true;
+      }
+      if (key.escape) {
+        handleCancelEscape();
+        return true;
+      }
+      return false;
     }
-    if (!draft && !key.ctrl && !key.meta && !("alt" in key && key.alt) && input.toLowerCase() === "a" && session?.turns.at(-1)?.intent === "verify_plan" && !jobs.current.has(session.id)) {
+    if (!draft && !("alt" in key && key.alt) && matchesKeybinding("plan.applyVerification", input, key) && session?.turns.at(-1)?.intent === "verify_plan" && !jobs.current.has(session.id)) {
       onApplyVerification?.();
-      return;
+      return true;
     }
     if (key.escape && !modelMenu && !approvalMenu && !usageMenu && !resumeMenu && !convoMenu && !queueMenu && !manualMenu && !pickerFocused) {
-      if (handleCancelEscape()) return;
+      if (handleCancelEscape()) return true;
     }
     if (modelMenu) {
       const size = Math.max(1, modelMenu === "models" ? menuModels.length : modelMenu === "functions" ? options.nativeModes?.length ?? 0 : menuEfforts.length);
@@ -265,7 +271,7 @@ export function useAppInput(options: {
       } else if (input.toLowerCase() === "m" && modelMenu === "efforts") {
         void selectManualRoute?.(menuEfforts[menuIndex]!);
       }
-      return;
+      return true;
     }
     if (approvalMenu) {
       const modes: ApprovalMode[] = ["request-approval", "limited", "full-access"];
@@ -273,7 +279,7 @@ export function useAppInput(options: {
       else if (key.upArrow || key.downArrow || key.tab)
         setMenuIndex(value => (value + (key.upArrow ? -1 : 1) + modes.length) % modes.length);
       else if (key.return) void selectApprovalMode(modes[menuIndex] ?? modes[0]!);
-      return;
+      return true;
     }
     if (usageMenu) {
       const size = Math.max(1, usageMenuLength ?? 2);
@@ -281,7 +287,7 @@ export function useAppInput(options: {
       else if (key.upArrow || key.downArrow)
         setMenuIndex(value => (value + (key.upArrow ? -1 : 1) + size) % size);
       else if (key.return) void selectUsageMenuItem?.(menuIndex);
-      return;
+      return true;
     }
     if (manualMenu) {
       const routes = manualOptions ?? manualRoutes ?? [];
@@ -295,7 +301,7 @@ export function useAppInput(options: {
           if (chosen) void selectManualRoute?.(chosen);
         }
       }
-      return;
+      return true;
     }
     if (resumeMenu) {
       if (key.escape) setResumeMenu(false);
@@ -311,7 +317,7 @@ export function useAppInput(options: {
           add("error", `Project folder is missing: ${chosen.projectPath}. Restore it here or run pace reconnect "${chosen.projectPath}" "<new path>" in a terminal, then reopen the conversation picker.`);
         else if (chosen) void activateSession(chosen);
       }
-      return;
+      return true;
     }
     if (convoMenu) {
       const turns = session?.turns ?? [];
@@ -323,10 +329,10 @@ export function useAppInput(options: {
             Math.max(1, turns.length),
         );
       else if (key.return) {
-        if (!session) return;
+        if (!session) return true;
         const targetTurn = turns[menuIndex];
-        if (!targetTurn) return;
-        if (jobs.current.has(session.id) || historyWrite.current || options.historyBusy?.current) { add("info", "Wait for this conversation to finish saving before changing history."); return; }
+        if (!targetTurn) return true;
+        if (jobs.current.has(session.id) || historyWrite.current || options.historyBusy?.current) { add("info", "Wait for this conversation to finish saving before changing history."); return true; }
         const selectedAt = targetTurn.at;
         historyWrite.current = true;
         if (options.historyBusy) options.historyBusy.current = true;
@@ -349,8 +355,8 @@ export function useAppInput(options: {
           if (options.historyBusy) options.historyBusy.current = false;
         });
       } else if (key.delete || key.backspace || input === "d") {
-        if (!session) return;
-        if (jobs.current.has(session.id) || historyWrite.current || options.historyBusy?.current) { add("info", "Wait for this conversation to finish saving before changing history."); return; }
+        if (!session) return true;
+        if (jobs.current.has(session.id) || historyWrite.current || options.historyBusy?.current) { add("info", "Wait for this conversation to finish saving before changing history."); return true; }
         const selectedAt = session.turns[menuIndex]?.at;
         historyWrite.current = true;
         if (options.historyBusy) options.historyBusy.current = true;
@@ -373,24 +379,24 @@ export function useAppInput(options: {
           if (options.historyBusy) options.historyBusy.current = false;
         });
       }
-      return;
+      return true;
     }
     if (queueMenu && promptQueue && setQueueMenu && setQueueVersion) {
       const sessionId = session?.id ?? activeSessionId.current ?? "";
       const queuedPrompts = promptQueue.current.list(sessionId);
       if (key.escape || !queuedPrompts.length) {
         setQueueMenu(false);
-        return;
+        return true;
       }
       if (key.upArrow || key.downArrow || key.tab) {
         setMenuIndex((value) =>
           (value + (key.upArrow ? -1 : 1) + queuedPrompts.length) % queuedPrompts.length,
         );
-        return;
+        return true;
       }
-      if ((!key.ctrl && !key.meta && input.toLowerCase() === "s") || isSteerShortcut(input, key)) {
+      if ((!key.ctrl && !key.meta && input.toLowerCase() === "s") || matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
         options.onQueueSteer?.(sessionId, menuIndex);
-        return;
+        return true;
       }
       if (key.rightArrow || key.return) {
         const target = promptQueue.current.remove(sessionId, menuIndex);
@@ -400,7 +406,7 @@ export function useAppInput(options: {
           setDraft(target);
           add("info", `Editing queued message ${menuIndex + 1}. Press Enter to submit.`);
         }
-        return;
+        return true;
       }
       if (key.delete || key.backspace || input === "d" || isAltDeleteKey(input, key)) {
         const removed = promptQueue.current.remove(sessionId, menuIndex);
@@ -414,35 +420,36 @@ export function useAppInput(options: {
         if (removed) {
           add("info", `Deleted queued message ${menuIndex + 1}.`);
         }
-        return;
+        return true;
       }
-      return;
+      return true;
     }
-    if (isSteerShortcut(input, key)) {
+    if (matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
       if (!draft?.trim()) {
         const sessionId = session?.id ?? activeSessionId.current ?? "";
         const queuedPrompts = promptQueue?.current.list(sessionId) ?? [];
         if (queuedPrompts.length > 0) {
           options.onQueueSteer?.(sessionId, 0);
-          return;
+          return true;
         }
         add("info", "No queued message to steer.");
-        return;
+        return true;
       }
-      return;
+      return false;
     }
-    if ((key.ctrl && (input === "p" || input === "\x10")) || (key.meta && (input === "p" || input === "P"))) {
+    if (matchesKeybinding("session.togglePlan", input, key)) {
       onTogglePlan?.();
-      return;
+      return true;
     }
-    if ((key.ctrl && (input === "e" || input === "\x05")) || (key.meta && (input === "e" || input === "E"))) {
+    if (matchesKeybinding("plan.execute", input, key)) {
       onExecutePlan?.();
-      return;
+      return true;
     }
-    if ((key.ctrl && (input === "r" || input === "\x12")) || (key.meta && (input === "r" || input === "R"))) {
+    if (matchesKeybinding("plan.reader", input, key)) {
       onOpenPlanReader?.();
-      return;
+      return true;
     }
+    return false;
   }, { scope: "global" });
   return cancelArmed;
 }

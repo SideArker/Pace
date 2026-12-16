@@ -1,4 +1,5 @@
 import React from "react";
+import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { Box, Text, render } from "ink";
@@ -8,6 +9,7 @@ import * as appState from "../src/components/app/useAppState.js";
 import { PaceStore } from "../src/core/sessions.js";
 import { VexRouter } from "../src/core/vex/client.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
+import { questionDraft } from "../src/components/question-draft.js";
 import * as pricing from "../src/core/routing/pricing.js";
 import * as models from "../src/integrations/models.js";
 import * as usage from "../src/integrations/usage.js";
@@ -24,6 +26,7 @@ import {
   searchKeybindings,
   useFocusManager,
   useFocusScope,
+  useIsModalTrapped,
   useScopedInput,
 } from "../src/ui/input/index.js";
 
@@ -266,5 +269,235 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     });
     ui.stdin.write("\x1bOP");
     await vi.waitFor(() => expect(state.helpOpen).toBe(false));
+  });
+
+  it("preserves Composer middle cursor, pasted-block metadata, and history navigation across F1 help", async () => {
+    let state!: appState.AppState;
+    const useAppState = appState.useAppState;
+    vi.spyOn(appState, "useAppState").mockImplementation(() => {
+      state = useAppState();
+      return state;
+    });
+
+    const ui = await mountApp({ columns: 100, rows: 30 });
+    const multilinePaste = Array.from({ length: 12 }, (_, i) => `line-${i + 1}`).join("\n");
+    ui.stdin.write("prefix ");
+    await vi.waitFor(() => expect(state.draft).toBe("prefix "));
+    ui.stdin.write(`\x1b[200~${multilinePaste}\x1b[201~`);
+    await vi.waitFor(() => expect(ui.output()).toContain("[Pasted 12 lines]"));
+    ui.stdin.write(" suffix");
+    await vi.waitFor(() => expect(state.draft).toContain("suffix"));
+    for (let i = 0; i < 7; i++) {
+      ui.stdin.write("\x1b[D");
+      await ui.instance.waitUntilRenderFlush();
+    }
+
+    ui.stdin.write("\x1bOP");
+    await vi.waitFor(() => expect(state.helpOpen).toBe(true));
+    ui.stdin.write("\x1b[200~leaked-paste\x1b[201~");
+    await new Promise(r => setTimeout(r, 40));
+    expect(state.draft).not.toContain("leaked-paste");
+
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(state.helpOpen).toBe(false));
+    ui.stdout.writes.length = 0;
+    ui.stdin.write("_MID_");
+    await vi.waitFor(() => expect(state.draft).toContain("_MID_ suffix"));
+    await vi.waitFor(() => expect(ui.output()).toContain("[Pasted 12 lines]"));
+  });
+
+  it("preserves ThemeManager unsaved cursor and QuestionPanel pending answers across F1 help", async () => {
+    let state!: appState.AppState;
+    const useAppState = appState.useAppState;
+    vi.spyOn(appState, "useAppState").mockImplementation(() => {
+      state = useAppState();
+      return state;
+    });
+    const saveConfig = vi.spyOn(PaceStore.prototype, "saveConfig").mockResolvedValue();
+
+    const ui = await mountApp({ columns: 100, rows: 30 });
+
+    state.setThemeOpen(true);
+    await vi.waitFor(() => expect(ui.output()).toContain("Live preview"));
+    ui.stdin.write("\x1b[B");
+    await vi.waitFor(() => expect(ui.output()).toContain("Live preview · ocean"));
+
+    ui.stdin.write("\x1bOP");
+    await vi.waitFor(() => expect(state.helpOpen).toBe(true));
+    ui.stdin.write("\r");
+    await new Promise(r => setTimeout(r, 40));
+    expect(saveConfig).not.toHaveBeenCalled();
+
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(state.helpOpen).toBe(false));
+    expect(state.themeOpen).toBe(true);
+    ui.stdin.write("\r");
+    await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ colorScheme: "ocean" })));
+
+    const respond = vi.fn();
+    const questions = [
+      {
+        id: "choice",
+        header: "Runtime",
+        question: "Pick runtime?",
+        options: [{ label: "Node" }, { label: "Deno" }],
+        isOther: true,
+      },
+    ];
+    state.setQuestion({
+      kind: "question",
+      id: "q-1",
+      questions,
+      draft: questionDraft(questions),
+      respond,
+    } as never);
+    await vi.waitFor(() => expect(ui.output()).toContain("Pick runtime?"));
+    ui.stdin.write("\x1b[B");
+    ui.stdin.write("\x1bOP");
+    await vi.waitFor(() => expect(state.helpOpen).toBe(true));
+    ui.stdin.write("\r");
+    expect(respond).not.toHaveBeenCalled();
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(state.helpOpen).toBe(false));
+    expect(state.question?.id).toBe("q-1");
+    ui.stdin.write("\r");
+    await vi.waitFor(() => expect(respond).toHaveBeenCalledWith({ choice: { answers: ["Deno"] } }));
+  });
+
+  it("enforces region ownership, stable registrations across focus changes, fragmented F1/F6, and nested modal restoration", async () => {
+    const events: string[] = [];
+    let activeRegion = "";
+    let focusActions!: NonNullable<ReturnType<typeof useFocusManager>>;
+
+    function Harness({ modal, nested }: { modal: boolean; nested: boolean }) {
+      const fm = useFocusManager();
+      if (fm) {
+        activeRegion = fm.activeRegion;
+        focusActions = fm;
+      }
+      const trapped = useIsModalTrapped();
+      useScopedInput((input) => {
+        events.push(`composer:${input}:trapped=${trapped}`);
+        return true;
+      }, { scope: "composer" });
+      useScopedInput((input) => {
+        events.push(`dock:${input}`);
+        return true;
+      }, { scope: "dock" });
+      useScopedInput((_input, key) => {
+        if (key.f6) {
+          events.push("global:f6");
+          return true;
+        }
+        return false;
+      }, { scope: "global", priority: 55 });
+      return (
+        <Box>
+          {modal ? <TrapModal name="outer" priority={100} /> : null}
+          {nested ? <TrapModal name="inner" priority={120} /> : null}
+          <Text>{activeRegion}</Text>
+        </Box>
+      );
+    }
+
+    function TrapModal({ name, priority }: { name: string; priority: number }) {
+      useFocusScope("modal", true);
+      useScopedInput((input, key) => {
+        events.push(`${name}:${key.f1 ? "F1" : input}`);
+        return true;
+      }, { scope: "modal", trap: true, priority });
+      return <Text>{name}</Text>;
+    }
+
+    const stdout = new Terminal();
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => {},
+      ref: () => {},
+      unref: () => {},
+    });
+    const instance = render(
+      <FocusProvider><Harness modal={false} nested={false} /></FocusProvider>,
+      { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
+    );
+    instances.push(instance);
+    await instance.waitUntilRenderFlush();
+
+    stdin.write("a");
+    await vi.waitFor(() => expect(events).toContain("composer:a:trapped=false"));
+    expect(events).not.toContain("dock:a");
+
+    focusActions.setActiveRegion("dock");
+    await vi.waitFor(() => expect(activeRegion).toBe("dock"));
+    stdin.write("b");
+    await vi.waitFor(() => expect(events).toContain("dock:b"));
+    expect(events).not.toContain("composer:b:trapped=false");
+
+    stdin.write("\x1b[");
+    await new Promise(r => setTimeout(r, 5));
+    stdin.write("17~");
+    await vi.waitFor(() => expect(events).toContain("global:f6"));
+
+    instance.rerender(<FocusProvider><Harness modal={true} nested={true} /></FocusProvider>);
+    await instance.waitUntilRenderFlush();
+    stdin.write("\x1b");
+    await new Promise(r => setTimeout(r, 5));
+    stdin.write("OP");
+    await vi.waitFor(() => expect(events).toContain("inner:F1"));
+    expect(events).not.toContain("outer:F1");
+
+    instance.rerender(<FocusProvider><Harness modal={true} nested={false} /></FocusProvider>);
+    await instance.waitUntilRenderFlush();
+    stdin.write("z");
+    await vi.waitFor(() => expect(events).toContain("outer:z"));
+
+    instance.rerender(<FocusProvider><Harness modal={false} nested={false} /></FocusProvider>);
+    await instance.waitUntilRenderFlush();
+    expect(activeRegion).toBe("dock");
+  });
+
+  it("aborts pending VexRouter and inspectAcp child processes immediately on close", async () => {
+    const closeTransport = vi.fn();
+    const pendingTransport: { start: () => Promise<void>; send: () => Promise<void>; close: () => Promise<void>; onclose?: () => void } = {
+      start: async () => {},
+      send: async () => {},
+      close: async () => {
+        closeTransport();
+        pendingTransport.onclose?.();
+      },
+    };
+    const router = new VexRouter(undefined, () => pendingTransport as never);
+    const startPromise = router.start().catch(err => err);
+    const t0 = Date.now();
+    await router.close();
+    const err = await startPromise;
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(closeTransport).toHaveBeenCalled();
+    expect(String(err)).toMatch(/Not connected|closed|timed out|failed|disconnect/i);
+
+    const kill = vi.fn(() => true);
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      pid: 999999,
+      spawnargs: [],
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: vi.fn((sig?: NodeJS.Signals) => {
+        kill(sig);
+        fakeChild.exitCode = 0;
+        fakeChild.emit("exit", 0);
+        return true;
+      }),
+    });
+    const ac = new AbortController();
+    const t1 = Date.now();
+    const p = models.inspectAcp("codex", process.cwd(), () => fakeChild as never, ac.signal).catch(e => e);
+    setTimeout(() => ac.abort(), 20);
+    const acpErr = await p;
+    expect(Date.now() - t1).toBeLessThan(500);
+    expect(kill).toHaveBeenCalled();
+    expect(String(acpErr)).toMatch(/aborted/i);
   });
 });

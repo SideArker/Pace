@@ -3,7 +3,7 @@ import { PanelFrame } from "./PanelFrame.js";
 import { terminalLayout } from "./layout.js";
 import { useEffect, useRef, useState } from "react";
 import { Box, Text } from "ink";
-import { useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { matchesKeybinding, useFocusScope, useIsModalTrapped, useScopedInput } from "../ui/input/index.js";
 import { TextInput } from "@inkjs/ui";
 import { executeMcpCommand, readMcpServers, type McpServerConfig } from "../integrations/codex-cli.js";
 
@@ -108,13 +108,14 @@ export function McpManager({ project, width, height, onClose, service = nativeSe
     : screen === "transport" ? ["Local command (stdio)", "Remote URL (HTTP)"]
     : screen === "review" ? ["Save server", "Cancel"]
     : screen === "remove" ? ["Keep server", "Remove server"] : [];
+  const modalTrapped = useIsModalTrapped();
   useFocusScope("manager");
   useScopedInput((input, key) => {
-    if (key.escape || (key.ctrl && input === "c")) {
+    if (matchesKeybinding("manager.close", input, key)) {
       if (operation.current) operation.current.abort();
       else if (screen !== "list") go("list");
       else onClose();
-      return;
+      return true;
     }
     if (busy || !choices.length) return;
     if (key.upArrow || key.downArrow || key.tab) {
@@ -159,7 +160,7 @@ export function McpManager({ project, width, height, onClose, service = nativeSe
       {screen === "argument" ? <Text dimColor>One argument per entry. Spaces stay literal; no shell quoting needed. Added: {server.args.length}</Text> : null}
       {screen === "environment" ? <Text dimColor>Added: {server.environment.length}. Values are stored in Codex configuration.</Text> : null}
       {screen === "bearer" ? <Text dimColor>Leave empty for no bearer token. OAuth login remains available from the server menu.</Text> : null}
-      <TextInput key={`${screen}-${fieldRevision}`} onChange={setDraft} onSubmit={submit} />
+      <TextInput key={`${screen}-${fieldRevision}`} isDisabled={modalTrapped} onChange={setDraft} onSubmit={submit} />
     </Box> : null}
     {screen === "review" ? <Box flexDirection="column" marginY={1}>
       <Text>Save {server.name} ({server.transport === "stdio" ? "stdio" : "HTTP"})?</Text>

@@ -3,7 +3,7 @@ import { PanelFrame } from "./PanelFrame.js";
 import { terminalLayout } from "./layout.js";
 import { useEffect, useRef, useState } from 'react';
 import { Text } from 'ink';
-import { useFocusScope, useScopedInput } from '../ui/input/index.js';
+import { matchesKeybinding, useFocusScope, useIsModalTrapped, useScopedInput } from '../ui/input/index.js';
 import { TextInput } from '@inkjs/ui';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -67,14 +67,15 @@ export function MemoryManager({ project, baseDir, width, height, onClose, onRule
     const config = await service.saveGlobal({ content, enabled }, baseDir, global?.revision ?? null);
     if (mounted.current) { setGlobal(config); setGlobalError(''); go('global'); setMessage('Saved for the next agent launch across all repos. Existing project notes are preserved.'); }
   });
+  const modalTrapped = useIsModalTrapped();
   useFocusScope('manager');
   useScopedInput((input, key) => {
-    if (key.escape || key.ctrl && input === 'c') {
+    if (matchesKeybinding('manager.close', input, key)) {
       if (operation.current) { operation.current.abort(); setMessage('Cancelled. Existing notes/configuration and any installed runtime are preserved. An incomplete setup may leave files under ~/.pace/memory.'); }
       else if (screen === 'preferences') go('global');
       else if (screen === 'global') go(returnScreen.current);
       else onClose();
-      return;
+      return true;
     }
     if (busy || !choices.length) return;
     if (key.upArrow || key.downArrow || key.tab) { setIndex(value => (value + (key.upArrow || key.shift ? -1 : 1) + choices.length) % choices.length); return; }
@@ -130,10 +131,10 @@ export function MemoryManager({ project, baseDir, width, height, onClose, onRule
     <Text bold color={theme.accent}>{screen === 'global' || screen === 'preferences' ? 'Global memory · user preferences' : `Project memory · ${screen === 'panel' ? state.state : 'setup'}`}</Text>
     {onRules && ['intro', 'panel', 'global'].includes(screen) ? <Text>For explicit global/project instructions, open Rules. Memory keeps your preferences and recalled findings separately.</Text> : null}
     {screen === 'global' || screen === 'preferences' ? <><Text>Shared across repos · {global?.enabled ? 'enabled' : 'disabled'} · no backend installation required.</Text><Text>Only you edit this short preference card. Agents cannot promote repo findings into global memory. Permissions remain controlled by Pace.</Text><Text>Preferences ({GLOBAL_MEMORY_BYTES} UTF-8 bytes maximum): {global?.content || '(empty)'}</Text>{globalError ? <Text color={theme.error}>{globalError}</Text> : null}</> : null}
-    {screen === 'preferences' ? <><Text>Enter saves; Esc preserves the previous card. Empty text clears preferences.</Text><TextInput defaultValue={global?.content ?? ''} onSubmit={content => { void saveGlobal(content.trim(), global?.enabled ?? true); }} /></> : null}
+    {screen === 'preferences' ? <><Text>Enter saves; Esc preserves the previous card. Empty text clears preferences.</Text><TextInput isDisabled={modalTrapped} defaultValue={global?.content ?? ''} onSubmit={content => { void saveGlobal(content.trim(), global?.enabled ?? true); }} /></> : null}
     {screen === 'intro' ? <><Text>Optional local Basic Memory for this project. Pace controls project scope, agent roles and provenance.</Text><Text>Notes remain yours. Cancel and disable preserve them. Current code and user instructions take precedence over historical memory.</Text>{state.state === 'configuring' ? <Text color={theme.warning}>Previous setup is incomplete; it is not an empty ready database.</Text> : null}</> : null}
     {screen === 'installation' ? <><Text>Basic Memory {BASIC_MEMORY_VERSION} requires Python ≥3.12 and is licensed AGPL-3.0-or-later.</Text><Text>Installation uses uv in {memoryRoot(baseDir)}/runtime. It may download Python, packages and a local embedding model. Ordinary npm install never does this.</Text><Text>uv: {detected.uv ?? 'missing'} · Python: {detected.python ?? 'not detected'}</Text></> : null}
-    {screen === 'path' ? <><Text>{existing ? 'Existing notes directory (must exist)' : 'New notes directory'} · Enter empty for {directory || 'no default'}</Text><TextInput key={String(existing)} onSubmit={value => {
+    {screen === 'path' ? <><Text>{existing ? 'Existing notes directory (must exist)' : 'New notes directory'} · Enter empty for {directory || 'no default'}</Text><TextInput key={String(existing)} isDisabled={modalTrapped} onSubmit={value => {
       const chosen = value.trim() ? resolve(value.trim()) : directory;
       if (!chosen) { setError('Enter a directory path'); return; }
       void perform('Checking directory…', async () => {

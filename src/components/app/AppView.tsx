@@ -84,8 +84,11 @@ export function AppView({ model }: { model: AppController }) {
   const hasVisibleActivity = liveLines.some(line => line.activity && !line.activity.completed);
 
   const activeUsageRoute = sessionUsageRoute(session);
-  const fullScreen = terminalTooSmall(terminalColumns, terminalRows) || model.helpOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
+  const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
+  const fullScreen = tooSmall || model.helpOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
     !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
+  const inlineMenuOpen = !fullScreen && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground);
+  const inlineReviewOpen = !fullScreen && (foreground === "approval" || foreground === "question");
   const helpInitialScope = (model.themeOpen || model.remoteOpen || model.benchmarkOpen || diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen)
     ? "manager"
     : pickerFocused
@@ -94,17 +97,12 @@ export function AppView({ model }: { model: AppController }) {
         ? "review"
         : "all";
   useFocusScope("dock", pickerFocused && !fullScreen);
+  useFocusScope("review", inlineReviewOpen);
+  useFocusScope("modal", inlineMenuOpen);
   const screen = (() => {
-  if (terminalTooSmall(terminalColumns, terminalRows)) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
+  if (tooSmall) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
   </Box>;
-
-  if (model.helpOpen) return <ShortcutHelpModal
-    width={terminalColumns}
-    height={Math.max(1, terminalRows - 1)}
-    initialScope={helpInitialScope}
-    onClose={() => { model.setHelpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
-  />;
 
   if (model.themeOpen) return <ThemeManager scheme={config?.colorScheme ?? "default"}
     width={terminalColumns} height={Math.max(1, terminalRows - 1)}
@@ -267,6 +265,14 @@ export function AppView({ model }: { model: AppController }) {
             : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} />}
       </Static>
     </Box>
-    {screen}
+    {model.helpOpen && !tooSmall ? <ShortcutHelpModal
+      width={terminalColumns}
+      height={Math.max(1, terminalRows - 1)}
+      initialScope={helpInitialScope}
+      onClose={() => { model.setHelpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+    /> : null}
+    <Box display={model.helpOpen && !tooSmall ? "none" : "flex"} flexDirection="column">
+      {screen}
+    </Box>
   </>;
 }

@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
-import { useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { useTheme, type ThemePalette } from "../shared/colors.js";
 import type { SessionKind } from "../shared/types.js";
 import { Composer } from "./Composer.js";
@@ -175,26 +175,26 @@ export function PlanReaderPanel({
 
   useFocusScope("manager");
   useScopedInput((input, key) => {
-    if (sending.current) return;
+    if (sending.current) return false;
     if (commenting) {
-      if (key.escape) setCommentTarget(undefined);
-      return;
+      if (key.escape) { setCommentTarget(undefined); return true; }
+      return false;
     }
-    if (key.rightArrow || key.escape || (key.ctrl && input === "c")) {
+    if (key.rightArrow || matchesKeybinding("manager.close", input, key)) {
       onClose();
-      return;
+      return true;
     }
     if (bodyFocused && sidebarWidth > 0 && parsed.sections.length > 0 && (key.leftArrow || key.tab)) {
       setBodyFocused(false);
-      return;
+      return true;
     }
     if (!bodyFocused && (key.return || input === " ")) {
       focusBody();
-      return;
+      return true;
     }
     if (bodyFocused && key.return) {
       startComment();
-      return;
+      return true;
     }
     if (key.upArrow || key.downArrow || key.tab || key.pageDown || key.pageUp || (bodyFocused && input === " ")) {
       const page = key.pageDown || key.pageUp || input === " ";
@@ -209,19 +209,20 @@ export function PlanReaderPanel({
       } else {
         jumpToSection(sectionIndex + direction);
       }
-      return;
+      return true;
     }
-    if (key.ctrl || key.meta) return;
-    const lower = input.toLowerCase();
-    if (lower === "c") { startComment(); return; }
-    if (lower === "e") { onClose(); onExecute(); return; }
-    if (lower === "v") { onClose(); onVerify(); return; }
-    if (lower === "o" && filePath && onOpenExternal) {
+    if (key.ctrl || key.meta) return false;
+    if (matchesKeybinding("manager.comment", input, key)) { startComment(); return true; }
+    if (matchesKeybinding("manager.planExecute", input, key)) { onClose(); onExecute(); return true; }
+    if (matchesKeybinding("manager.planVerify", input, key)) { onClose(); onVerify(); return true; }
+    if (input.toLowerCase() === "o" && filePath && onOpenExternal) {
       void onOpenExternal(filePath)
         .then(() => setNotice(`Opened ${basename(filePath)} externally.`))
         .catch(err => setError(`Could not open externally: ${String(err)}`));
+      return true;
     }
-  }, { scope: "manager" });
+    return false;
+  }, { scope: commenting ? "composer" : "manager", priority: 60 });
 
   const renderRow = (row: PlanRow, index: number) => {
     const selected = bodyFocused && index === rowIndex;

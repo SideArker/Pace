@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Box, Text } from "ink";
-import { useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { matchesKeybinding, useFocusScope, useIsModalTrapped, useScopedInput } from "../ui/input/index.js";
 import { PasswordInput } from "@inkjs/ui";
 import { COLOR_SCHEMES, ColorSchemeContext, getTheme } from "../shared/colors.js";
 import { parseKeyFormat } from "../core/system/keys.js";
@@ -38,12 +38,13 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
   const keyAvailable = hasRoutingKey || !!apiKey;
   const { start, end } = menuWindow(choices.length, index, Math.max(1, Math.min(5, height - 7)));
 
+  const modalTrapped = useIsModalTrapped();
   useFocusScope("setup");
   useScopedInput((input, key) => {
-    if (pending.current) return;
-    if (key.escape || (key.ctrl && input === "c")) { onCancel(); return; }
-    if (step === 2 && key.ctrl && input === "b") {
-      setStep(1); setIndex(selectedIndex(1, draft)); setError(undefined); return;
+    if (pending.current) return false;
+    if (matchesKeybinding("setup.cancel", input, key)) { onCancel(); return true; }
+    if (step === 2 && matchesKeybinding("setup.back", input, key)) {
+      setStep(1); setIndex(selectedIndex(1, draft)); setError(undefined); return true;
     }
     if (step === 2) return;
     if (key.leftArrow && step > -1) {
@@ -78,7 +79,7 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
   return <ColorSchemeContext value={scheme ?? "default"}><PanelFrame width={width} height={height}
     actions={<>
       {error ? <Text color={theme.error}>{error}</Text> : null}
-      {step === 2 ? <Box height={1} overflow="hidden"><PasswordInput placeholder={apiKey ? "Enter to keep staged key" : hasRoutingKey ? "Enter to keep existing key" : "Enter to skip"}
+      {step === 2 ? <Box height={1} overflow="hidden"><PasswordInput isDisabled={modalTrapped} placeholder={apiKey ? "Enter to keep staged key" : hasRoutingKey ? "Enter to keep existing key" : "Enter to skip"}
         onSubmit={raw => {
           const value = raw.trim();
           if (value && parseKeyFormat(value) === "unknown") {

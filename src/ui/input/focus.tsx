@@ -29,14 +29,18 @@ interface FocusScopeEntry {
   order: number;
 }
 
-interface FocusManagerContextValue {
+interface FocusActionsValue {
   registerHandler: (entry: Omit<HandlerEntry, "order">) => () => void;
   updateHandler: (entry: Omit<HandlerEntry, "order">) => void;
   pushScope: (id: string, region: FocusRegion) => void;
   popScope: (id: string) => void;
-  activeRegion: FocusRegion;
   setActiveRegion: (region: FocusRegion) => void;
   dispatchKey: (input: string, key: ScopedKey) => void;
+}
+
+interface FocusStateValue {
+  activeRegion: FocusRegion;
+  trapped: boolean;
 }
 
 const SCOPE_DEFAULT_PRIORITY: Record<KeybindingScope, number> = {
@@ -50,7 +54,8 @@ const SCOPE_DEFAULT_PRIORITY: Record<KeybindingScope, number> = {
   transcript: 30,
 };
 
-const FocusContext = createContext<FocusManagerContextValue | undefined>(undefined);
+const FocusActionsContext = createContext<FocusActionsValue | undefined>(undefined);
+const FocusStateContext = createContext<FocusStateValue | undefined>(undefined);
 
 export function FocusProvider({
   children,
@@ -71,13 +76,29 @@ export function FocusProvider({
   const internal_eventEmitter = stdinContext?.internal_eventEmitter;
   const [explicitRegion, setExplicitRegion] = useState<FocusRegion>(initialRegion);
   const [topStackedRegion, setTopStackedRegion] = useState<FocusRegion | undefined>(undefined);
+  const [trapped, setTrapped] = useState(false);
+
+  const explicitRegionRef = useRef<FocusRegion>(initialRegion);
+  const activeRegion = topStackedRegion ?? explicitRegion;
+  const activeRegionRef = useRef<FocusRegion>(activeRegion);
+  activeRegionRef.current = activeRegion;
+
   const handlersRef = useRef<HandlerEntry[]>([]);
   const scopeStackRef = useRef<FocusScopeEntry[]>([]);
   const orderCounterRef = useRef(0);
   const pendingFnKeyRef = useRef<Pick<ScopedKey, "f1" | "f6" | "fn"> | undefined>(undefined);
 
-  // Register on internal_eventEmitter BEFORE useInput below so raw F1/F6 escape
-  // sequences are captured right before Ink parses them and blanks `input`.
+  const syncTrappedState = () => {
+    const hasTrap = handlersRef.current.some(entry => entry.isActive && entry.trap);
+    setTrapped(prev => (prev === hasTrap ? prev : hasTrap));
+  };
+
+  /**
+   * Ink 7 parses ANSI F1-F12 sequences inside `parseKeypress` and blanks `input`
+   * (since function keys are in Ink's `nonAlphanumericKeys`) without exposing `.f1`/`.f6` on `Key`.
+   * Ink emits complete parsed input tokens on `internal_eventEmitter` ("input") synchronously
+   * before invoking `useInput` callbacks, so registering first captures F1-F12 for the next dispatch.
+   */
   useEffect(() => {
     if (!internal_eventEmitter || typeof internal_eventEmitter.on !== "function") return;
     const onRawInput = (data: unknown) => {
@@ -96,19 +117,22 @@ export function FocusProvider({
   const dispatchKey = (input: string, key: ScopedKey) => {
     const active = handlersRef.current.filter(entry => entry.isActive);
     if (!active.length) return;
-    const sorted = [...active].sort((a, b) => (b.priority - a.priority) || (a.order - b.order));
-    const trapped = sorted.filter(entry => entry.trap);
-    if (trapped.length) {
-      const highestPriority = trapped[0]!.priority;
-      const topTrapped = trapped
-        .filter(entry => entry.priority === highestPriority)
-        .sort((a, b) => b.order - a.order);
-      topTrapped[0]!.handler(input, key);
+
+    const trappedHandlers = active
+      .filter(entry => entry.trap)
+      .sort((a, b) => (b.priority - a.priority) || (b.order - a.order));
+    if (trappedHandlers.length) {
+      trappedHandlers[0]!.handler(input, key);
       return;
     }
+
+    const region = activeRegionRef.current;
+    const eligible = active.filter(
+      entry => entry.scope === region || entry.scope === "global",
+    );
+    const sorted = [...eligible].sort((a, b) => (b.priority - a.priority) || (a.order - b.order));
     for (const entry of sorted) {
-      const handled = entry.handler(input, key);
-      if (handled === true) return;
+      if (entry.handler(input, key) === true) return;
     }
   };
 
@@ -119,55 +143,89 @@ export function FocusProvider({
     dispatchKey(input, scopedKey);
   });
 
-  const value = useMemo<FocusManagerContextValue>(() => ({
+  // Keep action callbacks identity-stable so focus transitions never churn handler registrations.
+  const actions = useMemo<FocusActionsValue>(() => ({
     registerHandler: (entry) => {
       const fullEntry: HandlerEntry = { ...entry, order: ++orderCounterRef.current };
       handlersRef.current = [...handlersRef.current.filter(item => item.id !== entry.id), fullEntry];
+      syncTrappedState();
       return () => {
         handlersRef.current = handlersRef.current.filter(item => item.id !== entry.id);
+        syncTrappedState();
       };
     },
     updateHandler: (entry) => {
       const index = handlersRef.current.findIndex(item => item.id === entry.id);
       if (index === -1) {
         handlersRef.current = [...handlersRef.current, { ...entry, order: ++orderCounterRef.current }];
-        return;
+      } else {
+        const existing = handlersRef.current[index]!;
+        handlersRef.current[index] = { ...entry, order: existing.order };
       }
-      const existing = handlersRef.current[index]!;
-      handlersRef.current[index] = { ...entry, order: existing.order };
+      syncTrappedState();
     },
     pushScope: (id, region) => {
       const next = [...scopeStackRef.current.filter(item => item.id !== id), { id, region, order: ++orderCounterRef.current }];
       scopeStackRef.current = next;
-      setTopStackedRegion(next[next.length - 1]?.region);
+      const top = next[next.length - 1]?.region;
+      activeRegionRef.current = top ?? explicitRegionRef.current;
+      setTopStackedRegion(top);
     },
     popScope: (id) => {
       const next = scopeStackRef.current.filter(item => item.id !== id);
       scopeStackRef.current = next;
-      setTopStackedRegion(next[next.length - 1]?.region);
+      const top = next[next.length - 1]?.region;
+      activeRegionRef.current = top ?? explicitRegionRef.current;
+      setTopStackedRegion(top);
     },
-    activeRegion: topStackedRegion ?? explicitRegion,
-    setActiveRegion: setExplicitRegion,
+    setActiveRegion: (region) => {
+      explicitRegionRef.current = region;
+      if (!scopeStackRef.current.length) activeRegionRef.current = region;
+      setExplicitRegion(region);
+    },
     dispatchKey,
-  }), [topStackedRegion, explicitRegion]);
+  }), []);
 
-  return <FocusContext.Provider value={value}>{children}</FocusContext.Provider>;
+  const stateValue = useMemo<FocusStateValue>(
+    () => ({ activeRegion, trapped }),
+    [activeRegion, trapped],
+  );
+
+  return (
+    <FocusActionsContext.Provider value={actions}>
+      <FocusStateContext.Provider value={stateValue}>
+        {children}
+      </FocusStateContext.Provider>
+    </FocusActionsContext.Provider>
+  );
 }
 
 export function useFocusManager() {
-  return useContext(FocusContext);
+  const actions = useContext(FocusActionsContext);
+  const state = useContext(FocusStateContext);
+  if (!actions || !state) return undefined;
+  return {
+    activeRegion: state.activeRegion,
+    trapped: state.trapped,
+    setActiveRegion: actions.setActiveRegion,
+    dispatchKey: actions.dispatchKey,
+  };
+}
+
+export function useIsModalTrapped(): boolean {
+  return useContext(FocusStateContext)?.trapped ?? false;
 }
 
 export function useFocusScope(region: FocusRegion, active = true) {
   const id = useId();
-  const focus = useContext(FocusContext);
+  const actions = useContext(FocusActionsContext);
   useEffect(() => {
-    if (!focus || !active) return;
-    focus.pushScope(id, region);
+    if (!actions || !active) return;
+    actions.pushScope(id, region);
     return () => {
-      focus.popScope(id);
+      actions.popScope(id);
     };
-  }, [focus, id, region, active]);
+  }, [actions, id, region, active]);
 }
 
 /**
@@ -178,7 +236,7 @@ export function useScopedInput(
   handler: ScopedInputHandler,
   options: ScopedInputOptions = {},
 ): void {
-  const focus = useContext(FocusContext);
+  const actions = useContext(FocusActionsContext);
   const id = useId();
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
@@ -189,8 +247,8 @@ export function useScopedInput(
   const trap = options.trap ?? false;
 
   useEffect(() => {
-    if (!focus) return;
-    return focus.registerHandler({
+    if (!actions) return;
+    return actions.registerHandler({
       id,
       handler: (input, key) => handlerRef.current(input, key),
       isActive,
@@ -198,11 +256,11 @@ export function useScopedInput(
       priority,
       trap,
     });
-  }, [focus, id]);
+  }, [actions, id]);
 
   useEffect(() => {
-    if (!focus) return;
-    focus.updateHandler({
+    if (!actions) return;
+    actions.updateHandler({
       id,
       handler: (input, key) => handlerRef.current(input, key),
       isActive,
@@ -210,12 +268,12 @@ export function useScopedInput(
       priority,
       trap,
     });
-  }, [focus, id, isActive, scope, priority, trap]);
+  }, [actions, id, isActive, scope, priority, trap]);
 
   useInput(
     (input, key) => {
       handlerRef.current(input, key);
     },
-    { isActive: !focus && isActive },
+    { isActive: !actions && isActive },
   );
 }

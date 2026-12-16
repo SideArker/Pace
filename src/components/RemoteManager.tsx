@@ -2,7 +2,7 @@ import { terminalLayout } from "./layout.js";
 import { useTheme } from "../shared/colors.js";
 import { useEffect, useMemo, useState } from 'react';
 import { Box, Text } from 'ink';
-import { useFocusScope, useScopedInput } from '../ui/input/index.js';
+import { matchesKeybinding, useFocusScope, useScopedInput } from '../ui/input/index.js';
 import { stripVTControlCharacters } from 'node:util';
 import stringWidth from 'string-width';
 import qrcode from 'qrcode-terminal';
@@ -64,23 +64,24 @@ export function RemoteManager({ width, height, status, logs, pairing, conflict, 
   const busy = status === 'Starting…' || status === 'Stopping…';
   useFocusScope('manager');
   useScopedInput((input, key) => {
-    if (key.escape || (key.ctrl && input === 'c')) { onClose(); return; }
+    if (matchesKeybinding('manager.close', input, key)) { onClose(); return true; }
     if (conflict) {
-      if (key.upArrow || key.downArrow || key.tab) setOverride(value => !value);
-      if (key.return) { if (override) void onStart(conflict); else onClose(); }
-      return;
+      if (key.upArrow || key.downArrow || key.tab) { setOverride(value => !value); return true; }
+      if (key.return) { if (override) void onStart(conflict); else onClose(); return true; }
+      return false;
     }
-    if (busy) return;
-    if (input === 's') { void onStop(); return; }
-    if (input === 'r') { void onStart(); return; }
-    if (input === 'p') { onPair(); return; }
-    if (input === 'l') { setShowLogs(value => !value); return; }
-    if (key.home) setTop(0);
-    if (key.end) setTop(undefined);
-    if (key.upArrow || key.pageUp) setTop(Math.max(0, start - (key.pageUp ? page : 1)));
+    if (busy) return false;
+    if (input === 's') { void onStop(); return true; }
+    if (input === 'r') { void onStart(); return true; }
+    if (input === 'p') { onPair(); return true; }
+    if (input === 'l') { setShowLogs(value => !value); return true; }
+    if (key.home) { setTop(0); return true; }
+    if (key.end) { setTop(undefined); return true; }
+    if (key.upArrow || key.pageUp) { setTop(Math.max(0, start - (key.pageUp ? page : 1))); return true; }
     if (key.downArrow || key.pageDown) {
-      const next = start + (key.pageDown ? page : 1); setTop(next >= lastTop ? undefined : next);
+      const next = start + (key.pageDown ? page : 1); setTop(next >= lastTop ? undefined : next); return true;
     }
+    return false;
   }, { scope: 'manager' });
   return <Box flexDirection="column" width={width} height={height} paddingX={1} overflowY="hidden">
     <Text bold color={theme.accent} wrap="truncate-end">Remote host</Text>

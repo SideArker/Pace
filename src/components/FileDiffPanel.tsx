@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
-import { useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { FileEdits, fileTurnActive, type ConversationEdits, type ConversationFileEdit } from "../core/file-edits.js";
 import { reviewFileHistory, undoFileReview } from "../core/file-history.js";
 import type { PaceStore } from "../core/sessions.js";
@@ -135,21 +135,21 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
   };
   useFocusScope("manager");
   useScopedInput((input, key) => {
-    if (changing.current) return;
+    if (changing.current) return false;
     if (commenting) {
-      if (key.escape) setCommentTarget(undefined);
-      return;
+      if (key.escape) { setCommentTarget(undefined); return true; }
+      return false;
     }
-    if (key.rightArrow) { onClose(); return; }
+    if (key.rightArrow) { onClose(); return true; }
     if (confirmation) {
       if (key.escape || input.toLowerCase() === "n") setConfirmation(undefined);
       else if (input.toLowerCase() === "y") void change(confirmation, true);
-      return;
+      return true;
     }
-    if (key.escape || (key.ctrl && input === "c")) { onClose(); return; }
-    if (diffFocused && (key.leftArrow || key.tab)) { setDiffFocused(false); return; }
-    if (!diffFocused && (key.return || input === " ")) { focusDiff(); return; }
-    if (diffFocused && key.return) { startComment(); return; }
+    if (matchesKeybinding("manager.close", input, key)) { onClose(); return true; }
+    if (diffFocused && (key.leftArrow || key.tab)) { setDiffFocused(false); return true; }
+    if (!diffFocused && (key.return || input === " ")) { focusDiff(); return true; }
+    if (diffFocused && key.return) { startComment(); return true; }
     if (key.upArrow || key.downArrow || key.tab || key.pageDown || key.pageUp || (diffFocused && input === " ")) {
       const page = key.pageDown || key.pageUp || input === " ";
       const direction = key.upArrow || key.pageUp || (key.tab && key.shift) ? -1 : 1;
@@ -163,17 +163,25 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
         const count = record?.changes.length ?? 0;
         if (count) setFileIndex(value => (value + direction + count) % count);
       }
-      return;
+      return true;
     }
-    if (key.ctrl || key.meta) return;
-    if (input.toLowerCase() === "c") { startComment(); return; }
-    if (input.toLowerCase() === "u") { void change("undo"); return; }
-    if (input.toLowerCase() === "a" || input.toLowerCase() === "r") {
-      const decision = input.toLowerCase() === "a" ? "accepted" : "rejected";
-      if ((key.shift || input === input.toUpperCase()) && file && !locked()) setConfirmation(decision);
-      else void change(decision);
+    if (key.ctrl || key.meta) return false;
+    if (matchesKeybinding("manager.comment", input, key)) { startComment(); return true; }
+    if (matchesKeybinding("manager.diffUndo", input, key)) { void change("undo"); return true; }
+    if (matchesKeybinding("manager.diffAcceptAll", input, key)) {
+      if (file && !locked()) setConfirmation("accepted");
+      else void change("accepted");
+      return true;
     }
-  }, { scope: "manager" });
+    if (matchesKeybinding("manager.diffRejectAll", input, key)) {
+      if (file && !locked()) setConfirmation("rejected");
+      else void change("rejected");
+      return true;
+    }
+    if (matchesKeybinding("manager.diffAccept", input, key)) { void change("accepted"); return true; }
+    if (matchesKeybinding("manager.diffReject", input, key)) { void change("rejected"); return true; }
+    return false;
+  }, { scope: commenting ? "composer" : "manager", priority: 60 });
 
   const start = Math.max(0, Math.min(fileIndex - Math.floor(patchRows / 2), (record?.changes.length ?? 0) - patchRows));
   const sidebarWidth = Math.max(1, Math.floor((width - 2) * 0.18));

@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import {
   DEFAULT_KEYBINDINGS,
   KEYBINDING_SCOPE_LABELS,
+  keybindingLabel,
   matchesKeybinding,
   searchKeybindings,
   useFocusScope,
@@ -118,7 +119,7 @@ export function ShortcutHelpModal({
         setScrollOffset(0);
         return true;
       }
-      if (!key.ctrl && !key.meta && !key.return && !key.escape && !key.tab && input) {
+      if (!key.ctrl && !key.meta && !key.return && !key.escape && !key.tab && !key.f1 && !key.f6 && !key.fn && input) {
         setQuery(prev => prev + input);
         setScrollOffset(0);
         return true;

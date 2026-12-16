@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Text } from 'ink';
-import { useFocusScope, useScopedInput } from '../ui/input/index.js';
+import { matchesKeybinding, useFocusScope, useScopedInput } from '../ui/input/index.js';
 import { basename } from 'node:path';
 import { useTheme } from '../shared/colors.js';
 import { rulesService, type RuleFile } from '../core/rules.js';
@@ -43,12 +43,15 @@ export function RulesManager({ project, width, height, onClose, onMemory, onNewC
   };
   useFocusScope('manager');
   useScopedInput((input, key) => {
-    if (busy) return;
-    if (key.escape) { if (editing) { setEditing(undefined); setError(''); } else onClose(); return; }
-    if (editing) { if (key.ctrl && input === 's') void save(); return; }
-    if (key.ctrl && input === 'c') { onClose(); return; }
-    if (key.upArrow || key.downArrow || key.tab) { setIndex(value => (value + (key.upArrow || key.shift ? -1 : 1) + choices.length) % choices.length); setError(''); return; }
-    if (!key.return) return;
+    if (busy) return false;
+    if (key.escape) { if (editing) { setEditing(undefined); setError(''); } else onClose(); return true; }
+    if (editing) {
+      if (matchesKeybinding('manager.save', input, key)) { void save(); return true; }
+      return false;
+    }
+    if (matchesKeybinding('manager.close', input, key)) { onClose(); return true; }
+    if (key.upArrow || key.downArrow || key.tab) { setIndex(value => (value + (key.upArrow || key.shift ? -1 : 1) + choices.length) % choices.length); setError(''); return true; }
+    if (!key.return) return false;
     if (selected) {
       if (selected.error) setError(selected.error);
       else { setEditing(selected); setDraft(selected.content ?? ''); setMessage(''); }
@@ -57,7 +60,8 @@ export function RulesManager({ project, width, height, onClose, onMemory, onNewC
       setBusy(true);
       void onNewConversation().catch(failure => { if (mounted.current) setError(String(failure)); }).finally(() => { if (mounted.current) setBusy(false); });
     } else onClose();
-  }, { scope: 'manager' });
+    return true;
+  }, { scope: editing ? 'composer' : 'manager', priority: 60 });
   const layout = terminalLayout(width, height), rows = Math.max(1, Math.min(5, layout.listRows));
   const compact = height < 16;
   const start = Math.max(0, index - rows + 1);

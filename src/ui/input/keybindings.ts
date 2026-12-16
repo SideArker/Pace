@@ -138,6 +138,14 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     category: "Planning",
     allowInTextInput: true,
   },
+  {
+    id: "plan.applyVerification",
+    scope: "global",
+    chords: [{ key: "a", label: "a" }],
+    label: "a (empty draft)",
+    description: "Apply fixes from finished plan verification",
+    category: "Planning",
+  },
 
   // Transcript
   {
@@ -295,41 +303,17 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
   {
     id: "review.approve",
     scope: "review",
-    chords: [{ key: "a", label: "a" }],
-    label: "a / y",
-    description: "Approve current command or apply verification fixes",
+    chords: [{ key: "y", label: "y" }],
+    label: "y / 1-9",
+    description: "Approve current command (or pick numbered option)",
     category: "Approvals & Questions",
   },
   {
-    id: "review.reject",
+    id: "review.decline",
     scope: "review",
-    chords: [{ key: "r", label: "r" }],
-    label: "r / n",
-    description: "Reject current approval request",
-    category: "Approvals & Questions",
-  },
-  {
-    id: "review.denyRule",
-    scope: "review",
-    chords: [{ key: "u", label: "u" }],
-    label: "u",
-    description: "Deny and save rule for matching actions",
-    category: "Approvals & Questions",
-  },
-  {
-    id: "review.approveAll",
-    scope: "review",
-    chords: [{ key: "a", shift: true, label: "Shift+A" }],
-    label: "Shift+A",
-    description: "Allow remaining actions for this command",
-    category: "Approvals & Questions",
-  },
-  {
-    id: "review.rejectAll",
-    scope: "review",
-    chords: [{ key: "r", shift: true, label: "Shift+R" }],
-    label: "Shift+R",
-    description: "Deny remaining actions for this command",
+    chords: [{ key: "n", label: "n" }],
+    label: "n",
+    description: "Decline current approval request",
     category: "Approvals & Questions",
   },
   {
@@ -337,7 +321,15 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     scope: "review",
     chords: [{ key: "tab", shift: true, label: "Shift+Tab" }],
     label: "Shift+Tab",
-    description: "Switch focus to background pending questions/approvals",
+    description: "Switch focus to background pending questions",
+    category: "Approvals & Questions",
+  },
+  {
+    id: "review.switchApproval",
+    scope: "review",
+    chords: [{ key: "down", label: "↓" }],
+    label: "↓",
+    description: "Move focus to conversation dock during approval",
     category: "Approvals & Questions",
   },
 
@@ -345,8 +337,11 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
   {
     id: "modal.close",
     scope: "modal",
-    chords: [{ key: "escape", label: "Esc" }],
-    label: "Esc",
+    chords: [
+      { key: "escape", label: "Esc" },
+      { key: "c", ctrl: true, label: "Ctrl+C" },
+    ],
+    label: "Esc / Ctrl+C",
     description: "Close active modal or menu and restore focus",
     category: "Modals & Menus",
   },
@@ -369,13 +364,16 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
   {
     id: "modal.scopeCycle",
     scope: "modal",
-    chords: [{ key: "tab", label: "Tab" }],
+    chords: [
+      { key: "tab", label: "Tab" },
+      { key: "tab", shift: true, label: "Shift+Tab" },
+    ],
     label: "Tab",
     description: "Cycle scope filter in shortcut help",
     category: "Modals & Menus",
   },
 
-  // Full-screen managers
+  // Full-screen managers (Diff, Plan reader, Rules, Theme, MCP, Memory, Remote, Benchmark)
   {
     id: "manager.close",
     scope: "manager",
@@ -401,6 +399,62 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     chords: [{ key: "c", label: "c" }],
     label: "c",
     description: "Attach inline comment in Diff or Plan reader",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.diffAccept",
+    scope: "manager",
+    chords: [{ key: "a", label: "a" }],
+    label: "a",
+    description: "Accept current file change in Diff review",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.diffReject",
+    scope: "manager",
+    chords: [{ key: "r", label: "r" }],
+    label: "r",
+    description: "Reject current file change in Diff review",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.diffAcceptAll",
+    scope: "manager",
+    chords: [{ key: "a", shift: true, label: "Shift+A" }],
+    label: "Shift+A",
+    description: "Accept all pending changes for the selected file",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.diffRejectAll",
+    scope: "manager",
+    chords: [{ key: "r", shift: true, label: "Shift+R" }],
+    label: "Shift+R",
+    description: "Reject all pending changes for the selected file",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.diffUndo",
+    scope: "manager",
+    chords: [{ key: "u", label: "u" }],
+    label: "u",
+    description: "Undo last review decision in Diff review",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.planExecute",
+    scope: "manager",
+    chords: [{ key: "e", label: "e" }],
+    label: "e",
+    description: "Execute plan from Plan reader",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.planVerify",
+    scope: "manager",
+    chords: [{ key: "v", label: "v" }],
+    label: "v",
+    description: "Verify plan from Plan reader",
     category: "Full-Screen Managers",
   },
 
@@ -487,6 +541,17 @@ export function parseRawFunctionKey(data: string): Pick<ScopedKey, "f1" | "f6" |
   return undefined;
 }
 
+function normalizeControlLetter(input: string, key: ScopedKey): string {
+  // Some terminals/mocks deliver Ctrl+A..Z as raw ASCII 0x01..0x1A alongside key.ctrl.
+  if (key.ctrl && input.length === 1) {
+    const code = input.charCodeAt(0);
+    if (code >= 1 && code <= 26) {
+      return String.fromCharCode(96 + code);
+    }
+  }
+  return input.toLowerCase();
+}
+
 export function matchesKeyChord(input: string, key: ScopedKey, chord: KeyChord): boolean {
   if (Boolean(chord.ctrl) !== Boolean(key.ctrl)) return false;
   if (Boolean(chord.meta) !== Boolean(key.meta)) return false;
@@ -508,7 +573,7 @@ export function matchesKeyChord(input: string, key: ScopedKey, chord: KeyChord):
   if (target === "end") return Boolean(key.end);
   if (target === "pageup") return Boolean(key.pageUp);
   if (target === "pagedown") return Boolean(key.pageDown);
-  return input.toLowerCase() === target;
+  return normalizeControlLetter(input, key) === target;
 }
 
 export function matchesKeybinding(
@@ -520,6 +585,13 @@ export function matchesKeybinding(
   const def = bindings.find(item => item.id === id);
   if (!def) return false;
   return def.chords.some(chord => matchesKeyChord(input, key, chord));
+}
+
+export function keybindingLabel(
+  id: string,
+  bindings: readonly KeybindingDefinition[] = DEFAULT_KEYBINDINGS,
+): string {
+  return bindings.find(item => item.id === id)?.label ?? "";
 }
 
 export function keybindingsForScope(
