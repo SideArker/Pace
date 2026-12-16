@@ -418,8 +418,8 @@ export async function migrateCodexMcpServers(options: {
     warnings: [...warnings],
   };
 
-  // Serialize existence check + imports under the same per-server transaction boundary.
-  const initialRegistry = await withMcpLock(options.baseDir, () => loadMcpRegistry(options.baseDir));
+  // Check existing Pace registry under lock before per-server transactions (no nested lock).
+  const initialRegistry = await loadMcpRegistry(options.baseDir);
   const existing = new Set(initialRegistry.servers.map(s => s.name.toLowerCase()));
 
   for (const entry of entries) {

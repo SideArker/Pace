@@ -150,11 +150,12 @@ export function AppView({ model }: { model: AppController }) {
         .map(setup => [setup.agent, setup.mcpCapabilities!]),
     );
     return <McpManager
-      key={session.projectPath}
+      key={`${session.id}:${session.projectPath}`}
       project={session.projectPath}
+      sessionId={session.id}
       initialAgent={session.route.agent === "agy" ? "agy" : "codex"}
       capabilitiesByAgent={capabilitiesByAgent}
-      sessionMcpByAgent={model.sessionMcpByAgent}
+      sessionMcp={model.sessionMcpBySession[session.id]}
       width={terminalColumns}
       height={Math.max(1, terminalRows - 1)}
       onClose={() => { setMcpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}

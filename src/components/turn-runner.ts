@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AcpConnectionState, AgentAuthState } from "../shared/acp-contracts.js";
+import type { McpSessionAttachment } from "../core/mcp/types.js";
 import type { Config, Route, Session, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
 import { AgentRunError } from "../core/agent.js";
 import type { AgentRunner, Progress } from "../core/agent.js";
@@ -86,7 +87,7 @@ export function createTurnRunner({
   readLimits?: (agent?: AcpAgent, project?: string) => Promise<UsageLimits | undefined>;
   onAuthUpdate?: (sessionId: string, auth: { state: AgentAuthState; accounts: AuthAccount[] }) => void;
   onConnectionUpdate?: (sessionId: string, connection: { state: AcpConnectionState; detail?: string }) => void;
-  onMcpSessionUpdate?: (agent: "codex" | "agy", servers: string[]) => void;
+  onMcpSessionUpdate?: (sessionId: string, agent: "codex" | "agy", attachment: McpSessionAttachment) => void;
 }) {
   const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation): Promise<boolean> => {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
@@ -189,7 +190,13 @@ export function createTurnRunner({
             setStatusFor(sessionId, `Agent authentication: ${authState}${progress.accounts.length ? ` — ${progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ")}` : ""}`);
           }
           if (progress.kind === "mcpSession") {
-            onMcpSessionUpdate?.(progress.agent, progress.servers);
+            onMcpSessionUpdate?.(sessionId, progress.agent, {
+              sessionId,
+              agent: progress.agent,
+              lifecycle: progress.lifecycle,
+              servers: progress.servers,
+              updatedAt: new Date().toISOString(),
+            });
           }
           if (progress.kind === "connection") {
             const label = formatConnectionStatus(progress.state, progress.detail, progress.attempt, progress.maxAttempts);

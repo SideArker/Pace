@@ -3,7 +3,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { render } from 'ink';
 import { afterEach, expect, it, vi } from 'vitest';
 import { McpManager, type McpManagerService } from '../src/components/McpManager.js';
-import type { McpAgentCapabilities, McpServerView } from '../src/core/mcp/index.js';
+import type { McpAgentCapabilities, McpServerView, McpSessionAttachment } from '../src/core/mcp/index.js';
 import type { AgentName } from '../src/shared/usage.js';
 
 class Output extends Writable {
@@ -39,14 +39,15 @@ async function manager(
   width = 100,
   height = 34,
   extra?: Partial<McpManagerService> & {
+    sessionId?: string;
     capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
-    sessionMcpByAgent?: Partial<Record<AgentName, readonly string[]>>;
+    sessionMcp?: Partial<Record<AgentName, McpSessionAttachment>>;
   },
 ) {
   let currentServers = servers;
   const list = vi.fn(async (_project: string, _signal?: AbortSignal, verifications?: ReadonlyMap<string, any>) =>
     currentServers.map(s => {
-      const ver = verifications?.get(s.name);
+      const ver = verifications?.get(s.name) ?? (s.verification.status !== 'not_verified' ? s.verification : undefined);
       if (ver && (!ver.fingerprint || ver.fingerprint === s.fingerprint)) return { ...s, verification: ver };
       return { ...s, verification: { status: 'not_verified' as const } };
     }),
@@ -61,14 +62,15 @@ async function manager(
   const instance = render(
     <McpManager
       project="/project"
+      sessionId={extra?.sessionId}
       capabilitiesByAgent={extra?.capabilitiesByAgent}
-      sessionMcpByAgent={extra?.sessionMcpByAgent}
+      sessionMcp={extra?.sessionMcp}
       width={width}
       height={height}
       onClose={onClose}
       service={service}
     />,
-    { stdin, stdout, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, maxFps: 1000 },
+    { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
   );
   instances.push(instance);
   const settle = async () => { await new Promise(resolve => setTimeout(resolve, 10)); await instance.waitUntilRenderFlush(); };
@@ -149,7 +151,7 @@ it('rejects duplicate and reserved names and allows cancelling setup without cha
   expect(ui.onClose).toHaveBeenCalledOnce();
 });
 
-it('distinguishes configured, verified independently, available in session, auth-required, and invalidates verification on edit', async () => {
+it('distinguishes configured, verified independently, attached (unverified), verified available, auth-required, and invalidates verification on edit', async () => {
   const testFn = vi.fn(async () => ({
     status: 'verified_independent' as const,
     tools: ['pace_echo'],
@@ -157,26 +159,39 @@ it('distinguishes configured, verified independently, available in session, auth
   }));
   const ui = await manager([
     view({ name: 'existing', transport: { type: 'http', url: 'https://a.example.com/mcp' } }),
+    view({ name: 'verified-live', verification: { status: 'verified_in_session', fingerprint: 'fp-verified-live-v1' } }),
     view({ name: 'needs-auth', transport: { type: 'http', url: 'https://b.example.com/mcp' }, authStatus: 'oauth_expired' }),
-  ], 100, 34, {
+  ], 140, 34, {
+    sessionId: 'sess-1',
     test: testFn,
     capabilitiesByAgent: { codex: { http: true, sse: false }, agy: { http: true, sse: false } },
-    sessionMcpByAgent: { codex: ['existing'] },
+    sessionMcp: {
+      codex: {
+        sessionId: 'sess-1',
+        agent: 'codex',
+        lifecycle: 'active',
+        servers: [{ name: 'existing', fingerprint: 'fp-existing-v1' }],
+        updatedAt: '2026-12-16T00:00:00Z',
+      },
+    },
   });
 
-  // Initial list shows available in session for existing, auth required (expired) for needs-auth!
-  expect(ui.frame()).toContain('available in session');
+  // Passing ACP descriptors is honestly labeled attached (tools unverified), distinct from verified_in_session!
+  expect(ui.frame()).toContain('attached to active session (tools unverified)');
+  expect(ui.frame()).not.toContain('existing · http · enabled · pace/global · available in session');
+  expect(ui.frame()).toContain('verified available in session');
   expect(ui.frame()).toContain('auth required (expired)');
 
-  // Test existing -> verified independently
+  // Test existing -> verified independently alongside session attachment
   await ui.send('\r'); // Open actions for existing
   await ui.send('\r'); // Test connection (index 0)
   expect(testFn).toHaveBeenCalledWith('existing', expect.objectContaining({ signal: expect.any(AbortSignal) }));
   expect(ui.frame()).toContain('verified independently (1 tools)');
 
-  // Edit existing URL -> calls edit command AND invalidates cached verification!
+  // Edit existing URL -> calls edit command AND invalidates BOTH verification AND session attachment!
   ui.setServers([
     view({ name: 'existing', transport: { type: 'http', url: 'https://c.example.com/mcp' }, fingerprint: 'fp-existing-v2' }),
+    view({ name: 'verified-live', verification: { status: 'verified_in_session', fingerprint: 'fp-verified-live-v1' } }),
     view({ name: 'needs-auth', transport: { type: 'http', url: 'https://b.example.com/mcp' }, authStatus: 'oauth_expired' }),
   ]);
   await ui.send('\r'); // Open actions for existing
@@ -185,6 +200,23 @@ it('distinguishes configured, verified independently, available in session, auth
   await ui.field('https://c.example.com/mcp');
   expect(ui.run.mock.calls[0]?.[0]).toEqual(['edit', 'existing', '--url', 'https://c.example.com/mcp']);
   expect(ui.frame()).not.toContain('verified independently');
+  expect(ui.frame()).toContain('session attachment stale (config changed)');
+
+  // Opening a different session (sess-2) MUST NOT show sess-1's attached status!
+  const otherSessionUi = await manager([view({ name: 'existing' })], 100, 34, {
+    sessionId: 'sess-2',
+    sessionMcp: {
+      codex: {
+        sessionId: 'sess-1',
+        agent: 'codex',
+        lifecycle: 'completed',
+        servers: [{ name: 'existing', fingerprint: 'fp-existing-v1' }],
+        updatedAt: '2026-12-16T00:00:00Z',
+      },
+    },
+  });
+  expect(otherSessionUi.frame()).toContain('configured');
+  expect(otherSessionUi.frame()).not.toContain('attached');
 
   // Switch agent view to AGY and confirm removal requires explicit confirmation
   await ui.send('\x1b[C');

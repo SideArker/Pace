@@ -10,6 +10,7 @@ import { AgentRunError, SteeringNotInjectedError } from "../core/agent.js";
 import { buildAcpFailureMetadata, classifyAcpError, hasPositiveNotExecutedEvidence, recoveryDelayMs, resolveAcpResiliencePolicy, type AcpResiliencePolicy } from "../core/acp-resilience.js";
 import { getSharedNetworkMonitor, type NetworkEventKind, type NetworkMonitorLike } from "../core/network/index.js";
 import { mergeAcpState, type AcpConnectionState, type AcpFailureMetadata, type AcpReconciliationState, type AcpSessionState } from "../shared/acp-contracts.js";
+import type { McpSessionServerEntry } from "../core/mcp/types.js";
 import type { AgentIdentity, Route, Usage } from "../shared/types.js";
 import { isRecord } from "../shared/config.js";
 import { artifactPrompt } from "../core/system/artifacts.js";
@@ -174,6 +175,7 @@ export class AcpRunner implements AgentRunner {
         const merged = mergeAcpState(priorState, replayDelta, { removedPlanIds: removed });
         await onProgress({ kind: "acpState", sessionId, state: merged, ...(removed ? { removedPlanIds: removed } : {}), merge: true });
       }
+      await onProgress({ kind: "mcpSession", sessionId, agent: this.identity.agent as AcpAgent, lifecycle: "reloaded", servers: externalMcp.entries });
       if (init.agentCapabilities?.sessionCapabilities?.close) {
         await req(connection.agent.request(methods.agent.session.close, { sessionId })).catch(() => {});
       }
@@ -242,6 +244,15 @@ export class AcpRunner implements AgentRunner {
         continue;
       }
       const meta = outcome.failure;
+      if (meta.interrupted && outcome.activeSessionId) {
+        await onProgress({
+          kind: "mcpSession",
+          sessionId: outcome.activeSessionId,
+          agent: this.identity.agent as AcpAgent,
+          lifecycle: "interrupted",
+          servers: outcome.attachedMcp ?? [],
+        });
+      }
       if (meta.interrupted && outcome.activeSessionId && outcome.supportsLoadSession && !signal?.aborted && meta.kind !== "auth_required") {
         await onProgress({ kind: "connection", state: "reconnecting", detail: "Reloading ACP session state after interruption…" });
         const rec = await this.reconcileSession(outcome.activeSessionId, project, onProgress, signal, outcome.priorSessionState);
@@ -291,6 +302,7 @@ export class AcpRunner implements AgentRunner {
         activeSessionId?: string;
         supportsLoadSession: boolean;
         priorSessionState?: AcpSessionState;
+        attachedMcp?: McpSessionServerEntry[];
       }
   > {
     let prompt = rawPrompt;
@@ -317,6 +329,7 @@ export class AcpRunner implements AgentRunner {
     let processExited = false;
     let authRequired = false;
     let agySteered = false;
+    let attachedMcp: McpSessionServerEntry[] = [];
     let connectionState: AcpConnectionState = "connected";
     let lastProgressAt = Date.now();
     let networkAlert: { kind: NetworkEventKind; confirmed: boolean; at: number } | undefined;
@@ -943,7 +956,8 @@ export class AcpRunner implements AgentRunner {
         activeSessionId = state.sessionId;
       }
       if (!activeSessionId) throw new Error("ACP agent did not return a session ID");
-      await onProgress({ kind: "mcpSession", agent: this.identity.agent as AcpAgent, servers: externalMcp.servers.map(s => s.name) });
+      attachedMcp = externalMcp.entries;
+      await onProgress({ kind: "mcpSession", sessionId: activeSessionId, agent: this.identity.agent as AcpAgent, lifecycle: "active", servers: attachedMcp });
       for (const initial of initialUpdates.splice(0)) handleUpdate(initial);
       const initialState = sessionState(activeSessionId);
       initialState.configOptions ??= state.configOptions ?? [];
@@ -1028,6 +1042,7 @@ export class AcpRunner implements AgentRunner {
       const final = lastMessageId !== undefined ? messages.get(lastMessageId) ?? "" : "";
       settleMessage();
       await updateChain;
+      await onProgress({ kind: "mcpSession", sessionId: activeSessionId, agent: this.identity.agent as AcpAgent, lifecycle: "completed", servers: attachedMcp });
       return {
         ok: true,
         execution: { result: final, completed: true, agentSession: ref(activeSessionId), threadId: activeSessionId, turnId, stopReason, route: actualRoute, usage: agySteered ? undefined : usage, knownUsage: usage, usageComplete: !!usage && !agySteered, context },
@@ -1081,6 +1096,7 @@ export class AcpRunner implements AgentRunner {
         activeSessionId,
         supportsLoadSession,
         priorSessionState: activeSessionId && sessionStates.has(activeSessionId) ? structuredClone(sessionStates.get(activeSessionId)!) : undefined,
+        attachedMcp,
       };
     } finally {
       for (const item of elicitations.values()) if (!item.completed) {

@@ -258,17 +258,29 @@ it('wires Pace-managed MCP servers into ACP session/new, session/load, and recon
     return child;
   }, 2000, 4000, { streamIdleTimeoutMs: 50, streamStallKillMs: 110, reconcileTimeoutMs: 1000 });
 
-  await expect(runner.run('Test MCP wire', process.cwd(), { agent: 'codex', backend: 'acp', model: 'm1' }, undefined, () => {})).rejects.toMatchObject({
+  const mcpLifecycles: Array<{ sessionId: string; lifecycle: string; servers: string[] }> = [];
+  await expect(runner.run('Test MCP wire', process.cwd(), { agent: 'codex', backend: 'acp', model: 'm1' }, undefined, p => {
+    if (p.kind === 'mcpSession') mcpLifecycles.push({ sessionId: p.sessionId, lifecycle: p.lifecycle, servers: p.servers.map(s => s.name) });
+  })).rejects.toMatchObject({
     failure: { kind: 'stream_stall', reconciliation: 'session_reloaded' },
   });
   expect(seenMcp.new?.sort()).toEqual(['echo-stdio', 'remote-http']);
   expect(seenMcp.reconcile?.sort()).toEqual(['echo-stdio', 'remote-http']);
   expect(seenMcp.reconcile).not.toContain('pace_memory');
+  expect(mcpLifecycles.map(e => `${e.sessionId}:${e.lifecycle}`)).toEqual([
+    's-mcp-wire:active',
+    's-mcp-wire:interrupted',
+    's-mcp-wire:reloaded',
+  ]);
 
-  // Resumed session also receives external MCP servers cleanly.
-  const resumed = await runner.run('Resume turn', process.cwd(), { agent: 'codex', backend: 'acp', model: 'm1' }, 's-mcp-wire', () => {});
+  // Resumed session also receives external MCP servers cleanly and transitions active -> completed.
+  const resumedLifecycles: string[] = [];
+  const resumed = await runner.run('Resume turn', process.cwd(), { agent: 'codex', backend: 'acp', model: 'm1' }, 's-mcp-wire', p => {
+    if (p.kind === 'mcpSession') resumedLifecycles.push(`${p.sessionId}:${p.lifecycle}`);
+  });
   expect(resumed.completed).toBe(true);
   expect(seenMcp.resume?.sort()).toEqual(['echo-stdio', 'remote-http']);
+  expect(resumedLifecycles).toEqual(['s-mcp-wire:active', 's-mcp-wire:completed']);
 });
 
 it('enforces A06/A03 guard: zero native codex mcp or agy mcp CLI invocations remain in production sources', async () => {

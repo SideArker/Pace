@@ -122,6 +122,21 @@ export type McpServerView = {
   compatibility: Record<AgentName, McpAgentCompatibility>;
 };
 
+export type McpSessionLifecycle = "active" | "completed" | "interrupted" | "reloaded";
+
+export type McpSessionServerEntry = {
+  name: string;
+  fingerprint: string;
+};
+
+export type McpSessionAttachment = {
+  sessionId: string;
+  agent: AgentName;
+  lifecycle: McpSessionLifecycle;
+  servers: McpSessionServerEntry[];
+  updatedAt: string;
+};
+
 export type McpMigrationResult = {
   sourcePath: string;
   found: number;

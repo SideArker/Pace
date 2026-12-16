@@ -5,25 +5,29 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
+  McpStaleMutationError,
   McpStorageError,
   addMcpServer,
   clearMcpServerOAuth,
   getMcpServer,
   isCredentialCompatible,
   listMcpServerViews,
-  listUnmigratedCodexViews,
   loadMcpCredentials,
   loadMcpRegistry,
+  mcpConfigFingerprint,
+  mcpCredentialBinding,
   mcpCredentialsPath,
   mcpRegistryPath,
   migrateCodexMcpServers,
   parseCodexMcpToml,
+  readConsistentMcpSnapshot,
   redactMcpSecrets,
   removeMcpServer,
   resolveBoundCredential,
   setMcpServerCredentials,
   setMcpWriteHookForTesting,
   updateMcpServer,
+  withMcpLock,
 } from "../src/core/mcp/index.js";
 
 const dirs: string[] = [];
@@ -191,6 +195,22 @@ it("binds credentials to server identity + endpoint, invalidates them on URL/tra
   expect(redacted).not.toContain("super_secret_tok");
   expect(redacted).not.toContain("my-raw-secret");
   expect(redacted).not.toContain("tok_xyz123");
+
+  // Stale credential mutation bound to old ID or old endpoint is always rejected.
+  const recreatedBinding = mcpCredentialBinding(recreated);
+  await expect(setMcpServerCredentials(
+    "api-server",
+    { oauthTokens: { access_token: "wrong-id-tok", token_type: "Bearer" } },
+    base,
+    { expectedBinding: { ...recreatedBinding, serverId: created.id } },
+  )).rejects.toThrow(McpStaleMutationError);
+  await expect(setMcpServerCredentials(
+    "api-server",
+    { oauthTokens: { access_token: "wrong-url-tok", token_type: "Bearer" } },
+    base,
+    { expectedBinding: { ...recreatedBinding, endpoint: "https://api-a.example.com/mcp" } },
+  )).rejects.toThrow(McpStaleMutationError);
+  expect(mcpConfigFingerprint(recreated)).toContain(recreated.id);
 });
 
 it("serializes concurrent registry mutations, rolls back partial dual-file write failures, and never wipes corrupted files", async () => {
@@ -267,6 +287,93 @@ it("serializes concurrent registry mutations, rolls back partial dual-file write
   expect(await readFile(mcpCredentialsPath(base), "utf8")).toBe(corruptCreds);
 });
 
+it("never steals locks from active writers and recovers crash-consistently after SIGKILL between dual-file writes", async () => {
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-crash-"));
+  dirs.push(base);
+  const execFileAsync = promisify(execFile);
+  const tsxBin = resolve("node_modules/.bin/tsx");
+  const regModule = resolve("src/core/mcp/index.ts");
+
+  // 1. Live writer holds `.mcp.lock` for 350ms; a concurrent writer MUST wait rather than steal the lock.
+  const orderLog = join(base, "lock-order.log");
+  let notifyLocked!: () => void;
+  const childLocked = new Promise<void>(res => { notifyLocked = res; });
+  const { spawn } = await import("node:child_process");
+  const { appendFile } = await import("node:fs/promises");
+  const slowProc = spawn(tsxBin, [
+    "-e",
+    `import { appendFile } from "node:fs/promises";
+     import { withMcpLock } from ${JSON.stringify(regModule)};
+     withMcpLock(${JSON.stringify(base)}, async () => {
+       await appendFile(${JSON.stringify(orderLog)}, "slow:enter\\n");
+       console.log("LOCKED");
+       await new Promise(r => setTimeout(r, 350));
+       await appendFile(${JSON.stringify(orderLog)}, "slow:exit\\n");
+     }).then(() => process.exit(0))
+       .catch(e => { console.error(e); process.exit(1); });`,
+  ], { stdio: ["ignore", "pipe", "pipe"] });
+  let slowStderr = "";
+  slowProc.stdout.on("data", (chunk: Buffer) => {
+    if (chunk.toString().includes("LOCKED")) notifyLocked();
+  });
+  slowProc.stderr.on("data", (chunk: Buffer) => { slowStderr += chunk.toString(); });
+  const slowChild = new Promise<void>((res, rej) => {
+    slowProc.on("exit", code => {
+      if (code === 0) res();
+      else rej(new Error(`slow child exited ${code}: ${slowStderr}`));
+    });
+  });
+
+  // Start concurrent writer only once slowProc actually owns `.mcp.lock`.
+  await childLocked;
+  const fastWriter = withMcpLock(base, async () => {
+    await appendFile(orderLog, "fast:enter\n");
+    await appendFile(orderLog, "fast:exit\n");
+  });
+  await Promise.all([slowChild, fastWriter]);
+  const lines = (await readFile(orderLog, "utf8")).trim().split("\n");
+  expect(lines).toEqual(["slow:enter", "slow:exit", "fast:enter", "fast:exit"]);
+
+  // 2. Simulate process interruption (SIGKILL) halfway through a dual-file write (after credentials updated, before registry updated).
+  const initialReg = await loadMcpRegistry(base);
+  const serverB = {
+    id: "crash-srv-id",
+    name: "crash-srv",
+    enabled: true,
+    scope: "global" as const,
+    transport: { type: "stdio" as const, command: "/usr/bin/node", args: ["crash.mjs"], envKeys: ["CRASH_SEC"] },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const committedReg = JSON.stringify({ schemaVersion: 1, servers: [...initialReg.servers, serverB] }, null, 2) + "\n";
+  const committedCreds = JSON.stringify({
+    schemaVersion: 1,
+    credentials: {
+      [serverB.id]: {
+        binding: { serverId: serverB.id, transportType: "stdio", endpoint: "/usr/bin/node" },
+        envSecrets: { CRASH_SEC: "crash-secret-val" },
+      },
+    },
+  }, null, 2) + "\n";
+  // Write ONLY the committed WAL `.mcp-tx.json` and updated `mcp-credentials.json`, leaving `mcp.json` stale, plus a dead PID lock!
+  await writeFile(join(base, ".mcp-tx.json"), JSON.stringify({ schemaVersion: 1, reg: committedReg, creds: committedCreds }), { encoding: "utf8", mode: 0o600 });
+  await writeFile(mcpCredentialsPath(base), committedCreds, { encoding: "utf8", mode: 0o600 });
+  await writeFile(join(base, ".mcp.lock"), JSON.stringify({ pid: 99999999, host: (await import("node:os")).hostname(), nonce: "dead-nonce" }), { encoding: "utf8", mode: 0o600 });
+
+  // Concurrent readers & writers recover the dead lock + roll forward `.mcp-tx.json` cleanly without torn state!
+  const [snapA, snapB, addedAfter] = await Promise.all([
+    readConsistentMcpSnapshot(base),
+    listMcpServerViews({ baseDir: base }),
+    addMcpServer({ name: "post-crash", transport: { type: "http", url: "https://post.example.com/mcp" } }, base),
+  ]);
+  expect(addedAfter.name).toBe("post-crash");
+  expect(snapA.registry.servers.some(s => s.name === "crash-srv")).toBe(true);
+  expect(snapA.creds.credentials[serverB.id]?.envSecrets?.CRASH_SEC).toBe("crash-secret-val");
+  expect(snapB.some(v => v.name === "crash-srv")).toBe(true);
+  const finalReg = await loadMcpRegistry(base);
+  expect(finalReg.servers.map(s => s.name).sort()).toEqual(["crash-srv", "post-crash"]);
+});
+
 it("migrates Codex config.toml non-destructively, preserves public HTTP servers without false OAuth, and reports unsupported options", async () => {
   const base = await mkdtemp(join(tmpdir(), "pace-mcp-mig-"));
   const codexHome = await mkdtemp(join(tmpdir(), "pace-codex-home-"));
@@ -310,6 +417,7 @@ it("migrates Codex config.toml non-destructively, preserves public HTTP servers 
   expect(parsed.entries.find(e => e.name === "public_docs")?.requiresReauth).toBeUndefined();
   expect(parsed.entries.find(e => e.name === "oauth_scoped")?.requiresReauth).toBe(true);
 
+  const { listUnmigratedCodexViews } = await import("../src/core/mcp/index.js");
   // Unmigrated preview shows 4 read-only entries (excluding reserved pace_memory), with honest auth status.
   const preview = await listUnmigratedCodexViews({ baseDir: base, codexHome, capabilitiesByAgent: NEGOTIATED_CAPS });
   expect(preview.map(v => `${v.owner}:${v.name}`).sort()).toEqual([

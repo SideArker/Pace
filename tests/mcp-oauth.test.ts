@@ -12,8 +12,11 @@ import {
   getMcpServer,
   listMcpServerViews,
   loadMcpCredentials,
+  mcpCredentialBinding,
+  removeMcpServer,
   resolveBoundCredential,
   setMcpServerCredentials,
+  updateMcpServer,
 } from "../src/core/mcp/index.js";
 import {
   buildSessionMcpServers,
@@ -318,4 +321,110 @@ it("rejects missing state, mismatched state, error callbacks, and honors bounded
     timeoutMs: 120,
     onAuthorizationUrl: async () => { /* Never send callback */ },
   })).rejects.toThrow(/timed out/i);
+}, 20_000);
+
+it("prevents OAuth TOCTOU races across concurrent edit/removal/recreation and single-use refresh rotation", async () => {
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-toctou-"));
+  cleanups.push(() => rm(base, { recursive: true, force: true }));
+  const fixture = await startOAuthMcpFixture();
+
+  const initial = await addMcpServer({
+    name: "toctou-srv",
+    transport: { type: "http", url: fixture.mcpUrl },
+  }, base);
+
+  // 1. Server endpoint is edited MID-LOGIN: stale login MUST fail without saving tokens to edited server!
+  await expect(loginMcpServer("toctou-srv", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    onAuthorizationUrl: async authUrl => {
+      await updateMcpServer("toctou-srv", {
+        transport: { type: "http", url: "https://edited-other.example.com/mcp" },
+      }, base);
+      const code = "toctou-edit-code";
+      fixture.state.authCodes.set(code, {
+        codeChallenge: authUrl.searchParams.get("code_challenge") ?? "",
+        redirectUri: authUrl.searchParams.get("redirect_uri") ?? "",
+        clientId: authUrl.searchParams.get("client_id") ?? "",
+      });
+      const callback = new URL(authUrl.searchParams.get("redirect_uri")!);
+      callback.searchParams.set("code", code);
+      callback.searchParams.set("state", authUrl.searchParams.get("state")!);
+      await fetch(callback);
+    },
+  })).rejects.toThrow(/changed|endpoint changed|stale|removed/i);
+
+  const afterEdit = (await getMcpServer("toctou-srv", base))!;
+  expect(resolveBoundCredential(afterEdit, await loadMcpCredentials(base)).credential?.oauthTokens).toBeUndefined();
+
+  // 2. Server is removed & recreated with SAME name MID-LOGIN: stale login MUST fail without touching recreated server!
+  await updateMcpServer("toctou-srv", { transport: { type: "http", url: fixture.mcpUrl }, requiresReauth: false }, base);
+  await expect(loginMcpServer("toctou-srv", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    onAuthorizationUrl: async authUrl => {
+      await removeMcpServer("toctou-srv", base);
+      await addMcpServer({ name: "toctou-srv", transport: { type: "http", url: fixture.mcpUrl } }, base);
+      const code = "toctou-recreate-code";
+      fixture.state.authCodes.set(code, {
+        codeChallenge: authUrl.searchParams.get("code_challenge") ?? "",
+        redirectUri: authUrl.searchParams.get("redirect_uri") ?? "",
+        clientId: authUrl.searchParams.get("client_id") ?? "",
+      });
+      const callback = new URL(authUrl.searchParams.get("redirect_uri")!);
+      callback.searchParams.set("code", code);
+      callback.searchParams.set("state", authUrl.searchParams.get("state")!);
+      await fetch(callback);
+    },
+  })).rejects.toThrow(/removed or recreated|stale/i);
+  const recreated = (await getMcpServer("toctou-srv", base))!;
+  expect(recreated.id).not.toBe(initial.id);
+  expect(resolveBoundCredential(recreated, await loadMcpCredentials(base)).credential?.oauthTokens).toBeUndefined();
+
+  // 3. Concurrent refreshes coalesce cleanly on single-use refresh rotation AND a failing late refresh never wipes newer tokens!
+  await loginMcpServer("toctou-srv", {
+    baseDir: base,
+    openBrowser: false,
+    timeoutMs: 10_000,
+    onAuthorizationUrl: async authUrl => {
+      const code = "valid-code-for-concurrent";
+      fixture.state.authCodes.set(code, {
+        codeChallenge: authUrl.searchParams.get("code_challenge") ?? "",
+        redirectUri: authUrl.searchParams.get("redirect_uri") ?? "",
+        clientId: authUrl.searchParams.get("client_id") ?? "",
+      });
+      const callback = new URL(authUrl.searchParams.get("redirect_uri")!);
+      callback.searchParams.set("code", code);
+      callback.searchParams.set("state", authUrl.searchParams.get("state")!);
+      await fetch(callback);
+    },
+  });
+  const expiredCred = resolveBoundCredential(recreated, await loadMcpCredentials(base)).credential!;
+  await setMcpServerCredentials("toctou-srv", {
+    oauthTokens: { ...expiredCred.oauthTokens!, expiresAt: Date.now() - 60_000 },
+  }, base, { expectedBinding: mcpCredentialBinding(recreated) });
+  const staleCredSnapshot = resolveBoundCredential(recreated, await loadMcpCredentials(base)).credential!;
+
+  const [r1, r2, r3] = await Promise.all([
+    ensureFreshMcpOAuthTokens(recreated, staleCredSnapshot, { baseDir: base }),
+    ensureFreshMcpOAuthTokens(recreated, staleCredSnapshot, { baseDir: base }),
+    ensureFreshMcpOAuthTokens(recreated, staleCredSnapshot, { baseDir: base }),
+  ]);
+  expect(r1.status).toBe("refreshed");
+  expect(r2.status).toBe("refreshed");
+  expect(r3.status).toBe("refreshed");
+  expect(fixture.state.refreshCalls).toBe(1);
+
+  // Even if another caller fails refresh with stale credentials AFTER newer tokens were saved, newer tokens MUST remain intact!
+  fixture.state.rejectRefreshWithInvalidGrant = true;
+  const freshTokenBeforeStaleCall = resolveBoundCredential(recreated, await loadMcpCredentials(base)).credential!.oauthTokens!.access_token;
+  const fakeStaleSnapshot = {
+    ...staleCredSnapshot,
+    oauthTokens: { ...staleCredSnapshot.oauthTokens!, access_token: "even-older-stale-tok" },
+  };
+  const adopted = await ensureFreshMcpOAuthTokens(recreated, fakeStaleSnapshot, { baseDir: base });
+  expect(adopted.status).toBe("refreshed");
+  expect(adopted.status === "refreshed" && adopted.tokens.access_token).toBe(freshTokenBeforeStaleCall);
 }, 20_000);

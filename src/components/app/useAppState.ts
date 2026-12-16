@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Progress } from "../../core/agent.js";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
+import type { McpSessionAttachment } from "../../core/mcp/types.js";
 import type { Config, OperationIntent, QueuedOperation, Session } from "../../shared/types.js";
 import type { Skill } from "../../core/system/skills.js";
 import type { RemoteHost } from "../../remote/server.js";
@@ -52,7 +53,7 @@ export function useAppState() {
   const [liveUsage, setLiveUsage] = useState<Record<string, string>>({});
   const [liveAuthBySession, setLiveAuthBySession] = useState<Record<string, { state: AgentAuthState; accounts: AuthAccount[] }>>({});
   const [connectionBySession, setConnectionBySession] = useState<Record<string, { state: AcpConnectionState; detail?: string }>>({});
-  const [sessionMcpByAgent, setSessionMcpByAgent] = useState<Partial<Record<"codex" | "agy", string[]>>>({});
+  const [sessionMcpBySession, setSessionMcpBySession] = useState<Record<string, Partial<Record<"codex" | "agy", McpSessionAttachment>>>>({});
   const [approval, setApproval] = useState<Extract<Progress, { kind: "approval" }>>();
   const [question, setQuestion] = useState<PendingQuestion>();
   const [pendingRevision, setPendingRevision] = useState(0);
@@ -108,7 +109,7 @@ export function useAppState() {
     setTranscriptRevision, showHeader, setShowHeader, selection, setSelection,
     tick, setTick, shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
-    liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpByAgent, setSessionMcpByAgent,
+    liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpBySession, setSessionMcpBySession,
     approval, setApproval, question, setQuestion, pendingRevision,
     setPendingRevision, runTurnRef, remoteHost, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu,
     vexState, setVexState, resumeMenu, setResumeMenu, convoMenu,

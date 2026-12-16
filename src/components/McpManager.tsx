@@ -14,6 +14,7 @@ import {
   type McpAgentCapabilities,
   type McpServerScope,
   type McpServerView,
+  type McpSessionAttachment,
   type McpVerificationState,
 } from "../core/mcp/index.js";
 import { executePaceMcpCommand, listAllMcpViews, testMcpServer } from "../integrations/mcp-service.js";
@@ -107,7 +108,22 @@ const fields: Partial<Record<Screen, string>> = {
 
 const maskedScreens = new Set<Screen>(["env_value", "edit_env_value"]);
 
-function statusSummary(item: McpServerView, inSession: boolean): string {
+function attachmentLabel(attachment: McpSessionAttachment | undefined, item: McpServerView): string | undefined {
+  if (!attachment || item.owner !== "pace") return undefined;
+  const entry = attachment.servers.find(s => s.name === item.name);
+  if (!entry) return undefined;
+  if (item.fingerprint && entry.fingerprint !== item.fingerprint) {
+    return "session attachment stale (config changed)";
+  }
+  switch (attachment.lifecycle) {
+    case "active": return "attached to active session (tools unverified)";
+    case "completed": return "attached in last turn (tools unverified)";
+    case "reloaded": return "attached in reloaded session (tools unverified)";
+    case "interrupted": return "session interrupted (reattach required)";
+  }
+}
+
+function statusSummary(item: McpServerView, attachment: McpSessionAttachment | undefined): string {
   const parts: string[] = [];
   if (item.verification.status === "failed") {
     parts.push("failed");
@@ -119,11 +135,12 @@ function statusSummary(item: McpServerView, inSession: boolean): string {
   ) {
     parts.push(item.authStatus === "oauth_expired" ? "auth required (expired)" : "auth required");
   } else {
-    if (inSession) parts.push("available in session");
+    const attached = attachmentLabel(attachment, item);
+    if (attached) parts.push(attached);
     if (item.verification.status === "verified_independent") {
       parts.push(`verified independently (${item.verification.tools?.length ?? 0} tools)`);
-    } else if (item.verification.status === "verified_in_session" && !inSession) {
-      parts.push("available in session");
+    } else if (item.verification.status === "verified_in_session") {
+      parts.push("verified available in session");
     }
     if (!parts.length) parts.push("configured");
   }
@@ -140,18 +157,20 @@ function capabilitySummary(agent: AgentName, caps: McpAgentCapabilities | undefi
 
 export function McpManager({
   project,
+  sessionId,
   initialAgent = "codex",
   capabilitiesByAgent,
-  sessionMcpByAgent,
+  sessionMcp,
   width,
   height,
   onClose,
   service = defaultService,
 }: {
   project: string;
+  sessionId?: string;
   initialAgent?: AgentName;
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
-  sessionMcpByAgent?: Partial<Record<AgentName, readonly string[]>>;
+  sessionMcp?: Partial<Record<AgentName, McpSessionAttachment>>;
   width: number;
   height: number;
   onClose: () => void;
@@ -175,7 +194,8 @@ export function McpManager({
   const mounted = useRef(false);
   const operation = useRef<AbortController | undefined>(undefined);
 
-  const sessionSet = new Set(sessionMcpByAgent?.[agent] ?? []);
+  const rawAttachment = sessionMcp?.[agent];
+  const sessionAttachment = rawAttachment && (!sessionId || rawAttachment.sessionId === sessionId) ? rawAttachment : undefined;
 
   const perform = async (args?: string[], testTarget?: string, invalidateTarget?: string) => {
     if (operation.current) return;
@@ -374,7 +394,7 @@ export function McpManager({
         ? ` · ${agent} capability unknown`
         : ` · unsupported on ${agent}`;
     const collisionTag = agent === "codex" && item.codexNativeCollision ? ` · codex-native:${item.codexNativeCollision}` : "";
-    const stateTag = statusSummary(item, item.owner === "pace" && sessionSet.has(item.name));
+    const stateTag = statusSummary(item, sessionAttachment);
     return `${item.name} · ${item.transport.type} · ${item.enabled ? "enabled" : "disabled"} · ${ownerTag} · ${stateTag}${compatTag}${collisionTag}`;
   });
   const listFooterActions = [
@@ -505,7 +525,7 @@ export function McpManager({
       <Box flexDirection="column">
         <Text wrap="wrap">{selected.transport.type === "stdio" ? `${selected.transport.command} ${selected.transport.args.join(" ")}`.trim() : selected.transport.url}</Text>
         <Text dimColor>
-          Owner: {selected.owner === "codex-config" ? "Codex config (read-only until migrated)" : `Pace (${selected.scope})`} · Agents: {selected.agents?.length ? selected.agents.join(", ") : "all compatible"} · Auth: {selected.authStatus} · Status: {statusSummary(selected, selected.owner === "pace" && sessionSet.has(selected.name))}
+          Owner: {selected.owner === "codex-config" ? "Codex config (read-only until migrated)" : `Pace (${selected.scope})`} · Agents: {selected.agents?.length ? selected.agents.join(", ") : "all compatible"} · Auth: {selected.authStatus} · Status: {statusSummary(selected, sessionAttachment)}
         </Text>
         {selected.compatibility[agent].status !== "supported" ? (
           <Text color={theme.warning}>{selected.compatibility[agent].reason}</Text>
