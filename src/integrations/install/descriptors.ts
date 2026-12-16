@@ -1,4 +1,4 @@
-import { constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { accessSync } from "node:fs";
 import { createRequire } from "node:module";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -11,6 +11,7 @@ import {
 } from "../../shared/agent-catalog.js";
 import {
   agentInstallDir,
+  hasPositivePaceOwnership,
   readInstallTxJournalSync,
   readManagedAgentsManifestSync,
 } from "./manifest.js";
@@ -233,11 +234,11 @@ export function resolveAgentLaunchDescriptorSync(
 
   if (agent === "codex") {
     const managedDir = agentInstallDir("codex", options.baseDir);
-    let manifestRecordExists = false;
+    let manifest: ReturnType<typeof readManagedAgentsManifestSync> = { version: 1, managed: {} };
     try {
-      manifestRecordExists = Boolean(readManagedAgentsManifestSync(options.baseDir).managed.codex);
+      manifest = readManagedAgentsManifestSync(options.baseDir);
     } catch {
-      manifestRecordExists = false;
+      manifest = { version: 1, managed: {} };
     }
     let pendingTx: ReturnType<typeof readInstallTxJournalSync>;
     try {
@@ -246,12 +247,14 @@ export function resolveAgentLaunchDescriptorSync(
       pendingTx = undefined;
     }
     const pendingRemoval = pendingTx?.agent === "codex" && pendingTx.action === "remove" && pendingTx.phase !== "prepared";
+    const positive = hasPositivePaceOwnership("codex", managedDir, manifest);
 
-    const managedPkgJson = join(managedDir, "node_modules", "@agentclientprotocol", "codex-acp", "package.json");
-    if (!pendingRemoval && (existsSync(managedPkgJson) || manifestRecordExists)) {
+    if (!pendingRemoval && positive.ok && positive.record) {
       const managedDescriptor = resolvePackageDescriptorInDir("codex", managedDir, "pace-managed", options);
-      if (managedDescriptor.installed) return managedDescriptor;
-      if (manifestRecordExists) return managedDescriptor;
+      return managedDescriptor;
+    }
+    if (!positive.ok && existsSync(managedDir) && lstatSync(managedDir).isSymbolicLink()) {
+      // Never treat a symlinked ~/.pace/agents/codex as Pace-managed.
     }
 
     // Detect compatible user-managed @agentclientprotocol/codex-acp in ambient Node resolution without taking ownership.

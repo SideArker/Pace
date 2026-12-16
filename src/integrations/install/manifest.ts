@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -23,7 +23,7 @@ export type ManagedAgentsManifest = {
   managed: Partial<Record<SelectableAgentId, ManagedAgentRecord>>;
 };
 
-export type InstallTxPhase = "prepared" | "target_swapped" | "manifest_committed";
+export type InstallTxPhase = "prepared" | "backed_up" | "target_swapped" | "manifest_committed" | "rolling_back";
 
 export type InstallTxRecord = {
   version: 1;
@@ -114,12 +114,48 @@ function parseInstallTxText(text: string): InstallTxRecord {
     typeof record.txId !== "string" ||
     (record.agent !== "codex" && record.agent !== "agy") ||
     !["install", "update", "repair", "remove"].includes(String(record.action)) ||
-    !["prepared", "target_swapped", "manifest_committed"].includes(String(record.phase)) ||
+    !["prepared", "backed_up", "target_swapped", "manifest_committed", "rolling_back"].includes(String(record.phase)) ||
     typeof record.targetDir !== "string"
   ) {
     throw new AgentInstallStorageError("Invalid agent install transaction journal fields.");
   }
   return record as InstallTxRecord;
+}
+
+export function hasPositivePaceOwnership(
+  agent: SelectableAgentId,
+  targetDir: string,
+  manifest: ManagedAgentsManifest,
+): { ok: true; record?: ManagedAgentRecord } | { ok: false; reason: string } {
+  const record = manifest.managed[agent];
+  const exists = existsSync(targetDir);
+  if (!exists) {
+    return { ok: true, ...(record ? { record } : {}) };
+  }
+  let stat;
+  try {
+    stat = lstatSync(targetDir);
+  } catch (error) {
+    return { ok: false, reason: `Cannot inspect ${targetDir}: ${String(error)}` };
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    return {
+      ok: false,
+      reason: `Refusing to replace or delete ${targetDir}: path is not a regular Pace-owned directory.`,
+    };
+  }
+  if (
+    !record ||
+    record.agent !== agent ||
+    record.ownership !== "pace-managed" ||
+    resolve(record.installDir) !== resolve(targetDir)
+  ) {
+    return {
+      ok: false,
+      reason: `Refusing to replace or delete ${targetDir}: missing positive pace-managed ownership record in manifest.json.`,
+    };
+  }
+  return { ok: true, record };
 }
 
 export function readManagedAgentsManifestSync(baseDir?: string): ManagedAgentsManifest {
@@ -213,6 +249,34 @@ function isWithinAgentsRoot(root: string, candidate: string | undefined): candid
   return Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
+async function restoreBackupDir(
+  safeBackup: string | undefined,
+  safeTarget: string,
+  ops: InstallFileOps,
+): Promise<void> {
+  if (!safeBackup || !existsSync(safeBackup)) return;
+  if (existsSync(safeTarget)) {
+    try {
+      await ops.rm(safeTarget, { recursive: true, force: true });
+    } catch (error) {
+      throw new AgentInstallRollbackError(
+        `Recovery could not clear ${safeTarget}; preserved backup at ${safeBackup}: ${String(error)}`,
+        safeBackup,
+        error,
+      );
+    }
+  }
+  try {
+    await ops.rename(safeBackup, safeTarget);
+  } catch (error) {
+    throw new AgentInstallRollbackError(
+      `Recovery rollback failed; preserved backup at ${safeBackup}: ${String(error)}`,
+      safeBackup,
+      error,
+    );
+  }
+}
+
 export async function recoverPendingInstallTxLocked(
   baseDir?: string,
   customOps?: Partial<InstallFileOps>,
@@ -237,16 +301,27 @@ export async function recoverPendingInstallTxLocked(
   }
 
   if (tx.phase === "prepared") {
-    if (safeBackup && existsSync(safeBackup) && !existsSync(safeTarget)) {
-      try {
-        await ops.rename(safeBackup, safeTarget);
-      } catch (error) {
-        throw new AgentInstallRollbackError(
-          `Recovery rollback failed; preserved backup at ${safeBackup}: ${String(error)}`,
-          safeBackup,
-          error,
-        );
-      }
+    if (tx.action === "remove") {
+      await restoreBackupDir(safeBackup, safeTarget, ops);
+    } else if (safeBackup && existsSync(safeBackup)) {
+      // Crash occurred during or after rename(targetDir, backupDir), possibly even after rename(stageDir, targetDir)
+      await restoreBackupDir(safeBackup, safeTarget, ops);
+    } else if (!tx.backupDir && safeStage && !existsSync(safeStage) && existsSync(safeTarget)) {
+      // Fresh install crashed immediately after rename(stageDir, targetDir) before target_swapped journal write
+      await ops.rm(safeTarget, { recursive: true, force: true });
+    }
+    if (safeStage && existsSync(safeStage)) {
+      await ops.rm(safeStage, { recursive: true, force: true });
+    }
+    await removeInstallTxJournal(baseDir, ops.unlink);
+    return tx;
+  }
+
+  if (tx.phase === "backed_up" || tx.phase === "rolling_back") {
+    await restoreBackupDir(safeBackup, safeTarget, ops);
+    if (!safeBackup && tx.action !== "remove" && existsSync(safeTarget)) {
+      // Fresh install rollback after target swap before manifest commit
+      await ops.rm(safeTarget, { recursive: true, force: true });
     }
     if (safeStage && existsSync(safeStage)) {
       await ops.rm(safeStage, { recursive: true, force: true });
@@ -280,20 +355,7 @@ export async function recoverPendingInstallTxLocked(
       return tx;
     }
 
-    if (safeBackup && existsSync(safeBackup)) {
-      if (existsSync(safeTarget)) {
-        await ops.rm(safeTarget, { recursive: true, force: true });
-      }
-      try {
-        await ops.rename(safeBackup, safeTarget);
-      } catch (error) {
-        throw new AgentInstallRollbackError(
-          `Recovery rollback failed; preserved backup at ${safeBackup}: ${String(error)}`,
-          safeBackup,
-          error,
-        );
-      }
-    }
+    await restoreBackupDir(safeBackup, safeTarget, ops);
     if (safeStage && existsSync(safeStage)) {
       await ops.rm(safeStage, { recursive: true, force: true });
     }

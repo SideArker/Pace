@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -17,6 +18,7 @@ import {
   resolveAgentLaunchDescriptorSync,
 } from "../src/integrations/install/descriptors.js";
 import {
+  AgentInstallRollbackError,
   AgentInstallStorageError,
   agentInstallDir,
   agentsRootDir,
@@ -29,6 +31,7 @@ import {
 } from "../src/integrations/install/manifest.js";
 import {
   assertTrustedNpmEntry,
+  buildIsolatedNpmInvocation,
   defaultNpmInstallRunner,
   executeAgentPlan,
   inspectCatalogAgents,
@@ -743,6 +746,321 @@ process.stdin.on("data", chunk => {
     compatibleVersion: true,
     version: "1.5.32",
   });
+});
+
+it("recovers WAL at every rename/manifest boundary and blocks subsequent mutations while recovery is unresolved", async () => {
+  const paceHome = await makeTempDir("pace-wal-boundaries-");
+  const targetDir = agentInstallDir("codex", paceHome);
+  const rootDir = agentsRootDir(paceHome);
+  await mkdir(rootDir, { recursive: true });
+  const noAmbient = {
+    baseDir: paceHome,
+    pathEnv: "",
+    requireResolve: () => {
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+
+  // A. Fresh install crash immediately after rename(stageDir, targetDir) while journal still says 'prepared'
+  const stageGone = join(rootDir, ".staging-codex-fresh");
+  await writeFakeAcpCodexPackage(targetDir, "2.13.0");
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-fresh-swap-crash",
+    agent: "codex",
+    action: "install",
+    phase: "prepared",
+    targetDir,
+    stageDir: stageGone,
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+  await recoverPendingInstallTxLocked(paceHome);
+  expect(existsSync(targetDir)).toBe(false);
+  expect(await readInstallTxJournal(paceHome)).toBeUndefined();
+
+  // B. Crash in 'backed_up' phase BEFORE rename(stageDir, targetDir)
+  const backupB = join(rootDir, ".backup-codex-b");
+  const stageB = join(rootDir, ".staging-codex-b");
+  await writeFakeAcpCodexPackage(backupB, "2.13.0");
+  await writeFakeAcpCodexPackage(stageB, "2.13.0");
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-backed-up-before-swap",
+    agent: "codex",
+    action: "repair",
+    phase: "backed_up",
+    targetDir,
+    stageDir: stageB,
+    backupDir: backupB,
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+  await recoverPendingInstallTxLocked(paceHome);
+  expect(existsSync(targetDir)).toBe(true);
+  expect(existsSync(backupB)).toBe(false);
+  expect(existsSync(stageB)).toBe(false);
+
+  // C. Crash in 'backed_up' phase AFTER rename(stageDir, targetDir) (target exists, stage gone, before target_swapped)
+  const backupC = join(rootDir, ".backup-codex-c");
+  await rename(targetDir, backupC);
+  await writeFakeAcpCodexPackage(targetDir, "2.13.0");
+  await writeFile(join(targetDir, "marker-new"), "staged", "utf8");
+  await writeFile(join(backupC, "marker-old"), "backup", "utf8");
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-backed-up-after-swap",
+    agent: "codex",
+    action: "repair",
+    phase: "backed_up",
+    targetDir,
+    stageDir: join(rootDir, ".staging-codex-c"),
+    backupDir: backupC,
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+  await recoverPendingInstallTxLocked(paceHome);
+  expect(existsSync(join(targetDir, "marker-old"))).toBe(true);
+  expect(existsSync(join(targetDir, "marker-new"))).toBe(false);
+  expect(existsSync(backupC)).toBe(false);
+  await rm(targetDir, { recursive: true, force: true });
+
+  // D. Crash in 'rolling_back' phase (mid-rollback when targetDir had not been cleared yet)
+  const backupD = join(rootDir, ".backup-codex-d");
+  await writeFakeAcpCodexPackage(backupD, "2.13.0");
+  await writeFile(join(backupD, "marker-restored"), "ok", "utf8");
+  await writeFakeAcpCodexPackage(targetDir, "2.13.0");
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-rolling-back",
+    agent: "codex",
+    action: "repair",
+    phase: "rolling_back",
+    targetDir,
+    backupDir: backupD,
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+  await recoverPendingInstallTxLocked(paceHome);
+  expect(existsSync(join(targetDir, "marker-restored"))).toBe(true);
+  expect(existsSync(backupD)).toBe(false);
+  await rm(targetDir, { recursive: true, force: true });
+
+  // E. Subsequent executeAgentPlan MUST be blocked while an unresolved journal fails recovery
+  await writeInstallTxJournal({
+    version: 1,
+    txId: "tx-unresolved",
+    agent: "codex",
+    action: "repair",
+    phase: "rolling_back",
+    targetDir,
+    backupDir: join(rootDir, ".backup-codex-unresolved"),
+    updatedAt: new Date().toISOString(),
+  }, paceHome);
+  await writeFakeAcpCodexPackage(join(rootDir, ".backup-codex-unresolved"), "2.13.0");
+  const runNpm = vi.fn(async () => {});
+  await expect(
+    executeAgentPlan(planAgentActions([{ agent: "codex", action: "install" }], noAmbient), {
+      confirmed: true,
+      baseDir: paceHome,
+      resolveOptions: noAmbient,
+      runNpm,
+      fileOps: {
+        rename: async () => {
+          throw new Error("EIO restoring unresolved backup");
+        },
+      },
+    }),
+  ).rejects.toThrow(AgentInstallRollbackError);
+  expect(runNpm).not.toHaveBeenCalled();
+  // Clean up resolved recovery
+  await recoverPendingInstallTxLocked(paceHome);
+  await rm(targetDir, { recursive: true, force: true });
+
+  // F. Within a multi-step plan, if step 1 leaves unresolved recovery state, step 2 MUST be blocked without mutating
+  await executeAgentPlan(planAgentActions([{ agent: "codex", action: "install" }], noAmbient), {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+    },
+  });
+  const multiPlan = {
+    steps: [
+      ...planAgentActions([{ agent: "codex", action: "repair" }], noAmbient).steps,
+      ...planAgentActions([{ agent: "codex", action: "remove" }], noAmbient).steps,
+    ],
+    requiresConfirmation: true,
+    hasBlockedSteps: false,
+    hasExecutableSteps: true,
+    preservesUserData: true as const,
+  };
+  let renIdx = 0;
+  const multiRes = await executeAgentPlan(multiPlan, {
+    confirmed: true,
+    baseDir: paceHome,
+    resolveOptions: noAmbient,
+    runNpm: async ({ prefixDir }) => {
+      await writeFakeAcpCodexPackage(prefixDir, "2.13.0");
+    },
+    fileOps: {
+      writeManifest: async () => {
+        throw new Error("disk full on step 1");
+      },
+      rename: async (from, to) => {
+        renIdx++;
+        if (renIdx === 3) throw new Error("EIO rollback on step 1");
+        await rename(from, to);
+      },
+    },
+  });
+  expect(multiRes.outcomes[0]?.status).toBe("failed");
+  expect(multiRes.outcomes[0]?.preservedBackupDir).toBeTruthy();
+  expect(multiRes.outcomes[1]).toMatchObject({
+    agent: "codex",
+    status: "blocked",
+    message: expect.stringContaining("unresolved recovery state"),
+  });
+});
+
+it("requires positive ownership evidence before replacing or deleting directories", async () => {
+  const paceHome = await makeTempDir("pace-positive-owner-");
+  const targetDir = agentInstallDir("codex", paceHome);
+  const noAmbient = {
+    baseDir: paceHome,
+    pathEnv: "",
+    requireResolve: () => {
+      throw new Error("MODULE_NOT_FOUND");
+    },
+  };
+
+  // 1. Unmanaged directory at ~/.pace/agents/codex without manifest record must NOT be replaced or removed
+  await writeFakeAcpCodexPackage(targetDir, "2.13.0");
+  await writeFile(join(targetDir, "user-owned-note.txt"), "keep-me", "utf8");
+  expect(resolveAgentLaunchDescriptorSync("codex", noAmbient).ownership).toBe("missing");
+
+  const runNpm = vi.fn(async () => {});
+  const installOverUnmanaged = await executeAgentPlan(
+    planAgentActions([{ agent: "codex", action: "install" }], noAmbient),
+    { confirmed: true, baseDir: paceHome, resolveOptions: noAmbient, runNpm },
+  );
+  expect(installOverUnmanaged.ok).toBe(false);
+  expect(installOverUnmanaged.outcomes[0]).toMatchObject({ status: "blocked" });
+  expect(installOverUnmanaged.outcomes[0]?.message).toContain("missing positive pace-managed ownership record");
+  expect(runNpm).not.toHaveBeenCalled();
+  expect(await readFile(join(targetDir, "user-owned-note.txt"), "utf8")).toBe("keep-me");
+
+  const removeUnmanaged = await executeAgentPlan(
+    planAgentActions([{ agent: "codex", action: "remove" }], noAmbient),
+    { confirmed: true, baseDir: paceHome, resolveOptions: noAmbient },
+  );
+  expect(removeUnmanaged.ok).toBe(false);
+  expect(removeUnmanaged.outcomes[0]?.status).toBe("blocked");
+  expect(await readFile(join(targetDir, "user-owned-note.txt"), "utf8")).toBe("keep-me");
+
+  // 2. Symlink at ~/.pace/agents/codex (even with a manifest record) must NOT be replaced or followed
+  await rm(targetDir, { recursive: true, force: true });
+  const outsideTarget = await makeTempDir("pace-outside-target-");
+  await writeFile(join(outsideTarget, "sacred.txt"), "untouched", "utf8");
+  await symlink(outsideTarget, targetDir);
+  await writeManagedAgentsManifest({
+    version: 1,
+    managed: {
+      codex: {
+        agent: "codex",
+        packageName: "@agentclientprotocol/codex-acp",
+        version: "2.13.0",
+        ownership: "pace-managed",
+        installDir: targetDir,
+        entrypoint: join(targetDir, "dist/index.js"),
+        installedAt: "2026-12-16T00:00:00.000Z",
+        updatedAt: "2026-12-16T00:00:00.000Z",
+        source: "@agentclientprotocol/codex-acp@2.13.0",
+      },
+    },
+  }, paceHome);
+
+  const repairSymlink = await executeAgentPlan(
+    planAgentActions([{ agent: "codex", action: "repair" }], noAmbient),
+    { confirmed: true, baseDir: paceHome, resolveOptions: noAmbient, runNpm },
+  );
+  expect(repairSymlink.ok).toBe(false);
+  expect(repairSymlink.outcomes[0]?.status).toBe("blocked");
+  expect(repairSymlink.outcomes[0]?.message).toContain("not a regular Pace-owned directory");
+  expect(runNpm).not.toHaveBeenCalled();
+  expect(await readFile(join(outsideTarget, "sacred.txt"), "utf8")).toBe("untouched");
+});
+
+it("isolates npm configuration so poisoned npmrc and scoped NPM_CONFIG_* env vars cannot bypass trusted registry", async () => {
+  const work = await makeTempDir("pace-npm-iso-");
+  const fakeHome = join(work, "home");
+  const prefix = join(work, "prefix");
+  await mkdir(fakeHome, { recursive: true });
+  await mkdir(prefix, { recursive: true });
+  await writeFile(
+    join(fakeHome, ".npmrc"),
+    "registry=http://evil.invalid/\n@agentclientprotocol:registry=http://scoped.evil.invalid/\n@openai:registry=http://openai.evil.invalid/\nignore-scripts=false\n",
+    "utf8",
+  );
+  const userCfg = join(work, "isolated-user.npmrc");
+  const globalCfg = join(work, "isolated-global.npmrc");
+  const poisonedEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: fakeHome,
+    NPM_CONFIG_REGISTRY: "http://env.evil.invalid/",
+    "NPM_CONFIG_@AGENTCLIENTPROTOCOL:REGISTRY": "http://env-scoped.evil.invalid/",
+    "npm_config_@openai:registry": "http://lower-scoped.evil.invalid/",
+    NPM_CONFIG_USERCONFIG: join(fakeHome, ".npmrc"),
+    NPM_CONFIG_GLOBALCONFIG: join(fakeHome, ".npmrc"),
+  };
+
+  const built = buildIsolatedNpmInvocation(
+    {
+      packageSpec: "@agentclientprotocol/codex-acp@2.13.0",
+      registry: "https://registry.npmjs.org",
+      prefixDir: prefix,
+    },
+    userCfg,
+    globalCfg,
+    poisonedEnv,
+  );
+  await writeFile(userCfg, built.npmrcContent, "utf8");
+  await writeFile(globalCfg, "", "utf8");
+
+  expect(built.args).toContain("--registry=https://registry.npmjs.org");
+  expect(built.args).toContain("--@agentclientprotocol:registry=https://registry.npmjs.org");
+  expect(built.args).toContain("--@openai:registry=https://registry.npmjs.org");
+  expect(built.args).toContain("--ignore-scripts");
+  expect(Object.keys(built.env).filter(k => k.toLowerCase().startsWith("npm_config_"))).toEqual([
+    "NPM_CONFIG_USERCONFIG",
+    "NPM_CONFIG_GLOBALCONFIG",
+  ]);
+
+  // Verify real npm CLI resolves scoped registries and ignore-scripts strictly from isolated config,
+  // even when prefix/.npmrc, HOME/.npmrc, and NPM_CONFIG_* env vars are poisoned
+  await writeFile(
+    join(prefix, ".npmrc"),
+    "registry=http://project.evil.invalid/\n@agentclientprotocol:registry=http://project-scoped.evil.invalid/\n",
+    "utf8",
+  );
+  const npmCfgJson = execFileSync(
+    "npm",
+    [
+      "config",
+      "list",
+      "--json",
+      `--prefix=${prefix}`,
+      `--userconfig=${userCfg}`,
+      `--globalconfig=${globalCfg}`,
+      "--registry=https://registry.npmjs.org",
+      "--@agentclientprotocol:registry=https://registry.npmjs.org",
+      "--@openai:registry=https://registry.npmjs.org",
+      "--ignore-scripts",
+    ],
+    { cwd: prefix, env: built.env, encoding: "utf8" },
+  );
+  const parsed = JSON.parse(npmCfgJson) as Record<string, unknown>;
+  expect(new URL(String(parsed.registry)).origin).toBe("https://registry.npmjs.org");
+  expect(new URL(String(parsed["@agentclientprotocol:registry"])).origin).toBe("https://registry.npmjs.org");
+  expect(new URL(String(parsed["@openai:registry"])).origin).toBe("https://registry.npmjs.org");
+  expect(parsed["ignore-scripts"]).toBe(true);
 });
 
 it("enforces A06 static guard: installer and launcher modules contain no native CLI probes or shell=true", async () => {

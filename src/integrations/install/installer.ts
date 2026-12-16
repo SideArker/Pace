@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm, unlink } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, type AuthMethod } from "@agentclientprotocol/sdk/unstable";
@@ -28,8 +29,12 @@ import {
 } from "./descriptors.js";
 import {
   AgentInstallRollbackError,
+  AgentInstallStorageError,
   agentInstallDir,
   agentsRootDir,
+  hasPositivePaceOwnership,
+  installTxPath,
+  readInstallTxJournal,
   readManagedAgentsManifest,
   recoverPendingInstallTxLocked,
   removeInstallTxJournal,
@@ -135,6 +140,7 @@ export type AgentPlanExecutionResult = {
 };
 
 const TRUSTED_NPM_REGISTRY = "https://registry.npmjs.org";
+const TRUSTED_NPM_SCOPES = ["@agentclientprotocol", "@openai"] as const;
 
 export function assertTrustedNpmEntry(entry: AgentCatalogEntry): {
   packageName: string;
@@ -186,8 +192,12 @@ function resolveNpmExecutable(pathEnv: string = process.env.PATH ?? "", platform
   throw new Error("npm executable was not found on PATH; cannot install optional agent package.");
 }
 
-export async function defaultNpmInstallRunner(request: NpmInstallRequest): Promise<void> {
-  if (request.signal?.aborted) throw new Error("Agent installation cancelled");
+export function buildIsolatedNpmInvocation(
+  request: Pick<NpmInstallRequest, "packageSpec" | "registry" | "prefixDir">,
+  userConfigPath: string,
+  globalConfigPath: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): { args: string[]; env: NodeJS.ProcessEnv; npmrcContent: string } {
   let registryUrl: URL;
   try {
     registryUrl = new URL(request.registry);
@@ -198,30 +208,75 @@ export async function defaultNpmInstallRunner(request: NpmInstallRequest): Promi
     throw new Error(`Refusing untrusted npm registry: ${request.registry}`);
   }
 
+  // Strip all npm_config_* / NPM_CONFIG_* overrides (including scoped registries and userconfig/globalconfig)
+  const cleanEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    if (key.toLowerCase().startsWith("npm_config_")) continue;
+    cleanEnv[key] = value;
+  }
+  cleanEnv.NPM_CONFIG_USERCONFIG = userConfigPath;
+  cleanEnv.NPM_CONFIG_GLOBALCONFIG = globalConfigPath;
+
+  const scopeLines = TRUSTED_NPM_SCOPES.map(scope => `${scope}:registry=${TRUSTED_NPM_REGISTRY}/`);
+  const npmrcContent = [
+    `registry=${TRUSTED_NPM_REGISTRY}/`,
+    ...scopeLines,
+    "ignore-scripts=true",
+    "audit=false",
+    "fund=false",
+    "save=false",
+  ].join("\n") + "\n";
+
+  const scopeFlags = TRUSTED_NPM_SCOPES.map(scope => `--${scope}:registry=${TRUSTED_NPM_REGISTRY}`);
+  const args = [
+    "install",
+    "--prefix",
+    request.prefixDir,
+    `--userconfig=${userConfigPath}`,
+    `--globalconfig=${globalConfigPath}`,
+    `--registry=${TRUSTED_NPM_REGISTRY}`,
+    ...scopeFlags,
+    "--ignore-scripts",
+    "--no-save",
+    "--no-audit",
+    "--no-fund",
+    "--loglevel=error",
+    request.packageSpec,
+  ];
+
+  return { args, env: cleanEnv, npmrcContent };
+}
+
+export async function defaultNpmInstallRunner(request: NpmInstallRequest): Promise<void> {
+  if (request.signal?.aborted) throw new Error("Agent installation cancelled");
   await mkdir(request.prefixDir, { recursive: true, mode: 0o700 });
   const npmExe = resolveNpmExecutable();
-  const child = spawn(
-    npmExe,
-    [
-      "install",
-      "--prefix",
-      request.prefixDir,
-      `--registry=${TRUSTED_NPM_REGISTRY}`,
-      "--ignore-scripts",
-      "--no-save",
-      "--no-audit",
-      "--no-fund",
-      "--loglevel=error",
-      request.packageSpec,
-    ],
-    {
-      cwd: request.prefixDir,
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: process.platform !== "win32",
-      shell: false,
-      windowsHide: true,
-    },
+  const npmCfgDir = await mkdtemp(join(tmpdir(), "pace-npm-cfg-"));
+  const userConfigPath = join(npmCfgDir, "user.npmrc");
+  const globalConfigPath = join(npmCfgDir, "global.npmrc");
+
+  const { args, env, npmrcContent } = buildIsolatedNpmInvocation(
+    request,
+    userConfigPath,
+    globalConfigPath,
+    process.env,
   );
+  await writeFile(userConfigPath, npmrcContent, { encoding: "utf8", mode: 0o600 });
+  await writeFile(globalConfigPath, "", { encoding: "utf8", mode: 0o600 });
+  if (process.platform !== "win32") {
+    await chmod(userConfigPath, 0o600);
+    await chmod(globalConfigPath, 0o600);
+  }
+
+  const child = spawn(npmExe, args, {
+    cwd: request.prefixDir,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+    shell: false,
+    windowsHide: true,
+  });
   let stderr = "";
   let stdout = "";
   child.stdout?.on("data", chunk => {
@@ -262,6 +317,7 @@ export async function defaultNpmInstallRunner(request: NpmInstallRequest): Promi
     });
   } finally {
     request.signal?.removeEventListener("abort", onAbort);
+    await rm(npmCfgDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -634,12 +690,32 @@ export async function executeAgentPlan(
   };
   const outcomes: AgentStepOutcome[] = [];
   let cancelled = Boolean(options.signal?.aborted);
+  let unresolvedRecovery = false;
 
   try {
     // Recover any interrupted prior transaction under the exclusive install lock.
     await recoverPendingInstallTxLocked(options.baseDir, ops);
+    // Fail closed if any journal remains unresolved after recovery attempt.
+    const leftoverTx = await readInstallTxJournal(options.baseDir);
+    if (leftoverTx) {
+      throw new AgentInstallStorageError(
+        `Refusing subsequent agent mutations while recovery journal (${leftoverTx.txId}, phase=${leftoverTx.phase}) remains unresolved.`,
+      );
+    }
 
     for (const step of plan.steps) {
+      if (unresolvedRecovery || existsSync(installTxPath(options.baseDir))) {
+        unresolvedRecovery = true;
+        outcomes.push({
+          agent: step.agent,
+          action: step.action,
+          status: "blocked",
+          ownership: step.ownership,
+          message: "Blocked: unresolved recovery state from a prior installation operation.",
+        });
+        continue;
+      }
+
       if (options.signal?.aborted) {
         cancelled = true;
         outcomes.push({
@@ -676,7 +752,7 @@ export async function executeAgentPlan(
       const agent = step.agent;
       const entry = step.catalogEntry ?? getCatalogAgent(agent)!;
 
-      // Revalidate ownership and state under the exclusive installation lock before mutating.
+      // Revalidate ownership and positive manifest evidence under the exclusive installation lock before mutating.
       options.onProgress?.({ agent, phase: "inspecting", message: `Revalidating ${agent} ownership under lock…` });
       const liveDescriptor = resolveAgentLaunchDescriptorSync(agent, {
         baseDir: options.baseDir,
@@ -707,7 +783,6 @@ export async function executeAgentPlan(
           continue;
         }
       } else {
-        // install / update / repair
         if (liveDescriptor.ownership === "user-managed") {
           outcomes.push({
             agent,
@@ -767,7 +842,18 @@ export async function executeAgentPlan(
       if (effectiveAction === "remove") {
         const targetDir = step.targetDir ?? agentInstallDir(agent, options.baseDir);
         const manifest = await readManagedAgentsManifest(options.baseDir);
-        const previousRecord = manifest.managed[agent];
+        const ownershipCheck = hasPositivePaceOwnership(agent, targetDir, manifest);
+        if (!ownershipCheck.ok) {
+          outcomes.push({
+            agent,
+            action: "unsupported",
+            status: "blocked",
+            ownership: liveDescriptor.ownership,
+            message: ownershipCheck.reason,
+          });
+          continue;
+        }
+        const previousRecord = ownershipCheck.record;
         if (!existsSync(targetDir) && !previousRecord) {
           outcomes.push({
             agent,
@@ -844,11 +930,23 @@ export async function executeAgentPlan(
           });
         } catch (error) {
           let preservedBackupDir: string | undefined;
-          if (!manifestCommitted && movedToBackup && existsSync(backupDir) && !existsSync(targetDir)) {
+          if (!manifestCommitted && movedToBackup && existsSync(backupDir)) {
+            await writeInstallTxJournal({
+              version: 1,
+              txId,
+              agent,
+              action: "remove",
+              phase: "rolling_back",
+              targetDir,
+              backupDir,
+              ...(previousRecord ? { previousRecord } : {}),
+              updatedAt: new Date().toISOString(),
+            }, options.baseDir).catch(() => {});
             try {
-              await ops.rename(backupDir, targetDir);
-              await removeInstallTxJournal(options.baseDir, ops.unlink).catch(() => {});
+              if (!existsSync(targetDir)) await ops.rename(backupDir, targetDir);
+              await removeInstallTxJournal(options.baseDir, ops.unlink);
             } catch (rollbackErr) {
+              unresolvedRecovery = true;
               preservedBackupDir = backupDir;
               const msg = `Remove failed and rollback restore failed; preserved backup at ${backupDir}: ${String(rollbackErr)}`;
               options.onProgress?.({ agent, phase: "failed", message: msg });
@@ -862,8 +960,9 @@ export async function executeAgentPlan(
               });
               continue;
             }
-          } else if (movedToBackup && existsSync(backupDir)) {
-            preservedBackupDir = backupDir;
+          } else {
+            if (movedToBackup && existsSync(backupDir)) preservedBackupDir = backupDir;
+            if (existsSync(installTxPath(options.baseDir))) unresolvedRecovery = true;
           }
           options.onProgress?.({ agent, phase: "failed", message: String(error) });
           outcomes.push({
@@ -878,7 +977,21 @@ export async function executeAgentPlan(
         continue;
       }
 
-      // install / update / repair into isolated staging dir, enforce trusted source & pinned version, verify ACP handshake, then commit atomically with WAL
+      // install / update / repair: require positive ownership before replacing any existing directory
+      const targetDir = step.targetDir ?? agentInstallDir(agent, options.baseDir);
+      const manifestPreCheck = await readManagedAgentsManifest(options.baseDir);
+      const preOwnership = hasPositivePaceOwnership(agent, targetDir, manifestPreCheck);
+      if (!preOwnership.ok) {
+        outcomes.push({
+          agent,
+          action: "unsupported",
+          status: "blocked",
+          ownership: liveDescriptor.ownership,
+          message: preOwnership.reason,
+        });
+        continue;
+      }
+
       let trusted: ReturnType<typeof assertTrustedNpmEntry>;
       try {
         trusted = assertTrustedNpmEntry(entry);
@@ -900,7 +1013,6 @@ export async function executeAgentPlan(
         continue;
       }
 
-      const targetDir = step.targetDir ?? agentInstallDir(agent, options.baseDir);
       const stageDir = join(root, `.staging-${agent}-${randomUUID()}`);
       const backupDir = join(root, `.backup-${agent}-${randomUUID()}`);
       const txId = randomUUID();
@@ -940,20 +1052,19 @@ export async function executeAgentPlan(
           throw new Error(check.error ?? `${agent} ACP handshake verification failed.`);
         }
 
+        // Re-verify positive ownership right before mutating targetDir
         const manifest = await readManagedAgentsManifest(options.baseDir);
-        const prior = manifest.managed[agent];
-        const expectedPromoted = resolvePackageDescriptorInDir(agent, stageDir, "pace-managed", {
-          platform: options.resolveOptions?.platform,
-          arch: options.resolveOptions?.arch,
-          execPath: options.resolveOptions?.execPath,
-          requireExactPinned: true,
-        });
-        const relEntry = expectedPromoted.entrypoint!.slice(stageDir.length);
+        const mutationOwnership = hasPositivePaceOwnership(agent, targetDir, manifest);
+        if (!mutationOwnership.ok) {
+          throw new Error(mutationOwnership.reason);
+        }
+        const prior = mutationOwnership.record;
+        const relEntry = stagedDescriptor.entrypoint!.slice(stageDir.length);
         const now = new Date().toISOString();
         const nextRecord: ManagedAgentRecord = {
           agent,
           packageName: trusted.packageName,
-          version: expectedPromoted.packageVersion ?? trusted.pinnedVersion,
+          version: stagedDescriptor.packageVersion ?? trusted.pinnedVersion,
           ownership: "pace-managed",
           installDir: targetDir,
           entrypoint: `${targetDir}${relEntry}`,
@@ -964,6 +1075,7 @@ export async function executeAgentPlan(
         };
 
         options.onProgress?.({ agent, phase: "promoting", message: `Activating Pace-managed ${agent}…` });
+        const hasExistingTarget = existsSync(targetDir);
         await writeInstallTxJournal({
           version: 1,
           txId,
@@ -972,16 +1084,30 @@ export async function executeAgentPlan(
           phase: "prepared",
           targetDir,
           stageDir,
-          ...(existsSync(targetDir) ? { backupDir } : {}),
+          ...(hasExistingTarget ? { backupDir } : {}),
           ...(prior ? { previousRecord: prior } : {}),
           nextRecord,
           updatedAt: now,
         }, options.baseDir);
 
-        if (existsSync(targetDir)) {
+        if (hasExistingTarget) {
           await ops.rename(targetDir, backupDir);
           backedUp = true;
+          await writeInstallTxJournal({
+            version: 1,
+            txId,
+            agent,
+            action: effectiveAction as "install" | "update" | "repair",
+            phase: "backed_up",
+            targetDir,
+            stageDir,
+            backupDir,
+            ...(prior ? { previousRecord: prior } : {}),
+            nextRecord,
+            updatedAt: new Date().toISOString(),
+          }, options.baseDir);
         }
+
         await ops.rename(stageDir, targetDir);
         swapped = true;
 
@@ -1034,35 +1160,73 @@ export async function executeAgentPlan(
         let rollbackErrorMsg: string | undefined;
 
         if (!manifestCommitted) {
-          if (swapped && existsSync(targetDir)) {
-            await ops.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+          if (swapped || backedUp) {
+            await writeInstallTxJournal({
+              version: 1,
+              txId,
+              agent,
+              action: effectiveAction as "install" | "update" | "repair",
+              phase: "rolling_back",
+              targetDir,
+              ...(!swapped && existsSync(stageDir) ? { stageDir } : {}),
+              ...(backedUp ? { backupDir } : {}),
+              updatedAt: new Date().toISOString(),
+            }, options.baseDir).catch(() => {});
           }
+
+          let targetCleared = !swapped || !existsSync(targetDir);
+          if (swapped && existsSync(targetDir)) {
+            try {
+              await ops.rm(targetDir, { recursive: true, force: true });
+              targetCleared = true;
+            } catch (rmErr) {
+              targetCleared = false;
+              if (backedUp && existsSync(backupDir)) {
+                preservedBackupDir = backupDir;
+                unresolvedRecovery = true;
+                rollbackErrorMsg = new AgentInstallRollbackError(
+                  `Install failed (${String(error)}) and clearing swapped target failed; preserved backup at ${backupDir}: ${String(rmErr)}`,
+                  backupDir,
+                  rmErr,
+                ).message;
+              }
+            }
+          }
+
           if (backedUp && existsSync(backupDir)) {
-            if (!existsSync(targetDir)) {
+            if (targetCleared && !existsSync(targetDir)) {
               try {
                 await ops.rename(backupDir, targetDir);
-                await removeInstallTxJournal(options.baseDir, ops.unlink).catch(() => {});
+                await removeInstallTxJournal(options.baseDir, ops.unlink);
               } catch (rollbackErr) {
-                // Preserve backupDir and .install-tx.json on rollback failure!
                 preservedBackupDir = backupDir;
+                unresolvedRecovery = true;
                 rollbackErrorMsg = new AgentInstallRollbackError(
                   `Install failed (${String(error)}) and rollback restore failed; preserved backup at ${backupDir}: ${String(rollbackErr)}`,
                   backupDir,
                   rollbackErr,
                 ).message;
               }
-            } else {
+            } else if (!preservedBackupDir) {
               preservedBackupDir = backupDir;
-              rollbackErrorMsg = `Install failed (${String(error)}); preserved backup at ${backupDir} because ${targetDir} could not be cleared.`;
+              unresolvedRecovery = true;
             }
-          } else if (!swapped) {
-            await removeInstallTxJournal(options.baseDir, ops.unlink).catch(() => {});
+          } else if (!rollbackErrorMsg && targetCleared) {
+            await removeInstallTxJournal(options.baseDir, ops.unlink).catch(() => {
+              unresolvedRecovery = true;
+            });
           }
+
           if (!swapped && existsSync(stageDir)) {
             await ops.rm(stageDir, { recursive: true, force: true }).catch(() => {});
           }
-        } else if (backedUp && existsSync(backupDir)) {
-          preservedBackupDir = backupDir;
+        } else {
+          if (backedUp && existsSync(backupDir)) preservedBackupDir = backupDir;
+          if (existsSync(installTxPath(options.baseDir))) unresolvedRecovery = true;
+        }
+
+        if (existsSync(installTxPath(options.baseDir))) {
+          unresolvedRecovery = true;
         }
 
         const wasCancelled = Boolean(options.signal?.aborted) || /cancelled/i.test(String(error));
