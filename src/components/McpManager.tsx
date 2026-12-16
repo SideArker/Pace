@@ -2,7 +2,8 @@ import { useTheme } from "../shared/colors.js";
 import { PanelFrame } from "./PanelFrame.js";
 import { terminalLayout } from "./layout.js";
 import { useEffect, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { TextInput } from "@inkjs/ui";
 import { executeMcpCommand, readMcpServers, type McpServerConfig } from "../integrations/codex-cli.js";
 
@@ -107,7 +108,8 @@ export function McpManager({ project, width, height, onClose, service = nativeSe
     : screen === "transport" ? ["Local command (stdio)", "Remote URL (HTTP)"]
     : screen === "review" ? ["Save server", "Cancel"]
     : screen === "remove" ? ["Keep server", "Remove server"] : [];
-  useInput((input, key) => {
+  useFocusScope("manager");
+  useScopedInput((input, key) => {
     if (key.escape || (key.ctrl && input === "c")) {
       if (operation.current) operation.current.abort();
       else if (screen !== "list") go("list");
@@ -136,7 +138,7 @@ export function McpManager({ project, width, height, onClose, service = nativeSe
         else if (selected) void perform([action === "Log out" ? "logout" : "login", selected.name]);
       }
     }
-  });
+  }, { scope: "manager" });
 
   const visibleRows = terminalLayout(width, height).listRows;
   const start = Math.max(0, Math.min(index - Math.floor(visibleRows / 2), choices.length - visibleRows));

@@ -1,7 +1,8 @@
 import { terminalLayout } from "./layout.js";
 import { useTheme } from "../shared/colors.js";
 import { useEffect, useMemo, useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text } from 'ink';
+import { useFocusScope, useScopedInput } from '../ui/input/index.js';
 import { stripVTControlCharacters } from 'node:util';
 import stringWidth from 'string-width';
 import qrcode from 'qrcode-terminal';
@@ -61,7 +62,8 @@ export function RemoteManager({ width, height, status, logs, pairing, conflict, 
   const codeWidth = Math.max(...codeRows.map(row => stringWidth(row)));
   const expired = !!pairing && pairing.expiresAt <= now;
   const busy = status === 'Starting…' || status === 'Stopping…';
-  useInput((input, key) => {
+  useFocusScope('manager');
+  useScopedInput((input, key) => {
     if (key.escape || (key.ctrl && input === 'c')) { onClose(); return; }
     if (conflict) {
       if (key.upArrow || key.downArrow || key.tab) setOverride(value => !value);
@@ -79,7 +81,7 @@ export function RemoteManager({ width, height, status, logs, pairing, conflict, 
     if (key.downArrow || key.pageDown) {
       const next = start + (key.pageDown ? page : 1); setTop(next >= lastTop ? undefined : next);
     }
-  });
+  }, { scope: 'manager' });
   return <Box flexDirection="column" width={width} height={height} paddingX={1} overflowY="hidden">
     <Text bold color={theme.accent} wrap="truncate-end">Remote host</Text>
     <Text color={theme.secondary} wrap="truncate-end">{status}</Text>

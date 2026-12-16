@@ -88,6 +88,8 @@ export function useAppState() {
   const staticHistory = useRef<{ sessionId?: string; firstId?: number; key: number }>({ key: 0 });
   const busy = !!session && runningIds.includes(session.id);
   const [showConversationsTab, setShowConversationsTab] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const composerCursorRef = useRef(0);
 
   return {
     inputConsumed, inputForeground, config, setConfig, latestConfig, skills, setSkills,
@@ -110,7 +112,7 @@ export function useAppState() {
     sessionLines, hydratedTranscripts, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
     unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
-    showConversationsTab, setShowConversationsTab,
+    showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen, composerCursorRef,
   };
 }
 

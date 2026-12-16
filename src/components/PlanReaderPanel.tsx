@@ -1,7 +1,8 @@
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { useTheme, type ThemePalette } from "../shared/colors.js";
 import type { SessionKind } from "../shared/types.js";
 import { Composer } from "./Composer.js";
@@ -172,7 +173,8 @@ export function PlanReaderPanel({
     }
   };
 
-  useInput((input, key) => {
+  useFocusScope("manager");
+  useScopedInput((input, key) => {
     if (sending.current) return;
     if (commenting) {
       if (key.escape) setCommentTarget(undefined);
@@ -219,7 +221,7 @@ export function PlanReaderPanel({
         .then(() => setNotice(`Opened ${basename(filePath)} externally.`))
         .catch(err => setError(`Could not open externally: ${String(err)}`));
     }
-  });
+  }, { scope: "manager" });
 
   const renderRow = (row: PlanRow, index: number) => {
     const selected = bodyFocused && index === rowIndex;

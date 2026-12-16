@@ -1,6 +1,7 @@
 import { useTheme } from '../shared/colors.js';
 import { useRef, useState } from 'react';
-import { Box, Text, useInput, usePaste } from 'ink';
+import { Box, Text, usePaste } from 'ink';
+import { useFocusScope, useScopedInput } from '../ui/input/index.js';
 import type { UserAnswers, UserQuestion } from "../core/agent.js";
 import { isNewlineKey } from './composer-editing.js';
 import { questionAnswer } from '../core/user-questions.js';
@@ -79,8 +80,9 @@ export function QuestionPanel({ questions, message, onSubmit, isActive = true, d
     }
     redraw();
   };
+  useFocusScope('review', isActive);
   usePaste(text => { if (acceptInput?.() === false) return; if (current && !state.submitted) edit(current.text + text.replace(/\r\n?/g, '\n')); }, { isActive });
-  useInput((input, key) => {
+  useScopedInput((input, key) => {
     if (acceptInput?.() === false) return;
     if (!question || !current || state.submitted || key.escape || (key.ctrl && input === 'c') || (key.shift && key.tab)) return;
     if (key.ctrl && (key.leftArrow || key.rightArrow)) {
@@ -111,7 +113,7 @@ export function QuestionPanel({ questions, message, onSubmit, isActive = true, d
     }
     if (key.backspace || key.delete) { edit(current.text.slice(0, -1)); return; }
     if (!key.ctrl && !key.meta && input && !/[\x00-\x1f\x7f]/.test(input) && !/^\[(?:\d|[A-Z])/.test(input)) edit(current.text + input);
-  }, { isActive });
+  }, { isActive, scope: 'review' });
   if (!question || !current) return null;
   const answerPrefix = current.selected === -1 ? '❯ ' : '  ';
   const answerLabel = `${question.options.length ? 'Other: ' : 'Answer: '}${question.isSecret ? '•'.repeat(current.text.length) : current.text}▌`;

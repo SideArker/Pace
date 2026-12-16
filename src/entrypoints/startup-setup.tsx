@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { PaceStore } from "../core/sessions.js";
 import { hasConfiguredKey, saveApiKey } from "../core/system/keys.js";
 import { StartupSetup } from "../components/StartupSetup.js";
+import { FocusProvider } from "../ui/input/index.js";
 import { useTerminalDimensions } from "../components/app/useTerminalDimensions.js";
 import { interactiveInkOptions } from "./terminal-options.js";
 
@@ -41,7 +42,7 @@ export async function runStartupSetup(): Promise<boolean> {
       return () => { mounted = false; };
     }, []);
     const { columns, rows } = useTerminalDimensions(() => {});
-    return <StartupSetup agents={agents} onLogin={agent => { loginRequest = agent; instance.unmount(); }} config={config} hasRoutingKey={hasRoutingKey} width={columns} height={Math.max(1, rows - 1)}
+    return <FocusProvider initialRegion="setup"><StartupSetup agents={agents} onLogin={agent => { loginRequest = agent; instance.unmount(); }} config={config} hasRoutingKey={hasRoutingKey} width={columns} height={Math.max(1, rows - 1)}
       onSave={async (updated, apiKey) => {
         if (apiKey) {
           const result = saveApiKey(apiKey);
@@ -53,7 +54,7 @@ export async function runStartupSetup(): Promise<boolean> {
           throw error;
         }
       }}
-      onFinish={() => { completed = true; instance.unmount(); }} onCancel={() => instance.unmount()} />;
+      onFinish={() => { completed = true; instance.unmount(); }} onCancel={() => instance.unmount()} /></FocusProvider>;
   }
   do {
     loginRequest = undefined;

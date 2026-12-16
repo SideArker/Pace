@@ -1,0 +1,548 @@
+import type { Key } from "ink";
+
+export type KeybindingScope =
+  | "global"
+  | "composer"
+  | "transcript"
+  | "dock"
+  | "review"
+  | "modal"
+  | "manager"
+  | "setup";
+
+export type FunctionKeyName =
+  | "f1"
+  | "f2"
+  | "f3"
+  | "f4"
+  | "f5"
+  | "f6"
+  | "f7"
+  | "f8"
+  | "f9"
+  | "f10"
+  | "f11"
+  | "f12";
+
+export interface ScopedKey extends Key {
+  f1?: boolean;
+  f6?: boolean;
+  fn?: FunctionKeyName;
+}
+
+export interface KeyChord {
+  key: string;
+  ctrl?: boolean;
+  meta?: boolean;
+  shift?: boolean;
+  label?: string;
+}
+
+export interface KeybindingDefinition {
+  id: string;
+  scope: KeybindingScope;
+  chords: readonly KeyChord[];
+  label: string;
+  description: string;
+  category: string;
+  allowInTextInput?: boolean;
+}
+
+export interface KeybindingConflict {
+  scope: KeybindingScope;
+  chord: string;
+  bindingIds: [string, string];
+}
+
+export const KEYBINDING_SCOPE_LABELS: Record<KeybindingScope, string> = {
+  global: "Global",
+  composer: "Composer",
+  transcript: "Transcript",
+  dock: "Dock & Picker",
+  review: "Approvals & Questions",
+  modal: "Modals & Menus",
+  manager: "Full-Screen Managers",
+  setup: "Startup Setup",
+};
+
+export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
+  // Global
+  {
+    id: "help.toggle",
+    scope: "global",
+    chords: [{ key: "f1", label: "F1" }],
+    label: "F1",
+    description: "Toggle keyboard shortcut help",
+    category: "Navigation",
+    allowInTextInput: true,
+  },
+  {
+    id: "focus.cycle",
+    scope: "global",
+    chords: [{ key: "f6", label: "F6" }],
+    label: "F6",
+    description: "Cycle focus between composer and conversation dock",
+    category: "Navigation",
+    allowInTextInput: true,
+  },
+  {
+    id: "app.interrupt",
+    scope: "global",
+    chords: [{ key: "c", ctrl: true, label: "Ctrl+C" }],
+    label: "Ctrl+C",
+    description: "Clear draft or exit Pace cleanly",
+    category: "Session",
+    allowInTextInput: true,
+  },
+  {
+    id: "turn.cancel",
+    scope: "global",
+    chords: [{ key: "escape", label: "Esc ×2" }],
+    label: "Esc ×2",
+    description: "Cancel active turn or deferred retry",
+    category: "Session",
+  },
+  {
+    id: "session.togglePlan",
+    scope: "global",
+    chords: [
+      { key: "p", ctrl: true, label: "Ctrl+P" },
+      { key: "p", meta: true, label: "Alt+P" },
+    ],
+    label: "Ctrl+P / Alt+P",
+    description: "Enter or exit planning mode",
+    category: "Planning",
+    allowInTextInput: true,
+  },
+  {
+    id: "plan.execute",
+    scope: "global",
+    chords: [
+      { key: "e", ctrl: true, label: "Ctrl+E" },
+      { key: "e", meta: true, label: "Alt+E" },
+    ],
+    label: "Ctrl+E / Alt+E",
+    description: "Execute active plan",
+    category: "Planning",
+    allowInTextInput: true,
+  },
+  {
+    id: "plan.reader",
+    scope: "global",
+    chords: [
+      { key: "r", ctrl: true, label: "Ctrl+R" },
+      { key: "r", meta: true, label: "Alt+R" },
+    ],
+    label: "Ctrl+R / Alt+R",
+    description: "Open plan reader",
+    category: "Planning",
+    allowInTextInput: true,
+  },
+
+  // Transcript
+  {
+    id: "transcript.toggleOutputs",
+    scope: "transcript",
+    chords: [{ key: "o", ctrl: true, label: "Ctrl+O" }],
+    label: "Ctrl+O",
+    description: "Expand or collapse tool outputs and details",
+    category: "Transcript",
+    allowInTextInput: true,
+  },
+
+  // Composer
+  {
+    id: "composer.submit",
+    scope: "composer",
+    chords: [{ key: "return", label: "Enter" }],
+    label: "Enter",
+    description: "Send prompt or accept slash command completion",
+    category: "Composer",
+  },
+  {
+    id: "composer.newline",
+    scope: "composer",
+    chords: [
+      { key: "return", shift: true, label: "Shift+Enter" },
+      { key: "j", ctrl: true, label: "Ctrl+J" },
+    ],
+    label: "Shift+Enter / Ctrl+J",
+    description: "Insert newline without sending",
+    category: "Composer",
+  },
+  {
+    id: "composer.complete",
+    scope: "composer",
+    chords: [{ key: "tab", label: "Tab" }],
+    label: "Tab",
+    description: "Complete highlighted slash command or skill",
+    category: "Composer",
+  },
+  {
+    id: "composer.historyPrev",
+    scope: "composer",
+    chords: [{ key: "up", label: "↑" }],
+    label: "↑ / ↓",
+    description: "Move cursor or browse prompt / command history",
+    category: "Composer",
+  },
+  {
+    id: "composer.historyNext",
+    scope: "composer",
+    chords: [{ key: "down", label: "↓" }],
+    label: "↓",
+    description: "Next line / history item or focus conversation dock",
+    category: "Composer",
+  },
+  {
+    id: "composer.pasteImage",
+    scope: "composer",
+    chords: [{ key: "v", ctrl: true, label: "Ctrl+V" }],
+    label: "Ctrl+V",
+    description: "Paste clipboard image or text into composer",
+    category: "Composer",
+  },
+  {
+    id: "composer.steer",
+    scope: "composer",
+    chords: [
+      { key: "m", ctrl: true, label: "Ctrl+M" },
+      { key: "return", meta: true, label: "Alt+Enter" },
+    ],
+    label: "Ctrl+M / Alt+Enter",
+    description: "Send prompt as mid-turn steering",
+    category: "Composer",
+  },
+  {
+    id: "composer.openReview",
+    scope: "composer",
+    chords: [{ key: "left", label: "←" }],
+    label: "← (at start)",
+    description: "Open git diff & review panel",
+    category: "Composer",
+  },
+  {
+    id: "composer.focusQueue",
+    scope: "composer",
+    chords: [{ key: "right", label: "→" }],
+    label: "→ (empty)",
+    description: "Open queued prompts menu",
+    category: "Composer",
+  },
+  {
+    id: "composer.deleteQueued",
+    scope: "composer",
+    chords: [{ key: "delete", meta: true, label: "Alt+Delete" }],
+    label: "Alt+Delete",
+    description: "Delete word forward or remove last queued prompt",
+    category: "Composer",
+  },
+  {
+    id: "composer.autoLaunchSkill",
+    scope: "composer",
+    chords: [{ key: "a", meta: true, label: "Alt+A" }],
+    label: "Alt+A",
+    description: "Toggle skill auto-launch during command search",
+    category: "Composer",
+  },
+  {
+    id: "composer.clearDraft",
+    scope: "composer",
+    chords: [{ key: "c", ctrl: true, label: "Ctrl+C" }],
+    label: "Ctrl+C",
+    description: "Clear non-empty draft",
+    category: "Composer",
+  },
+
+  // Dock & Picker
+  {
+    id: "dock.prev",
+    scope: "dock",
+    chords: [{ key: "up", label: "↑" }],
+    label: "↑ / ↓",
+    description: "Move between open conversations",
+    category: "Dock & Picker",
+  },
+  {
+    id: "dock.next",
+    scope: "dock",
+    chords: [{ key: "down", label: "↓" }],
+    label: "↓",
+    description: "Select next conversation",
+    category: "Dock & Picker",
+  },
+  {
+    id: "dock.select",
+    scope: "dock",
+    chords: [{ key: "return", label: "Enter" }],
+    label: "Enter",
+    description: "Switch to selected conversation",
+    category: "Dock & Picker",
+  },
+  {
+    id: "dock.back",
+    scope: "dock",
+    chords: [
+      { key: "escape", label: "Esc" },
+      { key: "tab", label: "Tab" },
+    ],
+    label: "Esc / Tab",
+    description: "Clear filter or return focus to composer",
+    category: "Dock & Picker",
+  },
+
+  // Approvals & Questions
+  {
+    id: "review.approve",
+    scope: "review",
+    chords: [{ key: "a", label: "a" }],
+    label: "a / y",
+    description: "Approve current command or apply verification fixes",
+    category: "Approvals & Questions",
+  },
+  {
+    id: "review.reject",
+    scope: "review",
+    chords: [{ key: "r", label: "r" }],
+    label: "r / n",
+    description: "Reject current approval request",
+    category: "Approvals & Questions",
+  },
+  {
+    id: "review.denyRule",
+    scope: "review",
+    chords: [{ key: "u", label: "u" }],
+    label: "u",
+    description: "Deny and save rule for matching actions",
+    category: "Approvals & Questions",
+  },
+  {
+    id: "review.approveAll",
+    scope: "review",
+    chords: [{ key: "a", shift: true, label: "Shift+A" }],
+    label: "Shift+A",
+    description: "Allow remaining actions for this command",
+    category: "Approvals & Questions",
+  },
+  {
+    id: "review.rejectAll",
+    scope: "review",
+    chords: [{ key: "r", shift: true, label: "Shift+R" }],
+    label: "Shift+R",
+    description: "Deny remaining actions for this command",
+    category: "Approvals & Questions",
+  },
+  {
+    id: "review.switchQuestion",
+    scope: "review",
+    chords: [{ key: "tab", shift: true, label: "Shift+Tab" }],
+    label: "Shift+Tab",
+    description: "Switch focus to background pending questions/approvals",
+    category: "Approvals & Questions",
+  },
+
+  // Modals & Menus
+  {
+    id: "modal.close",
+    scope: "modal",
+    chords: [{ key: "escape", label: "Esc" }],
+    label: "Esc",
+    description: "Close active modal or menu and restore focus",
+    category: "Modals & Menus",
+  },
+  {
+    id: "modal.helpClose",
+    scope: "modal",
+    chords: [{ key: "f1", label: "F1" }],
+    label: "F1",
+    description: "Close shortcut help modal",
+    category: "Modals & Menus",
+  },
+  {
+    id: "modal.confirm",
+    scope: "modal",
+    chords: [{ key: "return", label: "Enter" }],
+    label: "Enter",
+    description: "Confirm selection in active menu",
+    category: "Modals & Menus",
+  },
+  {
+    id: "modal.scopeCycle",
+    scope: "modal",
+    chords: [{ key: "tab", label: "Tab" }],
+    label: "Tab",
+    description: "Cycle scope filter in shortcut help",
+    category: "Modals & Menus",
+  },
+
+  // Full-screen managers
+  {
+    id: "manager.close",
+    scope: "manager",
+    chords: [
+      { key: "escape", label: "Esc" },
+      { key: "c", ctrl: true, label: "Ctrl+C" },
+    ],
+    label: "Esc / Ctrl+C",
+    description: "Return to previous view or close manager",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.save",
+    scope: "manager",
+    chords: [{ key: "s", ctrl: true, label: "Ctrl+S" }],
+    label: "Ctrl+S",
+    description: "Save edits in Rules editor",
+    category: "Full-Screen Managers",
+  },
+  {
+    id: "manager.comment",
+    scope: "manager",
+    chords: [{ key: "c", label: "c" }],
+    label: "c",
+    description: "Attach inline comment in Diff or Plan reader",
+    category: "Full-Screen Managers",
+  },
+
+  // Startup Setup
+  {
+    id: "setup.cancel",
+    scope: "setup",
+    chords: [
+      { key: "escape", label: "Esc" },
+      { key: "c", ctrl: true, label: "Ctrl+C" },
+    ],
+    label: "Esc / Ctrl+C",
+    description: "Cancel startup setup",
+    category: "Startup Setup",
+  },
+  {
+    id: "setup.back",
+    scope: "setup",
+    chords: [{ key: "b", ctrl: true, label: "Ctrl+B" }],
+    label: "Ctrl+B",
+    description: "Go back from API key step",
+    category: "Startup Setup",
+  },
+];
+
+export function normalizeChordSignature(chord: KeyChord): string {
+  const parts: string[] = [];
+  if (chord.ctrl) parts.push("ctrl");
+  if (chord.meta) parts.push("meta");
+  if (chord.shift) parts.push("shift");
+  parts.push(chord.key.toLowerCase());
+  return parts.join("+");
+}
+
+export function detectKeybindingConflicts(
+  bindings: readonly KeybindingDefinition[] = DEFAULT_KEYBINDINGS,
+): KeybindingConflict[] {
+  const seen = new Map<string, { scope: KeybindingScope; chord: string; id: string }>();
+  const conflicts: KeybindingConflict[] = [];
+  for (const binding of bindings) {
+    for (const chord of binding.chords) {
+      const sig = normalizeChordSignature(chord);
+      const mapKey = `${binding.scope}:${sig}`;
+      const existing = seen.get(mapKey);
+      if (existing) {
+        conflicts.push({
+          scope: binding.scope,
+          chord: sig,
+          bindingIds: [existing.id, binding.id],
+        });
+      } else {
+        seen.set(mapKey, { scope: binding.scope, chord: sig, id: binding.id });
+      }
+    }
+  }
+  return conflicts;
+}
+
+const FUNCTION_KEY_PATTERNS: readonly { pattern: RegExp; fn: FunctionKeyName }[] = [
+  { pattern: /^\x1b+(?:OP|\[P|\[11~|\[\[A|\[1;\d+(?::\d+)?P|\[11;\d+(?::\d+)?~)$/, fn: "f1" },
+  { pattern: /^\x1b+(?:OQ|\[Q|\[12~|\[\[B|\[1;\d+(?::\d+)?Q|\[12;\d+(?::\d+)?~)$/, fn: "f2" },
+  { pattern: /^\x1b+(?:OR|\[R|\[13~|\[\[C|\[1;\d+(?::\d+)?R|\[13;\d+(?::\d+)?~)$/, fn: "f3" },
+  { pattern: /^\x1b+(?:OS|\[S|\[14~|\[\[D|\[1;\d+(?::\d+)?S|\[14;\d+(?::\d+)?~)$/, fn: "f4" },
+  { pattern: /^\x1b+(?:\[15~|\[\[E|\[15;\d+(?::\d+)?~)$/, fn: "f5" },
+  { pattern: /^\x1b+(?:\[17~|\[17;\d+(?::\d+)?~)$/, fn: "f6" },
+  { pattern: /^\x1b+(?:\[18~|\[18;\d+(?::\d+)?~)$/, fn: "f7" },
+  { pattern: /^\x1b+(?:\[19~|\[19;\d+(?::\d+)?~)$/, fn: "f8" },
+  { pattern: /^\x1b+(?:\[20~|\[20;\d+(?::\d+)?~)$/, fn: "f9" },
+  { pattern: /^\x1b+(?:\[21~|\[21;\d+(?::\d+)?~)$/, fn: "f10" },
+  { pattern: /^\x1b+(?:\[23~|\[23;\d+(?::\d+)?~)$/, fn: "f11" },
+  { pattern: /^\x1b+(?:\[24~|\[24;\d+(?::\d+)?~)$/, fn: "f12" },
+];
+
+export function parseRawFunctionKey(data: string): Pick<ScopedKey, "f1" | "f6" | "fn"> | undefined {
+  for (const entry of FUNCTION_KEY_PATTERNS) {
+    if (entry.pattern.test(data)) {
+      return {
+        fn: entry.fn,
+        ...(entry.fn === "f1" ? { f1: true } : {}),
+        ...(entry.fn === "f6" ? { f6: true } : {}),
+      };
+    }
+  }
+  return undefined;
+}
+
+export function matchesKeyChord(input: string, key: ScopedKey, chord: KeyChord): boolean {
+  if (Boolean(chord.ctrl) !== Boolean(key.ctrl)) return false;
+  if (Boolean(chord.meta) !== Boolean(key.meta)) return false;
+  if (Boolean(chord.shift) !== Boolean(key.shift)) return false;
+  const target = chord.key.toLowerCase();
+  if (target === "f1") return Boolean(key.f1 || key.fn === "f1");
+  if (target === "f6") return Boolean(key.f6 || key.fn === "f6");
+  if (/^f\d+$/.test(target)) return key.fn === target;
+  if (target === "escape") return Boolean(key.escape);
+  if (target === "return") return Boolean(key.return);
+  if (target === "tab") return Boolean(key.tab);
+  if (target === "up") return Boolean(key.upArrow);
+  if (target === "down") return Boolean(key.downArrow);
+  if (target === "left") return Boolean(key.leftArrow);
+  if (target === "right") return Boolean(key.rightArrow);
+  if (target === "backspace") return Boolean(key.backspace);
+  if (target === "delete") return Boolean(key.delete);
+  if (target === "home") return Boolean(key.home);
+  if (target === "end") return Boolean(key.end);
+  if (target === "pageup") return Boolean(key.pageUp);
+  if (target === "pagedown") return Boolean(key.pageDown);
+  return input.toLowerCase() === target;
+}
+
+export function matchesKeybinding(
+  id: string,
+  input: string,
+  key: ScopedKey,
+  bindings: readonly KeybindingDefinition[] = DEFAULT_KEYBINDINGS,
+): boolean {
+  const def = bindings.find(item => item.id === id);
+  if (!def) return false;
+  return def.chords.some(chord => matchesKeyChord(input, key, chord));
+}
+
+export function keybindingsForScope(
+  scope: KeybindingScope,
+  bindings: readonly KeybindingDefinition[] = DEFAULT_KEYBINDINGS,
+): KeybindingDefinition[] {
+  return bindings.filter(binding => binding.scope === scope);
+}
+
+export function searchKeybindings(
+  query: string,
+  scopeFilter: KeybindingScope | "all" = "all",
+  bindings: readonly KeybindingDefinition[] = DEFAULT_KEYBINDINGS,
+): KeybindingDefinition[] {
+  const normalized = query.trim().toLowerCase();
+  return bindings.filter(binding => {
+    if (scopeFilter !== "all" && binding.scope !== scopeFilter) return false;
+    if (!normalized) return true;
+    return (
+      binding.label.toLowerCase().includes(normalized) ||
+      binding.description.toLowerCase().includes(normalized) ||
+      binding.category.toLowerCase().includes(normalized) ||
+      KEYBINDING_SCOPE_LABELS[binding.scope].toLowerCase().includes(normalized)
+    );
+  });
+}

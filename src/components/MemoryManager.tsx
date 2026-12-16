@@ -2,7 +2,8 @@ import { useTheme } from "../shared/colors.js";
 import { PanelFrame } from "./PanelFrame.js";
 import { terminalLayout } from "./layout.js";
 import { useEffect, useRef, useState } from 'react';
-import { Text, useInput } from 'ink';
+import { Text } from 'ink';
+import { useFocusScope, useScopedInput } from '../ui/input/index.js';
 import { TextInput } from '@inkjs/ui';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -66,7 +67,8 @@ export function MemoryManager({ project, baseDir, width, height, onClose, onRule
     const config = await service.saveGlobal({ content, enabled }, baseDir, global?.revision ?? null);
     if (mounted.current) { setGlobal(config); setGlobalError(''); go('global'); setMessage('Saved for the next agent launch across all repos. Existing project notes are preserved.'); }
   });
-  useInput((input, key) => {
+  useFocusScope('manager');
+  useScopedInput((input, key) => {
     if (key.escape || key.ctrl && input === 'c') {
       if (operation.current) { operation.current.abort(); setMessage('Cancelled. Existing notes/configuration and any installed runtime are preserved. An incomplete setup may leave files under ~/.pace/memory.'); }
       else if (screen === 'preferences') go('global');
@@ -118,7 +120,7 @@ export function MemoryManager({ project, baseDir, width, height, onClose, onRule
         if (mounted.current) { setState({ state: config.enabled ? 'ready' : 'disabled', config }); setMessage('Existing project connection verified.'); }
       });
     }
-  });
+  }, { scope: 'manager' });
   const listRows = terminalLayout(width, height).listRows;
   const listStart = Math.max(0, index - listRows + 1);
   return <PanelFrame width={width} height={height} actions={<>

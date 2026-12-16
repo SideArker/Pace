@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Text, useInput } from 'ink';
+import { Text } from 'ink';
+import { useFocusScope, useScopedInput } from '../ui/input/index.js';
 import { basename } from 'node:path';
 import { useTheme } from '../shared/colors.js';
 import { rulesService, type RuleFile } from '../core/rules.js';
@@ -40,7 +41,8 @@ export function RulesManager({ project, width, height, onClose, onMemory, onNewC
     } catch (failure) { if (mounted.current) setError(String(failure)); }
     finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
-  useInput((input, key) => {
+  useFocusScope('manager');
+  useScopedInput((input, key) => {
     if (busy) return;
     if (key.escape) { if (editing) { setEditing(undefined); setError(''); } else onClose(); return; }
     if (editing) { if (key.ctrl && input === 's') void save(); return; }
@@ -55,7 +57,7 @@ export function RulesManager({ project, width, height, onClose, onMemory, onNewC
       setBusy(true);
       void onNewConversation().catch(failure => { if (mounted.current) setError(String(failure)); }).finally(() => { if (mounted.current) setBusy(false); });
     } else onClose();
-  });
+  }, { scope: 'manager' });
   const layout = terminalLayout(width, height), rows = Math.max(1, Math.min(5, layout.listRows));
   const compact = height < 16;
   const start = Math.max(0, index - rows + 1);

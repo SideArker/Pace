@@ -2,7 +2,8 @@ import { useTheme } from "../shared/colors.js";
 import { PanelFrame } from "./PanelFrame.js";
 import { terminalLayout } from "./layout.js";
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text } from 'ink';
+import { useFocusScope, useScopedInput } from '../ui/input/index.js';
 import stringWidth from 'string-width';
 import { TextInput } from '@inkjs/ui';
 import { catalog, categories } from '../benchmark/catalog.js';
@@ -66,7 +67,8 @@ export function BenchmarkManager({width,height,onClose,canStart=()=>undefined,se
     :screen==='files'?files.concat('Back')
     :screen==='reviews'?items.map(i=>`${i.review?'reviewed':'missing grade'} · ${i.label}`).concat('Back')
     :screen==='review'?['Execution quality: '+(review.pass?'pass':'fail'),'Context preserved: '+(review.preservedContext===undefined?'ungraded':review.preservedContext?'yes':'no'),'Severity: '+review.severity,'View answer / diff / checks','Add notes and evidence','Back']:[];
-  useInput((input,key)=>{
+  useFocusScope('manager');
+  useScopedInput((input,key)=>{
     if (screen === 'memory-setup') return;
     if(key.escape||(key.ctrl&&input==='c')) {if(operation.current)operation.current.abort();else if(busy)return;else if(screen==='home')onClose();else if(screen==='result')void perform(async()=>{setRuns(await service.listResults());go('results');});else go(screen==='file'?fileBack:screen==='review'?'reviews':'home');return;}
     if(busy)return;
@@ -95,7 +97,7 @@ export function BenchmarkManager({width,height,onClose,canStart=()=>undefined,se
         else if(index===3){let detail=JSON.stringify(item?.run,null,2);const diffPath=item!.path.replace(/run\.json$/, 'diff.patch');try{detail+='\n\nDiff:\n'+await service.readResultFile(runId,diffPath);}catch{}setOutput(detail);setFileBack('review');go('file');}else if(index===4)go('notes');else go('reviews');
       }
     });
-  });
+  }, { scope: 'manager' });
   const field=screen==='repetitions'?'Confirm repetitions, chosen from pilot variance before Start':screen==='turn-limit'?'Maximum Codex calls (positive integer)':screen==='dollar-limit'?'Estimated dollar threshold (empty = profile default)':screen==='notes'?'Review notes':screen==='evidence'?'Evidence (file/check/answer reference)':screen==='behavior'?'Affected behavior':'';
   const submitField=(value:string)=>{void perform(async()=>{
     if(screen==='repetitions')await showPreview({...selection,repeats:Number(value)});

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { FileEdits, fileTurnActive, type ConversationEdits, type ConversationFileEdit } from "../core/file-edits.js";
 import { reviewFileHistory, undoFileReview } from "../core/file-history.js";
 import type { PaceStore } from "../core/sessions.js";
@@ -132,7 +133,8 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     } catch (error) { setError(String(error)); }
     finally { changing.current = false; setBusy(false); }
   };
-  useInput((input, key) => {
+  useFocusScope("manager");
+  useScopedInput((input, key) => {
     if (changing.current) return;
     if (commenting) {
       if (key.escape) setCommentTarget(undefined);
@@ -171,7 +173,7 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
       if ((key.shift || input === input.toUpperCase()) && file && !locked()) setConfirmation(decision);
       else void change(decision);
     }
-  });
+  }, { scope: "manager" });
 
   const start = Math.max(0, Math.min(fileIndex - Math.floor(patchRows / 2), (record?.changes.length ?? 0) - patchRows));
   const sidebarWidth = Math.max(1, Math.floor((width - 2) * 0.18));

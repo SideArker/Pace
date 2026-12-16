@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { PasswordInput } from "@inkjs/ui";
 import { COLOR_SCHEMES, ColorSchemeContext, getTheme } from "../shared/colors.js";
 import { parseKeyFormat } from "../core/system/keys.js";
@@ -37,7 +38,8 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
   const keyAvailable = hasRoutingKey || !!apiKey;
   const { start, end } = menuWindow(choices.length, index, Math.max(1, Math.min(5, height - 7)));
 
-  useInput((input, key) => {
+  useFocusScope("setup");
+  useScopedInput((input, key) => {
     if (pending.current) return;
     if (key.escape || (key.ctrl && input === "c")) { onCancel(); return; }
     if (step === 2 && key.ctrl && input === "b") {
@@ -71,7 +73,7 @@ export function StartupSetup({ config, width, height, hasRoutingKey, onSave, onF
         setDraft(updated); setError(undefined); setStep(step + 1); setIndex(selectedIndex(step + 1, updated));
       }
     }
-  });
+  }, { scope: "setup" });
 
   return <ColorSchemeContext value={scheme ?? "default"}><PanelFrame width={width} height={height}
     actions={<>

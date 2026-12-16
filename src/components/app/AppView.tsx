@@ -1,5 +1,7 @@
 import { useTheme } from "../../shared/colors.js";
 import { retiredOperation } from "../../core/operations.js";
+import { useFocusScope } from "../../ui/input/index.js";
+import { ShortcutHelpModal } from "../../ui/features/ShortcutHelpModal.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
 import { Box, Static, Text } from "ink";
@@ -82,12 +84,27 @@ export function AppView({ model }: { model: AppController }) {
   const hasVisibleActivity = liveLines.some(line => line.activity && !line.activity.completed);
 
   const activeUsageRoute = sessionUsageRoute(session);
-  const fullScreen = terminalTooSmall(terminalColumns, terminalRows) || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
+  const fullScreen = terminalTooSmall(terminalColumns, terminalRows) || model.helpOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
     !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
+  const helpInitialScope = (model.themeOpen || model.remoteOpen || model.benchmarkOpen || diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen)
+    ? "manager"
+    : pickerFocused
+      ? "dock"
+      : (foreground === "approval" || foreground === "question")
+        ? "review"
+        : "all";
+  useFocusScope("dock", pickerFocused && !fullScreen);
   const screen = (() => {
   if (terminalTooSmall(terminalColumns, terminalRows)) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
   </Box>;
+
+  if (model.helpOpen) return <ShortcutHelpModal
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    initialScope={helpInitialScope}
+    onClose={() => { model.setHelpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+  />;
 
   if (model.themeOpen) return <ThemeManager scheme={config?.colorScheme ?? "default"}
     width={terminalColumns} height={Math.max(1, terminalRows - 1)}
@@ -167,7 +184,7 @@ export function AppView({ model }: { model: AppController }) {
       {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
       </Box>
       {!blocksComposer ? <ComposerFrame compact={compact} width={contentWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable}>
-        <Composer key={session?.id} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={contentWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
+        <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={contentWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
           onImagePaste={async () => {
             try {
               const targetDir = session ? store.conversationDir(session.projectPath, session.id) : join(store.sessionDir(project), "pasted-images");

@@ -15,8 +15,10 @@ describe("Planning helpers and theme", () => {
     expect(defaultTheme.primary).toBe(GlobalColors.default.primary);
 
     const planningTheme = getTheme("planning");
-    expect(planningTheme.primary).toBe(GlobalColors.planning.primary);
-    expect(planningTheme.border).toBe(GlobalColors.planning.border);
+    expect(planningTheme.primary).toBe(GlobalColors.planningAccent.primary);
+    expect(planningTheme.accent).toBe(GlobalColors.planningAccent.accent);
+    expect(planningTheme.border).toBe(GlobalColors.default.border);
+    expect(getTheme("planning", "ocean").border).toBe(getTheme("normal", "ocean").border);
   });
 
   it("creates planning session with kind property", () => {

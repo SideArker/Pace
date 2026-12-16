@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { COLOR_SCHEMES, ColorSchemeContext, getTheme, type ColorScheme } from "../shared/colors.js";
 import { parseDiffRows } from "./FileDiffPanel.js";
 import { PanelFrame } from "./PanelFrame.js";
@@ -40,7 +41,8 @@ export function ThemeManager({ scheme, width, height, onSave, onClose }: {
   const listRows = Math.max(1, height - 6);
   const listStart = Math.max(0, Math.min(index - Math.floor(listRows / 2), COLOR_SCHEMES.length - listRows));
 
-  useInput((input, key) => {
+  useFocusScope("manager");
+  useScopedInput((input, key) => {
     if (pending.current) return;
     if (key.escape || (key.ctrl && input === "c")) { onClose(); return; }
     if (key.upArrow || key.downArrow || key.tab) {
@@ -53,7 +55,7 @@ export function ThemeManager({ scheme, width, height, onSave, onClose }: {
         setError(`Could not save color scheme: ${String(error)}`);
       }).finally(() => { pending.current = false; setSaving(false); });
     }
-  });
+  }, { scope: "manager" });
 
   return <ColorSchemeContext value={selected}>
     <PanelFrame width={width} height={height}

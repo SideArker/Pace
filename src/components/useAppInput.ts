@@ -1,5 +1,5 @@
 import { foregroundPanel, consumePanelInput } from "./foreground-panel.js";
-import { useInput } from "ink";
+import { matchesKeybinding, useScopedInput, type ScopedKey } from "../ui/input/index.js";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { Progress } from "../core/agent.js";
 import type { ApprovalMode, Route, Session } from "../shared/types.js";
@@ -83,6 +83,8 @@ export function useAppInput(options: {
   onExecutePlan?: () => void;
   onOpenPlanReader?: () => void;
   onApplyVerification?: () => void;
+  onToggleHelp?: () => void;
+  onCycleFocus?: () => boolean;
   diffOpen?: boolean;
   modalOpen?: boolean;
   pickerSearch?: string;
@@ -137,9 +139,22 @@ export function useAppInput(options: {
     return true;
   };
   const historyWrite = useRef(false);
-  useInput((input, key) => {
+  useScopedInput((input, key: ScopedKey) => {
     if (options.inputConsumed?.current) return;
+    if (options.onToggleHelp && matchesKeybinding("help.toggle", input, key)) {
+      consumePanelInput(options.inputConsumed);
+      clearEscape();
+      options.onToggleHelp();
+      return true;
+    }
     if (diffOpen || options.modalOpen) return;
+    if (options.onCycleFocus && matchesKeybinding("focus.cycle", input, key)) {
+      if (options.onCycleFocus()) {
+        consumePanelInput(options.inputConsumed);
+        clearEscape();
+        return true;
+      }
+    }
     const foreground = options.foreground ?? foregroundPanel(options);
     if (!["passive", "search", "question"].includes(foreground) || foreground === "question" && (key.escape || key.shift && key.tab)) consumePanelInput(options.inputConsumed);
     if (!key.escape) clearEscape();
@@ -428,6 +443,6 @@ export function useAppInput(options: {
       onOpenPlanReader?.();
       return;
     }
-  });
+  }, { scope: "global" });
   return cancelArmed;
 }

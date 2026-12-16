@@ -1,7 +1,8 @@
 import { ColorSchemeContext, useTheme } from "../shared/colors.js";
 import { StatusBadge } from "../ui/primitives/StatusBadge.js";
-import { useContext, useEffect, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste, useStdout } from "ink";
+import { useContext, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { Box, Text, usePaste, useStdout } from "ink";
+import { useFocusScope, useScopedInput } from "../ui/input/index.js";
 import {
   deleteDraftRange, deleteWordBackward, deleteWordForward, displayPastedBlocks,
   insertDraftText, insertPastedBlock, isAltBackspaceKey, isAltDeleteKey,
@@ -45,9 +46,10 @@ type Props = {
   width?: number;
   maxRows?: number;
   multiline?: boolean;
+  cursorRef?: MutableRefObject<number>;
 };
 
-export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4, multiline = false }: Props) {
+export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4, multiline = false, cursorRef }: Props) {
   const theme = useTheme();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
@@ -68,7 +70,10 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
       process.stdout?.off?.("resize", onResize);
     };
   }, [width, stdout]);
-  const [cursor, setCursor] = useState(multiline ? value.length : 0);
+  const [cursor, setCursor] = useState(cursorRef ? Math.min(cursorRef.current, value.length) : multiline ? value.length : 0);
+  useEffect(() => {
+    if (cursorRef) cursorRef.current = cursor;
+  }, [cursorRef, cursor]);
   const [pastedBlocks, setPastedBlocks] = useState<PastedBlock[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>();
   const [savedDraft, setSavedDraft] = useState("");
@@ -94,11 +99,12 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
   insertLatest.current = insert;
   const active = useRef(true);
   useEffect(() => () => { active.current = false; }, []);
+  useFocusScope("composer", !disabled);
   usePaste((text) => {
     if (acceptInput?.() === false) return;
     if (!disabled && text) changeDraft(insertPastedBlock(value, cursor, text.replace(/\r\n?/g, "\n"), pastedBlocks));
   }, { isActive: !disabled });
-  useInput((input, key) => {
+  useScopedInput((input, key) => {
     if (acceptInput?.() === false) return;
     if (key.ctrl && input === "c") {
       if (value) {
@@ -201,7 +207,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
       return;
     }
     if (!key.escape && !key.ctrl && !key.meta && input) insert(input);
-  }, { isActive: !disabled });
+  }, { isActive: !disabled, scope: "composer" });
   const display = displayPastedBlocks(value, cursor, pastedBlocks);
   const ranges = shellMode ? [] : commandRanges(display.value, registeredCommands);
   const markdownRanges = shellMode ? [] : markdownDraftRanges(display.value);

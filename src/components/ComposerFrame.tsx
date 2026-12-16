@@ -35,9 +35,9 @@ export function ComposerFrame({ children, width, session, shellMode, shellCwd, a
   const hints = (
     <Box flexDirection={wide ? "row" : "column"} justifyContent={wide ? "space-between" : "flex-start"} width={wide ? undefined : "100%"} flexGrow={wide ? 1 : 0} flexShrink={1}>
       <Text color={isPlanning ? theme.accent : theme.dim} wrap="truncate">
-        {shellMode ? `cwd: ${shellCwd ?? session?.projectPath ?? ""}` : layout.narrow ? (isPlanning ? "/execute · /verify · Alt+P plan" : "/ commands · ← review") : isPlanning ? "/execute to run plan · /verify to review · Shift+Enter newline" : "/ for commands · ← at start: review · Shift+Enter newline"}
+        {shellMode ? `cwd: ${shellCwd ?? session?.projectPath ?? ""}` : layout.narrow ? (isPlanning ? "/execute · /verify · Alt+P · F1" : "/ commands · ← review · F1 help") : isPlanning ? "/execute to run plan · /verify to review · Shift+Enter newline" : "/ for commands · ← at start: review · Shift+Enter newline"}
       </Text>
-      {width >= 72 ? <Text color={theme.dim} wrap="truncate">{isPlanning ? "Alt+P/Ctrl+P toggle plan" : "! for shell"}</Text> : null}
+      {width >= 72 ? <Text color={theme.dim} wrap="truncate">{isPlanning ? (width >= 122 || !wide ? "Alt+P/Ctrl+P toggle plan · F1 help" : "Alt+P/Ctrl+P toggle plan") : (width >= 122 || !wide ? "! for shell · F1 help" : "! for shell")}</Text> : null}
     </Box>
   );
   return (

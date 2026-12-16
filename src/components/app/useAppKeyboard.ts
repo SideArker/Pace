@@ -87,6 +87,22 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       add("error", `Could not save usage display: ${String(error)}`);
     }
   };
+  const cycleFocus = () => {
+    if (
+      state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen ||
+      state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen
+    ) return false;
+    if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
+    if (pickerFocused) {
+      setPickerFocused(false);
+      return true;
+    }
+    const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
+    const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
+    setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
+    setPickerFocused(true);
+    return true;
+  };
   const cancelArmed = useAppInput({
     foreground, inputConsumed: state.inputConsumed,
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
@@ -122,7 +138,15 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     onExecutePlan: () => { void handleExecutePlan(); },
     onOpenPlanReader: () => { openPlanReader(); },
     onApplyVerification: applyVerification,
-    diffOpen, modalOpen: mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
+    onToggleHelp: () => {
+      onClear();
+      state.setHelpOpen(prev => {
+        if (prev) setTranscriptRevision(value => value + 1);
+        return !prev;
+      });
+    },
+    onCycleFocus: cycleFocus,
+    diffOpen, modalOpen: state.helpOpen || mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
     if (!queued.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
