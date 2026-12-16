@@ -17,6 +17,31 @@
         "src/core/sessions.ts",
         "src/core/task-execution.ts",
         "src/integrations/basic-memory.ts"
+      ],
+      "edges": [
+        { "from": "src/core/checkpoint.ts", "to": "src/core/routing/pricing.ts" },
+        { "from": "src/core/checkpoint.ts", "to": "src/core/task-execution.ts" },
+        { "from": "src/core/legacy-conversations.ts", "to": "src/core/session-record.ts" },
+        { "from": "src/core/memory/access.ts", "to": "src/core/memory/config.ts" },
+        { "from": "src/core/memory/access.ts", "to": "src/core/sessions.ts" },
+        { "from": "src/core/memory/access.ts", "to": "src/integrations/basic-memory.ts" },
+        { "from": "src/core/memory/config.ts", "to": "src/core/sessions.ts" },
+        { "from": "src/core/memory/global.ts", "to": "src/core/memory/config.ts" },
+        { "from": "src/core/memory/global.ts", "to": "src/core/sessions.ts" },
+        { "from": "src/core/memory/resolved.ts", "to": "src/core/memory/config.ts" },
+        { "from": "src/core/memory/resolved.ts", "to": "src/core/memory/global.ts" },
+        { "from": "src/core/operations.ts", "to": "src/core/sessions.ts" },
+        { "from": "src/core/routing/pricing.ts", "to": "src/core/sessions.ts" },
+        { "from": "src/core/session-record.ts", "to": "src/core/checkpoint.ts" },
+        { "from": "src/core/session-record.ts", "to": "src/core/operations.ts" },
+        { "from": "src/core/sessions.ts", "to": "src/core/legacy-conversations.ts" },
+        { "from": "src/core/sessions.ts", "to": "src/core/session-record.ts" },
+        { "from": "src/core/task-execution.ts", "to": "src/core/memory/access.ts" },
+        { "from": "src/core/task-execution.ts", "to": "src/core/memory/resolved.ts" },
+        { "from": "src/core/task-execution.ts", "to": "src/core/routing/pricing.ts" },
+        { "from": "src/core/task-execution.ts", "to": "src/core/sessions.ts" },
+        { "from": "src/integrations/basic-memory.ts", "to": "src/core/memory/config.ts" },
+        { "from": "src/integrations/basic-memory.ts", "to": "src/core/sessions.ts" }
       ]
     }
   ],

@@ -1,5 +1,24 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, normalize, relative } from "node:path";
+import { API } from "typescript/unstable/sync";
+import {
+  SyntaxKind,
+  isCallExpression,
+  isExportDeclaration,
+  isExternalModuleReference,
+  isImportDeclaration,
+  isImportEqualsDeclaration,
+  isImportTypeNode,
+  isLiteralTypeNode,
+  isNamedExports,
+  isNamedImports,
+  isNoSubstitutionTemplateLiteral,
+  isStringLiteral,
+  type ExportDeclaration,
+  type ImportClause,
+  type Node,
+} from "typescript/unstable/ast";
 
 export type DependencyEdge = {
   from: string;
@@ -11,12 +30,18 @@ export type LayerViolation = DependencyEdge & {
   rule: string;
 };
 
+export type CycleEdge = {
+  from: string;
+  to: string;
+};
+
 export type ArchBaseline = {
   runtimeCycles: Array<{
     id: string;
     owningStage: string;
     removalCriterion: string;
     modules: string[];
+    edges?: CycleEdge[];
   }>;
   violations: Array<{
     from: string;
@@ -33,8 +58,10 @@ export type ArchReport = {
   runtimeSccs: string[][];
   violations: LayerViolation[];
   unexpectedCycles: string[][];
+  unexpectedCycleEdges: Array<{ cycleId: string; from: string; to: string }>;
   unexpectedViolations: LayerViolation[];
   staleCycles: string[];
+  staleCycleEdges: Array<{ cycleId: string; from: string; to: string }>;
   staleViolations: string[];
   ok: boolean;
 };
@@ -53,63 +80,6 @@ function walkTsFiles(dir: string): string[] {
     }
   }
   return out.sort();
-}
-
-/** Replace comments and non-import string literals safely enough for module edge extraction. */
-function stripComments(source: string): string {
-  let out = "";
-  let i = 0;
-  while (i < source.length) {
-    const ch = source[i]!;
-    const next = source[i + 1];
-    if (ch === "/" && next === "/") {
-      while (i < source.length && source[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++;
-      i += 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      const quote = ch;
-      out += ch;
-      i++;
-      while (i < source.length) {
-        const c = source[i]!;
-        out += c;
-        if (c === "\\" && i + 1 < source.length) {
-          out += source[i + 1]!;
-          i += 2;
-          continue;
-        }
-        i++;
-        if (c === quote) break;
-      }
-      continue;
-    }
-    out += ch;
-    i++;
-  }
-  return out;
-}
-
-function namedClauseAllTypeOnly(clauseBody: string): boolean {
-  const inner = clauseBody.replace(/^\{|\}$/g, "").trim();
-  if (!inner) return true;
-  const parts = inner.split(",").map(part => part.trim()).filter(Boolean);
-  return parts.length > 0 && parts.every(part => /^type\s+/.test(part));
-}
-
-function isTypeOnlyImportClause(clause: string): boolean {
-  const trimmed = clause.trim();
-  if (!trimmed) return false;
-  if (/^type(?:\s*\{|\s+[A-Za-z_$*])/.test(trimmed)) return true;
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    return namedClauseAllTypeOnly(trimmed);
-  }
-  return false;
 }
 
 function resolveRelativeTs(rootDir: string, fromFile: string, spec: string): string | undefined {
@@ -133,56 +103,102 @@ function resolveRelativeTs(rootDir: string, fromFile: string, spec: string): str
   return undefined;
 }
 
+function importDeclarationKind(clause: ImportClause | undefined): "runtime" | "typeOnly" {
+  // Side-effect import (`import "./side-effect.js"`) runs at module load time.
+  if (!clause) return "runtime";
+  if (clause.phaseModifier === SyntaxKind.TypeKeyword || Boolean((clause as { isTypeOnly?: boolean }).isTypeOnly)) {
+    return "typeOnly";
+  }
+  if (!clause.name && clause.namedBindings && isNamedImports(clause.namedBindings)) {
+    const elements = clause.namedBindings.elements;
+    if (elements.length > 0 && elements.every(el => el.isTypeOnly)) return "typeOnly";
+  }
+  return "runtime";
+}
+
+function exportDeclarationKind(node: ExportDeclaration): "runtime" | "typeOnly" {
+  if (node.isTypeOnly) return "typeOnly";
+  if (node.exportClause && isNamedExports(node.exportClause)) {
+    const elements = node.exportClause.elements;
+    if (elements.length > 0 && elements.every(el => el.isTypeOnly)) return "typeOnly";
+  }
+  return "runtime";
+}
+
 export function extractEdges(rootDir: string, srcRel = "src"): { files: string[]; edges: DependencyEdge[] } {
   const srcRoot = join(rootDir, srcRel);
   const absFiles = walkTsFiles(srcRoot);
   const fileSet = new Set(absFiles.map(f => relative(rootDir, f).replace(/\\/g, "/")));
+  if (!absFiles.length) return { files: [], edges: [] };
+
   const edges: DependencyEdge[] = [];
+  const tempCfgDir = mkdtempSync(join(tmpdir(), "pace-arch-ast-"));
+  const tempCfgPath = join(tempCfgDir, "tsconfig.json");
+  writeFileSync(
+    tempCfgPath,
+    JSON.stringify({
+      compilerOptions: { jsx: "react-jsx", noEmit: true, skipLibCheck: true, types: [] },
+      files: absFiles,
+    }),
+    "utf8",
+  );
 
-  const staticStmtRe = /(?:^|[;\n])\s*(import|export)\s+([\s\S]*?)\s+from\s+(['"])([^'"]+)\3/g;
-  const sideEffectImportRe = /(?:^|[;\n])\s*import\s+(['"])([^'"]+)\1/g;
-  const dynamicImportRe = /\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/g;
+  const api = new API({ cwd: rootDir });
+  let snapshot: ReturnType<API["updateSnapshot"]> | undefined;
+  try {
+    snapshot = api.updateSnapshot({ openProject: tempCfgPath });
+    const project = snapshot.getProject(tempCfgPath);
+    if (!project) throw new Error(`Could not open TypeScript AST project for ${srcRoot}`);
 
-  for (const absFile of absFiles) {
-    const from = relative(rootDir, absFile).replace(/\\/g, "/");
-    const cleaned = stripComments(readFileSync(absFile, "utf8"));
-    const byTarget = new Map<string, "runtime" | "typeOnly">();
+    for (const absFile of absFiles) {
+      const sf = project.program.getSourceFile(absFile);
+      if (!sf) continue;
+      const from = relative(rootDir, absFile).replace(/\\/g, "/");
+      const byTarget = new Map<string, "runtime" | "typeOnly">();
 
-    const record = (spec: string, kind: "runtime" | "typeOnly") => {
-      const target = resolveRelativeTs(rootDir, absFile, spec);
-      if (!target || !fileSet.has(target)) return;
-      if (byTarget.get(target) === "runtime") return;
-      byTarget.set(target, kind);
-    };
+      const record = (spec: string, kind: "runtime" | "typeOnly") => {
+        const target = resolveRelativeTs(rootDir, absFile, spec);
+        if (!target || !fileSet.has(target)) return;
+        if (byTarget.get(target) === "runtime") return;
+        byTarget.set(target, kind);
+      };
 
-    for (const match of cleaned.matchAll(staticStmtRe)) {
-      const keyword = match[1]!;
-      const clause = match[2]!;
-      const spec = match[4]!;
-      if (keyword === "import") {
-        record(spec, isTypeOnlyImportClause(clause) ? "typeOnly" : "runtime");
-      } else {
-        const isTypeExport = /^type(?:\s*\{|\s*\*)/.test(clause.trim()) ||
-          (clause.trim().startsWith("{") && clause.trim().endsWith("}") && namedClauseAllTypeOnly(clause.trim()));
-        record(spec, isTypeExport ? "typeOnly" : "runtime");
+      const visit = (node: Node) => {
+        if (isImportDeclaration(node) && isStringLiteral(node.moduleSpecifier)) {
+          record(node.moduleSpecifier.text, importDeclarationKind(node.importClause));
+        } else if (isExportDeclaration(node) && node.moduleSpecifier && isStringLiteral(node.moduleSpecifier)) {
+          record(node.moduleSpecifier.text, exportDeclarationKind(node));
+        } else if (
+          isImportEqualsDeclaration(node) &&
+          isExternalModuleReference(node.moduleReference) &&
+          isStringLiteral(node.moduleReference.expression)
+        ) {
+          record(node.moduleReference.expression.text, node.isTypeOnly ? "typeOnly" : "runtime");
+        } else if (
+          isImportTypeNode(node) &&
+          isLiteralTypeNode(node.argument) &&
+          isStringLiteral(node.argument.literal)
+        ) {
+          record(node.argument.literal.text, "typeOnly");
+        } else if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
+          const arg = node.arguments[0];
+          if (arg && (isStringLiteral(arg) || isNoSubstitutionTemplateLiteral(arg))) {
+            record(arg.text, "runtime");
+          }
+        }
+        node.forEachChild(visit);
+      };
+
+      visit(sf);
+
+      for (const [to, kind] of [...byTarget.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        edges.push({ from, to, kind });
       }
     }
-
-    for (const match of cleaned.matchAll(sideEffectImportRe)) {
-      record(match[2]!, "runtime");
-    }
-
-    for (const match of cleaned.matchAll(dynamicImportRe)) {
-      const idx = match.index ?? 0;
-      const before = cleaned.slice(Math.max(0, idx - 32), idx);
-      const after = cleaned.slice(idx + match[0].length, idx + match[0].length + 24);
-      const isTypeNode = /\.\s*[A-Za-z_$]/.test(after.trimStart()[0] === "." ? after : "") && !/\bawait\s*(?:\(\s*)?$/.test(before);
-      record(match[2]!, isTypeNode ? "typeOnly" : "runtime");
-    }
-
-    for (const [to, kind] of [...byTarget.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      edges.push({ from, to, kind });
-    }
+  } finally {
+    snapshot?.dispose();
+    api.close();
+    rmSync(tempCfgDir, { recursive: true, force: true });
   }
 
   return { files: [...fileSet].sort(), edges };
@@ -282,11 +298,37 @@ export function runArchitectureCheck(rootDir: string, baseline: ArchBaseline, sr
   }
 
   const cycleKey = (mods: string[]) => [...mods].sort().join("|");
-  const expectedCycles = new Map(baseline.runtimeCycles.map(c => [cycleKey(c.modules), c.id]));
+  const expectedCycles = new Map(baseline.runtimeCycles.map(c => [cycleKey(c.modules), c]));
   const actualCycleKeys = new Set(runtimeSccs.map(cycleKey));
 
   const unexpectedCycles = runtimeSccs.filter(scc => !expectedCycles.has(cycleKey(scc)));
   const staleCycles = baseline.runtimeCycles.filter(c => !actualCycleKeys.has(cycleKey(c.modules))).map(c => c.id);
+
+  // Lock down runtime edges within baselined SCCs so adding a new edge between
+  // existing cycle members cannot slip through unnoticed.
+  const unexpectedCycleEdges: Array<{ cycleId: string; from: string; to: string }> = [];
+  const staleCycleEdges: Array<{ cycleId: string; from: string; to: string }> = [];
+  const edgeKey = (from: string, to: string) => `${from}->${to}`;
+  for (const scc of runtimeSccs) {
+    const baselineEntry = expectedCycles.get(cycleKey(scc));
+    if (!baselineEntry?.edges) continue;
+    const sccSet = new Set(scc);
+    const actualEdges = edges.filter(
+      e => e.kind === "runtime" && sccSet.has(e.from) && sccSet.has(e.to),
+    );
+    const expectedEdgeSet = new Set(baselineEntry.edges.map(e => edgeKey(e.from, e.to)));
+    const actualEdgeSet = new Set(actualEdges.map(e => edgeKey(e.from, e.to)));
+    for (const e of actualEdges) {
+      if (!expectedEdgeSet.has(edgeKey(e.from, e.to))) {
+        unexpectedCycleEdges.push({ cycleId: baselineEntry.id, from: e.from, to: e.to });
+      }
+    }
+    for (const e of baselineEntry.edges) {
+      if (!actualEdgeSet.has(edgeKey(e.from, e.to))) {
+        staleCycleEdges.push({ cycleId: baselineEntry.id, from: e.from, to: e.to });
+      }
+    }
+  }
 
   const vKey = (v: Pick<LayerViolation, "from" | "to" | "kind" | "rule">) => `${v.kind}:${v.from}->${v.to}:${v.rule}`;
   const expectedViolations = new Set(baseline.violations.map(vKey));
@@ -300,9 +342,17 @@ export function runArchitectureCheck(rootDir: string, baseline: ArchBaseline, sr
     runtimeSccs,
     violations,
     unexpectedCycles,
+    unexpectedCycleEdges,
     unexpectedViolations,
     staleCycles,
+    staleCycleEdges,
     staleViolations,
-    ok: unexpectedCycles.length === 0 && unexpectedViolations.length === 0 && staleCycles.length === 0 && staleViolations.length === 0,
+    ok:
+      unexpectedCycles.length === 0 &&
+      unexpectedCycleEdges.length === 0 &&
+      unexpectedViolations.length === 0 &&
+      staleCycles.length === 0 &&
+      staleCycleEdges.length === 0 &&
+      staleViolations.length === 0,
   };
 }

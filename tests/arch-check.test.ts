@@ -95,4 +95,73 @@ describe("architecture checker", () => {
     expect(report.ok).toBe(false);
     expect(report.staleViolations).toEqual(["runtime:src/shared/ok.ts->src/core/gone.ts:shared -> core"]);
   });
+
+  it("handles mixed imports/re-exports, side-effects, import().then(), and ignores comments/strings", () => {
+    const dir = createTree({
+      "src/core/entry.ts": [
+        `import "./side.js";`,
+        `import { type TypeOnlyA, runtimeB } from "./mixed-import.js";`,
+        `import Def, { type TypeOnlyDef } from "./default-mixed.js";`,
+        `export { type TypeOnlyE, reexportedVal } from "./mixed-export.js";`,
+        `export { type OnlyTypeExport } from "./type-export.js";`,
+        `const load = () => import("./dyn.js").then(m => m.v);`,
+        `// import { bad } from "./commented.js";`,
+        `/* export * from "./block-commented.js"; */`,
+        `const text = "import('./string-literal.js')";`,
+        `const tpl = \`import { x } from "./template-literal.js"\`;`,
+        `export { TypeOnlyA, TypeOnlyDef, TypeOnlyE, runtimeB, Def, load, text, tpl };`,
+      ].join("\n"),
+      "src/core/side.ts": `export const s = 1;`,
+      "src/core/mixed-import.ts": `export type TypeOnlyA = string; export const runtimeB = 1;`,
+      "src/core/default-mixed.ts": `export type TypeOnlyDef = number; export default 2;`,
+      "src/core/mixed-export.ts": `export type TypeOnlyE = boolean; export const reexportedVal = 3;`,
+      "src/core/type-export.ts": `export type OnlyTypeExport = string;`,
+      "src/core/dyn.ts": `export const v = 4;`,
+      "src/core/commented.ts": `export const bad = 0;`,
+      "src/core/block-commented.ts": `export const bad2 = 0;`,
+      "src/core/string-literal.ts": `export const bad3 = 0;`,
+      "src/core/template-literal.ts": `export const bad4 = 0;`,
+    });
+
+    const { edges } = extractEdges(dir);
+    expect(edges).toContainEqual({ from: "src/core/entry.ts", to: "src/core/side.ts", kind: "runtime" });
+    expect(edges).toContainEqual({ from: "src/core/entry.ts", to: "src/core/mixed-import.ts", kind: "runtime" });
+    expect(edges).toContainEqual({ from: "src/core/entry.ts", to: "src/core/default-mixed.ts", kind: "runtime" });
+    expect(edges).toContainEqual({ from: "src/core/entry.ts", to: "src/core/mixed-export.ts", kind: "runtime" });
+    expect(edges).toContainEqual({ from: "src/core/entry.ts", to: "src/core/type-export.ts", kind: "typeOnly" });
+    expect(edges).toContainEqual({ from: "src/core/entry.ts", to: "src/core/dyn.ts", kind: "runtime" });
+    expect(edges.some(e => e.to.includes("commented") || e.to.includes("literal"))).toBe(false);
+  });
+
+  it("rejects new runtime edges added between members of a baselined SCC", () => {
+    const dir = createTree({
+      "src/core/a.ts": `import { b } from "./b.js"; export const a = () => b();`,
+      "src/core/b.ts": `import { c } from "./c.js"; export const b = () => c();`,
+      "src/core/c.ts": `import { a } from "./a.js"; import { b } from "./b.js"; export const c = () => [a, b];`,
+    });
+
+    const lockedBaseline: ArchBaseline = {
+      runtimeCycles: [
+        {
+          id: "abc",
+          owningStage: "P02",
+          removalCriterion: "split",
+          modules: ["src/core/a.ts", "src/core/b.ts", "src/core/c.ts"],
+          edges: [
+            { from: "src/core/a.ts", to: "src/core/b.ts" },
+            { from: "src/core/b.ts", to: "src/core/c.ts" },
+            { from: "src/core/c.ts", to: "src/core/a.ts" },
+          ],
+        },
+      ],
+      violations: [],
+    };
+
+    const report = runArchitectureCheck(dir, lockedBaseline);
+    expect(report.ok).toBe(false);
+    expect(report.unexpectedCycles).toEqual([]);
+    expect(report.unexpectedCycleEdges).toEqual([
+      { cycleId: "abc", from: "src/core/c.ts", to: "src/core/b.ts" },
+    ]);
+  });
 });
