@@ -17,7 +17,7 @@ import { formatCommandStatus } from "./shell-runner.js";
 import { readUsageLimits, usageLimitsForRoute, type AgentUsage, type UsageLimits } from "../integrations/usage.js";
 import { agentLabel } from "../shared/agents.js";
 import type { AcpAgent } from "../integrations/acp-process.js";
-import { isSafeAutoRetry, isUsageLimitError, transientRetryAt, transientRetryReason, usageRetryAt } from "../core/usage-retry.js";
+import { classifyTurnRetry, transientRetryAt, usageRetryAt } from "../core/usage-retry.js";
 import { formatConnectionStatus } from "../core/acp-resilience.js";
 import type { RunningProcess } from "./RunningProcesses.js";
 
@@ -309,11 +309,11 @@ export function createTurnRunner({
         for (const [sourceId, partial] of pendingMessages) if (partial.trim()) addFor(sessionId, "codex", partial, { sourceId, streaming: false });
         pendingMessages.clear();
       }
-      const rawRetryReason = error instanceof VexUnavailableError
-        ? error.source === "connection" ? "network" : transientRetryReason(error)
-        : isUsageLimitError(error) ? "usage" : transientRetryReason(error);
-      const interruptedUncertain = error instanceof AgentRunError && Boolean(error.failure?.interrupted) && !isSafeAutoRetry(error);
-      const retryReason = interruptedUncertain ? undefined : rawRetryReason;
+      const retryClassification = error instanceof VexUnavailableError
+        ? classifyTurnRetry(error, error.source === "connection" ? "network" : undefined)
+        : classifyTurnRetry(error);
+      const interruptedUncertain = retryClassification.interrupted && !retryClassification.safeAutoRetry;
+      const retryReason = retryClassification.safeAutoRetry ? retryClassification.reason : undefined;
       if (controller.signal.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled") {
         if (turnSession.deferredTurn?.prompt === text) {
           turnSession.deferredTurn = undefined;
@@ -366,13 +366,17 @@ export function createTurnRunner({
         }
         addFor(sessionId, "error", String(error));
         if (interruptedUncertain) {
-          const failureMeta = (error as AgentRunError).failure!;
+          const failureMeta = retryClassification.failure!;
           const progressNote = failureMeta.hadToolExecution
             ? "Partial output and tool changes were preserved; automatic replay was skipped to avoid repeating tool side effects."
             : failureMeta.hadPartialOutput
               ? "Partial response was preserved; automatic replay was skipped because the agent already started answering."
-              : "Automatic replay was skipped because the prompt was already dispatched and its remote outcome is uncertain.";
-          const reconcileNote = failureMeta.reconciled ? " Session state was reconciled via ACP." : "";
+              : "Automatic replay was skipped because the prompt was already dispatched and remote execution cannot be ruled out.";
+          const reconcileNote = failureMeta.reconciliation === "session_reloaded" || failureMeta.reconciled
+            ? " ACP session reloaded (session/load); remote turn outcome remains unconfirmed."
+            : failureMeta.reconciliation === "failed"
+              ? " ACP session reload after interruption failed."
+              : "";
           addFor(sessionId, "meta", `Stream interrupted.${reconcileNote} ${progressNote} Use /retry to inspect and continue.`);
         } else if (failedForRetry) {
           addFor(sessionId, "meta", "Use /retry to run this request again. Existing file changes remain in place.");

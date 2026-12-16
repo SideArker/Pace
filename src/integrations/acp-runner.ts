@@ -7,8 +7,8 @@ import type { ClientConnection, PromptResponse, SessionConfigOption, SessionMode
 import { questionAnswer, questionSchema } from "../core/user-questions.js";
 import type { AgentRunner, Execution, Progress, RunnerMode, UserAnswers, UserQuestion, ApprovalDecision, CompactionResult } from "../core/agent.js";
 import { AgentRunError, SteeringNotInjectedError } from "../core/agent.js";
-import { buildAcpFailureMetadata, classifyAcpError, recoveryDelayMs, resolveAcpResiliencePolicy, type AcpResiliencePolicy } from "../core/acp-resilience.js";
-import type { AcpConnectionState, AcpFailureMetadata } from "../shared/acp-contracts.js";
+import { buildAcpFailureMetadata, classifyAcpError, hasPositiveNotExecutedEvidence, recoveryDelayMs, resolveAcpResiliencePolicy, type AcpResiliencePolicy } from "../core/acp-resilience.js";
+import { mergeAcpState, type AcpConnectionState, type AcpFailureMetadata, type AcpReconciliationState, type AcpSessionState } from "../shared/acp-contracts.js";
 import type { AgentIdentity, Route, Usage } from "../shared/types.js";
 import { isRecord } from "../shared/config.js";
 import { artifactPrompt } from "../core/system/artifacts.js";
@@ -77,26 +77,54 @@ export class AcpRunner implements AgentRunner {
     };
   }
 
-  /** Bounded read-only session/load reconciliation after a mid-stream interruption. Never sends session/prompt. */
+  /**
+   * Bounded read-only session/load reload after a mid-stream interruption. Never sends session/prompt.
+   * Merges replayed updates into previously known session state without wiping omitted fields,
+   * and does not claim full reconciliation merely because session/load resolved.
+   */
   private async reconcileSession(
     sessionId: string,
     project: string,
     onProgress: (progress: Progress) => void | Promise<void>,
     signal?: AbortSignal,
-  ): Promise<boolean> {
-    if (signal?.aborted) return false;
+    priorState?: AcpSessionState,
+  ): Promise<{ status: AcpReconciliationState; replayedUpdates: number }> {
+    if (signal?.aborted) return { status: "failed", replayedUpdates: 0 };
     let release: (() => void) | undefined;
-    try { release = reserveAcpWorker(); } catch { return false; }
+    try { release = reserveAcpWorker(); } catch { return { status: "failed", replayedUpdates: 0 }; }
     let child: ReturnType<AcpProcessFactory>;
-    try { child = this.processFactory(this.identity.agent as AcpAgent, project); } catch { release(); return false; }
+    try { child = this.processFactory(this.identity.agent as AcpAgent, project); } catch { release(); return { status: "failed", replayedUpdates: 0 }; }
     child.stderr?.resume();
-    const replayedState = newAcpState();
+    const replayDelta = newAcpState();
+    const removedPlanIds = new Set<string>();
+    const replayChunkIds = new Map<string, string>();
+    let replayChunkSeq = 0;
     let changed = false;
+    let replayedUpdates = 0;
     let active = true;
     const connection = client({ name: "pace-reconcile" })
       .onNotification(methods.client.session.update, ({ params }) => {
         if (!active || params.sessionId !== sessionId) return;
-        if (applyAcpState(replayedState, params.update)) changed = true;
+        const update = params.update;
+        if (update.sessionUpdate === "plan_removed") {
+          removedPlanIds.add(update.planId);
+          if (replayDelta.plans) delete replayDelta.plans[update.planId];
+          changed = true;
+          replayedUpdates++;
+          return;
+        }
+        if (update.sessionUpdate === "user_message_chunk") {
+          const id = update.messageId ?? (replayChunkIds.get("user") ?? (() => { const next = `reconcile:user:${replayChunkSeq++}`; replayChunkIds.set("user", next); return next; })());
+          const prior = (replayDelta.userMessages ??= Object.create(null))[id];
+          replayDelta.userMessages![id] = { ...update, content: [...(prior?.content ?? []), update.content] };
+          changed = true;
+          replayedUpdates++;
+          return;
+        }
+        if (applyAcpState(replayDelta, update)) {
+          changed = true;
+          replayedUpdates++;
+        }
       })
       .onRequest(methods.client.session.requestPermission, async () => ({ outcome: { outcome: "cancelled" as const } }))
       .onRequest(methods.client.elicitation.create, async () => ({ action: "cancel" as const }))
@@ -127,14 +155,22 @@ export class AcpRunner implements AgentRunner {
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, session: { compaction: {}, notices: {}, cursors: {} } },
       }));
-      if (!init.agentCapabilities?.loadSession) return false;
+      if (!init.agentCapabilities?.loadSession) return { status: "failed", replayedUpdates: 0 };
+      // P03 / A03 limitation: reconcileSession currently passes mcpServers: [] because the
+      // Pace-owned external MCP registry and session transport wiring is scheduled for Stage P03 (A03).
+      // P03 must pass applicable Pace-managed MCP server descriptors here and on session/load.
       const loaded = await req(connection.agent.request(methods.agent.session.load, { sessionId, cwd: project, mcpServers: [] }));
-      if (loaded.configOptions) { replayedState.configOptions = loaded.configOptions; changed = true; }
-      if (loaded.modes?.currentModeId) { replayedState.currentModeId = loaded.modes.currentModeId; changed = true; }
-      if (changed) await onProgress({ kind: "acpState", sessionId, state: structuredClone(replayedState) });
-      return true;
+      active = false;
+      if (loaded.configOptions?.length) { replayDelta.configOptions = loaded.configOptions; changed = true; }
+      if (loaded.modes?.currentModeId) { replayDelta.currentModeId = loaded.modes.currentModeId; changed = true; }
+      if (changed || removedPlanIds.size > 0) {
+        const removed = removedPlanIds.size ? [...removedPlanIds] : undefined;
+        const merged = mergeAcpState(priorState, replayDelta, { removedPlanIds: removed });
+        await onProgress({ kind: "acpState", sessionId, state: merged, ...(removed ? { removedPlanIds: removed } : {}), merge: true });
+      }
+      return { status: "session_reloaded", replayedUpdates };
     } catch {
-      return false;
+      return { status: "failed", replayedUpdates };
     } finally {
       active = false;
       if (timer) clearTimeout(timer);
@@ -198,16 +234,21 @@ export class AcpRunner implements AgentRunner {
       }
       const meta = outcome.failure;
       if (meta.interrupted && outcome.activeSessionId && outcome.supportsLoadSession && !signal?.aborted && meta.kind !== "auth_required") {
-        await onProgress({ kind: "connection", state: "reconnecting", detail: "Reconciling ACP session state after interruption…" });
-        meta.reconciled = await this.reconcileSession(outcome.activeSessionId, project, onProgress, signal);
+        await onProgress({ kind: "connection", state: "reconnecting", detail: "Reloading ACP session state after interruption…" });
+        const rec = await this.reconcileSession(outcome.activeSessionId, project, onProgress, signal, outcome.priorSessionState);
+        meta.reconciliation = rec.status;
+        meta.reconciled = rec.status === "session_reloaded";
+        meta.replayedUpdates = rec.replayedUpdates;
+      } else {
+        meta.reconciliation = "none";
       }
       if (meta.kind !== "cancelled") {
         await onProgress({
           kind: "connection",
           state: meta.interrupted ? "interrupted" : "disconnected",
           detail: meta.interrupted
-            ? meta.reconciled
-              ? "Stream interrupted; session state reconciled. Use /retry to continue."
+            ? meta.reconciliation === "session_reloaded"
+              ? "Stream interrupted; ACP session reloaded (remote turn outcome unconfirmed). Use /retry to continue."
               : "Stream interrupted; partial output preserved. Use /retry to continue."
             : outcome.message,
         });
@@ -240,6 +281,7 @@ export class AcpRunner implements AgentRunner {
         failure: AcpFailureMetadata;
         activeSessionId?: string;
         supportsLoadSession: boolean;
+        priorSessionState?: AcpSessionState;
       }
   > {
     let prompt = rawPrompt;
@@ -397,7 +439,12 @@ export class AcpRunner implements AgentRunner {
           childOwners.set(update.sessionId, params.sessionId);
         }
         const changed = applyAcpState(state, update);
-        if (changed) emit({ kind: "acpState", sessionId: params.sessionId, state: structuredClone(state) });
+        if (changed) emit({
+          kind: "acpState",
+          sessionId: params.sessionId,
+          state: structuredClone(state),
+          ...(update.sessionUpdate === "plan_removed" ? { removedPlanIds: [update.planId] } : {}),
+        });
         if (changed && !["plan", "plan_update", "plan_removed", "usage_update"].includes(update.sessionUpdate)) {
           if (phase === "live" && ["compaction_update", "compaction_summary_chunk", "session_message", "session_message_chunk", "subagent_update", "config_option_update", "current_mode_update"].includes(update.sessionUpdate)) {
             noteProgress();
@@ -857,6 +904,7 @@ export class AcpRunner implements AgentRunner {
       });
       const failureMeta = buildAcpFailureMetadata(kind, {
         promptDispatched,
+        confirmedNotExecuted: !promptDispatched || hasPositiveNotExecutedEvidence(error),
         hadPartialOutput,
         hadToolExecution,
         attempt,
@@ -892,6 +940,7 @@ export class AcpRunner implements AgentRunner {
         failure: failureMeta,
         activeSessionId,
         supportsLoadSession,
+        priorSessionState: activeSessionId && sessionStates.has(activeSessionId) ? structuredClone(sessionStates.get(activeSessionId)!) : undefined,
       };
     } finally {
       for (const item of elicitations.values()) if (!item.completed) {

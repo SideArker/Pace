@@ -1,6 +1,7 @@
 import { PaceStore, newSession } from "./sessions.js";
 import { Orchestrator } from "./orchestrator.js";
 import type { AgentRunner } from "./agent.js";
+import { classifyTurnRetry } from "./usage-retry.js";
 import { VexRouter } from "./vex/client.js";
 import { createCachedUsageReader } from "../integrations/usage.js";
 
@@ -45,7 +46,13 @@ export async function execTurn(prompt: string, project = process.cwd(), runner: 
     return outcome.note === "Vex requested clarification" ? 2 : 0;
   } catch (error) {
     if (controller.signal.aborted) console.error("Turn cancelled by user");
-    else if (String(error) !== lastProgressError) console.error(String(error));
+    else {
+      if (String(error) !== lastProgressError) console.error(String(error));
+      const retry = classifyTurnRetry(error);
+      if (retry.interrupted && !retry.safeAutoRetry) {
+        console.error("Turn interrupted after prompt dispatch; remote execution is uncertain, so automatic replay was skipped. Inspect changes and retry explicitly.");
+      }
+    }
     return controller.signal.aborted ? 130 : 1;
   } finally {
     process.removeListener("SIGINT", cancel);

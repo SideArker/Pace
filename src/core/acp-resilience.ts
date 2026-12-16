@@ -1,4 +1,4 @@
-import type { AcpConnectionState, AcpFailureKind, AcpFailureMetadata } from "../shared/acp-contracts.js";
+import type { AcpConnectionState, AcpFailureKind, AcpFailureMetadata, AcpReconciliationState } from "../shared/acp-contracts.js";
 
 export type AcpResiliencePolicy = {
   /** Timeout for control RPCs (initialize, session/new, session/load, setMode, setConfigOption, steering). */
@@ -95,13 +95,28 @@ export function classifyAcpError(
   return "unknown";
 }
 
+/**
+ * Positive protocol evidence that a prompt never started executing remotely.
+ * Absence of streamed chunks or tool notifications is NEVER treated as evidence.
+ */
+export function hasPositiveNotExecutedEvidence(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("data" in error)) return false;
+  const data = (error as { data?: unknown }).data;
+  if (typeof data !== "object" || data === null) return false;
+  const record = data as Record<string, unknown>;
+  return record.executed === false || record.notExecuted === true || record.executionStarted === false;
+}
+
 export function buildAcpFailureMetadata(
   kind: AcpFailureKind,
   opts: {
     promptDispatched: boolean;
+    confirmedNotExecuted?: boolean;
     hadPartialOutput: boolean;
     hadToolExecution: boolean;
     reconciled?: boolean;
+    reconciliation?: AcpReconciliationState;
+    replayedUpdates?: number;
     attempt?: number;
   },
 ): AcpFailureMetadata {
@@ -114,26 +129,22 @@ export function buildAcpFailureMetadata(
     kind === "process_exit" ||
     kind === "transport_error";
 
-  const hasExecutionActivity = opts.hadPartialOutput || opts.hadToolExecution;
-  // Automatic retry is ONLY safe when we can prove the prompt was never dispatched,
-  // or the provider returned a clean pre-execution capacity/usage/network rejection with zero output/tools.
-  // Any silent stall, timeout, or worker crash AFTER prompt dispatch has uncertain side effects.
-  const safeAutoRetry =
-    retryable &&
-    (!opts.promptDispatched ||
-      (!hasExecutionActivity && (kind === "capacity" || kind === "usage_limit" || kind === "network")));
-
-  const interrupted =
-    retryable &&
-    opts.promptDispatched &&
-    !safeAutoRetry;
+  // Positive evidence is required before allowing automatic replay:
+  // either session/prompt was never dispatched, or the protocol explicitly proved execution never started.
+  // Absence of observed output or tool events after dispatch does NOT prove absence of remote execution.
+  const confirmedNotExecuted = !opts.promptDispatched || opts.confirmedNotExecuted === true;
+  const safeAutoRetry = retryable && confirmedNotExecuted;
+  const interrupted = retryable && opts.promptDispatched && !safeAutoRetry;
 
   return {
     kind,
     retryable,
     safeAutoRetry,
+    confirmedNotExecuted,
     interrupted,
     ...(opts.reconciled !== undefined ? { reconciled: opts.reconciled } : {}),
+    ...(opts.reconciliation !== undefined ? { reconciliation: opts.reconciliation } : {}),
+    ...(opts.replayedUpdates !== undefined ? { replayedUpdates: opts.replayedUpdates } : {}),
     hadPartialOutput: opts.hadPartialOutput,
     hadToolExecution: opts.hadToolExecution,
     ...(opts.attempt !== undefined ? { attempt: opts.attempt } : {}),

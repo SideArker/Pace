@@ -1,10 +1,18 @@
 import type { UsageLimits } from "../integrations/usage.js";
+import type { AcpFailureMetadata } from "../shared/acp-contracts.js";
 import type { Session } from "../shared/types.js";
 import { AgentRunError } from "./agent.js";
 import { classifyAcpError } from "./acp-resilience.js";
 
 const RETRY_INTERVAL_MS = 5 * 60_000;
 export type RetryReason = NonNullable<Session["deferredTurn"]>["reason"];
+
+export type TurnRetryClassification = {
+  reason?: RetryReason;
+  safeAutoRetry: boolean;
+  interrupted: boolean;
+  failure?: AcpFailureMetadata;
+};
 
 export function isSafeAutoRetry(error: unknown): boolean {
   if (error instanceof AgentRunError && error.failure) return error.failure.safeAutoRetry;
@@ -29,6 +37,39 @@ export function transientRetryReason(error: unknown): "network" | "capacity" | u
   if (kind === "capacity") return "capacity";
   if (kind === "network" || kind === "stream_stall" || kind === "request_timeout") return "network";
   return undefined;
+}
+
+/**
+ * Canonical turn retry classification shared across TUI, headless exec, and queue recovery.
+ * Automatic retry is suppressed whenever ACP failure metadata cannot prove the prompt never executed.
+ */
+export function classifyTurnRetry(error: unknown, preDispatchReason?: RetryReason): TurnRetryClassification {
+  if (preDispatchReason) {
+    return { reason: preDispatchReason, safeAutoRetry: true, interrupted: false };
+  }
+  if (error instanceof AgentRunError && error.failure) {
+    const failure = error.failure;
+    const reason: RetryReason | undefined =
+      failure.kind === "usage_limit"
+        ? "usage"
+        : failure.kind === "capacity"
+          ? "capacity"
+          : failure.kind === "network" ||
+              failure.kind === "stream_stall" ||
+              failure.kind === "request_timeout" ||
+              failure.kind === "process_exit" ||
+              failure.kind === "transport_error"
+            ? "network"
+            : undefined;
+    return {
+      reason: failure.safeAutoRetry ? reason : undefined,
+      safeAutoRetry: failure.safeAutoRetry,
+      interrupted: failure.interrupted,
+      failure,
+    };
+  }
+  const reason: RetryReason | undefined = isUsageLimitError(error) ? "usage" : transientRetryReason(error);
+  return { reason, safeAutoRetry: Boolean(reason), interrupted: false };
 }
 
 export function transientRetryAt(reason: "network" | "capacity", attempt: number, now = new Date()): Date {

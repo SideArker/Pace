@@ -1,15 +1,14 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable';
 import type { ContentBlock } from '@agentclientprotocol/sdk/unstable';
-import type { AcpSessionState } from '../shared/acp-contracts.js';
+import { mergeAcpState, patchAcpRecord, type AcpSessionState } from '../shared/acp-contracts.js';
 import { acpContentText } from './acp-content.js';
 
 export type { AcpSessionState };
+export { mergeAcpState };
 export const newAcpState = (): AcpSessionState => ({ compactions: Object.create(null), subagents: Object.create(null), messages: Object.create(null), cursors: Object.create(null) });
 
 /** Undefined keeps a field; null is retained as an explicit clear. */
-export function patchAcp<T extends object>(prior: T | undefined, patch: Partial<T>): T {
-  return { ...prior, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) } as T;
-}
+export const patchAcp = patchAcpRecord;
 export function applyAcpState(state: AcpSessionState, update: SessionUpdate): boolean {
   switch (update.sessionUpdate) {
     case 'usage_update': state.usage = patchAcp(state.usage, update); break;

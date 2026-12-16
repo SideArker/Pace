@@ -33,6 +33,72 @@ export type AcpSessionState = {
   cursors: Record<string, CursorUpdate>;
 };
 
+/** Undefined keeps a field; null is retained as an explicit clear. */
+export function patchAcpRecord<T extends object>(prior: T | undefined, patch: Partial<T>): T {
+  return { ...prior, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) } as T;
+}
+
+/**
+ * Merge incoming ACP state into previously known state without wiping omitted fields on incomplete replay.
+ * Respects explicit null clears and explicit `plan_removed` deletions, and avoids duplicating chunk arrays
+ * when the same session is reconciled repeatedly.
+ */
+export function mergeAcpState(
+  prior: AcpSessionState | undefined,
+  incoming: AcpSessionState,
+  options?: { removedPlanIds?: readonly string[] },
+): AcpSessionState {
+  const removed = options?.removedPlanIds ?? [];
+  const merged: AcpSessionState = prior
+    ? structuredClone(prior)
+    : {
+        compactions: Object.create(null),
+        subagents: Object.create(null),
+        messages: Object.create(null),
+        cursors: Object.create(null),
+      };
+
+  if (incoming.configOptions !== undefined) merged.configOptions = structuredClone(incoming.configOptions);
+  if (incoming.currentModeId !== undefined) merged.currentModeId = incoming.currentModeId;
+  if (incoming.usage !== undefined) merged.usage = patchAcpRecord(merged.usage, incoming.usage);
+  if (incoming.plan !== undefined) merged.plan = structuredClone(incoming.plan);
+  if (incoming.commands !== undefined) merged.commands = structuredClone(incoming.commands);
+  if (incoming.info !== undefined) merged.info = patchAcpRecord(merged.info, incoming.info);
+
+  if (incoming.plans) {
+    merged.plans ??= Object.create(null);
+    for (const [id, plan] of Object.entries(incoming.plans)) {
+      merged.plans![id] = structuredClone(plan);
+    }
+  }
+  if (merged.plans && removed.length) {
+    for (const id of removed) delete merged.plans[id];
+  }
+
+  for (const [id, item] of Object.entries(incoming.compactions ?? {})) {
+    merged.compactions[id] = patchAcpRecord(merged.compactions[id], structuredClone(item));
+  }
+  for (const [id, item] of Object.entries(incoming.subagents ?? {})) {
+    merged.subagents[id] = patchAcpRecord(merged.subagents[id], structuredClone(item));
+  }
+  for (const [id, item] of Object.entries(incoming.messages ?? {})) {
+    merged.messages[id] = patchAcpRecord(merged.messages[id], structuredClone(item));
+  }
+  for (const [id, item] of Object.entries(incoming.cursors ?? {})) {
+    const existing = merged.cursors[id];
+    const cloned = structuredClone(item);
+    merged.cursors[id] = { ...patchAcpRecord(existing, cloned), anchor: existing?.anchor ?? cloned.anchor };
+  }
+  if (incoming.userMessages) {
+    merged.userMessages ??= Object.create(null);
+    for (const [id, item] of Object.entries(incoming.userMessages)) {
+      merged.userMessages![id] = structuredClone(item);
+    }
+  }
+
+  return merged;
+}
+
 export type AgentAuthState = "authenticated" | "unauthenticated" | "not_required" | "unknown";
 
 export type AgentAuthMethod = {
@@ -72,12 +138,17 @@ export type AcpFailureKind =
   | "cancelled"
   | "unknown";
 
+export type AcpReconciliationState = "none" | "session_reloaded" | "failed";
+
 export type AcpFailureMetadata = {
   kind: AcpFailureKind;
   retryable: boolean;
   safeAutoRetry: boolean;
+  confirmedNotExecuted: boolean;
   interrupted: boolean;
   reconciled?: boolean;
+  reconciliation?: AcpReconciliationState;
+  replayedUpdates?: number;
   hadPartialOutput: boolean;
   hadToolExecution: boolean;
   attempt?: number;

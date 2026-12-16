@@ -4,6 +4,7 @@ import { sameAgent, migrateCodexRoute } from "../shared/config.js";
 import { recordPublicProgress, publicText, publicFailure, finishPublic } from "./public-transcript.js";
 import { taskCriteria } from "./task-assessment.js";
 import { randomUUID } from "node:crypto";
+import { mergeAcpState } from "../shared/acp-contracts.js";
 import type { AgentRole, Session, StageAttempt, WorkflowShape } from "../shared/types.js";
 import type { AgentRunner, Execution, Progress } from "./agent.js";
 import { AgentRunError } from "./agent.js";
@@ -130,7 +131,8 @@ export function durableRunner(
       }
       if (event.kind === "process") return lease.registerChild(event.pid, event.worker).then(async () => { attempt.owner = structuredClone(lease.owner); await saveProgress(); });
       if (event.kind === "acpState") {
-        (session.acpSessions ??= Object.create(null))[event.sessionId] = event.state;
+        const map = (session.acpSessions ??= Object.create(null));
+        map[event.sessionId] = mergeAcpState(map[event.sessionId], event.state, { removedPlanIds: event.removedPlanIds });
         if (role === "main" && event.sessionId === attempt.threadId && event.state.info?.title !== undefined) session.title = event.state.info.title?.slice(0, 120) ?? undefined;
       }
       if (event.kind === "thread") {

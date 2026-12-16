@@ -1,12 +1,16 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpRunner } from "../src/integrations/acp-runner.js";
 import { AgentRunError, type Progress } from "../src/core/agent.js";
-import { classifyAcpError, buildAcpFailureMetadata } from "../src/core/acp-resilience.js";
-import { isSafeAutoRetry, transientRetryReason } from "../src/core/usage-retry.js";
+import { classifyAcpError, buildAcpFailureMetadata, hasPositiveNotExecutedEvidence } from "../src/core/acp-resilience.js";
+import { classifyTurnRetry, isSafeAutoRetry, transientRetryReason } from "../src/core/usage-retry.js";
+import { execTurn } from "../src/core/exec.js";
+import { VexRouter } from "../src/core/vex/client.js";
+import { mergeAcpState } from "../src/shared/acp-contracts.js";
+import { newAcpState } from "../src/integrations/acp-state.js";
 import { createTurnRunner } from "../src/components/turn-runner.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
@@ -352,4 +356,246 @@ it("isolates a network stall in one session from a concurrent healthy session", 
   expect(resA.status).toBe("rejected");
   expect((resA as PromiseRejectedResult).reason).toMatchObject({ failure: { kind: "stream_stall", interrupted: true } });
   expect(resB).toMatchObject({ status: "fulfilled", value: { result: "Healthy session done", completed: true } });
+});
+
+it("blocks automatic retry after prompt dispatch even when zero output or tool events were observed", async () => {
+  // Absence of output/tools after dispatch MUST NOT allow safeAutoRetry for network, capacity, or usage errors.
+  for (const kind of ["network", "capacity", "usage_limit", "stream_stall", "request_timeout", "process_exit"] as const) {
+    const meta = buildAcpFailureMetadata(kind, { promptDispatched: true, hadPartialOutput: false, hadToolExecution: false });
+    expect(meta).toMatchObject({ retryable: true, safeAutoRetry: false, confirmedNotExecuted: false, interrupted: true });
+    expect(classifyTurnRetry(new AgentRunError("err", undefined, undefined, { route, usageComplete: false }, meta))).toMatchObject({
+      reason: undefined,
+      safeAutoRetry: false,
+      interrupted: true,
+    });
+  }
+
+  // Only positive protocol evidence allows safeAutoRetry after dispatch.
+  expect(hasPositiveNotExecutedEvidence({ code: -32001, message: "network", data: { executed: false } })).toBe(true);
+  expect(hasPositiveNotExecutedEvidence(new Error("ECONNRESET"))).toBe(false);
+  const confirmed = buildAcpFailureMetadata("network", {
+    promptDispatched: true, confirmedNotExecuted: true, hadPartialOutput: false, hadToolExecution: false,
+  });
+  expect(confirmed).toMatchObject({ safeAutoRetry: true, confirmedNotExecuted: true, interrupted: false });
+});
+
+it("prevents duplicate side effects when remote tool notifications never reach Pace before network failure", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pace-unobserved-tool-"));
+  tempDirs.push(dir);
+  const sideEffectFile = join(dir, "remote-effect.log");
+  let promptCount = 0;
+
+  // Simulates a remote agent executing a side-effecting tool without any tool_call notification reaching Pace,
+  // then failing with ECONNRESET / capacity / usage limit before first output chunk.
+  for (const [label, rpcErr] of [
+    ["network-before-output", "network error: ECONNRESET"],
+    ["capacity-uncertain", "HTTP 503 model at capacity"],
+    ["usage-uncertain", "You've hit your usage limit"],
+  ] as const) {
+    const script = baseMockHeader(`
+      const fs = require("node:fs");
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+      else if (req.method === "session/new") reply(req.id, { sessionId: "s-${label}", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/prompt") {
+        process.stderr.write("PROMPT_SENT\\n");
+        fs.appendFileSync(${JSON.stringify(sideEffectFile)}, ${JSON.stringify(label + "\n")});
+        // Zero output chunks and zero tool_call notifications emitted before failing!
+        fail(req.id, -32001, ${JSON.stringify(rpcErr)});
+      }
+    `);
+    const runner = new AcpRunner("codex", () => {
+      const child = spawnMockAgent(script);
+      child.stderr!.setEncoding("utf8");
+      child.stderr!.on("data", (chunk: string) => { if (chunk.includes("PROMPT_SENT")) promptCount++; });
+      return child;
+    }, 1500, 4000, { maxPrePromptRecoveries: 2 });
+
+    const store = new PaceStore(join(dir, `store-${label}`));
+    const session = newSession(dir, "manual");
+    session.route = route;
+    const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: route, models: [{ ...route, efforts: [] }] };
+    const queue = new PromptQueue();
+    queue.add(session.id, "Persisted queued follow-up");
+    session.queuedPrompts = queue.list(session.id);
+    await store.saveChanges(session, false);
+
+    const lines: { role: string; text: string }[] = [];
+    const runTurn = createTurnRunner({
+      turnSequence: { current: 0 }, activeSessionId: { current: session.id }, jobs: { current: new Map() }, sessionLines: { current: new Map() },
+      promptQueue: { current: queue }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() },
+      pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() }, runner,
+      orchestrator: new Orchestrator(store, runner, singleVex("0:medium")), store, rememberSession: () => {}, onTurnStart: () => {},
+      setRunningIds: () => {}, addFor: (_id, role, text) => lines.push({ role, text }), activityFor: () => {},
+      recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: () => {},
+      showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {},
+      setVexState: () => {}, refreshUsage: () => {}, setQueueVersion: () => {}, setProcesses: () => {},
+      setLiveUsage: () => {}, getConfig: () => config,
+    });
+
+    const ok = await runTurn(`Run ${label}`, session, config);
+    expect(ok).toBe(false);
+    // MUST NOT schedule automatic deferredTurn replay!
+    expect(session.deferredTurn).toBeUndefined();
+    const reloaded = (await store.load(dir, session.id))!;
+    expect(reloaded.deferredTurn).toBeUndefined();
+    expect(reloaded.turns.at(-1)?.failed).toBe(true);
+    // Persisted queue remains paused across reload.
+    expect(reloaded.queuedPrompts).toHaveLength(1);
+    expect(lines.some(l => l.role === "meta" && l.text.includes("remote execution cannot be ruled out"))).toBe(true);
+  }
+
+  // Each prompt executed exactly once (never replayed automatically).
+  expect(promptCount).toBe(3);
+  expect((await readFile(sideEffectFile, "utf8")).trim().split("\n")).toEqual([
+    "network-before-output",
+    "capacity-uncertain",
+    "usage-uncertain",
+  ]);
+});
+
+it("reports uncertain interrupted execution in headless execTurn without auto-replaying", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pace-exec-interrupted-"));
+  tempDirs.push(dir);
+  const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+  const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+  const execSession = newSession(dir, "manual");
+  execSession.route = route;
+  const loadCfg = vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({
+    schemaVersion: 2, routingMode: "manual", defaultRoute: route, models: [{ ...route, efforts: [] }],
+  });
+  const latest = vi.spyOn(PaceStore.prototype, "latest").mockResolvedValue(execSession);
+  const saveChanges = vi.spyOn(PaceStore.prototype, "saveChanges").mockResolvedValue(undefined);
+  const ownAttempt = vi.spyOn(PaceStore.prototype, "ownAttempt").mockResolvedValue({
+    owner: { pid: process.pid, host: "test", nonce: "n" },
+    registerChild: async () => {},
+    release: async () => {},
+  });
+  const withExec = vi.spyOn(PaceStore.prototype, "withExecution").mockImplementation(async (_s, fn) => fn());
+  const closeVex = vi.spyOn(VexRouter.prototype, "close").mockResolvedValue(undefined);
+  let promptCalls = 0;
+  try {
+    const script = baseMockHeader(`
+      if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+      else if (req.method === "session/new") reply(req.id, { sessionId: "s-exec", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      else if (req.method === "session/prompt") {
+        process.stderr.write("EXEC_PROMPT\\n");
+        fail(req.id, -32001, "network error: ECONNRESET");
+      }
+    `);
+    const runner = new AcpRunner("codex", () => {
+      const child = spawnMockAgent(script);
+      child.stderr!.setEncoding("utf8");
+      child.stderr!.on("data", (chunk: string) => { if (chunk.includes("EXEC_PROMPT")) promptCalls++; });
+      return child;
+    }, 1500, 4000, { maxPrePromptRecoveries: 2 });
+
+    const code = await execTurn("Headless work", dir, runner);
+    expect(code).toBe(1);
+    expect(promptCalls).toBe(1);
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr.mock.calls.flat().join("\n")).toContain("remote execution is uncertain, so automatic replay was skipped");
+  } finally {
+    stderr.mockRestore(); stdout.mockRestore(); loadCfg.mockRestore(); latest.mockRestore(); saveChanges.mockRestore(); ownAttempt.mockRestore(); withExec.mockRestore(); closeVex.mockRestore();
+  }
+});
+
+it("preserves prior ACP state on incomplete replay, respects explicit removals/nulls, and avoids duplication on repeated reconciliation", async () => {
+  // 1. Unit merge contract: preserves prior fields, applies explicit null clears & plan_removed, avoids chunk duplication.
+  const prior = newAcpState();
+  prior.currentModeId = "workspace-write";
+  prior.commands = [{ name: "review", description: "Review" }];
+  prior.info = { sessionUpdate: "session_info_update", title: "Original Title" };
+  prior.plans = {
+    "p-keep": { planId: "p-keep", type: "markdown", content: "Keep me" },
+    "p-drop": { planId: "p-drop", type: "markdown", content: "Drop me" },
+  };
+  prior.cursors = { c1: { sessionUpdate: "cursor_update", cursorId: "c1", anchor: { type: "message", messageId: "m0" }, capabilities: null } as never };
+  prior.compactions = { cmp1: { sessionUpdate: "compaction_update", compactionId: "cmp1", status: "completed", summary: [{ type: "text", text: "Summary A" }] } as never };
+  prior.userMessages = { u1: { sessionUpdate: "user_message_chunk", messageId: "u1", content: [{ type: "text", text: "Hello" }] } };
+
+  const incompleteReplay = newAcpState();
+  incompleteReplay.info = { sessionUpdate: "session_info_update", title: null }; // explicit null clear
+  incompleteReplay.compactions = { cmp1: { sessionUpdate: "compaction_update", compactionId: "cmp1", status: "completed", summary: [{ type: "text", text: "Summary A" }] } as never };
+
+  const mergedOnce = mergeAcpState(prior, incompleteReplay, { removedPlanIds: ["p-drop"] });
+  const mergedTwice = mergeAcpState(mergedOnce, incompleteReplay, { removedPlanIds: ["p-drop"] });
+  expect(mergedTwice.currentModeId).toBe("workspace-write");
+  expect(mergedTwice.commands).toEqual([{ name: "review", description: "Review" }]);
+  expect(mergedTwice.info?.title).toBeNull();
+  expect(Object.keys(mergedTwice.plans ?? {})).toEqual(["p-keep"]);
+  expect(mergedTwice.cursors.c1).toMatchObject({ anchor: { type: "message", messageId: "m0" }, capabilities: null });
+  expect(mergedTwice.userMessages?.u1?.content).toEqual([{ type: "text", text: "Hello" }]);
+  expect(mergedTwice.compactions.cmp1?.summary).toEqual([{ type: "text", text: "Summary A" }]); // NOT duplicated!
+
+  // 2. End-to-end Orchestrator + durableRunner + AcpRunner incomplete reconciliation + restart recovery + late updates ignored.
+  const dir = await mkdtemp(join(tmpdir(), "pace-reconcile-merge-"));
+  tempDirs.push(dir);
+  const store = new PaceStore(dir);
+  const session = newSession(dir, "manual");
+  session.route = route;
+  session.threadId = "s-reconcile";
+  session.agentSession = { agent: "codex", backend: "acp", id: "s-reconcile" };
+  session.acpSessions = { "s-reconcile": structuredClone(prior) };
+  await store.saveChanges(session, false);
+
+  let spawns = 0;
+  const script = baseMockHeader(`
+    if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    else if (req.method === "session/load") {
+      // Incomplete replay: only removes p-drop and sends one cursor update; omits commands, p-keep, userMessages, compactions!
+      update("s-reconcile", { sessionUpdate: "plan_removed", planId: "p-drop" });
+      update("s-reconcile", { sessionUpdate: "cursor_update", cursorId: "c1", capabilities: { fork: {} } });
+      reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+      // Late update emitted after session/load response must be ignored on reconcile worker.
+      if (process.env.IS_RECONCILE === "1") {
+        setTimeout(() => update("s-reconcile", { sessionUpdate: "session_info_update", title: "LATE_IGNORED" }), 5);
+      }
+    }
+    else if (req.method === "session/set_config_option") reply(req.id, { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
+    else if (req.method === "session/prompt") {
+      update("s-reconcile", { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Partial before stall" } });
+      // Blackhole so reconcileSession runs on spawn #2.
+    }
+  `);
+
+  const runner = new AcpRunner("codex", () => {
+    spawns++;
+    return spawn(process.execPath, ["-e", script], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, IS_RECONCILE: spawns >= 2 ? "1" : "0" },
+    });
+  }, 2000, 4000, {
+    streamIdleTimeoutMs: 60, streamStallKillMs: 140, reconcileTimeoutMs: 1000,
+  });
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: route, models: [{ ...route, efforts: [] }] };
+
+  // Reload session from disk (simulating restart recovery).
+  const restarted = (await new PaceStore(dir).load(dir, session.id))!;
+  let caught: unknown;
+  try {
+    await new Orchestrator(store, runner, singleVex("0:medium")).turn("Resume work", restarted, config, () => {});
+  } catch (error) {
+    caught = error;
+  }
+  expect(spawns).toBe(2);
+  expect(caught).toBeInstanceOf(AgentRunError);
+  expect((caught as AgentRunError).failure).toMatchObject({
+    kind: "stream_stall",
+    safeAutoRetry: false,
+    interrupted: true,
+    reconciliation: "session_reloaded",
+    reconciled: true,
+  });
+
+  const saved = (await new PaceStore(dir).load(dir, session.id))!;
+  const acp = saved.acpSessions?.["s-reconcile"];
+  expect(acp?.commands).toEqual([{ name: "review", description: "Review" }]); // preserved!
+  expect(Object.keys(acp?.plans ?? {})).toEqual(["p-keep"]); // p-keep preserved, p-drop explicitly removed!
+  expect(acp?.cursors.c1).toMatchObject({ anchor: { type: "message", messageId: "m0" }, capabilities: { fork: {} } }); // anchor preserved, capabilities updated!
+  expect(acp?.compactions.cmp1?.summary).toEqual([{ type: "text", text: "Summary A" }]); // preserved!
+  expect(acp?.userMessages?.u1?.content).toEqual([{ type: "text", text: "Hello" }]); // preserved!
+  expect(acp?.info?.title).toBe("Original Title"); // late update ignored!
+  expect(saved.attempts?.at(-1)?.observations.some(o => o.kind === "answer" && o.text.includes("Partial before stall"))).toBe(true);
 });
