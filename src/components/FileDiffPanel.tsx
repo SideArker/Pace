@@ -56,9 +56,11 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     : undefined;
 
   useEffect(() => {
+    setError(undefined); setConfirmation(undefined);
+  }, [edits, snapshotIds, revision]);
+  useEffect(() => {
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    setError(undefined); setConfirmation(undefined);
     const refresh = async () => {
       try {
         const value = await edits.conversation(session);
