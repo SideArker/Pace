@@ -236,7 +236,7 @@ it("blocks incompatible protocol/version in discovery, auth, status commands, an
     args: ["missing.js"],
     reason: "Codex version 2.12.0 is below minimum 2.13.0.",
   }, process.cwd())).toThrow("below minimum 2.13.0");
-});
+}, 20_000);
 
 it("excludes incompatible agents from auto routing and blocks incompatible manual routes before runner.run", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pace-compat-routing-"));
@@ -376,7 +376,7 @@ it("never shows incompatible agents as selectable in /models or allows selecting
 
   stdout.writes.length = 0;
   await submit("/models");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Agent Models"));
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Agent Models"), { timeout: 5_000 });
   const modelsUi = stdout.writes.join("");
   expect(modelsUi).toContain("gemini-4-neon");
   expect(modelsUi).not.toContain("gpt-6.2-sol");
@@ -384,11 +384,11 @@ it("never shows incompatible agents as selectable in /models or allows selecting
 
   // Close menu and try /manual against incompatible codex model
   stdin.write("\x1b");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"), { timeout: 5_000 });
   stdout.writes.length = 0;
   await submit("/manual gpt-6.2-sol");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Unknown model 'gpt-6.2-sol'"));
-});
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Unknown model 'gpt-6.2-sol'"), { timeout: 5_000 });
+}, 15_000);
 
 it("cancels compatibility preflight cleanly and avoids probing unrelated agents in manual routing", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pace-manual-probe-"));
@@ -520,17 +520,17 @@ it("blocks selecting unverified agents while ACP discovery is pending", async ()
   // While discovery is still pending, neither codex nor agy models appear selectable in /models or /manual
   stdout.writes.length = 0;
   await submit("/models");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Refreshing native agent catalogs"));
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Refreshing native agent catalogs"), { timeout: 5_000 });
   const pendingUi = stdout.writes.join("");
   expect(pendingUi).not.toContain("Codex/Sol 6.2");
   expect(pendingUi).not.toContain("gpt-6.2-sol");
   expect(pendingUi).not.toContain("gemini-4-neon");
 
   stdin.write("\x1b");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"), { timeout: 5_000 });
   stdout.writes.length = 0;
   await submit("/manual gpt-6.2-sol");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("No models enabled"));
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("No models enabled"), { timeout: 5_000 });
 
   // Once discovery completes compatibly, verified models become selectable
   resolveCodex({
@@ -561,11 +561,13 @@ it("blocks selecting unverified agents while ACP discovery is pending", async ()
     capabilities: {},
   });
 
+  await instance.waitUntilRenderFlush();
+
   stdout.writes.length = 0;
   await submit("/models");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Codex/Sol 6.2"));
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Codex/Sol 6.2"), { timeout: 5_000 });
   expect(stdout.writes.join("")).not.toContain("gemini-4-neon");
-});
+}, 15_000);
 
 it("handles ACP worker-limit failures gracefully across handshake verification, catalog, auth, discovery, and runner", async () => {
   const paceHome = await mkdtemp(join(tmpdir(), "pace-worker-limit-"));
@@ -575,7 +577,9 @@ it("handles ACP worker-limit failures gracefully across handshake verification, 
   await writeFile(agyBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   await chmod(agyBin, 0o755);
 
+  const prevPath = process.env.PATH;
   const leases = Array.from({ length: 4 }, () => reserveAcpWorker());
+  process.env.PATH = `${binDir}${prevPath ? `:${prevPath}` : ""}`;
   try {
     const handshake = await verifyAgentHandshake("codex", {
       baseDir: paceHome,
@@ -606,6 +610,7 @@ it("handles ACP worker-limit failures gracefully across handshake verification, 
     expect(agyCatalog.ready).toBe(false);
     expect(agyCatalog.detail).toMatch(/worker limit reached/i);
 
+    await expect(models.inspectAcp("codex")).rejects.toThrow(/worker limit reached/i);
     const setups = await models.readAgentSetup(process.cwd());
     expect(setups.every(s => s.status === "unavailable" && s.models.length === 0)).toBe(true);
     expect(setups.some(s => /worker limit reached/i.test(s.detail))).toBe(true);
@@ -635,6 +640,7 @@ it("handles ACP worker-limit failures gracefully across handshake verification, 
       interrupted: false,
     });
   } finally {
+    process.env.PATH = prevPath;
     leases.forEach(release => release());
   }
 

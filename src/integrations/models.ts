@@ -298,6 +298,32 @@ export async function readAgentSetup(cwd = process.cwd(), signal?: AbortSignal):
   return Promise.all((["codex", "agy"] as const).map(async agent => {
     const catalog = getCatalogAgent(agent);
     const descriptor = resolveAgentLaunchDescriptorSync(agent);
+    if (!descriptor.compatiblePlatform || !descriptor.installed || !descriptor.compatibleVersion) {
+      return {
+        agent,
+        status: "unavailable" as const,
+        detail: descriptor.reason ?? `${catalog?.name ?? agent} is unavailable or incompatible.`,
+        login: catalog?.authGuidance ?? (agent === "codex" ? "ACP authenticate" : "agy acp --login"),
+        installed: descriptor.installed,
+        ownership: descriptor.ownership,
+        compatiblePlatform: descriptor.compatiblePlatform,
+        compatibleProtocol: false,
+        compatibleVersion: false,
+        ...(descriptor.packageVersion ? { version: descriptor.packageVersion } : {}),
+        models: [],
+        modes: [],
+        capabilities: {
+          resume: { status: "unknown" },
+          images: { status: "unknown" },
+          steering: { status: "unknown" },
+          compaction: { status: "unknown" },
+          authStatus: { status: "unknown" },
+          logout: { status: "unknown" },
+          terminalAuth: { status: "unknown" },
+        },
+        auth: { state: "unknown" as const, accounts: [], methods: [], canCheckStatus: false, canLogout: false },
+      };
+    }
     try {
       const setup = await inspectAcp(agent, cwd, spawnAcp, signal);
       const version = setup.version ?? descriptor.packageVersion;
