@@ -4,12 +4,21 @@ import { expect, it } from "vitest";
 import { PACE_VERSION } from "../src/shared/version.js";
 
 it("keeps release metadata synchronized", () => {
+  const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
+    dependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+  };
   const manifest = JSON.parse(readFileSync("versions.json", "utf8"));
   const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
   expect(PACE_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   expect(manifest.pace.latest).toBe(PACE_VERSION);
   expect(lock.version).toBe(PACE_VERSION);
   expect(lock.packages[""].version).toBe(PACE_VERSION);
+  for (const agentPkg of ["@openai/codex", "@agentclientprotocol/codex-acp"]) {
+    expect(pkg.dependencies?.[agentPkg]).toBeUndefined();
+    expect(pkg.optionalDependencies?.[agentPkg]).toBeUndefined();
+    expect(lock.packages?.[`node_modules/${agentPkg}`]).toBeUndefined();
+  }
 });
 
 it("ships the runnable CLI, bundled resources and licenses without local data", () => {
