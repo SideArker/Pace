@@ -80,7 +80,7 @@ it.skipIf(process.platform === "win32")("remembers cd for ls, shows the cwd, and
   const root = await realpath(await mkdtemp(join(tmpdir(), "pace-bash-directory-")));
   const child = join(root, "child directory"); await mkdir(child);
   await writeFile(join(child, "directory-content-marker"), "");
-  const ui = await mount({ columns: 150, rows: 40 });
+  const ui = await mount({ columns: 190, rows: 40 });
   try {
     await ui.submit(`! cd '${child}'`);
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Ran: $ cd"));
