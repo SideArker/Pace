@@ -25,7 +25,15 @@ export function applyAcpState(state: AcpSessionState, update: SessionUpdate): bo
       state.compactions[update.compactionId] = { ...prior, compactionId: update.compactionId, status: prior?.status ?? 'unknown', summary: [...prior?.summary ?? [], update.content] };
       break;
     }
-    case 'subagent_update': state.subagents[update.sessionId] = patchAcp(state.subagents[update.sessionId], update); break;
+    case 'subagent_update': {
+      const prior = state.subagents[update.sessionId];
+      const patched = patchAcp(prior, update);
+      const nextState = patched.state?.state;
+      if (!nextState || nextState === 'idle') patched.startedAt = undefined;
+      else patched.startedAt = prior?.startedAt ?? Date.now();
+      state.subagents[update.sessionId] = patched;
+      break;
+    }
     case 'session_message': state.messages[update.messageId] = patchAcp(state.messages[update.messageId], update); break;
     case 'session_message_chunk': {
       const prior = state.messages[update.messageId];

@@ -1,4 +1,4 @@
-import type { ApprovalMode, UsageDisplayConfig } from "../../shared/types.js";
+import type { ApprovalMode, DockMode, UsageDisplayConfig } from "../../shared/types.js";
 import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
@@ -31,14 +31,15 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     setTranscriptRevision, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
-    transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded } = state;
+    transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded,
+    liveStatusTaskIndex, setLiveStatusTaskIndex, shells } = state;
   const { modelMenu, setModelMenu, menuModels, menuEfforts, manualMenu, setManualMenu,
     manualRoutes, selectManualRoute, manualOptions, selectManualOption, menuIndex, setMenuIndex,
     setMenuModel, toggleModel, toggleEffort } = routing;
   const { add, addFor, renderSessionTurns } = transcript;
   const { promptQueue, queued } = queue;
   const { sortedSessions } = conversations;
-  const { interrupt, cancelRetry, activateSession } = sessions;
+  const { interrupt, cancelRetry, activateSession, stopShellJob } = sessions;
   const { startOrTogglePlanning, handleExecutePlan, applyVerification } = planning;
   const focusPicker = () => {
     if (sortedSessions.length < 2 || !question && !approval && (modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu)) return false;
@@ -171,8 +172,34 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     onToggleLiveStatus: () => {
       if (state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
       setLiveStatusExpanded(prev => !prev);
+      setLiveStatusTaskIndex(0);
     },
     onCloseLiveStatus: () => setLiveStatusExpanded(false),
+    onStopShellJob: () => {
+      const id = activeSessionId.current;
+      const sessionShells = [...shells.current].filter(shell => shell.sessionId === id);
+      if (!sessionShells.length) {
+        notify("info", "No active Pace shell job in this conversation.", id);
+        return false;
+      }
+      const target = sessionShells[Math.min(liveStatusTaskIndex, sessionShells.length - 1)] ?? sessionShells[0]!;
+      const stopped = stopShellJob(target.id);
+      if (stopped) notify("info", `Stopping shell job: ${target.command.slice(0, 48)}`, id);
+      return stopped;
+    },
+    onCycleDockMode: () => {
+      if (!latestConfig.current) return;
+      const order: DockMode[] = ["auto", "right", "bottom", "hidden"];
+      const current = latestConfig.current.dockMode ?? "auto";
+      const next = order[(order.indexOf(current) + 1) % order.length]!;
+      const updated = { ...latestConfig.current, dockMode: next };
+      void store.saveConfig(updated).then(() => {
+        setConfig(updated);
+        latestConfig.current = updated;
+        if (uiMode === "inline") { onClear(); setTranscriptRevision(value => value + 1); }
+        notify("success", `Dock layout: ${next}.`, session?.id);
+      }).catch(error => add("error", `Could not save dock layout: ${String(error)}`));
+    },
     onCycleFocus: cycleFocus,
     inlineMode: uiMode === "inline",
     diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,

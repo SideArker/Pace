@@ -325,19 +325,132 @@ it("emits onCompletion with background flag on verified turn outcomes and suppre
 
   env.completions.length = 0;
   env.runner.run = async () => {
-    throw new AgentRunError("Stream dropped", undefined, undefined, {
-      failure: {
-        kind: "stream_stall",
-        message: "Stream dropped",
-        retryable: true,
-        safeAutoRetry: false,
-        interrupted: true,
-        hadPartialOutput: true,
-        hadToolExecution: false,
-        reconciled: false,
-      },
+    throw new AgentRunError("Stream dropped", undefined, undefined, undefined, {
+      kind: "stream_stall",
+      message: "Stream dropped",
+      retryable: true,
+      safeAutoRetry: false,
+      interrupted: true,
+      hadPartialOutput: true,
+      hadToolExecution: false,
+      reconciled: false,
     });
   };
   expect(await env.runTurn("Interrupted work", env.source, env.config)).toBe(false);
   expect(env.completions).toEqual([]);
+});
+
+it("handles completion edge cases: pre-turn failure after prior turn, verified failure, cancellation, clarification, retry, concurrent sessions, and replay", async () => {
+  const { CompletionNotifier } = await import("../src/core/completion-events.js");
+  const env = await fixture();
+  const notifier = new CompletionNotifier();
+  const events: import("../src/core/completion-events.js").TaskCompletionEvent[] = [];
+  notifier.subscribe(e => events.push(e));
+  notifier.seedKeys([`${env.source.id}:attempt:prior-attempt-id`]);
+
+  // Point onCompletion to notifier
+  const envSession = env.source;
+  envSession.turns = [{ prompt: "Previous", result: "Done", at: "prev", attemptIds: ["prior-attempt-id"] }];
+
+  const runTurnWithNotifier = createTurnRunner({
+    turnSequence: { current: 0 },
+    activeSessionId: env.selected,
+    jobs: env.jobs,
+    promptQueue: { current: env.queue },
+    titleAborts: { current: new Map() },
+    pendingApprovals: { current: new Map() },
+    pendingQuestions: { current: new Map() },
+    unreadCompletions: { current: new Set() },
+    sessionLines: { current: new Map() },
+    runner: env.runner,
+    orchestrator: env.orchestrator,
+    store: env.store,
+    rememberSession: () => {},
+    onTurnStart: () => {},
+    setRunningIds: () => {},
+    addFor: () => {},
+    activityFor: () => {},
+    recordThoughtUsage: () => {},
+    resetThoughtUsage: () => {},
+    getTurnActivities: () => [],
+    setStatusFor: () => {},
+    showApproval: () => {},
+    showQuestion: () => {},
+    dismissQuestion: () => {},
+    setSession: () => {},
+    setVexState: () => {},
+    refreshUsage: () => {},
+    readLimits: async () => undefined,
+    setQueueVersion: () => {},
+    setProcesses: () => {},
+    setLiveUsage: () => {},
+    getConfig: () => env.config,
+    onCompletion: input => notifier.recordOutcome(input),
+  });
+
+  // 1. Pre-turn failure right after an existing successful turn must NOT reuse "prior-attempt-id"
+  const turnSpy = vi.spyOn(env.orchestrator, "turn").mockRejectedValueOnce(new Error("Pre-turn route error"));
+  expect(await runTurnWithNotifier("Pre-turn fail", envSession, env.config)).toBe(false);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ outcome: "failure" });
+  expect(events[0]!.attemptId).toBeUndefined();
+  expect(events[0]!.dedupeKey).not.toContain("prior-attempt-id");
+  turnSpy.mockRestore();
+
+  // 2. Clarification request is neither completion nor failure
+  events.length = 0;
+  vi.spyOn(env.orchestrator, "turn").mockResolvedValueOnce({
+    result: "Which file?",
+    note: "Vex requested clarification",
+    route: env.config.defaultRoute,
+    session: envSession,
+    stages: [],
+    artifacts: [],
+    durationMs: 10,
+    usage: { input_tokens: 1, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 },
+  });
+  expect(await runTurnWithNotifier("Clarify me", envSession, env.config)).toBe(false);
+  expect(events).toEqual([]);
+
+  // 3. Verified turn failure (after writing failed turn record) MUST emit failure
+  env.runner.run = async () => { throw new Error("Hard non-retryable API error"); };
+  expect(await runTurnWithNotifier("Hard fail", envSession, env.config)).toBe(false);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ outcome: "failure" });
+
+  // 4. Cancellation emits cancelled
+  events.length = 0;
+  env.runner.run = async (_prompt, _cwd, _route, _mode, _progress, signal) => {
+    const controller = env.jobs.current.get(envSession.id)?.controller;
+    controller?.abort();
+    expect(signal.aborted).toBe(true);
+    throw new AgentRunError("Cancelled", undefined, undefined, { threadId: "t", turnId: "t1", route: env.config.defaultRoute, stopReason: "cancelled", knownUsage: { input_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 }, usageComplete: false });
+  };
+  expect(await runTurnWithNotifier("Cancel me", envSession, env.config)).toBe(false);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ outcome: "cancelled" });
+
+  // 5. Pending automatic retry (usage limit -> deferredTurn) does NOT emit terminal failure
+  events.length = 0;
+  env.runner.run = async () => { throw new Error("You've hit your usage limit"); };
+  expect(await runTurnWithNotifier("Defer retry", envSession, env.config)).toBe(false);
+  expect(events).toEqual([]);
+  envSession.deferredTurn = undefined;
+
+  // 6. Concurrent sessions emit with accurate background flags & replay deduplicates by seeded attemptId
+  const second = newSession(env.root, "manual");
+  await env.store.save(second);
+  env.runner.run = async () => ({ result: "OK", completed: true, threadId: "t2" });
+  env.selected.current = second.id;
+  await Promise.all([
+    runTurnWithNotifier("BG work", envSession, env.config),
+    runTurnWithNotifier("FG work", second, env.config),
+  ]);
+  expect(events).toHaveLength(2);
+  expect(events.find(e => e.sessionId === envSession.id)?.background).toBe(true);
+  expect(events.find(e => e.sessionId === second.id)?.background).toBe(false);
+
+  // Replay of already-recorded attempt key is deduplicated cleanly
+  const replayKey = events[0]!.dedupeKey;
+  expect(notifier.recordOutcome({ dedupeKey: replayKey, kind: "turn", sessionId: envSession.id, title: "Replay", outcome: "success", background: false })).toBeUndefined();
 });

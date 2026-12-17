@@ -32,7 +32,7 @@ export type Progress = (
   | { kind: "message"; text: string; id?: string; completed?: boolean; content?: unknown[] }
   | { kind: "route"; route: Route }
   | { kind: "usage"; usage: Usage }
-  | { kind: "activity"; id: string; category: "thinking" | "command" | "files" | "tool" | "search" | "plan"; title: string; toolKind?: string; data?: unknown; detail?: string; completed: boolean; outcome?: "success" | "failure" }
+  | { kind: "activity"; id: string; category: "thinking" | "command" | "files" | "tool" | "search" | "plan"; title: string; toolKind?: string; owner?: "acp_tool" | "pace_shell"; data?: unknown; detail?: string; completed: boolean; outcome?: "success" | "failure" }
   | { kind: "tasks"; items: (Pick<Task, "text" | "completed"> & Pick<Partial<Task>, "priority" | "status">)[] }
   | { kind: "question"; id: string; message?: string; questions: UserQuestion[]; respond: (answers: UserAnswers) => void }
   | { kind: "questionResolved"; id: string }

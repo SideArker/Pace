@@ -18,6 +18,8 @@ export type CapabilityStatus = "available" | "partial" | "unknown" | "unavailabl
 export type AgentCapabilities = { [feature: string]: { status: CapabilityStatus; detail?: string } };
 export type RunnerMode = "main" | "side" | "planning";
 
+export type TrackedSubagentUpdate = SubagentUpdate & { startedAt?: number };
+
 export type AcpSessionState = {
   configOptions?: SessionConfigOption[];
   currentModeId?: string;
@@ -28,7 +30,7 @@ export type AcpSessionState = {
   commands?: AvailableCommand[];
   info?: SessionInfoUpdate;
   compactions: Record<string, CompactionUpdate>;
-  subagents: Record<string, SubagentUpdate>;
+  subagents: Record<string, TrackedSubagentUpdate>;
   messages: Record<string, SessionMessage>;
   cursors: Record<string, CursorUpdate>;
 };
@@ -79,7 +81,12 @@ export function mergeAcpState(
     merged.compactions[id] = patchAcpRecord(merged.compactions[id], structuredClone(item));
   }
   for (const [id, item] of Object.entries(incoming.subagents ?? {})) {
-    merged.subagents[id] = patchAcpRecord(merged.subagents[id], structuredClone(item));
+    const existing = merged.subagents[id];
+    const cloned = structuredClone(item);
+    const patched = patchAcpRecord(existing, cloned);
+    if (!patched.state?.state || patched.state.state === "idle") patched.startedAt = undefined;
+    else patched.startedAt = existing?.startedAt ?? cloned.startedAt;
+    merged.subagents[id] = patched;
   }
   for (const [id, item] of Object.entries(incoming.messages ?? {})) {
     merged.messages[id] = patchAcpRecord(merged.messages[id], structuredClone(item));

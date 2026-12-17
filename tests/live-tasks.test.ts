@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { buildSessionLiveTasks, extractPlanTasks } from "../src/ui/features/live-tasks.js";
+import { buildSessionLiveTasks, extractPlanTasks, sanitizeTerminalOutput, updateProcesses, type RunningProcess } from "../src/ui/features/live-tasks.js";
+import { applyAcpState, mergeAcpState, newAcpState } from "../src/integrations/acp-state.js";
+import { createTranscriptActions } from "../src/components/app/transcript-actions.js";
+import { createShellRunner, type RunningShell } from "../src/components/shell-runner.js";
+import type { Line } from "../src/components/Transcript.js";
 import type { Session } from "../src/shared/types.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PaceStore } from "../src/core/sessions.js";
 
 function sessionFixture(overrides: Partial<Session> = {}): Session {
   return {
@@ -18,46 +26,69 @@ function sessionFixture(overrides: Partial<Session> = {}): Session {
 }
 
 describe("A10-verified live task projection", () => {
-  it("scopes processes per session and separates Pace-owned stoppable shells from read-only ACP commands", () => {
+  it("scopes processes per session/attempt/owner without string-prefix heuristics and maps interrupted/disconnected honestly", () => {
     const sessionA = sessionFixture({ id: "sess-a" });
-    const processes = [
-      { id: "turn-1-exec-1", sessionId: "sess-a", command: "npm test", startedAt: 1000 },
-      { id: "shell-1", sessionId: "sess-a", command: "Bash: sleep 10", startedAt: 2000 },
-      { id: "turn-2-exec-1", sessionId: "sess-b", command: "other-session-cmd", startedAt: 3000 },
+    const processes: RunningProcess[] = [
+      { id: "shell-named-acp", sessionId: "sess-a", attemptId: "att-1", owner: "acp_tool", command: "npm test", startedAt: 1000 },
+      { id: "job-custom-id", sessionId: "sess-a", owner: "pace_shell", command: "Bash: sleep 10", startedAt: 2000 },
+      { id: "turn-2-exec-1", sessionId: "sess-b", owner: "acp_tool", command: "other-session-cmd", startedAt: 3000 },
     ];
     const lines = [
-      { sourceId: "turn-1-exec-1", activity: { detail: "line1\nline2\nline3\nline4\nline5" } },
-      { sourceId: "shell-1", activity: { detail: "running shell" } },
+      { sourceId: "shell-named-acp", activity: { detail: "\x1b[31mline1\x1b[0m\nBearer secret123456789\nline3\nline4\nline5" } },
+      { sourceId: "job-custom-id", activity: { detail: "\x1b]0;title\x07running shell token=abc12345" } },
     ];
 
-    const tasks = buildSessionLiveTasks({
+    const interrupted = buildSessionLiveTasks({
       session: sessionA,
       processes,
       lines,
-      connectionState: "stalled",
+      connectionState: "interrupted",
+      turnActive: true,
     });
-
-    expect(tasks).toHaveLength(2);
-    expect(tasks[0]).toMatchObject({
-      key: "sess-a:acp_tool:turn-1-exec-1",
+    expect(interrupted).toHaveLength(2);
+    expect(interrupted[0]).toMatchObject({
+      key: "sess-a:att-1:acp_tool:shell-named-acp",
       entityKind: "acp_tool",
-      status: "stalled",
+      status: "interrupted",
+      startedAt: 1000,
       capabilities: { canStopTask: false, canSendInput: false },
-      detailLines: ["line2", "line3", "line4", "line5"],
+      detailLines: ["[REDACTED]", "line3", "line4", "line5"],
     });
-    expect(tasks[1]).toMatchObject({
-      key: "sess-a:pace_shell:shell-1",
+    expect(interrupted[1]).toMatchObject({
+      key: "sess-a:main:pace_shell:job-custom-id",
       entityKind: "pace_shell",
       status: "running",
       capabilities: { canStopTask: true, canSendInput: false },
+      detailLines: ["running shell [REDACTED]"],
     });
+
+    const disconnected = buildSessionLiveTasks({
+      session: sessionA,
+      processes,
+      lines,
+      connectionState: "disconnected",
+      turnActive: true,
+    });
+    expect(disconnected[0]?.status).toBe("disconnected");
   });
 
-  it("extracts ACP plans for the contextual Tasks dock without mixing them into live jobs", () => {
+  it("hides persisted subagents when idle/reloaded or interrupted and preserves real startedAt timestamps", () => {
+    const acp = newAcpState();
+    applyAcpState(acp, { sessionUpdate: "subagent_update", sessionId: "sub1", title: "Worker A", state: { state: "working" } } as never);
+    const firstStartedAt = acp.subagents.sub1?.startedAt;
+    expect(typeof firstStartedAt).toBe("number");
+
+    const merged = mergeAcpState(acp, {
+      ...newAcpState(),
+      subagents: { sub1: { sessionUpdate: "subagent_update", sessionId: "sub1", title: "Worker A updated", state: { state: "working" } } as never },
+    });
+    expect(merged.subagents.sub1?.startedAt).toBe(firstStartedAt);
+
     const session = sessionFixture({
       threadId: "t1",
       acpSessions: {
         t1: {
+          ...merged,
           plan: {
             sessionUpdate: "plan",
             entries: [
@@ -65,32 +96,86 @@ describe("A10-verified live task projection", () => {
               { content: "Implement dock", status: "in_progress", priority: "high" },
             ],
           },
-          compactions: {},
-          subagents: {
-            sub1: { sessionId: "sub1", title: "Worker A", state: { state: "working" } },
-            subIdle: { sessionId: "subIdle", title: "Finished B", state: { state: "idle" } },
-          },
-          messages: {},
-          cursors: {},
         },
       },
     });
 
-    const live = buildSessionLiveTasks({ session, processes: [], lines: [] });
-    expect(live.map(item => item.id)).toEqual(["sub1"]);
-    expect(live[0]?.capabilities).toEqual({ canStopTask: false, canSendInput: false });
+    expect(buildSessionLiveTasks({ session, processes: [], lines: [], turnActive: false })).toEqual([]);
+    expect(buildSessionLiveTasks({ session, processes: [], lines: [], turnActive: true, connectionState: "interrupted" })).toEqual([]);
+
+    const active = buildSessionLiveTasks({ session, processes: [], lines: [], turnActive: true, connectionState: "connected" });
+    expect(active).toHaveLength(1);
+    expect(active[0]?.startedAt).toBe(firstStartedAt);
+    expect(active[0]?.capabilities).toEqual({ canStopTask: false, canSendInput: false });
 
     const plan = extractPlanTasks(session);
-    expect(plan).toEqual({
-      title: "Tasks",
-      doneCount: 1,
-      totalCount: 2,
-      items: [
-        { id: "acp-plan-0", text: "Audit ACP", status: "completed", priority: "high", completed: true },
-        { id: "acp-plan-1", text: "Implement dock", status: "in_progress", priority: "high", completed: false },
-      ],
-    });
-
+    expect(plan).toMatchObject({ title: "Tasks", doneCount: 1, totalCount: 2 });
     expect(extractPlanTasks(sessionFixture())).toBeUndefined();
+    expect(sanitizeTerminalOutput("\x1b[32mOK\x1b[0m\x1b]2;evil\x07")).toBe("OK");
+  });
+
+  it("wires shell-runner producer through transcript-actions into live tasks and isolates per-job stop", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pace-live-shells-"));
+    try {
+      const store = new PaceStore(dir);
+      const nextId = { current: 1 };
+      const linesMap = new Map<string, Line[]>();
+      let processes: RunningProcess[] = [];
+      const setProcesses = (updater: React.SetStateAction<RunningProcess[]>) => {
+        processes = typeof updater === "function" ? updater(processes) : updater;
+      };
+      const transcript = createTranscriptActions({
+        store,
+        nextId,
+        activeSessionId: { current: "sess-a" },
+        sessionLines: { current: linesMap },
+        preSessionLines: { current: [] },
+        lastReasoningTokens: { current: new Map() },
+        setLines: () => {},
+        setProcesses,
+      });
+
+      const shells = new Set<RunningShell>();
+      const completed: { jobId: string; outcome: string }[] = [];
+      const runShell = createShellRunner({
+        project: dir,
+        sessionId: "sess-a",
+        directories: { current: new Map() },
+        nextId,
+        shells: { current: shells },
+        setShellJobs: () => {},
+        approvalMode: "full-access",
+        requestApproval: async () => true,
+        activity: (ev, sid) => transcript.activityFor(sid ?? "sess-a", ev),
+        add: () => {},
+        onJobComplete: ev => completed.push({ jobId: ev.jobId, outcome: ev.outcome }),
+      });
+
+      await runShell("sleep 5");
+      await runShell("sleep 0.25 && echo keep-running");
+
+      const live = buildSessionLiveTasks({
+        session: sessionFixture({ id: "sess-a" }),
+        processes,
+        lines: linesMap.get("sess-a") ?? [],
+        turnActive: false,
+      });
+      expect(live).toHaveLength(2);
+      expect(live.every(item => item.entityKind === "pace_shell" && item.capabilities.canStopTask)).toBe(true);
+
+      const shellA = [...shells].find(s => s.command === "sleep 5")!;
+      const shellB = [...shells].find(s => s.command.includes("keep-running"))!;
+      expect(shellA).toBeTruthy();
+      expect(shellB).toBeTruthy();
+      expect(shellA.kill()).toBe(true);
+
+      await new Promise(resolve => setTimeout(resolve, 600));
+      expect(completed.find(c => c.jobId === shellA.id)?.outcome).toBe("cancelled");
+      expect(completed.find(c => c.jobId === shellB.id)?.outcome).toBe("success");
+      expect(processes).toEqual([]);
+      expect(updateProcesses([], "sess-a", { kind: "activity", id: "x", category: "command", title: "Running: echo hi", owner: "pace_shell", completed: false }, 10)[0]?.owner).toBe("pace_shell");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

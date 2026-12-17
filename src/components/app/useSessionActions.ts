@@ -21,7 +21,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     sessionStatuses, shells, lastInterruptAt, setSession,
     setResumeMenu, setConvoMenu, setPickerFocused, setPickerIndex, setDraft, setShowHeader,
     setLines, setApproval, setQuestion, setHistory, setStatus, setQueueVersion,
-    setOpenSessions, setShowConversationsTab } = state;
+    setOpenSessions, setShowConversationsTab, completionNotifier } = state;
   const { add, addFor, renderSessionTurns } = transcript;
   const { promptQueue } = queue;
   const { sortedSessions, rememberSession } = conversations;
@@ -39,6 +39,13 @@ export function useSessionActions({ state, transcript, queue, conversations, set
         target = full;
       }
       promptQueue.current.restore(target.id, target.queuedPrompts ?? []);
+      const historyKeys: string[] = [];
+      for (const turn of target.turns) {
+        historyKeys.push(`${target.id}:turn:${turn.at}`);
+        for (const attemptId of turn.attemptIds ?? []) historyKeys.push(`${target.id}:attempt:${attemptId}`);
+      }
+      for (const attempt of target.attempts ?? []) historyKeys.push(`${target.id}:attempt:${attempt.id}`);
+      completionNotifier.current.seedKeys(historyKeys);
       sessionRecords.current.set(target.id, target);
       thisPaceIds.current.add(target.id);
       // Opening counts as activity for both live and persisted conversation order.
@@ -172,5 +179,11 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     }
   };
 
-  return { showFreshSession, activateSession, cancelRetry, interrupt, startNewConversation };
+  const stopShellJob = (jobId: string): boolean => {
+    const target = [...shells.current].find(shell => shell.id === jobId);
+    if (!target) return false;
+    return target.kill();
+  };
+
+  return { showFreshSession, activateSession, cancelRetry, interrupt, stopShellJob, startNewConversation };
 }

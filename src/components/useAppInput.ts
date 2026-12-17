@@ -88,6 +88,8 @@ export function useAppInput(options: {
   liveStatusExpanded?: boolean;
   onToggleLiveStatus?: () => void;
   onCloseLiveStatus?: () => void;
+  onStopShellJob?: () => boolean;
+  onCycleDockMode?: () => void;
   onCycleFocus?: () => boolean;
   inlineMode?: boolean;
   diffOpen?: boolean;
@@ -181,6 +183,16 @@ export function useAppInput(options: {
     if (matchesKeybinding("status.toggleDetails", input, key)) {
       consumePanelInput(options.inputConsumed);
       options.onToggleLiveStatus?.();
+      return true;
+    }
+    if (matchesKeybinding("status.stopShell", input, key)) {
+      consumePanelInput(options.inputConsumed);
+      options.onStopShellJob?.();
+      return true;
+    }
+    if (matchesKeybinding("dock.cycleMode", input, key)) {
+      consumePanelInput(options.inputConsumed);
+      options.onCycleDockMode?.();
       return true;
     }
     if (matchesKeybinding("transcript.toggleOutputs", input, key)) {

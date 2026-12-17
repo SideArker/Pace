@@ -112,6 +112,24 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     allowInTextInput: true,
   },
   {
+    id: "status.stopShell",
+    scope: "global",
+    chords: [{ key: "x", meta: true, label: "Alt+X" }],
+    label: "Alt+X",
+    description: "Stop selected Pace shell job without cancelling other jobs or turns",
+    category: "Session",
+    allowInTextInput: true,
+  },
+  {
+    id: "dock.cycleMode",
+    scope: "global",
+    chords: [{ key: "d", meta: true, label: "Alt+D" }],
+    label: "Alt+D",
+    description: "Cycle dock layout (auto, right, bottom, hidden) or restore hidden dock",
+    category: "Session",
+    allowInTextInput: true,
+  },
+  {
     id: "session.togglePlan",
     scope: "global",
     chords: [

@@ -6,7 +6,7 @@ import type { PaceStore } from "../../core/sessions.js";
 import { artifactLabel } from "../../core/system/artifacts.js";
 import { linesFromSession } from "../session-transcript.js";
 import { formatCommandActivity } from "../shell-runner.js";
-import { updateProcesses, type RunningProcess } from "../RunningProcesses.js";
+import { updateProcesses, type RunningProcess } from "../../ui/features/live-tasks.js";
 import { settleTurnActivities, type Line } from "../Transcript.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 
@@ -75,8 +75,8 @@ export function createTranscriptActions({
     const sourceId = event.id;
     const previous = old.find(line => line.sourceId === sourceId);
     const startedAt = previous?.activity?.startedAt ?? Date.now();
-    const display = event.category === "command" && !event.toolKind && !sourceId.startsWith("shell-") ? formatCommandActivity(event.title, event.detail) : { title: event.title, detail: event.detail };
-    if (event.category === "command" && !sourceId.startsWith("shell-")) setProcesses(old => updateProcesses(old, sessionId, event, Date.now()));
+    const display = event.category === "command" && !event.toolKind && event.owner !== "pace_shell" ? formatCommandActivity(event.title, event.detail) : { title: event.title, detail: event.detail };
+    if (event.category === "command") setProcesses(old => updateProcesses(old, sessionId, event, Date.now()));
     const update = { text: display.title, activity: {
       data: event.data, category: event.category, toolKind: event.toolKind, detail: display.detail, completed: event.completed,
       outcome: event.outcome ?? (event.completed && /^(?:Failed|Failed to edit):?\b/.test(event.title) ? "failure" : undefined),

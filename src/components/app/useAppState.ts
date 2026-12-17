@@ -6,7 +6,7 @@ import type { McpSessionAttachment } from "../../core/mcp/types.js";
 import type { Config, OperationIntent, QueuedOperation, Session, UiMode } from "../../shared/types.js";
 import type { Skill } from "../../core/system/skills.js";
 import type { RemoteHost } from "../../remote/server.js";
-import type { RunningProcess } from "../RunningProcesses.js";
+import type { RunningProcess } from "../../ui/features/live-tasks.js";
 import type { PendingApproval, PendingQuestion, TurnJob } from "../turn-runner.js";
 import type { Line } from "../Transcript.js";
 import type { RunningShell, ShellDirectory } from "../shell-runner.js";
@@ -100,6 +100,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [helpOpen, setHelpOpen] = useState(false);
   const [inlineDetailsOpen, setInlineDetailsOpen] = useState(false);
   const [liveStatusExpanded, setLiveStatusExpanded] = useState(false);
+  const [liveStatusTaskIndex, setLiveStatusTaskIndex] = useState(0);
   const [transcriptFocused, setTranscriptFocused] = useState(false);
   const [liveNotice, setLiveNotice] = useState<TransientNotice | undefined>(undefined);
   const notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -142,7 +143,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,
-    inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, transcriptFocused, setTranscriptFocused,
+    inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, liveStatusTaskIndex, setLiveStatusTaskIndex, transcriptFocused, setTranscriptFocused,
     liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,
     composerCursorRef,
   };

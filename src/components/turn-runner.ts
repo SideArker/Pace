@@ -22,7 +22,7 @@ import { agentLabel } from "../shared/agents.js";
 import type { AcpAgent } from "../integrations/acp-process.js";
 import { classifyTurnRetry, transientRetryAt, usageRetryAt } from "../core/usage-retry.js";
 import { formatConnectionStatus } from "../core/acp-resilience.js";
-import type { RunningProcess } from "./RunningProcesses.js";
+import type { RunningProcess } from "../ui/features/live-tasks.js";
 
 type TurnJob = {
   session: Session; controller: AbortController; prompt: string; automaticRetry?: boolean;
@@ -124,13 +124,26 @@ export function createTurnRunner({
       const next = success ? promptQueue.current.peekOperation(turnSession.id) : undefined;
       if (next && !retiredOperation(next)) void runTurn(next.text, turnSession, getConfig(), next.intent, undefined, false, next);
       return success;
-      } catch (error) { addFor(turnSession.id, "error", String(error)); return false; }
+      } catch (error) {
+        addFor(turnSession.id, "error", String(error));
+        onCompletion?.({
+          dedupeKey: `${turnSession.id}:turn:${randomUUID()}`,
+          kind: "turn",
+          sessionId: turnSession.id,
+          title: (turnSession.title || text).replace(/\s+/g, " ").trim().slice(0, 60) || "Turn",
+          outcome: "failure",
+          background: activeSessionId.current !== turnSession.id,
+        });
+        return false;
+      }
       finally { if (jobs.current.get(turnSession.id)?.controller === owner) jobs.current.delete(turnSession.id); setRunningIds([...jobs.current.keys()]); }
     }
     let succeeded = false;
+    let clarificationRequested = false;
     let cancelledTurn = false;
     let ambiguousInterrupt = false;
     let deferredForRetry = false;
+    let conflictRecovered = false;
     let failedForRetry = false;
     let recoveredSession: Session | undefined;
     let activeRoute: Route = turnSession.route;
@@ -247,7 +260,7 @@ export function createTurnRunner({
             });
           }
           if (progress.kind === "activity") {
-            activityFor(sessionId, { ...progress, id: `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id}` });
+            activityFor(sessionId, { ...progress, id: `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id}`, owner: "acp_tool" });
             setStatusFor(sessionId, progress.category === "command" ? formatCommandStatus(progress.title) : progress.title);
           }
           if (progress.kind === "tasks") {
@@ -286,7 +299,8 @@ export function createTurnRunner({
         queuedOperation,
         getUsage?.(),
       );
-      succeeded = outcome.note !== "Vex requested clarification";
+      clarificationRequested = outcome.note === "Vex requested clarification";
+      succeeded = !clarificationRequested;
       onConnectionUpdate?.(sessionId, { state: "connected" });
       if (turnSession.deferredTurn?.prompt === text) {
         turnSession.deferredTurn = undefined;
@@ -369,6 +383,7 @@ export function createTurnRunner({
       }
       if (controller.signal.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled") {
         cancelledTurn = true;
+        onConnectionUpdate?.(sessionId, { state: "connected" });
         if (turnSession.deferredTurn?.prompt === text) {
           turnSession.deferredTurn = undefined;
           await store.saveChanges(turnSession, () => activeSessionId.current === sessionId).catch(() => {});
@@ -402,6 +417,7 @@ export function createTurnRunner({
         titleAborts.current.get(sessionId)?.abort();
         try {
           const recovery = await store.recoverConflict(turnSession, error instanceof SessionConflictError ? error : error.cause as SessionConflictError);
+          conflictRecovered = true;
           recoveredSession = recovery.session;
           restoreTranscript?.(recoveredSession);
           if (activeSessionId.current === sessionId) setSession({ ...recoveredSession });
@@ -479,15 +495,15 @@ export function createTurnRunner({
         try { performance.clearMeasures(); } catch {}
       }
       if (succeeded && queuedOperation) promptQueue.current.acknowledge(sessionId, queuedOperation.id);
-      if (!deferredForRetry && !failedForRetry && !ambiguousInterrupt) {
-        const finalSession = recoveredSession ?? turnSession;
-        const latestAttemptId = finalSession.turns.at(-1)?.attemptIds?.at(-1);
+      if (!deferredForRetry && !ambiguousInterrupt && !clarificationRequested && !conflictRecovered) {
+        const addedTurn = !recoveredSession && turnSession.turns.at(-1) !== previousTurn ? turnSession.turns.at(-1) : undefined;
+        const latestAttemptId = addedTurn?.attemptIds?.at(-1);
         onCompletion?.({
           dedupeKey: latestAttemptId ? `${sessionId}:attempt:${latestAttemptId}` : `${sessionId}:turn:${runTurnKey}`,
           kind: "turn",
           sessionId,
           ...(latestAttemptId ? { attemptId: latestAttemptId } : {}),
-          title: (finalSession.title || text).replace(/\s+/g, " ").trim().slice(0, 60) || "Turn",
+          title: (turnSession.title || text).replace(/\s+/g, " ").trim().slice(0, 60) || "Turn",
           outcome: succeeded ? "success" : cancelledTurn ? "cancelled" : "failure",
           background: activeSessionId.current !== sessionId,
         });

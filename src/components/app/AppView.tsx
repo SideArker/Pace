@@ -120,9 +120,7 @@ export function AppView({ model }: { model: AppController }) {
   const activeConnection = session ? model.connectionBySession[session.id] : undefined;
   const effectiveLiveNotice: TransientNotice | undefined = model.liveNotice && (!model.liveNotice.sessionId || model.liveNotice.sessionId === session?.id)
     ? model.liveNotice
-    : activeConnection && (activeConnection.state === "stalled" || activeConnection.state === "reconnecting")
-      ? { id: 0, severity: "warning", text: activeConnection.detail ?? "Connection interrupted…" }
-      : undefined;
+    : undefined;
   const resolvedSessionTitle = session
     ? (session.title
       || (session.threadId ? session.acpSessions?.[session.threadId]?.info?.title : undefined)
@@ -134,8 +132,14 @@ export function AppView({ model }: { model: AppController }) {
     [processes, session?.id],
   );
   const sessionLiveTasks = useMemo(
-    () => buildSessionLiveTasks({ session, processes: sessionProcesses, lines, connectionState: activeConnection?.state }),
-    [session, sessionProcesses, lines, activeConnection?.state],
+    () => buildSessionLiveTasks({
+      session,
+      processes: sessionProcesses,
+      lines,
+      connectionState: activeConnection?.state,
+      turnActive: busy,
+    }),
+    [session, sessionProcesses, lines, activeConnection?.state, busy],
   );
   const screen = (() => {
   if (tooSmall) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
@@ -233,6 +237,7 @@ export function AppView({ model }: { model: AppController }) {
       busy={busy}
       status={status}
       runningCount={runningIds.length}
+      backgroundTurns={runningIds.filter(id => id !== session?.id).length}
       shellJobs={shellJobs}
       tick={tick}
       usage={busy && session && !model.liveStatusExpanded ? liveUsage[session.id] : undefined}
@@ -241,6 +246,7 @@ export function AppView({ model }: { model: AppController }) {
       liveTasks={sessionLiveTasks}
       connectionState={activeConnection?.state}
       expanded={model.liveStatusExpanded}
+      selectedTaskIndex={model.liveStatusTaskIndex}
       width={chatWidth}
     />
   ) : null;

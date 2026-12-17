@@ -8,20 +8,21 @@ import { commandRisk } from "../core/command-protection.js";
 
 type Activity = Extract<Progress, { kind: "activity" }>;
 
-export type RunningShell = { sessionId: string; kill: () => boolean };
+export type RunningShell = { id: string; sessionId: string; command: string; startedAt: number; kill: () => boolean };
 export type ShellDirectory = { cwd: string; oldpwd?: string };
 
 type ShellRunnerOptions = {
   project: string;
   sessionId: string;
+  getSession?: () => { id: string; projectPath: string } | undefined;
   directories: { current: Map<string, ShellDirectory> };
   nextId: { current: number };
   shells: { current: Set<RunningShell> };
   setShellJobs: (update: (count: number) => number) => void;
   approvalMode: "full-access" | "request-approval" | "limited";
   requestApproval: (command: string, reason: string | undefined, cwd: string) => Promise<boolean>;
-  activity: (event: Activity) => void;
-  add: (role: Line["role"], text: string) => void;
+  activity: (event: Activity, sessionId?: string) => void;
+  add: (role: Line["role"], text: string, sessionId?: string) => void;
   onJobComplete?: (event: { jobId: string; sessionId: string; title: string; outcome: "success" | "failure" | "cancelled" }) => void;
 };
 
@@ -107,13 +108,17 @@ export function formatCommandActivity(title: string, detail?: string): { title: 
 
 export function createShellRunner(options: ShellRunnerOptions) {
   return async (command: string): Promise<void> => {
+    const active = options.getSession?.();
+    const targetSessionId = active?.id ?? options.sessionId;
+    const baseProject = active?.projectPath ?? options.project;
     const risk = commandRisk(command);
-    if (risk.action === "block") { options.add("error", `${risk.reason} Command: ${command}`); return; }
-    const directory = options.directories.current.get(options.sessionId);
-    const cwd = directory?.cwd ?? options.project;
+    if (risk.action === "block") { options.add("error", `${risk.reason} Command: ${command}`, targetSessionId); return; }
+    const directory = options.directories.current.get(targetSessionId);
+    const cwd = directory?.cwd ?? baseProject;
     if (options.approvalMode !== "full-access" && (options.approvalMode === "limited" || risk.action === "approve") && !await options.requestApproval(command, risk.reason, cwd)) return;
     const id = `shell-${options.nextId.current++}`;
-    options.activity({ kind: "activity", id, category: "command", title: `Running: Bash: ${command}`, completed: false });
+    const startedAt = Date.now();
+    options.activity({ kind: "activity", id, category: "command", owner: "pace_shell", title: `Running: Bash: ${command}`, completed: false }, targetSessionId);
     const executable = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "bash";
     let metadataDirectory: string | undefined;
     let child: ReturnType<typeof spawn> | undefined;
@@ -123,7 +128,7 @@ export function createShellRunner(options: ShellRunnerOptions) {
     const emitComplete = (outcome: "success" | "failure" | "cancelled") => {
       if (completionEmitted) return;
       completionEmitted = true;
-      options.onJobComplete?.({ jobId: id, sessionId: options.sessionId, title: command, outcome });
+      options.onJobComplete?.({ jobId: id, sessionId: targetSessionId, title: command, outcome });
     };
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const killGroup = (signal: NodeJS.Signals): boolean => {
@@ -136,7 +141,10 @@ export function createShellRunner(options: ShellRunnerOptions) {
       } catch { return false; }
     };
     const running: RunningShell = {
-      sessionId: options.sessionId,
+      id,
+      sessionId: targetSessionId,
+      command,
+      startedAt,
       kill: () => {
         if (closed || cancelled) return false;
         cancelled = true;
@@ -161,7 +169,7 @@ export function createShellRunner(options: ShellRunnerOptions) {
         await rm(metadataDirectory, { recursive: true, force: true });
         finish();
         emitComplete("cancelled");
-        options.activity({ kind: "activity", id, category: "command", title: `Cancelled: Bash: ${command}`, completed: true, outcome: "failure" });
+        options.activity({ kind: "activity", id, category: "command", owner: "pace_shell", title: `Cancelled: Bash: ${command}`, completed: true, outcome: "failure" }, targetSessionId);
         return;
       }
       const directoryFile = join(metadataDirectory, "cwd");
@@ -196,7 +204,7 @@ export function createShellRunner(options: ShellRunnerOptions) {
         }
         flushTimer ??= setTimeout(() => {
           flushTimer = undefined;
-          if (!failed) options.activity({ kind: "activity", id, category: "command", title: `Running: Bash: ${command}`, detail: detail(), completed: false });
+          if (!failed) options.activity({ kind: "activity", id, category: "command", owner: "pace_shell", title: `Running: Bash: ${command}`, detail: detail(), completed: false }, targetSessionId);
         }, 50);
       };
       child.stdout!.setEncoding("utf8").on("data", append);
@@ -204,7 +212,7 @@ export function createShellRunner(options: ShellRunnerOptions) {
       child.on("error", error => {
         failed = true;
         emitComplete("failure");
-        options.activity({ kind: "activity", id, category: "command", title: `Failed: Bash: ${command}`, detail: String(error), completed: true, outcome: "failure" });
+        options.activity({ kind: "activity", id, category: "command", owner: "pace_shell", title: `Failed: Bash: ${command}`, detail: String(error), completed: true, outcome: "failure" }, targetSessionId);
       });
       child.on("close", async (code, signal) => {
         closed = true;
@@ -212,12 +220,12 @@ export function createShellRunner(options: ShellRunnerOptions) {
         if (cancelled) killGroup("SIGKILL");
         clearTimeout(killTimer);
         const directoryReport = await readFile(directoryFile, "utf8").catch(() => "");
-        await rm(metadataDirectory!, { recursive: true, force: true }).catch(error => options.add("error", `Could not remove Bash directory metadata: ${String(error)}`));
+        await rm(metadataDirectory!, { recursive: true, force: true }).catch(error => options.add("error", `Could not remove Bash directory metadata: ${String(error)}`, targetSessionId));
         const [nextCwd, oldpwd, end] = directoryReport.split("\0");
         if (!failed && !cancelled && nextCwd && end === "" &&
-          options.directories.current.get(options.sessionId) === directory &&
+          options.directories.current.get(targetSessionId) === directory &&
           (nextCwd !== cwd || (oldpwd || undefined) !== directory?.oldpwd)) {
-          options.directories.current.set(options.sessionId, { cwd: nextCwd, oldpwd: oldpwd || undefined });
+          options.directories.current.set(targetSessionId, { cwd: nextCwd, oldpwd: oldpwd || undefined });
         }
         finish();
         if (!failed) {
@@ -226,18 +234,19 @@ export function createShellRunner(options: ShellRunnerOptions) {
           kind: "activity",
           id,
           category: "command",
+          owner: "pace_shell",
           title: `${cancelled ? "Cancelled" : code === 0 ? "Ran" : "Failed"}: Bash: ${command} (${signal ? `signal ${signal}` : `exit ${code ?? "unknown"}`})`,
           detail: detail(),
           completed: true,
           outcome: !cancelled && code === 0 ? "success" : "failure",
-        });
+        }, targetSessionId);
         }
       });
     } catch (error) {
       if (metadataDirectory) await rm(metadataDirectory, { recursive: true, force: true }).catch(() => {});
       finish();
       emitComplete("failure");
-      options.activity({ kind: "activity", id, category: "command", title: `Failed: Bash: ${command}`, detail: String(error), completed: true, outcome: "failure" });
+      options.activity({ kind: "activity", id, category: "command", owner: "pace_shell", title: `Failed: Bash: ${command}`, detail: String(error), completed: true, outcome: "failure" }, targetSessionId);
     }
   };
 }

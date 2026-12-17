@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
 import * as appState from "../src/components/app/useAppState.js";
 import { linesFromSession } from "../src/components/session-transcript.js";
-import { RunningProcesses } from "../src/components/RunningProcesses.js";
+import { WorkingStatus } from "../src/components/WorkingStatus.js";
 import { newSession, PaceStore } from "../src/core/sessions.js";
 import { finishPublic, upsertPublic } from "../src/core/public-transcript.js";
 import { activityPage, sessionTitle } from "../src/remote/session-projection.js";
@@ -272,18 +272,23 @@ describe("durable transcript vs transient live UI separation", () => {
     expect(sessionLines.current.get(session.id)).toHaveLength(1);
   });
 
-  it("suppresses duplicated command output in RunningProcesses when showOutput={false}", () => {
+  it("suppresses unrequested command output in collapsed WorkingStatus", () => {
     const out = new Terminal();
-    const lines = [
-      { id: 1, role: "activity" as const, sourceId: "cmd-1", text: "npm test", spaceBefore: false, activity: { category: "command" as const, detail: "UNIQUE_DUP_LINE", completed: false } },
-    ];
     const inst = render(
-      <RunningProcesses processes={[{ id: "cmd-1", sessionId: "s1", command: "npm test", startedAt: Date.now() }]} lines={lines} now={Date.now()} showOutput={false} />,
+      <WorkingStatus
+        busy
+        status="Running: npm test"
+        runningCount={1}
+        shellJobs={0}
+        tick={0}
+        expanded={false}
+        liveTasks={[{ key: "s1:main:acp_tool:cmd-1", id: "cmd-1", sessionId: "s1", entityKind: "acp_tool", title: "npm test", startedAt: Date.now(), status: "running", capabilities: { canStopTask: false, canSendInput: false }, detailLines: ["UNIQUE_DUP_LINE"] }]}
+      />,
       { stdout: out, interactive: false, patchConsole: false },
     );
     inst.unmount();
     const rendered = stripVTControlCharacters(out.writes.join(""));
-    expect(rendered).toContain("Running: npm test");
+    expect(rendered).toContain("npm test");
     expect(rendered).not.toContain("UNIQUE_DUP_LINE");
   });
 
