@@ -103,6 +103,15 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     category: "Session",
   },
   {
+    id: "status.toggleDetails",
+    scope: "global",
+    chords: [{ key: "l", meta: true, label: "Alt+L" }],
+    label: "Alt+L",
+    description: "Expand or collapse live task details",
+    category: "Session",
+    allowInTextInput: true,
+  },
+  {
     id: "session.togglePlan",
     scope: "global",
     chords: [

@@ -31,7 +31,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     setTranscriptRevision, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
-    transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen } = state;
+    transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded } = state;
   const { modelMenu, setModelMenu, menuModels, menuEfforts, manualMenu, setManualMenu,
     manualRoutes, selectManualRoute, manualOptions, selectManualOption, menuIndex, setMenuIndex,
     setMenuModel, toggleModel, toggleEffort } = routing;
@@ -167,6 +167,12 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       if (state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
       setInlineDetailsOpen(prev => !prev);
     },
+    liveStatusExpanded,
+    onToggleLiveStatus: () => {
+      if (state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
+      setLiveStatusExpanded(prev => !prev);
+    },
+    onCloseLiveStatus: () => setLiveStatusExpanded(false),
     onCycleFocus: cycleFocus,
     inlineMode: uiMode === "inline",
     diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,

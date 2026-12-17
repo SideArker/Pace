@@ -251,6 +251,29 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     await vi.waitFor(() => expect(state.pickerFocused).toBe(true));
     ui.stdin.write("\x1b[17~");
     await vi.waitFor(() => expect(state.pickerFocused).toBe(false));
+
+    // Alt+L toggles liveStatusExpanded and Esc collapses it cleanly
+    ui.stdin.write("\x1bl");
+    await vi.waitFor(() => expect(state.liveStatusExpanded).toBe(true));
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(state.liveStatusExpanded).toBe(false));
+
+    // D08 ShortcutHelpModal shows horizontal scope tabs and switches via Right/Left arrow keys
+    ui.stdin.write("\x1bOP");
+    await vi.waitFor(() => expect(state.helpOpen).toBe(true));
+    await vi.waitFor(() => {
+      const out = ui.output();
+      expect(out).toContain("All");
+      expect(out).toContain("Global");
+      expect(out).toContain("Composer");
+      expect(out).toContain("Dock");
+    });
+    ui.stdin.write("\x1b[C"); // Right -> Global
+    await vi.waitFor(() => expect(ui.output()).toContain("Alt+L"));
+    ui.stdin.write("\x1b[C"); // Right -> Composer
+    await vi.waitFor(() => expect(ui.output()).toContain("Shift+Enter"));
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(state.helpOpen).toBe(false));
   });
 
   it("renders F1 ShortcutHelpModal cleanly inside a compact 40x10 terminal", async () => {

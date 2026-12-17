@@ -98,6 +98,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [showConversationsTab, setShowConversationsTab] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [inlineDetailsOpen, setInlineDetailsOpen] = useState(false);
+  const [liveStatusExpanded, setLiveStatusExpanded] = useState(false);
   const [transcriptFocused, setTranscriptFocused] = useState(false);
   const [liveNotice, setLiveNotice] = useState<TransientNotice | undefined>(undefined);
   const notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -139,7 +140,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,
-    inlineDetailsOpen, setInlineDetailsOpen, transcriptFocused, setTranscriptFocused,
+    inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, transcriptFocused, setTranscriptFocused,
     liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys,
     composerCursorRef,
   };

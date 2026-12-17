@@ -73,3 +73,73 @@ it('hides the generic work row when a transcript activity is visible, keeping us
 it.each(['', 'Working…', 'Working...', 'Working'])('uses a generic fallback for %j', status => {
   expect(renderToString(<WorkingStatus busy status={status} runningCount={1} shellJobs={0} tick={0} />)).toContain('Working');
 });
+
+it('renders consolidated session-scoped live status bar with expandable read-only ACP vs stoppable Pace shell details and A09 recovery states', () => {
+  const now = 1_000_000;
+  const tasks = [
+    {
+      key: 's1:acp_tool:call-1',
+      id: 'call-1',
+      sessionId: 's1',
+      entityKind: 'acp_tool' as const,
+      title: 'npx vitest run',
+      startedAt: now - 15_000,
+      status: 'running' as const,
+      capabilities: { canStopTask: false, canSendInput: false },
+      detailLines: ['Running tests...', '14 passed'],
+    },
+    {
+      key: 's1:pace_shell:shell-1',
+      id: 'shell-1',
+      sessionId: 's1',
+      entityKind: 'pace_shell' as const,
+      title: 'npm run build',
+      startedAt: now - 72_000,
+      status: 'running' as const,
+      capabilities: { canStopTask: true, canSendInput: false },
+      detailLines: ['Compiling TS...'],
+    },
+  ];
+
+  const collapsed = renderToString(
+    <WorkingStatus
+      busy
+      status="Working"
+      runningCount={1}
+      shellJobs={1}
+      tick={0}
+      liveTasks={tasks}
+      expanded={false}
+      width={100}
+      now={now}
+    />,
+    { columns: 100 },
+  );
+  expect(collapsed).toContain('npx vitest run · 15s');
+  expect(collapsed).toContain('2 running ▸');
+  expect(collapsed).toContain('Alt+L details');
+  expect(collapsed).not.toContain('Pace-owned · stoppable');
+
+  const expanded = renderToString(
+    <WorkingStatus
+      busy
+      status="Working"
+      runningCount={1}
+      shellJobs={1}
+      tick={0}
+      liveTasks={tasks}
+      connectionState="stalled"
+      expanded={true}
+      width={100}
+      now={now}
+    />,
+    { columns: 100 },
+  );
+  expect(expanded).toContain('Connection stalled waiting for ACP response');
+  expect(expanded).toContain('[ACP]');
+  expect(expanded).toContain('read-only · Esc×2 cancel turn');
+  expect(expanded).toContain('[SHELL]');
+  expect(expanded).toContain('Pace-owned · stoppable');
+  expect(expanded).toContain('14 passed');
+  expect(expanded).toContain('Compiling TS...');
+});

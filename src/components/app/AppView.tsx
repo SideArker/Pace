@@ -4,7 +4,7 @@ import { useFocusScope } from "../../ui/input/index.js";
 import { ShortcutHelpModal } from "../../ui/features/ShortcutHelpModal.js";
 import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel.js";
 import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
-import { extractPlanTasks } from "../../ui/features/live-tasks.js";
+import { buildSessionLiveTasks, extractPlanTasks } from "../../ui/features/live-tasks.js";
 import { FullscreenShell, useRightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
@@ -26,8 +26,6 @@ import { RulesManager } from '../RulesManager.js';
 import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu, UsageMenu } from "../Menus.js";
 import { readClipboardText, saveClipboardImage } from "../pasted-images.js";
 import { QuestionPanel } from "../QuestionPanel.js";
-import { RunningProcesses } from "../RunningProcesses.js";
-import { TaskPanel } from "../TaskPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
 import { Transcript, type Line } from "../Transcript.js";
 import { TranscriptHistory } from "../transcript-history.js";
@@ -131,6 +129,14 @@ export function AppView({ model }: { model: AppController }) {
       || Object.values(session.acpSessions ?? {}).find(item => typeof item.info?.title === "string" && item.info.title.trim())?.info?.title
       || undefined)
     : undefined;
+  const sessionProcesses = useMemo(
+    () => processes.filter(process => process.sessionId === session?.id),
+    [processes, session?.id],
+  );
+  const sessionLiveTasks = useMemo(
+    () => buildSessionLiveTasks({ session, processes: sessionProcesses, lines, connectionState: activeConnection?.state }),
+    [session, sessionProcesses, lines, activeConnection?.state],
+  );
   const screen = (() => {
   if (tooSmall) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
@@ -212,7 +218,16 @@ export function AppView({ model }: { model: AppController }) {
     {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={menuIndex} /> : null}
   </>;
 
-  const workingStatusSlot = !blocksComposer && !compactPicker ? (
+  const hasLiveStatus = !blocksComposer && !compactPicker && (
+    busy ||
+    runningIds.length > 0 ||
+    shellJobs > 0 ||
+    sessionLiveTasks.length > 0 ||
+    activeConnection?.state === "waiting_for_user" ||
+    activeConnection?.state === "stalled" ||
+    activeConnection?.state === "reconnecting"
+  );
+  const workingStatusSlot = hasLiveStatus ? (
     <WorkingStatus
       hasActivity={hasVisibleActivity}
       busy={busy}
@@ -220,18 +235,19 @@ export function AppView({ model }: { model: AppController }) {
       runningCount={runningIds.length}
       shellJobs={shellJobs}
       tick={tick}
-      usage={busy && session ? liveUsage[session.id] : undefined}
-      tip={workingTip}
+      usage={busy && session && !model.liveStatusExpanded ? liveUsage[session.id] : undefined}
+      tip={model.liveStatusExpanded ? undefined : workingTip}
       waitingSince={session ? model.questionAnsweredAt.current.get(session.id) : undefined}
+      liveTasks={sessionLiveTasks}
+      connectionState={activeConnection?.state}
+      expanded={model.liveStatusExpanded}
+      width={chatWidth}
     />
   ) : null;
 
-  const sessionProcesses = processes.filter(process => process.sessionId === session?.id);
   const bannerSlot = <>
     {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
     {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
-    {!compact && passive ? <RunningProcesses processes={sessionProcesses} lines={lines} now={Date.now()} showOutput={false} /> : null}
-    {!compact && passive ? <TaskPanel tasks={session?.tasks ?? []} /> : null}
     {foreground === "approval" && approval ? <ApprovalPanel approval={approval} /> : null}
     {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
     {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
@@ -296,14 +312,14 @@ export function AppView({ model }: { model: AppController }) {
   </>;
 
   if (isFullscreen) {
-    const planTasks = (session?.tasks ?? []).filter(t => t.source === "agent");
     const draftExtraRows = blocksComposer ? 0 : Math.min(3, Math.max(0, draft.split("\n").length - 1));
-    const workingRows = !blocksComposer && !compactPicker && (busy || runningIds.length || shellJobs) ? 1 + extraWorkingRows : 0;
-    const processRows = !compact && passive && sessionProcesses.length ? 3 : 0;
-    const taskRows = !compact && passive && planTasks.length ? Math.min(5, planTasks.filter(t => !t.completed).length + 2) : 0;
+    const expandedTaskRows = model.liveStatusExpanded
+      ? Math.min(12, 3 + Math.min(4, Math.max(1, sessionLiveTasks.length)) * 2)
+      : extraWorkingRows;
+    const workingRows = hasLiveStatus ? 1 + expandedTaskRows + (activeConnection?.state === "waiting_for_user" || activeConnection?.state === "stalled" || activeConnection?.state === "reconnecting" ? 1 : 0) : 0;
     const extraBannerRows = (!compact && backgroundApprovals.length ? 1 : 0) + (!compact && backgroundQuestions.length ? 1 : 0) + (cancelArmed ? 1 : 0) + (session?.deferredTurn && !busy ? 1 : 0);
     const menuOverlayRows = (inlineMenuOpen || inlineReviewOpen || foreground === "search" || foreground === "picker" || foreground === "resume") ? 8 : 0;
-    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + workingRows + processRows + taskRows + extraBannerRows + menuOverlayRows;
+    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + workingRows + extraBannerRows + menuOverlayRows;
 
     return (
       <FullscreenShell

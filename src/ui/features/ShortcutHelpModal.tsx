@@ -14,6 +14,18 @@ import {
 import { Dialog, Divider, KeyHint, StatusBadge } from "../primitives/index.js";
 import { useTheme } from "../theme/tokens.js";
 
+const SCOPE_SHORT_LABELS: Record<KeybindingScope | "all", string> = {
+  all: "All",
+  global: "Global",
+  composer: "Composer",
+  transcript: "Transcript",
+  dock: "Dock",
+  review: "Review",
+  modal: "Modal",
+  manager: "Managers",
+  setup: "Setup",
+};
+
 const SCOPE_FILTERS: readonly (KeybindingScope | "all")[] = [
   "all",
   "global",
@@ -120,6 +132,13 @@ export function ShortcutHelpModal({
         setScrollOffset(0);
         return true;
       }
+      if (key.leftArrow || key.rightArrow) {
+        const index = SCOPE_FILTERS.indexOf(scopeFilter);
+        const delta = key.leftArrow ? -1 : 1;
+        setScopeFilter(SCOPE_FILTERS[(index + delta + SCOPE_FILTERS.length) % SCOPE_FILTERS.length]!);
+        setScrollOffset(0);
+        return true;
+      }
       if (!key.ctrl && !key.meta && !key.return && !key.escape && !key.tab && !key.f1 && !key.f6 && !key.fn && input) {
         setQuery(prev => prev + input);
         setScrollOffset(0);
@@ -142,11 +161,24 @@ export function ShortcutHelpModal({
         footer={
           <Box gap={2} flexWrap="nowrap" overflowX="hidden">
             <KeyHint keys="Esc" label="Close" active />
-            <KeyHint keys="Tab" label="Scope" />
+            <KeyHint keys="←→/Tab" label="Scope" />
             {!compact ? <KeyHint keys="↑↓" label="Scroll" /> : null}
           </Box>
         }
       >
+        {width >= 58 ? (
+          <Box flexWrap="wrap" columnGap={1} width={innerWidth}>
+            {SCOPE_FILTERS.map(scope => {
+              const active = scope === scopeFilter;
+              const label = SCOPE_SHORT_LABELS[scope];
+              return (
+                <Text key={scope} color={active ? theme.focus : theme.muted} bold={active} inverse={active}>
+                  {` ${label} `}
+                </Text>
+              );
+            })}
+          </Box>
+        ) : null}
         <Box justifyContent="space-between" width={innerWidth} gap={1}>
           <Text color={query ? theme.foreground : theme.muted} wrap="truncate">
             {query ? `Filter: ${query}` : width < 52 ? "Type to filter…" : "Type to filter shortcuts…"}

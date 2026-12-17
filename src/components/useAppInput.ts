@@ -85,6 +85,9 @@ export function useAppInput(options: {
   onApplyVerification?: () => void;
   onToggleHelp?: () => void;
   onOpenInlineDetails?: () => void;
+  liveStatusExpanded?: boolean;
+  onToggleLiveStatus?: () => void;
+  onCloseLiveStatus?: () => void;
   onCycleFocus?: () => boolean;
   inlineMode?: boolean;
   diffOpen?: boolean;
@@ -175,6 +178,11 @@ export function useAppInput(options: {
       options.onOpenInlineDetails?.();
       return true;
     }
+    if (matchesKeybinding("status.toggleDetails", input, key)) {
+      consumePanelInput(options.inputConsumed);
+      options.onToggleLiveStatus?.();
+      return true;
+    }
     if (matchesKeybinding("transcript.toggleOutputs", input, key)) {
       if (options.inlineMode !== false) redrawTranscript();
       setOutputsExpanded(value => !value);
@@ -252,6 +260,10 @@ export function useAppInput(options: {
       return true;
     }
     if (key.escape && !modelMenu && !approvalMenu && !usageMenu && !resumeMenu && !convoMenu && !queueMenu && !manualMenu && !pickerFocused) {
+      if (options.liveStatusExpanded && options.onCloseLiveStatus) {
+        options.onCloseLiveStatus();
+        return true;
+      }
       if (handleCancelEscape()) return true;
     }
     if (modelMenu) {

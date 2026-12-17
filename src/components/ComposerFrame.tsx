@@ -30,7 +30,6 @@ export function ComposerFrame({ children, width, session, shellMode, shellCwd, a
   const ruleWidth = Math.max(1, width - 4);
   const mode = shellMode ? "bash" : session?.routingMode === "manual" ? "manual" : "auto";
   const approval = approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval";
-  const details = `${isPlanning ? "◈ PLANNING · " : ""}${contextLabel(session)} · ${mode} · ${approval}`;
   const layout = terminalLayout(width);
   const wide = layout.wideComposer;
   const hints = (
@@ -38,9 +37,10 @@ export function ComposerFrame({ children, width, session, shellMode, shellCwd, a
       <Text color={isPlanning ? theme.accent : theme.dim} wrap="truncate">
         {shellMode ? `cwd: ${shellCwd ?? session?.projectPath ?? ""}` : layout.narrow ? (isPlanning ? `/execute · /verify · Alt+P · ${keybindingLabel("help.toggle")}` : `/ commands · ← review · ${keybindingLabel("help.toggle")} help`) : isPlanning ? "/execute to run plan · /verify to review · Shift+Enter newline" : "/ for commands · ← at start: review · Shift+Enter newline"}
       </Text>
-      {width >= 72 ? <Text color={theme.dim} wrap="truncate">{isPlanning ? (width >= 122 || !wide ? `Alt+P/Ctrl+P toggle plan · ${keybindingLabel("help.toggle")} help` : "Alt+P/Ctrl+P toggle plan") : (width >= 122 || !wide ? `! for shell · ${keybindingLabel("help.toggle")} help` : "! for shell")}</Text> : null}
+      {width >= 72 ? <Text color={theme.dim} wrap="truncate">{isPlanning ? (width >= 96 || !wide ? `Alt+P/Ctrl+P toggle plan · ${keybindingLabel("help.toggle")} help` : "Alt+P/Ctrl+P toggle plan") : (width >= 96 || !wide ? `! for shell · ${keybindingLabel("help.toggle")} help` : "! for shell")}</Text> : null}
     </Box>
   );
+  const metaPrefix = `${isPlanning ? "◈ PLANNING · " : ""}${contextLabel(session)} · ${mode}`;
   return (
     <Box flexDirection="column" width="100%" marginTop={compact ? 0 : 1} flexShrink={0}>
       <ThemedRule width={ruleWidth} />
@@ -49,8 +49,8 @@ export function ComposerFrame({ children, width, session, shellMode, shellCwd, a
       {!compact ? <>
       <Box flexDirection={wide ? "row" : "column"} justifyContent="space-between" gap={wide ? 2 : 0} width="100%">
         {hints}
-        {layout.narrow ? <Box flexDirection="column"><Text color={theme.muted} wrap="truncate">{`${isPlanning ? "[PLAN] " : ""}${contextLabel(session)} · ${mode}`}</Text><Text color={theme.muted} wrap="truncate">{`Approval: ${approval}`}</Text></Box>
-          : <Box flexShrink={0}><Text color={theme.muted} wrap="truncate">{details}</Text></Box>}
+        {layout.narrow ? <Box flexDirection="column"><Text color={theme.muted} wrap="truncate">{metaPrefix}</Text><Box><Text color={theme.muted}>{"Approval: "}</Text><Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"}>{approval}</Text></Box></Box>
+          : <Box flexShrink={0}><Text color={theme.muted} wrap="truncate">{`${metaPrefix} · `}</Text><Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"} wrap="truncate">{approval}</Text></Box>}
       </Box>
       {memoryEnabled ? <Text color={memoryUnavailable ? theme.warning : theme.secondary} wrap="truncate">Memory Enabled{memoryUnavailable ? ' · connection/configuration unavailable' : ''}</Text> : null}
       </> : null}
