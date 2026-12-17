@@ -13,7 +13,7 @@ Legend: **Available** (end-to-end supported), **Partial** (mapped in runner/stat
 | Capability / Feature | SDK v1 Unstable Contract | Codex ACP `2.13.0` (Observed) | AGY ACP `1.5.31` (Observed) | Pace Runner (`acp-runner.ts`) | Status & Notes |
 | --- | --- | --- | --- | --- | --- |
 | `fs.readTextFile` / `writeTextFile` | `FileSystemCapabilities` | N/A (client cap) | N/A (client cap) | Intentionally `false` | **Intentional non-support**: agents use own workspace tools/sandboxes |
-| `terminal` | `boolean` | N/A (client cap) | N/A (client cap) | Intentionally `false` | **Intentional non-support**: Pace does not host agent PTYs |
+| `terminal` | `boolean` | Advertises own internal sandbox; **0 `terminal/*` calls** when client sends `terminal: true` | Advertises own executor; **0 `terminal/*` calls** when client sends `terminal: true` | Intentionally `false` (`A10` proven) | **Intentional non-support (`A10` P06)**: neither adapter delegates to `terminal/*`; read-only observation |
 | `plan` | `PlanCapabilities` (`{}`) | Accepted | Accepted | Advertised `{}` | **Available** |
 | `subagents` | `SubagentCapabilities` (`{}`) | Accepted | Unconfirmed in `init` | Advertised `{}` | **Partial** (runner/state maps; UI observational only) |
 | `elicitation` (`form`, `url`) | `ElicitationCapabilities` | Accepted | Accepted | Advertised `{ form: {}, url: {} }` | **Available** |
@@ -96,3 +96,15 @@ Verified on `@agentclientprotocol/codex-acp@2.13.0` (`gpt-6.1-sol`, `workspace-w
 
 - **Declarative Agent Catalog & Lifecycle (`S01`)**: `src/shared/agent-catalog.ts` + `src/integrations/install/` (`manifest.ts`, `descriptors.ts`, `installer.ts`, `cli.ts`) provide pinned compatibility metadata (`codex`: `@agentclientprotocol/codex-acp@2.13.0`, `agy`: external `>=1.5.31`, `claude-code`: unverified/unselectable), ownership tracking (`pace-managed` vs `user-managed` vs `missing`), explicit plan preview + confirmation gate, isolated staging + ACP `initialize` handshake verification before promotion, cancellation/rollback, safe removal preserving sessions/config/credentials, and `pace agents` CLI.
 - **Dependency Detachment & Benchmark Isolation (`A06`)**: Removed `@openai/codex` and `@agentclientprotocol/codex-acp` from `package.json` and `package-lock.json`, deleted `src/integrations/codex-cli.ts`, kept `isolatedCommand()` on Linux `bwrap`, and made `isolatedAcp()` + memory benchmark `preflight()` fail closed with `ACP_BENCHMARK_ISOLATION_BLOCKED_REASON`.
+
+## 7. Stage P06 / A10 Live Wire Probe Evidence (`codex-acp@2.13.0`, `Antigravity ACP Server@1.5.32`)
+
+Probed in isolated `/tmp` project directories with `PROTOCOL_VERSION = 1` (`@agentclientprotocol/sdk@2.12.1`) and `clientCapabilities` explicitly advertising `terminal: true` plus registered `terminal/{create,output,wait_for_exit,kill,release}` handlers while instructing each agent to run `node -e "console.log('PROBE_OK')"`:
+
+- **`codex` (`@agentclientprotocol/codex-acp@2.13.0`)**:
+  - `init.protocolVersion = 1`; `agentCapabilities` exposes `loadSession`, `auth`, `providers`, `promptCapabilities`, `sessionCapabilities`, `mcpCapabilities`, `_meta.steering`, `_meta.sessionRead` — **zero** per-tool or per-terminal cancellation/stdin capabilities (`session/cancel` only).
+  - `clientTerminalCalls`: **`[]` (0 calls)** — Codex executes tools internally in its own sandbox and emits `tool_call` / `tool_call_update` with `content: ["terminal"]`, `rawInput: ["command", "cwd"]`, `_meta: ["terminal_info", "terminal_output_delta", "terminal_exit"]`.
+- **`agy` (`Antigravity ACP Server@1.5.32`)**:
+  - `init.protocolVersion = 1`; `agentCapabilities` exposes `loadSession`, `promptCapabilities`, `sessionCapabilities`, `mcpCapabilities`, `auth.logout`, `_meta.antigravity: { tier, systemPrompt.append, autoReview, turnUsage }` — **zero** per-tool or per-terminal cancellation/stdin capabilities (`session/cancel` only).
+  - `clientTerminalCalls`: **`[]` (0 calls)** — AGY executes tools internally and emits `tool_call` / `tool_call_update` with `kind: "execute"`, `rawInput: ["CommandLine", "WaitMsBeforeAsync", "toolSummary"]`, `content: ["content"]`, `rawOutput: ["output", "exit_code"]`.
+- **Verified `A10` conclusion**: Pinned v1 adapters do **not** delegate execution to ACP client terminals and expose **no** targeted per-task stop or raw PTY/stdin channel (`terminal: false` stays accurate in `acp-runner.ts`). Pace-owned `!` shell jobs (`shell-runner.ts`) remain individually stoppable by Pace, while ACP tool calls and subagents render as session/attempt/tool-scoped read-only observations with whole-turn `session/cancel` kept strictly separate and user prompts handled solely through structured `session/request_permission` and `elicitation/create`.
