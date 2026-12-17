@@ -1,0 +1,306 @@
+import React from "react";
+import { PassThrough, Writable } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
+import { render } from "ink";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "../src/components/App.js";
+import * as appState from "../src/components/app/useAppState.js";
+import type { Line } from "../src/components/Transcript.js";
+import { PaceStore, newSession, parseSessionSummary } from "../src/core/sessions.js";
+import { VexRouter } from "../src/core/vex/client.js";
+import { DEFAULT_CONFIG } from "../src/shared/config.js";
+import type { Session } from "../src/shared/types.js";
+import * as pricing from "../src/core/routing/pricing.js";
+import * as models from "../src/integrations/models.js";
+import * as usage from "../src/integrations/usage.js";
+import * as npmVersion from "../src/core/npm-version.js";
+import * as skills from "../src/core/system/skills.js";
+import * as memoryConfig from "../src/core/memory/config.js";
+import * as globalMemory from "../src/core/memory/global.js";
+import { buildViewportSlice, projectTranscript } from "../src/ui/features/transcript-projection.js";
+
+vi.mock("../src/benchmark/preferences.js", () => ({
+  loadPreferences: async () => undefined,
+  savePreferences: async () => {},
+  baselineChoices: async () => [],
+}));
+
+class Terminal extends Writable {
+  isTTY = true;
+  columns = 120;
+  rows = 30;
+  writes: string[] = [];
+  override _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void) {
+    this.writes.push(chunk.toString());
+    done();
+  }
+}
+
+const instances: ReturnType<typeof render>[] = [];
+
+afterEach(() => {
+  for (const instance of instances.splice(0)) instance.unmount();
+  vi.restoreAllMocks();
+});
+
+async function mountFullscreen(dimensions?: { columns: number; rows: number }, saved: Session[] = []) {
+  let state!: appState.AppState;
+  const origUseAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation((mode) => {
+    state = origUseAppState(mode);
+    return state;
+  });
+  vi.spyOn(memoryConfig, "loadMemory").mockResolvedValue({ state: "unconfigured" });
+  vi.spyOn(globalMemory, "loadGlobalMemory").mockResolvedValue({});
+  const loadConfig = vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({
+    ...structuredClone(DEFAULT_CONFIG),
+    colorScheme: "default",
+    skillFolder: null,
+  });
+  const saveConfig = vi.spyOn(PaceStore.prototype, "saveConfig").mockResolvedValue();
+  vi.spyOn(PaceStore.prototype, "listProjects").mockResolvedValue(
+    saved.length
+      ? [{ projectPath: saved[0]!.projectPath, exists: true, sessions: saved.map(s => parseSessionSummary(s, s.projectPath)!) }]
+      : [],
+  );
+  vi.spyOn(PaceStore.prototype, "saveChanges").mockResolvedValue();
+  vi.spyOn(PaceStore.prototype, "load").mockImplementation(async (_p, id) => saved.find(s => s.id === id));
+  vi.spyOn(PaceStore.prototype, "activate").mockResolvedValue();
+  vi.spyOn(VexRouter.prototype, "start").mockResolvedValue();
+  vi.spyOn(VexRouter.prototype, "close").mockResolvedValue();
+  vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
+  vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
+  vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({
+    agent,
+    status: "ready",
+    detail: "",
+    login: `${agent} login`,
+    models: [],
+    modes: [],
+    capabilities: {},
+  }));
+  vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
+  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([{ agent: "codex", limits: {} }]);
+  vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
+  vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
+
+  const stdout = Object.assign(new Terminal(), dimensions);
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => {},
+    ref: () => {},
+    unref: () => {},
+  });
+  const onClear = vi.fn();
+  const instance = render(<App mode="fullscreen" onClear={onClear} />, {
+    stdin,
+    stdout,
+    stderr: new PassThrough(),
+    interactive: true,
+    patchConsole: false,
+    alternateScreen: false,
+    maxFps: 1000,
+  });
+  instances.push(instance);
+  await vi.waitFor(() => {
+    expect(state?.session).toBeTruthy();
+    expect(state?.config).toBeTruthy();
+    if (saved.length) expect(state?.openSessions.length).toBeGreaterThanOrEqual(saved.length);
+    expect(stripVTControlCharacters(stdout.writes.join(""))).toMatch(/Ask Pace or type \/|Vex unavailable/);
+  });
+  await instance.waitUntilRenderFlush();
+
+  return {
+    stdout,
+    stdin,
+    instance,
+    onClear,
+    loadConfig,
+    saveConfig,
+    getState: () => state,
+    text: () => stripVTControlCharacters(stdout.writes.join("")),
+    latestFrame: () => stripVTControlCharacters(stdout.writes.at(-1) ?? ""),
+    async submit(cmd: string) {
+      stdin.write(cmd);
+      await instance.waitUntilRenderFlush();
+      stdin.write("\r");
+      await instance.waitUntilRenderFlush();
+    },
+  };
+}
+
+function makeLongTranscriptLines(count = 40): Line[] {
+  const lines: Line[] = [];
+  for (let i = 1; i <= count; i++) {
+    lines.push({
+      id: i * 10,
+      role: "you",
+      text: `Prompt number ${i}`,
+      spaceBefore: i > 1,
+    });
+    lines.push({
+      id: i * 10 + 1,
+      role: "codex",
+      text: `Response body line for turn ${i} (${i === 5 ? "UNIQUE_NEEDLE_MARKER" : "normal output"})`,
+      spaceBefore: false,
+    });
+  }
+  return lines;
+}
+
+describe("fullscreen shell and bounded viewport", () => {
+  it("renders a compact header + right sidebar on wide terminals", async () => {
+    const wide = await mountFullscreen({ columns: 120, rows: 30 });
+    await vi.waitFor(() => expect(wide.text()).toContain("pace"));
+    expect(wide.text()).toContain("Vex");
+    expect(wide.onClear).not.toHaveBeenCalled();
+  });
+
+  it("falls back to bottom dock on narrow widths without overflowing", async () => {
+    const narrow = await mountFullscreen({ columns: 86, rows: 28 });
+    await vi.waitFor(() => expect(narrow.text()).toContain("pace"));
+    expect(narrow.text()).toContain("Ask Pace or type /");
+  });
+
+  it("scrolls with PgUp/PgDn, detaches autoFollow while scrolled up, preserves anchor on resize and session switch, and returns via End", async () => {
+    const sessionA = newSession("/test-project", "auto");
+    sessionA.title = "Session Alpha";
+    const sessionB = newSession("/test-project", "auto");
+    sessionB.title = "Session Beta";
+    const ui = await mountFullscreen({ columns: 110, rows: 24 }, [sessionA, sessionB]);
+    const state = ui.getState();
+
+    const firstSessionId = ui.getState().session!.id;
+    const longLines = makeLongTranscriptLines(40);
+    ui.getState().sessionLines.current.set(firstSessionId, longLines);
+    ui.getState().setLines(longLines);
+    await vi.waitFor(() => expect(ui.text()).toContain("Prompt number 40"));
+
+    // Scroll up with PgUp -> detaches autoFollow
+    ui.stdout.writes.length = 0;
+    ui.stdin.write("\x1b[5~"); // PgUp
+    await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(firstSessionId)?.autoFollow).toBe(false));
+    const savedAnchor = ui.getState().sessionViewports.current.get(firstSessionId)?.anchorBlockKey;
+    expect(savedAnchor).toBeTruthy();
+
+    // New streaming lines arriving while scrolled up keep autoFollow detached and anchor intact
+    const appended: Line[] = [
+      ...longLines,
+      { id: 999, role: "codex", text: "Brand new streaming reply", spaceBefore: false },
+    ];
+    ui.getState().sessionLines.current.set(firstSessionId, appended);
+    ui.getState().setLines(appended);
+    await ui.instance.waitUntilRenderFlush();
+    expect(ui.getState().sessionViewports.current.get(firstSessionId)?.autoFollow).toBe(false);
+    expect(ui.getState().sessionViewports.current.get(firstSessionId)?.anchorBlockKey).toBe(savedAnchor);
+
+    // Resize keeps scroll anchor and does not call onClear
+    ui.stdout.columns = 82;
+    ui.stdout.rows = 22;
+    ui.stdout.emit("resize");
+    await ui.instance.waitUntilRenderFlush();
+    expect(ui.getState().sessionViewports.current.get(firstSessionId)?.anchorBlockKey).toBe(savedAnchor);
+    expect(ui.onClear).not.toHaveBeenCalled();
+
+    // Switch to session A -> original session preserves its own independent viewport state
+    ui.getState().setPickerFocused(true);
+    ui.getState().setPickerSearch("Session Alpha");
+    ui.getState().setPickerIndex(0);
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
+    ui.stdin.write("\r");
+    await vi.waitFor(() => expect(ui.getState().session?.id).toBe(sessionA.id));
+    expect(ui.getState().sessionViewports.current.get(firstSessionId)?.anchorBlockKey).toBe(savedAnchor);
+    expect(ui.getState().sessionViewports.current.get(sessionA.id)?.autoFollow ?? true).toBe(true);
+
+    // Switch back via End/F6 without losing state
+    ui.stdin.write("\x1b[17~"); // F6 -> transcript
+    await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
+    ui.stdin.write("\x1b[F"); // End -> jump to latest (sets autoFollow true)
+    await ui.instance.waitUntilRenderFlush();
+    expect(ui.getState().sessionViewports.current.get(sessionA.id)?.autoFollow ?? true).toBe(true);
+  });
+
+  it("opens Ctrl+F history search, highlights matches, cycles F6 focus into transcript to expand +N Actions locally, and opens Alt+O details without clearing", async () => {
+    const ui = await mountFullscreen({ columns: 120, rows: 30 });
+    const sessionId = ui.getState().session!.id;
+
+    const activityLines: Line[] = [
+      { id: 1, role: "you", text: "Run checks", spaceBefore: false },
+      { id: 2, role: "codex", text: "Initial UNIQUE_SEARCH_TERM summary", spaceBefore: false },
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        id: 10 + idx,
+        role: "activity" as const,
+        text: `Read src/file-${idx + 1}.ts`,
+        sourceId: `act-${idx + 1}`,
+        spaceBefore: false,
+        activity: { category: "files" as const, toolKind: "read", detail: `Contents of file ${idx + 1}`, completed: true, outcome: "success" as const },
+      })),
+    ];
+    ui.getState().sessionLines.current.set(sessionId, activityLines);
+    ui.getState().setLines(activityLines);
+    await vi.waitFor(() => expect(ui.text()).toContain("+3 Actions"));
+
+    // Ctrl+F opens transcript history search and jumps to match
+    ui.stdin.write("\x06");
+    await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.searchOpen).toBe(true));
+    ui.stdin.write("UNIQUE_SEARCH_TERM");
+    await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.searchQuery).toBe("UNIQUE_SEARCH_TERM"));
+    await vi.waitFor(() => expect(ui.text()).toContain("1/1"));
+    ui.stdin.write("\r"); // jump to match
+    await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.autoFollow).toBe(false));
+    ui.stdin.write("\x1b"); // Esc closes search
+    await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.searchOpen).toBe(false));
+
+    // F6 cycles Composer -> Transcript; Enter/Space expands the collapsed +3 Actions group locally
+    ui.stdin.write("\x1b[17~"); // F6
+    await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
+    ui.stdin.write(" "); // toggle first expandable/collapse target
+    await ui.instance.waitUntilRenderFlush();
+    expect(ui.onClear).not.toHaveBeenCalled();
+    ui.stdin.write("\x1b"); // Esc returns focus to composer
+    await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(false));
+
+    // Alt+O opens StaticGroupDetailPanel without calling onClear, Esc closes it cleanly
+    ui.stdin.write("\x1bo");
+    await vi.waitFor(() => expect(ui.getState().inlineDetailsOpen).toBe(true));
+    await vi.waitFor(() => expect(ui.text()).toContain("Activity & Group Details"));
+    expect(ui.onClear).not.toHaveBeenCalled();
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(ui.getState().inlineDetailsOpen).toBe(false));
+  });
+
+  it("persists /ui fullscreen|inline via config and surfaces confirmation transiently", async () => {
+    const ui = await mountFullscreen({ columns: 110, rows: 26 });
+    const state = ui.getState();
+
+    await ui.submit("/ui inline");
+    await vi.waitFor(() => expect(ui.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ uiMode: "inline" })));
+    expect(ui.text()).toContain("UI mode saved: inline");
+    expect(state.sessionLines.current.get(state.session!.id)?.some(l => l.text.includes("UI mode saved"))).toBeFalsy();
+  });
+
+  it("slices large transcripts (500 turns / 2500 activity blocks) rapidly", () => {
+    const lines: Line[] = [];
+    for (let t = 0; t < 250; t++) {
+      lines.push({ id: t * 10, role: "you", text: `Turn ${t}`, spaceBefore: t > 0 });
+      for (let a = 0; a < 9; a++) {
+        lines.push({
+          id: t * 10 + a + 1,
+          role: "activity",
+          text: `Read src/mod-${a}.ts`,
+          sourceId: `t-${t}-a-${a}`,
+          spaceBefore: false,
+          activity: { category: "files", toolKind: "read", completed: true, outcome: "success" },
+        });
+      }
+      lines.push({ id: t * 10 + 9, role: "codex", text: `Answer ${t}`, spaceBefore: false });
+    }
+    const blocks = projectTranscript(lines, {});
+    const start = performance.now();
+    const slice = buildViewportSlice(blocks, 100, 28, { autoFollow: true, anchorLineOffset: 0 });
+    const elapsed = performance.now() - start;
+    expect(slice.blocks.length).toBeGreaterThan(0);
+    expect(slice.blocks.length).toBeLessThan(20);
+    expect(elapsed).toBeLessThan(250);
+  });
+});

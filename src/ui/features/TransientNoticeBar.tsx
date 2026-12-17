@@ -21,10 +21,10 @@ export function TransientNoticeBar({
   const icon = notice.severity === "success"
     ? "✓"
     : notice.severity === "warning"
-      ? "⚠"
+      ? "!"
       : notice.severity === "error"
         ? "✖"
-        : "ℹ";
+        : "·";
   const color = notice.severity === "success"
     ? theme.success
     : notice.severity === "warning"
@@ -33,8 +33,8 @@ export function TransientNoticeBar({
         ? theme.error
         : theme.primary;
   return (
-    <Box width={width} flexShrink={0} gap={1}>
-      <Text color={color} bold>{icon}</Text>
+    <Box width={width} flexShrink={0}>
+      <Text color={color} bold>{icon} </Text>
       <Text color={color === theme.primary ? theme.foreground : color} wrap="truncate">
         {notice.text}
       </Text>

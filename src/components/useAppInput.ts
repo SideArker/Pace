@@ -170,7 +170,7 @@ export function useAppInput(options: {
       return true;
     }
     if (["question", "approval", "picker", "resume"].includes(foreground) && matchesKeybinding("transcript.toggleOutputs", input, key)) return true;
-    if (matchesKeybinding("transcript.toggleDetails", input, key)) {
+    if (matchesKeybinding("transcript.inlineDetails", input, key)) {
       consumePanelInput(options.inputConsumed);
       options.onOpenInlineDetails?.();
       return true;

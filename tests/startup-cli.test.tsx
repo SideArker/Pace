@@ -23,6 +23,7 @@ beforeEach(() => {
   setup.mockReset().mockResolvedValue(true);
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
   Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
+  configuredUiMode = undefined;
   process.exitCode = 0;
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -36,9 +37,16 @@ afterEach(() => {
 });
 
 async function run(...args: string[]) {
+  vi.resetModules();
+  if (configuredUiMode !== undefined) {
+    const { PaceStore: FreshStore } = await import("../src/core/sessions.js");
+    const { DEFAULT_CONFIG: FreshDefault } = await import("../src/shared/config.js");
+    vi.spyOn(FreshStore.prototype, "loadConfig").mockResolvedValue({ ...FreshDefault, uiMode: configuredUiMode });
+  }
   process.argv = ["node", "pace", ...args];
   await import("../src/entrypoints/cli-app.js");
 }
+let configuredUiMode: "fullscreen" | "inline" | undefined;
 
 it("opens Pace normally for a returning user", async () => {
   await run();
@@ -142,5 +150,49 @@ it("rejects extra startup arguments", async () => {
   await run("--setup", "unexpected");
   expect(process.exitCode).toBe(2);
   expect(setup).not.toHaveBeenCalled();
+  expect(renderApp).not.toHaveBeenCalled();
+});
+
+it("defaults interactive TTY launches to alternate-screen fullscreen mode and respects --no-alt-screen / --alt-screen / config.uiMode", async () => {
+  configuredUiMode = "fullscreen";
+  await run();
+  expect(renderApp).toHaveBeenCalledTimes(1);
+  const [elementDefault, optionsDefault] = vi.mocked(renderApp).mock.calls[0] as unknown as [{ props: { mode?: string } }, { alternateScreen?: boolean }];
+  expect(elementDefault.props.mode).toBe("fullscreen");
+  expect(optionsDefault.alternateScreen).toBe(true);
+
+  vi.mocked(renderApp).mockClear();
+  await run("--no-alt-screen");
+  const [elementNoAlt, optionsNoAlt] = vi.mocked(renderApp).mock.calls[0] as unknown as [{ props: { mode?: string } }, { alternateScreen?: boolean }];
+  expect(elementNoAlt.props.mode).toBe("inline");
+  expect(optionsNoAlt.alternateScreen).toBe(false);
+
+  configuredUiMode = "inline";
+  vi.mocked(renderApp).mockClear();
+  await run();
+  const [elementCfgInline, optionsCfgInline] = vi.mocked(renderApp).mock.calls[0] as unknown as [{ props: { mode?: string } }, { alternateScreen?: boolean }];
+  expect(elementCfgInline.props.mode).toBe("inline");
+  expect(optionsCfgInline.alternateScreen).toBe(false);
+
+  vi.mocked(renderApp).mockClear();
+  await run("--alt-screen");
+  const [elementForcedAlt, optionsForcedAlt] = vi.mocked(renderApp).mock.calls[0] as unknown as [{ props: { mode?: string } }, { alternateScreen?: boolean }];
+  expect(elementForcedAlt.props.mode).toBe("fullscreen");
+  expect(optionsForcedAlt.alternateScreen).toBe(true);
+});
+
+it("falls back to inline non-alternate-screen when not a TTY and rejects conflicting flags", async () => {
+  Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: false });
+  configuredUiMode = "fullscreen";
+  await run("--alt-screen");
+  expect(renderApp).toHaveBeenCalledTimes(1);
+  const [element, options] = vi.mocked(renderApp).mock.calls[0] as unknown as [{ props: { mode?: string } }, { alternateScreen?: boolean }];
+  expect(element.props.mode).toBe("inline");
+  expect(options.alternateScreen).toBe(false);
+
+  vi.mocked(renderApp).mockClear();
+  await run("--alt-screen", "--no-alt-screen");
+  expect(process.exitCode).toBe(2);
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Cannot combine"));
   expect(renderApp).not.toHaveBeenCalled();
 });
