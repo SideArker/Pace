@@ -78,8 +78,10 @@ export function validRoute(route: Route, models: ModelOption[]): boolean {
   if (!route.model) return !route.effort;
   const option = models.find(item => sameAgent(item, route) && item.model === route.model);
   return !!option && (!route.effort || option.efforts.includes(route.effort)) &&
-    (!route.settings?.options || Object.entries(route.settings.options).every(([id, value]) =>
-      Object.values(option.settings ?? {}).some(setting => setting.id === id && setting.values.includes(String(value)))));
+    (!route.settings?.options || Object.entries(route.settings.options).every(([id, value]) => {
+      const setting = Object.values(option.settings ?? {}).find(item => item.id === id);
+      return !setting || setting.values.includes(String(value));
+    }));
 }
 export function withModels(config: Config, models: ModelOption[]): Config {
   // Availability is transient; keep disabled/missing model preferences intact.

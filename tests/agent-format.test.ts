@@ -51,8 +51,38 @@ it("keeps colliding model names, no effort, unknown native settings and disabled
   expect(validRoute(a, config.models)).toBe(true);
   expect(validRoute(b, config.models)).toBe(true);
   expect(validRoute({ ...b, settings: { options: { custom: "wrong" } } }, config.models)).toBe(false);
+  expect(validRoute({ ...a, settings: { modeId: "workspace-write", options: { "fast-mode": "off", mode: "workspace-write" } } }, config.models)).toBe(true);
   expect(withModels(config, [])).toMatchObject({ defaultRoute: b, models: [] });
   expect(() => parseConfig({ ...config, models: [models[0], models[0]] })).toThrow("Duplicate");
+});
+
+it.each([
+  { agent: "codex" as const, model: "gpt-6.1-sol", modeId: "workspace-write", options: { "fast-mode": "off", mode: "workspace-write", collaboration_mode: "default" } },
+  { agent: "agy" as const, model: "gemini-4-neon", modeId: "accept-edits", options: { mode: "accept-edits" } },
+])("keeps manual $agent ACP route valid across save, reload, and Turn 2 when config lacks pre-populated option catalogs", async ({ agent, model, modeId, options }) => {
+  const { root, store, session } = await setup();
+  const initialRoute: Route = { agent, backend: "acp", model, effort: "low", settings: { modeId } };
+  session.route = initialRoute;
+  const config = parseConfig({ ...DEFAULT_CONFIG, routingMode: "manual", defaultRoute: initialRoute, models: [{ agent, backend: "acp", model, efforts: ["low"] }], skillFolder: null, autoLaunchSkills: [] });
+  let turns = 0;
+  const runner: AgentRunner = {
+    identity: { agent, backend: "acp" },
+    run: async (_prompt, _cwd, route, threadId, onProgress) => {
+      turns++;
+      const nativeId = threadId ?? `${agent}-thread-1`;
+      const persistedRoute: Route = { ...route, settings: { ...route.settings, options } };
+      await onProgress({ kind: "thread", text: nativeId });
+      await onProgress({ kind: "route", route: persistedRoute });
+      return { completed: true, result: `turn-${turns}`, threadId: nativeId, route: persistedRoute };
+    },
+  };
+  const first = await new Orchestrator(store, runner).turn("Turn 1", session, config, () => {}, undefined, false);
+  expect(first.result).toBe("turn-1");
+  const reloaded = (await new PaceStore(root).load(root, session.id))!;
+  expect(reloaded.route.settings?.options).toEqual(options);
+  const second = await new Orchestrator(new PaceStore(root), runner).turn("Turn 2", reloaded, config, () => {}, undefined, false);
+  expect(second.result).toBe("turn-2");
+  expect(second.session.threadId).toBe(`${agent}-thread-1`);
 });
 
 it("round-trips every role, settings and explicit delegation through stale warm cache and unload/reload", async () => {

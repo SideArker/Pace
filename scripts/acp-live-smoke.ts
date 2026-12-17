@@ -72,10 +72,11 @@ const output = (event: Progress) => {
   if (event.kind === 'question') { questions++; event.respond(Object.fromEntries(event.questions.map(question => [question.id, { answers: ['fixture-confirmed'] }]))); }
 };
 const invoke = async (label: string, prompt: string, callback: (event: Progress) => void = output, signal?: AbortSignal) => {
+  const priorAttempts = session.attempts?.length ?? 0;
   try { return await new Orchestrator(store, runtime).turn(`${prompt}\nOnly use this disposable fixture. Do not use subagents, network, skills or unrelated files.`, session, config, callback, AbortSignal.any([AbortSignal.timeout(90_000), ...(signal ? [signal] : [])]), false); }
   finally {
-    const attempt = session.attempts?.at(-1);
-    cases.push({ label, status: attempt?.status, threadId: attempt?.threadId, agent: attempt?.route.agent, usage: attempt?.knownUsage ?? null, usageComplete: attempt?.usageComplete ?? false });
+    const attempt = (session.attempts?.length ?? 0) > priorAttempts ? session.attempts!.at(-1) : undefined;
+    cases.push({ label, status: attempt?.status ?? 'not-started', threadId: attempt?.threadId, agent: attempt?.route.agent ?? route.agent, usage: attempt?.knownUsage ?? null, usageComplete: attempt?.usageComplete ?? false });
     console.error(`${name}: ${label}: ${attempt?.status ?? 'not-started'}`);
   }
 };
