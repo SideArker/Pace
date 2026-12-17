@@ -33,7 +33,7 @@ export type PlanTaskSummary = {
 type ObservedProcess = { id: string; sessionId: string; command: string; startedAt: number };
 type ObservedLine = { sourceId?: string; activity?: { detail?: string } };
 
-function boundedOutput(detail: string | undefined, maxLines = 4): string[] {
+function boundedOutput(detail: string | null | undefined, maxLines = 4): string[] {
   if (!detail) return [];
   return detail
     .replace(/\r\n/g, "\n")
