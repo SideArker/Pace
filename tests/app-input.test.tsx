@@ -290,6 +290,24 @@ describe("application keyboard input", () => {
     expect(events.setQueueMenu).toHaveBeenCalledWith(false);
   });
 
+  it("queue menu supports editing with 'e' and reordering with K/J and Shift+Up/Down", async () => {
+    const { options, events, queue, session } = fixture({ queueMenu: true, menuIndex: 1 });
+    queue.add(session.id, "one");
+    queue.add(session.id, "two");
+    queue.add(session.id, "three");
+    const ui = await mount(options);
+    await ui.key("K");
+    expect(queue.list(session.id)).toEqual(["two", "one", "three"]);
+    expect(events.setMenuIndex).toHaveBeenCalledWith(0);
+
+    await ui.key("", { downArrow: true, shift: true });
+    expect(queue.list(session.id)).toEqual(["two", "three", "one"]);
+
+    await ui.key("e");
+    expect(events.setDraft).toHaveBeenCalledWith("three");
+    expect(events.setQueueMenu).toHaveBeenCalledWith(false);
+  });
+
   it("queue menu deletes a prompt and clamps selection to the remaining row", async () => {
     const { options, events, queue, session } = fixture({ queueMenu: true, menuIndex: 1 });
     queue.add(session.id, "first"); queue.add(session.id, "last");

@@ -22,7 +22,7 @@ export function createExecutionActions({ state, transcript, queue, interactions,
   const { session, config, turnSequence, activeSessionId, jobs, titleAborts, pendingApprovals,
     pendingQuestions, unreadCompletions, sessionLines, thisPaceIds, lastReasoningTokens, setRunningIds,
     setSession, setVexState, setQueueVersion, setProcesses, setLiveUsage, setLiveAuthBySession, setConnectionBySession, setSessionMcpBySession,
-    latestConfig, runTurnRef, nextId, shells, shellDirectories, setShellJobs } = state;
+    latestConfig, runTurnRef, nextId, shells, shellDirectories, setShellJobs, completionNotifier } = state;
   const { promptQueue } = queue;
   const { addFor, activityFor, recordThoughtUsage, finishTurnActivities } = transcript;
   const { setStatusFor, showApproval, showQuestion, dismissQuestion } = interactions;
@@ -46,6 +46,7 @@ export function createExecutionActions({ state, transcript, queue, interactions,
       ...old,
       [sessionId]: { ...old[sessionId], [agent]: attachment },
     })),
+    onCompletion: event => completionNotifier.current.recordOutcome(event),
   });
   runTurnRef.current = runTurn;
   const shell = createShellRunner({
@@ -58,6 +59,15 @@ export function createExecutionActions({ state, transcript, queue, interactions,
     approvalMode: config?.approvalMode ?? "request-approval",
     activity: event => { if (session) activityFor(session.id, event); },
     add: (role, text) => { if (session) addFor(session.id, role, text); },
+    onJobComplete: event => completionNotifier.current.recordOutcome({
+      dedupeKey: `${event.sessionId}:job:${event.jobId}`,
+      kind: "background_job",
+      sessionId: event.sessionId,
+      jobId: event.jobId,
+      title: event.title,
+      outcome: event.outcome,
+      background: activeSessionId.current !== event.sessionId,
+    }),
     requestApproval: (command, reason, cwd) => new Promise(resolveDecision => {
       showApproval({
         kind: "approval",

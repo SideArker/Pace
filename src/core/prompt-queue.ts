@@ -1,9 +1,23 @@
 import type { QueuedOperation } from "../shared/types.js";
 import { operation } from "./operations.js";
-export type QueueMutation = { kind: "add"; item: QueuedOperation } | { kind: "remove"; ids: string[] } | { kind: "edit"; id: string; text: string };
+export type QueueMutation = { kind: "add"; item: QueuedOperation } | { kind: "remove"; ids: string[] } | { kind: "edit"; id: string; text: string } | { kind: "reorder"; ids: string[] };
 export function applyQueueMutation(prompts: readonly (string | QueuedOperation)[], change: QueueMutation): (string | QueuedOperation)[] {
   if (change.kind === "add") return prompts.some(item => typeof item !== "string" && item.id === change.item.id) ? [...prompts] : [...prompts, change.item];
   if (change.kind === "remove") return prompts.filter(item => typeof item === "string" || !change.ids.includes(item.id));
+  if (change.kind === "reorder") {
+    const byId = new Map<string, QueuedOperation>();
+    const extras: (string | QueuedOperation)[] = [];
+    for (const item of prompts) {
+      if (typeof item !== "string" && change.ids.includes(item.id)) byId.set(item.id, item);
+      else extras.push(item);
+    }
+    const ordered: (string | QueuedOperation)[] = [];
+    for (const id of change.ids) {
+      const item = byId.get(id);
+      if (item) ordered.push(item);
+    }
+    return [...ordered, ...extras];
+  }
   return prompts.map(item => typeof item !== "string" && item.id === change.id ? { ...item, text: change.text } : item);
 }
 /** Durable operations waiting for the active turn in each conversation. */
@@ -36,6 +50,15 @@ export class PromptQueue {
   set(sessionId: string, index: number, text: string): boolean {
     const item = this.prompts.get(sessionId)?.[index]; if (!item) return false;
     item.text = text; this.changed(sessionId, { kind: "edit", id: item.id, text }); return true;
+  }
+  move(sessionId: string, fromIndex: number, toIndex: number): boolean {
+    const pending = this.prompts.get(sessionId);
+    if (!pending || fromIndex < 0 || toIndex < 0 || fromIndex >= pending.length || toIndex >= pending.length || fromIndex === toIndex) return false;
+    const [moved] = pending.splice(fromIndex, 1);
+    if (!moved) return false;
+    pending.splice(toIndex, 0, moved);
+    this.changed(sessionId, { kind: "reorder", ids: pending.map(item => item.id) });
+    return true;
   }
   remove(sessionId: string, index: number): string | undefined {
     const pending = this.prompts.get(sessionId); if (!pending || index < 0 || index >= pending.length) return undefined;

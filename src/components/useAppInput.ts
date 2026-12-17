@@ -407,6 +407,20 @@ export function useAppInput(options: {
         setQueueMenu(false);
         return true;
       }
+      if ((key.shift && key.upArrow) || (!key.ctrl && !key.meta && (input === "K" || input === "["))) {
+        if (menuIndex > 0 && promptQueue.current.move(sessionId, menuIndex, menuIndex - 1)) {
+          setQueueVersion((v) => v + 1);
+          setMenuIndex(menuIndex - 1);
+        }
+        return true;
+      }
+      if ((key.shift && key.downArrow) || (!key.ctrl && !key.meta && (input === "J" || input === "]"))) {
+        if (menuIndex + 1 < queuedPrompts.length && promptQueue.current.move(sessionId, menuIndex, menuIndex + 1)) {
+          setQueueVersion((v) => v + 1);
+          setMenuIndex(menuIndex + 1);
+        }
+        return true;
+      }
       if (key.upArrow || key.downArrow || key.tab) {
         setMenuIndex((value) =>
           (value + (key.upArrow ? -1 : 1) + queuedPrompts.length) % queuedPrompts.length,
@@ -417,7 +431,7 @@ export function useAppInput(options: {
         options.onQueueSteer?.(sessionId, menuIndex);
         return true;
       }
-      if (key.rightArrow || key.return) {
+      if (key.rightArrow || key.return || (!key.ctrl && !key.meta && input.toLowerCase() === "e")) {
         const target = promptQueue.current.remove(sessionId, menuIndex);
         setQueueVersion((v) => v + 1);
         setQueueMenu(false);

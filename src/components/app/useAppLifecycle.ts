@@ -108,7 +108,16 @@ export function useAppLifecycle({ state, transcript, queue }: {
       hydratedTranscripts.current.add(fresh.id);
       setSession(fresh);
       const loadedChoices = await loadResumeChoices(localStore, [fresh], []);
-      for (const saved of loadedChoices.sessions) promptQueue.current.restore(saved.id, saved.queuedPrompts ?? []);
+      const historyKeys: string[] = [];
+      for (const saved of loadedChoices.sessions) {
+        promptQueue.current.restore(saved.id, saved.queuedPrompts ?? []);
+        for (const turn of saved.turns) {
+          historyKeys.push(`${saved.id}:turn:${turn.at}`);
+          for (const attemptId of turn.attemptIds ?? []) historyKeys.push(`${saved.id}:attempt:${attemptId}`);
+        }
+        for (const attempt of saved.attempts ?? []) historyKeys.push(`${saved.id}:attempt:${attempt.id}`);
+      }
+      state.completionNotifier.current.seedKeys(historyKeys);
       setOpenSessions(loadedChoices.sessions);
       setMissingProjectPaths(loadedChoices.missingProjectPaths);
       const waiting = loadedChoices.sessions.filter(item => item.deferredTurn);

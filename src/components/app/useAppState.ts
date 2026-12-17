@@ -12,6 +12,7 @@ import type { Line } from "../Transcript.js";
 import type { RunningShell, ShellDirectory } from "../shell-runner.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
+import { CompletionNotifier } from "../../core/completion-events.js";
 
 export function useAppState(uiMode: UiMode = "inline") {
   const inputConsumed = useRef(false);
@@ -115,6 +116,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const sessionViewports = useRef(new Map<string, TranscriptViewportState>());
   const [, setViewportRevision] = useState(0);
   const systemDedupeKeys = useRef(new Map<string, Set<string>>());
+  const completionNotifier = useRef(new CompletionNotifier());
   const composerCursorRef = useRef(0);
 
   return {
@@ -141,7 +143,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,
     inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, transcriptFocused, setTranscriptFocused,
-    liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys,
+    liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,
     composerCursorRef,
   };
 }

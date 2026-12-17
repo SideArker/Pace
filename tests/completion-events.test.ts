@@ -106,4 +106,43 @@ describe("CompletionNotifier", () => {
     ).toBe("failure");
     expect(ok).toHaveBeenCalledOnce();
   });
+
+  it("wires Pace-owned shell jobs into CompletionNotifier cleanly without duplicate emissions", async () => {
+    const { createShellRunner } = await import("../src/components/shell-runner.js");
+    const notifier = new CompletionNotifier();
+    const received: TaskCompletionEvent[] = [];
+    notifier.subscribe(event => received.push(event));
+
+    const runShell = createShellRunner({
+      project: process.cwd(),
+      sessionId: "sess-bg",
+      directories: { current: new Map() },
+      nextId: { current: 1 },
+      shells: { current: new Set() },
+      setShellJobs: () => {},
+      approvalMode: "full-access",
+      requestApproval: async () => true,
+      activity: () => {},
+      add: () => {},
+      onJobComplete: event => notifier.recordOutcome({
+        dedupeKey: `${event.sessionId}:job:${event.jobId}`,
+        kind: "background_job",
+        sessionId: event.sessionId,
+        jobId: event.jobId,
+        title: event.title,
+        outcome: event.outcome,
+        background: true,
+      }),
+    });
+
+    await runShell("echo hello-p06");
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]).toMatchObject({
+      kind: "background_job",
+      sessionId: "sess-bg",
+      jobId: "shell-1",
+      outcome: "success",
+      background: true,
+    });
+  });
 });

@@ -41,13 +41,15 @@ async function fixture() {
   const orchestrator = new Orchestrator(store, runner, vex);
   const queue = new PromptQueue(); const sessions: Session[] = []; const statuses: string[] = []; const lines: { role: string; text: string }[] = [];
   const jobs = { current: new Map() }; const selected = { current: source.id };
+  const completions: unknown[] = [];
   const restored = vi.fn();
   const runTurn = createTurnRunner({
     restoreTranscript: restored,
     turnSequence: { current: 0 }, activeSessionId: selected, jobs, promptQueue: { current: queue }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() }, pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() }, sessionLines: { current: new Map() },
     runner, orchestrator, store, rememberSession: session => sessions.push(session), onTurnStart: () => {}, setRunningIds: () => {}, addFor: (_id, role, text) => lines.push({ role, text }), activityFor: () => {}, recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: (_id, value) => { statuses.push(value); }, showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, readLimits: async () => undefined, setQueueVersion: () => {}, setProcesses: () => {}, setLiveUsage: () => {}, getConfig: () => config,
+    onCompletion: event => completions.push(event),
   });
-  return { store, root, source, config, runner, calls, orchestrator, queue, sessions, statuses, lines, runTurn, jobs, restored };
+  return { store, root, source, config, runner, calls, orchestrator, queue, sessions, statuses, lines, runTurn, jobs, restored, selected, completions };
 }
 
 it("UI completes overlapping history saves without an error and accepts the next prompt", async () => {
@@ -307,4 +309,35 @@ it("records turn usage, cost, thread turn count, and measured context when a tur
   expect(env.lines.some(line => line.role === "meta" && line.text.includes("~$"))).toBe(true);
   const restored = linesFromSession(env.source, 1, x => x).lines;
   expect(restored.some(line => line.role === "meta" && line.text.includes("~$"))).toBe(true);
+});
+
+it("emits onCompletion with background flag on verified turn outcomes and suppresses unknown/interrupted turns", async () => {
+  const env = await fixture();
+  env.selected.current = "other-session";
+  expect(await env.runTurn("Verify background turn", env.source, env.config)).toBe(true);
+  expect(env.completions).toHaveLength(1);
+  expect(env.completions[0]).toMatchObject({
+    kind: "turn",
+    sessionId: env.source.id,
+    outcome: "success",
+    background: true,
+  });
+
+  env.completions.length = 0;
+  env.runner.run = async () => {
+    throw new AgentRunError("Stream dropped", undefined, undefined, {
+      failure: {
+        kind: "stream_stall",
+        message: "Stream dropped",
+        retryable: true,
+        safeAutoRetry: false,
+        interrupted: true,
+        hadPartialOutput: true,
+        hadToolExecution: false,
+        reconciled: false,
+      },
+    });
+  };
+  expect(await env.runTurn("Interrupted work", env.source, env.config)).toBe(false);
+  expect(env.completions).toEqual([]);
 });

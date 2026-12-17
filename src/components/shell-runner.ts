@@ -22,6 +22,7 @@ type ShellRunnerOptions = {
   requestApproval: (command: string, reason: string | undefined, cwd: string) => Promise<boolean>;
   activity: (event: Activity) => void;
   add: (role: Line["role"], text: string) => void;
+  onJobComplete?: (event: { jobId: string; sessionId: string; title: string; outcome: "success" | "failure" | "cancelled" }) => void;
 };
 
 export function oneOffShellCommand(text: string): string | undefined {
@@ -118,6 +119,12 @@ export function createShellRunner(options: ShellRunnerOptions) {
     let child: ReturnType<typeof spawn> | undefined;
     let cancelled = false;
     let closed = false;
+    let completionEmitted = false;
+    const emitComplete = (outcome: "success" | "failure" | "cancelled") => {
+      if (completionEmitted) return;
+      completionEmitted = true;
+      options.onJobComplete?.({ jobId: id, sessionId: options.sessionId, title: command, outcome });
+    };
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const killGroup = (signal: NodeJS.Signals): boolean => {
       if (!child?.pid) return false;
@@ -153,6 +160,7 @@ export function createShellRunner(options: ShellRunnerOptions) {
       if (cancelled) {
         await rm(metadataDirectory, { recursive: true, force: true });
         finish();
+        emitComplete("cancelled");
         options.activity({ kind: "activity", id, category: "command", title: `Cancelled: Bash: ${command}`, completed: true, outcome: "failure" });
         return;
       }
@@ -195,6 +203,7 @@ export function createShellRunner(options: ShellRunnerOptions) {
       child.stderr!.setEncoding("utf8").on("data", append);
       child.on("error", error => {
         failed = true;
+        emitComplete("failure");
         options.activity({ kind: "activity", id, category: "command", title: `Failed: Bash: ${command}`, detail: String(error), completed: true, outcome: "failure" });
       });
       child.on("close", async (code, signal) => {
@@ -211,7 +220,9 @@ export function createShellRunner(options: ShellRunnerOptions) {
           options.directories.current.set(options.sessionId, { cwd: nextCwd, oldpwd: oldpwd || undefined });
         }
         finish();
-        if (!failed) options.activity({
+        if (!failed) {
+          emitComplete(cancelled ? "cancelled" : code === 0 ? "success" : "failure");
+          options.activity({
           kind: "activity",
           id,
           category: "command",
@@ -220,10 +231,12 @@ export function createShellRunner(options: ShellRunnerOptions) {
           completed: true,
           outcome: !cancelled && code === 0 ? "success" : "failure",
         });
+        }
       });
     } catch (error) {
       if (metadataDirectory) await rm(metadataDirectory, { recursive: true, force: true }).catch(() => {});
       finish();
+      emitComplete("failure");
       options.activity({ kind: "activity", id, category: "command", title: `Failed: Bash: ${command}`, detail: String(error), completed: true, outcome: "failure" });
     }
   };
