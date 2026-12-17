@@ -166,7 +166,7 @@ export function QueueMenu({
       {prompts.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {prompts.length}</Text> : null}
       <Box marginTop={1} flexDirection="column">
         <Text color={theme.dim}>↑/↓ select · Shift+↑/↓ or K/J reorder · S steer now (Alt+M)</Text>
-        <Text color={theme.dim}>→ / e edit in composer · Alt+Del/Backspace/d delete · Esc close</Text>
+        <Text color={theme.dim}>e / → edit in composer · Alt+Del/Backspace/d delete · Esc close</Text>
       </Box>
     </Box>
   );
