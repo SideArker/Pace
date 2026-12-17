@@ -190,7 +190,7 @@ export function BottomPanel({
             choices={conversations.choices}
             activeId={conversations.activeId}
             selectedIndex={conversations.selectedIndex}
-            focused={conversations.focused && focusedPanel === "conversations"}
+            focused={Boolean(conversations.focused) && (!dockFocused || focusedPanel === "conversations")}
             missingProjectPaths={conversations.missingProjectPaths}
             searchQuery={conversations.searchQuery}
             width={panelWidth}
