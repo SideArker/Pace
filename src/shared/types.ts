@@ -81,11 +81,13 @@ export type UsageDisplayConfig = {
   maxBars?: number;
 };
 export type UiMode = "fullscreen" | "inline";
+export type DockMode = "auto" | "right" | "bottom" | "hidden";
 export type SystemNoticeIntent = "routing" | "diagnostic" | "notice" | "memory" | "mcp" | "auth" | "session" | "transient";
 export type NoticeDurability = "durable" | "transient";
 export type Config = {
   schemaVersion: 2;
   uiMode?: UiMode;
+  dockMode?: DockMode;
   colorScheme?: import("./colors.js").ColorScheme;
   seasonalThemeApplied?: string;
   models: ModelOption[];

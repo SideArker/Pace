@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { getGitBranch } from "../../core/system/git.js";
 import type { AgentUsage } from "../../integrations/usage.js";
 import { useTheme } from "../../shared/colors.js";
-import type { Route, Session, UsageDisplayConfig } from "../../shared/types.js";
+import type { DockMode, Route, Session, UsageDisplayConfig } from "../../shared/types.js";
 import type { Line } from "../../components/Transcript.js";
 import { BottomPanel } from "../../components/BottomPanel.js";
 import { ConversationPicker, type ConversationChoice } from "../../components/ConversationMenus.js";
@@ -14,6 +14,8 @@ import { UsageBar } from "../../components/UsageBar.js";
 import { terminalLayout } from "../../components/layout.js";
 import { StatusBadge } from "../primitives/index.js";
 import { TransientNoticeBar, type TransientNotice } from "../features/TransientNoticeBar.js";
+import { TasksDockCard } from "../features/TasksDockCard.js";
+import type { PlanTaskSummary } from "../features/live-tasks.js";
 import { TranscriptViewport, type TranscriptViewportState } from "./TranscriptViewport.js";
 
 export type FullscreenShellProps = {
@@ -41,6 +43,7 @@ export type FullscreenShellProps = {
   bottomOverlaySlot?: React.ReactNode;
   bottomChromeRows: number;
   sidebar: {
+    dockMode?: DockMode;
     showConversations: boolean;
     conversations: {
       choices: ConversationChoice[];
@@ -50,6 +53,7 @@ export type FullscreenShellProps = {
       missingProjectPaths?: string[];
       searchQuery?: string;
     };
+    tasksSummary?: PlanTaskSummary;
     queuedPrompts: readonly string[];
     usageProviders?: AgentUsage[];
     usageDisplay?: UsageDisplayConfig;
@@ -59,14 +63,23 @@ export type FullscreenShellProps = {
   };
 };
 
-export function useRightSidebarLayout(width: number, height: number, hasSidebarCards: boolean) {
+export function useRightSidebarLayout(width: number, height: number, hasSidebarCards: boolean, dockMode: DockMode = "auto") {
   const layout = terminalLayout(width, height);
-  const useRightSidebar = width >= 106 && height >= 20 && hasSidebarCards;
+  const compact = height < 16;
+  const placement: "right" | "bottom" | "hidden" = !hasSidebarCards || dockMode === "hidden"
+    ? "hidden"
+    : dockMode === "bottom"
+      ? "bottom"
+      : dockMode === "right"
+        ? (width >= 84 && height >= 16 ? "right" : "bottom")
+        : (width >= 106 && height >= 20 ? "right" : "bottom");
+  const useRightSidebar = placement === "right";
   const sidebarWidth = useRightSidebar ? Math.max(30, Math.min(36, Math.floor(width * 0.28))) : 0;
   const leftWidth = useRightSidebar ? Math.max(40, layout.contentWidth - sidebarWidth - 1) : layout.contentWidth;
   return {
     contentWidth: layout.contentWidth,
-    compact: height < 16,
+    compact,
+    placement,
     useRightSidebar,
     sidebarWidth,
     leftWidth,
@@ -101,15 +114,27 @@ export function FullscreenShell({
 }: FullscreenShellProps) {
   const theme = useTheme(session?.kind);
   const branch = useMemo(() => getGitBranch(session?.projectPath ?? project), [session?.projectPath, project]);
-  const hasSidebarCards = sidebar.showConversations || sidebar.queuedPrompts.length > 0 || sidebar.usageDisplay?.mode !== "off";
-  const { contentWidth, compact, useRightSidebar, sidebarWidth, leftWidth } = useRightSidebarLayout(width, height, hasSidebarCards);
+  const hasSidebarCards =
+    sidebar.showConversations ||
+    !!sidebar.tasksSummary?.items.length ||
+    sidebar.queuedPrompts.length > 0 ||
+    sidebar.usageDisplay?.mode !== "off";
+  const dockMode = sidebar.dockMode ?? "auto";
+  const { contentWidth, compact, placement, useRightSidebar, sidebarWidth, leftWidth } = useRightSidebarLayout(
+    width,
+    height,
+    hasSidebarCards,
+    dockMode,
+  );
 
   const frameHeight = Math.max(10, height - 1);
   const showHeaderRule = height >= 14;
   const headerRows = showHeaderRule ? 2 : 1;
   const bodyHeight = Math.max(4, frameHeight - headerRows);
   const noticeRows = liveNotice ? 1 : 0;
-  const fallbackDockRows = !useRightSidebar && !compact && sidebar.passive && hasSidebarCards ? 9 : 0;
+  const fallbackDockRows = !useRightSidebar && sidebar.passive && hasSidebarCards
+    ? placement === "hidden" || compact ? 1 : 9
+    : 0;
   const viewportHeight = Math.max(4, bodyHeight - bottomChromeRows - noticeRows - fallbackDockRows);
 
   const vexTone = vexState === "connected" ? "success" : vexState === "failed" ? "error" : "warning";
@@ -160,18 +185,24 @@ export function FullscreenShell({
             {bannerSlot}
             {composerSlot}
             {bottomOverlaySlot}
-            {!useRightSidebar && !compact && sidebar.passive ? (
-              <BottomPanel
-                width={leftWidth}
-                height={bodyHeight}
-                pendingInteraction={sidebar.pendingInteraction}
-                conversations={sidebar.conversations}
-                showConversations={sidebar.showConversations}
-                queuedPrompts={sidebar.queuedPrompts}
-                usageProviders={sidebar.usageProviders}
-                usageDisplay={sidebar.usageDisplay}
-                activeRoute={sidebar.activeRoute}
-              />
+            {!useRightSidebar && sidebar.passive && hasSidebarCards ? (
+              placement === "hidden" ? (
+                <Text color={theme.dim} wrap="truncate">Dock hidden · /dock [auto|right|bottom]</Text>
+              ) : (
+                <BottomPanel
+                  width={leftWidth}
+                  height={bodyHeight}
+                  compact={compact}
+                  pendingInteraction={sidebar.pendingInteraction}
+                  conversations={sidebar.conversations}
+                  showConversations={sidebar.showConversations}
+                  tasksSummary={sidebar.tasksSummary}
+                  queuedPrompts={sidebar.queuedPrompts}
+                  usageProviders={sidebar.usageProviders}
+                  usageDisplay={sidebar.usageDisplay}
+                  activeRoute={sidebar.activeRoute}
+                />
+              )
             ) : null}
           </Box>
         </Box>
@@ -189,6 +220,9 @@ export function FullscreenShell({
                 width={sidebarWidth}
                 maxItems={Math.max(2, Math.min(5, Math.floor((bodyHeight - 10) / 2)))}
               />
+            ) : null}
+            {sidebar.tasksSummary?.items.length ? (
+              <TasksDockCard summary={sidebar.tasksSummary} width={sidebarWidth} maxItems={4} />
             ) : null}
             {sidebar.queuedPrompts.length > 0 ? (
               <QueuedMessages

@@ -147,6 +147,8 @@ export function parseConfig(value: unknown): Config {
     throw new Error(`colorScheme must be ${COLOR_SCHEMES.join(", ")}`);
   if (value.uiMode !== undefined && value.uiMode !== "fullscreen" && value.uiMode !== "inline")
     throw new Error("uiMode must be fullscreen or inline");
+  if (value.dockMode !== undefined && !["auto", "right", "bottom", "hidden"].includes(value.dockMode as string))
+    throw new Error("dockMode must be auto, right, bottom, or hidden");
   if (value.seasonalThemeApplied !== undefined && typeof value.seasonalThemeApplied !== "string")
     throw new Error("seasonalThemeApplied must be a string");
   let usageDisplay: UsageDisplayConfig | undefined;
@@ -170,6 +172,7 @@ export function parseConfig(value: unknown): Config {
   return {
     schemaVersion: 2,
     ...(value.uiMode ? { uiMode: value.uiMode as Config["uiMode"] } : {}),
+    ...(value.dockMode ? { dockMode: value.dockMode as Config["dockMode"] } : {}),
     colorScheme: (value.colorScheme ?? "christmas") as Config["colorScheme"],
     seasonalThemeApplied: value.seasonalThemeApplied as string | undefined,
     models: [...new Map([...models.filter(item => item.backend === "app-server"), ...models.filter(item => item.backend !== "app-server")].map(item => {

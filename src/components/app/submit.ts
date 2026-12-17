@@ -1,5 +1,5 @@
 import { COLOR_SCHEMES, type ColorScheme } from "../../shared/colors.js";
-import type { ApprovalMode, UiMode, UsageDisplayConfig } from "../../shared/types.js";
+import type { ApprovalMode, DockMode, UiMode, UsageDisplayConfig } from "../../shared/types.js";
 import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { retryableTurn } from "../../core/sessions.js";
 import { isDebugBuild } from "../../core/build-mode.js";
@@ -222,6 +222,27 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           latestConfig.current = updated;
           notify("success", `UI mode saved: ${arg}. Applies on next interactive launch (--alt-screen / --no-alt-screen override per launch).`, session.id);
         } catch (error) { add("error", `Could not save UI mode: ${String(error)}`); }
+        return;
+      }
+      if (command === "/dock") {
+        const arg = parts[0]?.toLowerCase() as DockMode | undefined;
+        if (!arg) {
+          notify("info", `Dock layout: ${config.dockMode ?? "auto"}. Use /dock auto|right|bottom|hidden.`, session.id);
+          return;
+        }
+        if (parts.length !== 1 || !["auto", "right", "bottom", "hidden"].includes(arg)) {
+          add("error", "Use /dock auto | right | bottom | hidden.");
+          return;
+        }
+        try {
+          const updated = { ...config, dockMode: arg };
+          await store.saveConfig(updated);
+          setConfig(updated);
+          latestConfig.current = updated;
+          onClear();
+          state.setTranscriptRevision(value => value + 1);
+          notify("success", `Dock layout: ${arg}.`, session.id);
+        } catch (error) { add("error", `Could not save dock layout: ${String(error)}`); }
         return;
       }
       if (command === "/usage") {

@@ -1,13 +1,17 @@
-import { Box } from "ink";
+import { Box, Text } from "ink";
 import { ConversationPicker, type ConversationChoice } from "./ConversationMenus.js";
 import { QueuedMessages } from "./QueuedMessages.js";
 import { UsageBar } from "./UsageBar.js";
 import type { AgentUsage, UsageLimits } from "../integrations/usage.js";
 import type { Route, UsageDisplayConfig } from "../shared/types.js";
+import { useTheme } from "../shared/colors.js";
+import { TasksDockCard } from "../ui/features/TasksDockCard.js";
+import type { PlanTaskSummary } from "../ui/features/live-tasks.js";
 
 export type BottomPanelProps = {
   width: number;
   height: number;
+  compact?: boolean;
   conversations?: {
     choices: ConversationChoice[];
     activeId?: string;
@@ -17,6 +21,7 @@ export type BottomPanelProps = {
     searchQuery?: string;
   };
   showConversations?: boolean;
+  tasksSummary?: PlanTaskSummary;
   pendingInteraction?: boolean;
   queuedPrompts?: readonly string[];
   usageProviders?: AgentUsage[];
@@ -32,8 +37,10 @@ import { terminalLayout } from "./layout.js";
 export function BottomPanel({
   width,
   height,
+  compact = false,
   conversations,
   showConversations,
+  tasksSummary,
   pendingInteraction = false,
   queuedPrompts = [],
   usageProviders,
@@ -42,21 +49,37 @@ export function BottomPanel({
   usageDisplay,
   activeRoute,
 }: BottomPanelProps) {
+  const theme = useTheme();
   const layout = terminalLayout(width, height);
   const hasConversations = showConversations ?? (!!conversations && (conversations.choices.length > 1 || conversations.focused));
+  const hasTasks = !!tasksSummary?.items.length;
   const hasQueued = queuedPrompts.length > 0;
   const showUsage = usageDisplay?.mode !== "off";
   const queuedItems = layout.short ? 2 : 4;
   // Reserve space for composer, status, panel borders and section headers.
   const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.min(8, Math.floor((height - 12) / 3)));
 
-  const panels: ("conversations" | "queued" | "usage")[] = [];
+  const panels: ("conversations" | "tasks" | "queued" | "usage")[] = [];
   if (hasConversations && conversations) panels.push("conversations");
+  if (hasTasks) panels.push("tasks");
   if (hasQueued) panels.push("queued");
   if (showUsage) panels.push("usage");
   if (!panels.length) return null;
 
-  const renderPanel = (type: "conversations" | "queued" | "usage", panelWidth: number) => {
+  if (compact) {
+    const pills: string[] = [];
+    if (hasConversations && conversations) pills.push(`▸ Conversations (${conversations.choices.length})`);
+    if (hasTasks && tasksSummary) pills.push(`▸ Tasks (${tasksSummary.doneCount}/${tasksSummary.totalCount})`);
+    if (hasQueued) pills.push(`▸ Queue (${queuedPrompts.length})`);
+    if (showUsage) pills.push("▸ Usage");
+    return (
+      <Text color={theme.dim} wrap="truncate">
+        {pills.join("   ")}
+      </Text>
+    );
+  }
+
+  const renderPanel = (type: "conversations" | "tasks" | "queued" | "usage", panelWidth: number) => {
     switch (type) {
       case "conversations":
         return conversations ? (
@@ -72,6 +95,8 @@ export function BottomPanel({
             maxItems={conversationItems}
           />
         ) : null;
+      case "tasks":
+        return <TasksDockCard key="tasks" summary={tasksSummary} width={panelWidth} maxItems={queuedItems} />;
       case "queued":
         return (
           <QueuedMessages
@@ -97,7 +122,6 @@ export function BottomPanel({
     }
   };
 
-  // Case 1: Single panel (full width)
   if (panels.length === 1) {
     return (
       <Box flexDirection="column" width={width} marginTop={1}>
@@ -106,7 +130,6 @@ export function BottomPanel({
     );
   }
 
-  // Case 2: Two panels (Priority 1/2 + Usage)
   if (panels.length === 2) {
     if (layout.columns >= 2) {
       const gap = 1;
@@ -127,21 +150,19 @@ export function BottomPanel({
     );
   }
 
-  // Case 3: Three panels (Conversations + Queued + Usage)
-  if (layout.columns >= 3) {
+  if (layout.columns >= 3 && panels.length === 3) {
     const gap = 1;
     const colWidth = Math.floor((width - gap * 2) / 3);
     const lastWidth = width - colWidth * 2 - gap * 2;
     return (
       <Box flexDirection="row" alignItems="flex-start" width={width} gap={gap} marginTop={1}>
-        {renderPanel("conversations", colWidth)}
-        {renderPanel("queued", colWidth)}
-        {renderPanel("usage", lastWidth)}
+        {renderPanel(panels[0]!, colWidth)}
+        {renderPanel(panels[1]!, colWidth)}
+        {renderPanel(panels[2]!, lastWidth)}
       </Box>
     );
   }
 
-  // Intermediate width: 2 columns on top, Usage on bottom
   if (layout.columns >= 2) {
     const gap = 1;
     const col1Width = Math.floor((width - gap) / 2);
@@ -149,20 +170,24 @@ export function BottomPanel({
     return (
       <Box flexDirection="column" width={width} marginTop={1}>
         <Box flexDirection="row" alignItems="flex-start" width={width} gap={gap}>
-          {renderPanel("conversations", col1Width)}
-          {renderPanel("queued", col2Width)}
+          {renderPanel(panels[0]!, col1Width)}
+          {renderPanel(panels[1]!, col2Width)}
         </Box>
-        {renderPanel("usage", width)}
+        {panels.length === 4 ? (
+          <Box flexDirection="row" alignItems="flex-start" width={width} gap={gap}>
+            {renderPanel(panels[2]!, col1Width)}
+            {renderPanel(panels[3]!, col2Width)}
+          </Box>
+        ) : (
+          renderPanel(panels[2]!, width)
+        )}
       </Box>
     );
   }
 
-  // Narrow terminal: stack vertically
   return (
     <Box flexDirection="column" width={width} marginTop={1}>
-      {renderPanel("conversations", width)}
-      {renderPanel("queued", width)}
-      {renderPanel("usage", width)}
+      {panels.map(panel => renderPanel(panel, width))}
     </Box>
   );
 }

@@ -279,6 +279,42 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(state.sessionLines.current.get(state.session!.id)?.some(l => l.text.includes("UI mode saved"))).toBeFalsy();
   });
 
+  it("persists /dock auto|right|bottom|hidden, renders contextual Tasks dock card, and collapses to compact headers below 16 rows", async () => {
+    const ui = await mountFullscreen({ columns: 120, rows: 28 });
+    const sessionId = ui.getState().session!.id;
+
+    // Without agent plan items, the contextual Tasks dock card stays hidden
+    expect(ui.text()).not.toContain("0/0");
+
+    // Add agent plan tasks -> Tasks dock card renders progress (1/2)
+    ui.stdout.writes.length = 0;
+    ui.getState().setSession(prev => prev ? {
+      ...prev,
+      tasks: [
+        { id: "t1", text: "Audit ACP schema", completed: true, source: "agent", status: "completed" },
+        { id: "t2", text: "Implement adaptive dock", completed: false, source: "agent", status: "in_progress" },
+      ],
+    } : prev);
+    await vi.waitFor(() => expect(ui.text()).toContain("1/2"));
+    expect(ui.text()).toContain("Implement adaptive dock");
+
+    // /dock hidden collapses dock and shows single recovery line
+    ui.stdout.writes.length = 0;
+    await ui.submit("/dock hidden");
+    await vi.waitFor(() => expect(ui.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ dockMode: "hidden" })));
+    await vi.waitFor(() => expect(ui.text()).toContain("Dock hidden · /dock [auto|right|bottom]"));
+
+    // /dock bottom switches dock placement cleanly; below 16 rows renders compact header pills
+    await ui.submit("/dock bottom");
+    await vi.waitFor(() => expect(ui.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ dockMode: "bottom" })));
+    ui.stdout.writes.length = 0;
+    ui.stdout.rows = 14;
+    ui.stdout.emit("resize");
+    await vi.waitFor(() => expect(ui.text()).toContain("▸ Tasks (1/2)"));
+
+    expect(ui.getState().session?.id).toBe(sessionId);
+  });
+
   it("slices large transcripts (500 turns / 2500 activity blocks) rapidly", () => {
     const lines: Line[] = [];
     for (let t = 0; t < 250; t++) {

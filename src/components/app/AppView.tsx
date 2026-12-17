@@ -4,6 +4,7 @@ import { useFocusScope } from "../../ui/input/index.js";
 import { ShortcutHelpModal } from "../../ui/features/ShortcutHelpModal.js";
 import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel.js";
 import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
+import { extractPlanTasks } from "../../ui/features/live-tasks.js";
 import { FullscreenShell, useRightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
@@ -75,8 +76,16 @@ export function AppView({ model }: { model: AppController }) {
   const terminalColumns = terminalDimensions.columns;
   const terminalRows = terminalDimensions.rows;
   const compact = terminalRows < 16;
-  const hasSidebarCards = showConversationsTab || sortedSessions.length > 1 || pickerFocused || queued.length > 0 || config?.usageDisplay?.mode !== "off";
-  const fullscreenLayout = useRightSidebarLayout(terminalColumns, terminalRows, hasSidebarCards);
+  const dockMode = config?.dockMode ?? "auto";
+  const planTasksSummary = useMemo(() => extractPlanTasks(session), [session]);
+  const hasSidebarCards =
+    showConversationsTab ||
+    sortedSessions.length > 1 ||
+    pickerFocused ||
+    !!planTasksSummary?.items.length ||
+    queued.length > 0 ||
+    config?.usageDisplay?.mode !== "off";
+  const fullscreenLayout = useRightSidebarLayout(terminalColumns, terminalRows, hasSidebarCards, dockMode);
   const chatWidth = isFullscreen ? fullscreenLayout.leftWidth : terminalLayout(terminalColumns, terminalRows).contentWidth;
   const contentWidth = terminalLayout(terminalColumns, terminalRows).contentWidth;
   const composerChromeRows = (chatWidth < 50 || (chatWidth >= 72 && chatWidth < 112) ? 6 : 5) + (model.memoryStatus.enabled ? 1 : 0);
@@ -327,6 +336,7 @@ export function AppView({ model }: { model: AppController }) {
         bottomOverlaySlot={bottomOverlaySlot}
         bottomChromeRows={bottomChromeRows}
         sidebar={{
+          dockMode,
           showConversations: showConversationsTab || sortedSessions.length > 1 || pickerFocused,
           conversations: {
             choices: pickerChoices,
@@ -336,6 +346,7 @@ export function AppView({ model }: { model: AppController }) {
             focused: pickerFocused,
             searchQuery: pickerSearch,
           },
+          tasksSummary: planTasksSummary,
           queuedPrompts: queued,
           usageProviders,
           usageDisplay: config?.usageDisplay,
@@ -362,24 +373,32 @@ export function AppView({ model }: { model: AppController }) {
       </Box>
       {composerSlot}
       {bottomOverlaySlot}
-      {!compact && passive ? <BottomPanel
-        width={contentWidth}
-        height={terminalRows}
-        pendingInteraction={!!question || !!approval}
-        conversations={{
-          choices: pickerChoices,
-          missingProjectPaths,
-          activeId: activeSessionId.current,
-          selectedIndex: pickerIndex,
-          focused: pickerFocused,
-          searchQuery: pickerSearch,
-        }}
-        showConversations={showConversationsTab || sortedSessions.length > 1 || pickerFocused}
-        queuedPrompts={queued}
-        usageProviders={usageProviders}
-        usageDisplay={config?.usageDisplay}
-        activeRoute={activeUsageRoute}
-      /> : null}
+      {passive && hasSidebarCards ? (
+        dockMode === "hidden" ? (
+          <Text color={theme.dim} wrap="truncate">Dock hidden · /dock [auto|right|bottom]</Text>
+        ) : (
+          <BottomPanel
+            width={contentWidth}
+            height={terminalRows}
+            compact={compact}
+            pendingInteraction={!!question || !!approval}
+            conversations={{
+              choices: pickerChoices,
+              missingProjectPaths,
+              activeId: activeSessionId.current,
+              selectedIndex: pickerIndex,
+              focused: pickerFocused,
+              searchQuery: pickerSearch,
+            }}
+            showConversations={showConversationsTab || sortedSessions.length > 1 || pickerFocused}
+            tasksSummary={planTasksSummary}
+            queuedPrompts={queued}
+            usageProviders={usageProviders}
+            usageDisplay={config?.usageDisplay}
+            activeRoute={activeUsageRoute}
+          />
+        )
+      ) : null}
     </Box>
   );
   })();

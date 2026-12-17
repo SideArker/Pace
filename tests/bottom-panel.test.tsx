@@ -317,4 +317,62 @@ describe("BottomPanel dynamic multi-column dock", () => {
     expect(output.match(/\[(?:5h|7d)\]/g)).toHaveLength(2);
     expect(output).toContain("/usage");
   });
+
+  it("renders contextual Tasks dock card only with tasks and collapses into compact summary headers when compact=true", () => {
+    const summary = {
+      title: "Stage P06 plan",
+      doneCount: 1,
+      totalCount: 2,
+      items: [
+        { id: "1", text: "Wire dock layout", completed: true, status: "completed" as const },
+        { id: "2", text: "Add tests", completed: false, status: "in_progress" as const },
+      ],
+    };
+
+    const withTasks = renderToString(
+      React.createElement(BottomPanel, {
+        width: 100,
+        height: 24,
+        tasksSummary: summary,
+        usageDisplay: { mode: "off" },
+      }),
+      { columns: 100 },
+    );
+    expect(withTasks).toContain("Stage P06 plan");
+    expect(withTasks).toContain("1/2");
+    expect(withTasks).toContain("Add tests");
+
+    const withoutTasks = renderToString(
+      React.createElement(BottomPanel, {
+        width: 100,
+        height: 24,
+        tasksSummary: { title: "Tasks", doneCount: 0, totalCount: 0, items: [] },
+        usageDisplay: { mode: "off" },
+      }),
+      { columns: 100 },
+    );
+    expect(withoutTasks.trim()).toBe("");
+
+    const compactOutput = renderToString(
+      React.createElement(BottomPanel, {
+        width: 100,
+        height: 14,
+        compact: true,
+        showConversations: true,
+        conversations: {
+          choices: [{ id: "aaaa-1111", prompt: "Convo 1", state: "ready" }],
+          selectedIndex: 0,
+          focused: false,
+        },
+        tasksSummary: summary,
+        queuedPrompts: ["next prompt"],
+        usageLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } },
+      }),
+      { columns: 100 },
+    );
+    expect(compactOutput).toContain("▸ Conversations (1)");
+    expect(compactOutput).toContain("▸ Tasks (1/2)");
+    expect(compactOutput).toContain("▸ Queue (1)");
+    expect(compactOutput).toContain("▸ Usage");
+  });
 });
