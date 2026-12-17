@@ -137,7 +137,9 @@ export function WorkingStatus({
               </>
             ) : null}
             {shellJobs > 0 ? (
-              <Text color={theme.warning}>{`· ⚡ ${shellJobs} Bash command${shellJobs === 1 ? "" : "s"} running`}</Text>
+              <Box flexShrink={1} minWidth={0}>
+                <Text color={theme.warning} wrap="truncate-end">{`· ⚡ ${shellJobs} Bash command${shellJobs === 1 ? "" : "s"} running`}</Text>
+              </Box>
             ) : null}
           </Box>
           {showDetailsToggle ? (
