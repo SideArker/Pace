@@ -118,8 +118,8 @@ export function FullscreenShell({
 
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={frameHeight} overflowY="hidden">
-      <Box flexDirection="row" justifyContent="space-between" width={contentWidth} height={1} flexShrink={0}>
-        <Box gap={1} flexShrink={1}>
+      <Box flexDirection="row" justifyContent="space-between" gap={2} width={contentWidth} height={1} flexShrink={0}>
+        <Box gap={1} flexShrink={1} paddingRight={1}>
           <Text color={theme.primary} bold>pace</Text>
           <Text color={theme.secondary} wrap="truncate">~/{projectLabel}{branch ? ` · ${branch}` : ""}</Text>
           {sessionTitle ? <Text color={theme.muted} wrap="truncate">· {sessionTitle}</Text> : null}

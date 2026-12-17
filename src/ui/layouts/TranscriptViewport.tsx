@@ -181,6 +181,52 @@ export function TranscriptViewport({
     { isActive: inputActive, scope: "global", priority: 58 },
   );
 
+  const cycleSearchMatch = (delta: 1 | -1) => {
+    if (!searchMatches.length) return;
+    const nextIdx = (state.searchMatchIndex + delta + searchMatches.length) % searchMatches.length;
+    const targetKey = searchMatches[nextIdx];
+    if (!targetKey) return;
+    onStateChange(prev => ({
+      ...prev,
+      autoFollow: false,
+      anchorBlockKey: targetKey,
+      anchorLineOffset: 0,
+      searchMatchIndex: nextIdx,
+    }));
+  };
+
+  const applySearchQuery = (nextQuery: string) => {
+    const matches = nextQuery ? searchTranscriptBlocks(blocks, nextQuery) : [];
+    const firstMatch = matches[0];
+    onStateChange(prev => ({
+      ...prev,
+      searchQuery: nextQuery,
+      searchMatchIndex: 0,
+      ...(firstMatch ? { autoFollow: false, anchorBlockKey: firstMatch, anchorLineOffset: 0 } : {}),
+    }));
+  };
+
+  const moveFocusTarget = (delta: 1 | -1) => {
+    if (!targets.length) {
+      scrollBy(delta);
+      return;
+    }
+    const idx = state.focusedTargetKey
+      ? targets.indexOf(state.focusedTargetKey)
+      : (delta < 0 ? targets.length : -1);
+    const nextIdx = Math.max(0, Math.min(targets.length - 1, idx + delta));
+    const nextKey = targets[nextIdx];
+    if (!nextKey) return;
+    const targetBlock = blocks.find(b => b.key === nextKey || (b.kind === "activity-group" && b.items.some(i => i.key === nextKey)));
+    onStateChange(prev => ({
+      ...prev,
+      focusedTargetKey: nextKey,
+      ...(targetBlock && !slice.blocks.some(sb => sb.block.key === targetBlock.key)
+        ? { autoFollow: false, anchorBlockKey: targetBlock.key, anchorLineOffset: 0 }
+        : {}),
+    }));
+  };
+
   // Search bar input trap when Ctrl+F search is open.
   useScopedInput(
     (input, key) => {
@@ -190,55 +236,23 @@ export function TranscriptViewport({
         return true;
       }
       if (key.return || key.downArrow) {
-        if (!searchMatches.length) return true;
-        const nextIdx = (state.searchMatchIndex + 1) % searchMatches.length;
-        const targetKey = searchMatches[nextIdx]!;
-        onStateChange(prev => ({
-          ...prev,
-          autoFollow: false,
-          anchorBlockKey: targetKey,
-          anchorLineOffset: 0,
-          searchMatchIndex: nextIdx,
-        }));
+        cycleSearchMatch(1);
         return true;
       }
       if (key.upArrow) {
-        if (!searchMatches.length) return true;
-        const nextIdx = (state.searchMatchIndex - 1 + searchMatches.length) % searchMatches.length;
-        const targetKey = searchMatches[nextIdx]!;
-        onStateChange(prev => ({
-          ...prev,
-          autoFollow: false,
-          anchorBlockKey: targetKey,
-          anchorLineOffset: 0,
-          searchMatchIndex: nextIdx,
-        }));
+        cycleSearchMatch(-1);
         return true;
       }
       if (key.backspace || key.delete) {
-        const nextQuery = state.searchQuery.slice(0, -1);
-        const matches = searchTranscriptBlocks(blocks, nextQuery);
-        onStateChange(prev => ({
-          ...prev,
-          searchQuery: nextQuery,
-          searchMatchIndex: 0,
-          ...(matches[0] ? { autoFollow: false, anchorBlockKey: matches[0], anchorLineOffset: 0 } : {}),
-        }));
+        applySearchQuery(state.searchQuery.slice(0, -1));
         return true;
       }
       if (key.ctrl && input.toLowerCase() === "u") {
-        onStateChange(prev => ({ ...prev, searchQuery: "", searchMatchIndex: 0 }));
+        applySearchQuery("");
         return true;
       }
       if (!key.ctrl && !key.meta && !key.f1 && !key.f6 && !key.fn && input) {
-        const nextQuery = state.searchQuery + input;
-        const matches = searchTranscriptBlocks(blocks, nextQuery);
-        onStateChange(prev => ({
-          ...prev,
-          searchQuery: nextQuery,
-          searchMatchIndex: 0,
-          ...(matches[0] ? { autoFollow: false, anchorBlockKey: matches[0], anchorLineOffset: 0 } : {}),
-        }));
+        applySearchQuery(state.searchQuery + input);
         return true;
       }
       return true;
@@ -268,39 +282,11 @@ export function TranscriptViewport({
         return true;
       }
       if (key.upArrow) {
-        if (targets.length) {
-          const idx = state.focusedTargetKey ? targets.indexOf(state.focusedTargetKey) : targets.length;
-          const nextIdx = Math.max(0, idx - 1);
-          const nextKey = targets[nextIdx]!;
-          const targetBlock = blocks.find(b => b.key === nextKey || (b.kind === "activity-group" && b.items.some(i => i.key === nextKey)));
-          onStateChange(prev => ({
-            ...prev,
-            focusedTargetKey: nextKey,
-            ...(targetBlock && !slice.blocks.some(sb => sb.block.key === targetBlock.key)
-              ? { autoFollow: false, anchorBlockKey: targetBlock.key, anchorLineOffset: 0 }
-              : {}),
-          }));
-        } else {
-          scrollBy(-1);
-        }
+        moveFocusTarget(-1);
         return true;
       }
       if (key.downArrow) {
-        if (targets.length) {
-          const idx = state.focusedTargetKey ? targets.indexOf(state.focusedTargetKey) : -1;
-          const nextIdx = Math.min(targets.length - 1, idx + 1);
-          const nextKey = targets[nextIdx]!;
-          const targetBlock = blocks.find(b => b.key === nextKey || (b.kind === "activity-group" && b.items.some(i => i.key === nextKey)));
-          onStateChange(prev => ({
-            ...prev,
-            focusedTargetKey: nextKey,
-            ...(targetBlock && !slice.blocks.some(sb => sb.block.key === targetBlock.key)
-              ? { autoFollow: false, anchorBlockKey: targetBlock.key, anchorLineOffset: 0 }
-              : {}),
-          }));
-        } else {
-          scrollBy(1);
-        }
+        moveFocusTarget(1);
         return true;
       }
       if (key.return || input === " ") {

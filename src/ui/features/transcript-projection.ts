@@ -134,9 +134,11 @@ export function formatActivityTitle(line: TranscriptLine, width: number, full = 
       return `${shell ? "PS" : "Bash"}(${summarizeCommand(body, Math.max(24, Math.min(45, width - 12)))}) ...`;
     }
     const maxCmdLen = 45;
-    const trimmed = (read && !read[1]!.trim().startsWith("-") ? read[1]! : body).trim().replace(/\s+/g, " ");
+    const readTarget = read?.[1]?.trim();
+    const isReadCommand = !!readTarget && !readTarget.startsWith("-");
+    const trimmed = (isReadCommand ? readTarget : body).trim().replace(/\s+/g, " ");
     const shortBody = !full && trimmed.length > maxCmdLen ? `${trimmed.slice(0, maxCmdLen).trimEnd()}…` : trimmed;
-    const prefix = read && !read[1]!.trim().startsWith("-") ? "Read" : shell ? "PS" : "Bash";
+    const prefix = isReadCommand ? "Read" : shell ? "PS" : "Bash";
     return `${prefix}(${shortBody}) ...`;
   }
   if (activity.category === "files") return `Edit(${text.replace(/^(?:Edited|Failed to edit)\s+/, "")})`;
@@ -188,7 +190,8 @@ function buildActivityGroup(
   outputsExpanded = false,
 ): ActivityGroupBlock {
   const items = collapseConsecutiveThinking(rawLines);
-  const key = `group:${items[0]!.key}`;
+  const firstKey = items[0]?.key ?? "empty";
+  const key = `group:${firstKey}`;
   const expanded = outputsExpanded || !!expandedGroupKeys?.has(key);
   const hasActive = items.some(item => !item.line.activity?.completed);
   const hasFailure = items.some(item => item.line.activity?.outcome === "failure");
@@ -426,8 +429,7 @@ export function buildViewportSlice(
 
   const measured: MeasuredBlock[] = [];
   let totalRows = 0;
-  for (let index = 0; index < blocks.length; index++) {
-    const block = blocks[index]!;
+  for (const [index, block] of blocks.entries()) {
     const rowCount = Math.max(1, measureTranscriptBlock(block, width, measureOptions));
     measured.push({ block, index, startRow: totalRows, rowCount });
     totalRows += rowCount;

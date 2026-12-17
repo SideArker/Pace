@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Box, Text } from "ink";
 import { Panel, KeyHintRow, Divider, StatusBadge } from "../primitives/index.js";
 import { useFocusScope, useScopedInput } from "../input/index.js";
