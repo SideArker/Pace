@@ -1,4 +1,6 @@
 import type { ApprovalMode, DockMode, UsageDisplayConfig } from "../../shared/types.js";
+import { availableDockPanels } from "../BottomPanel.js";
+import { extractPlanTasks } from "../../ui/features/live-tasks.js";
 import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
@@ -32,7 +34,9 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
     transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded,
-    liveStatusTaskIndex, setLiveStatusTaskIndex, shells } = state;
+    liveStatusTaskIndex, setLiveStatusTaskIndex, shells,
+    dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
+    compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem } = state;
   const { modelMenu, setModelMenu, menuModels, menuEfforts, manualMenu, setManualMenu,
     manualRoutes, selectManualRoute, manualOptions, selectManualOption, menuIndex, setMenuIndex,
     setMenuModel, toggleModel, toggleEffort } = routing;
@@ -41,11 +45,21 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   const { sortedSessions } = conversations;
   const { interrupt, cancelRetry, activateSession, stopShellJob } = sessions;
   const { startOrTogglePlanning, handleExecutePlan, applyVerification } = planning;
-  const focusPicker = () => {
-    if (sortedSessions.length < 2 || !question && !approval && (modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu)) return false;
+  const planTasks = extractPlanTasks(session);
+  const dockPanels = availableDockPanels({
+    showConversations: state.showConversationsTab || sortedSessions.length > 1 || pickerFocused,
+    hasConversationsData: true,
+    tasksCount: planTasks?.items.length ?? 0,
+    queuedCount: queued.length,
+    usageDisplay: latestConfig.current?.usageDisplay,
+  });
+  const focusPicker = (allowReview = false) => {
+    if (!dockPanels.length && sortedSessions.length < 2) return false;
+    if ((!allowReview && (question || approval)) || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
     const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
     const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
-    setPickerIndex(pendingIndex >= 0 ? pendingIndex : current >= 0 ? (current + 1) % sortedSessions.length : 0);
+    setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
+    setDockPanel(dockPanels.includes("conversations") ? "conversations" : (dockPanels[0] ?? "conversations"));
     setPickerFocused(true);
     return true;
   };
@@ -103,22 +117,25 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       }
       if (transcriptFocused) {
         setTranscriptFocused(false);
-        if (sortedSessions.length > 0) {
+        if (dockPanels.length > 0 || sortedSessions.length > 0) {
           const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
           const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
           setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
+          if (!dockPanels.includes(dockPanel)) setDockPanel(dockPanels[0] ?? "conversations");
           setPickerFocused(true);
         }
         return true;
       }
     }
     if (pickerFocused) {
+      setCompactDockOpen(undefined);
       setPickerFocused(false);
       return true;
     }
     const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
     const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
     setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
+    if (!dockPanels.includes(dockPanel)) setDockPanel(dockPanels[0] ?? "conversations");
     setPickerFocused(true);
     return true;
   };
@@ -146,6 +163,23 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     resumeMenu, setResumeMenu, resumeChoices, missingProjectPaths, add,
     convoMenu, setConvoMenu, session, store, setSession, renderSessionTurns,
     draft, setDraft, setHistory, queueMenu, setQueueMenu, promptQueue, setQueueVersion,
+    dockPanels, dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, tasksCount: planTasks?.items.length ?? 0,
+    dockQueueIndex, setDockQueueIndex, queuedCount: queued.length,
+    compactDockOpen, setCompactDockOpen,
+    onOpenQueueFromDock: (index: number) => {
+      if (!queued.length) return;
+      setCompactDockOpen(undefined);
+      setPickerFocused(false);
+      setQueueMenu(true);
+      setMenuIndex(Math.min(Math.max(0, index), queued.length - 1));
+    },
+    onOpenUsageFromDock: () => {
+      setCompactDockOpen(undefined);
+      setPickerFocused(false);
+      setUsageMenu(true);
+      setMenuIndex(0);
+    },
+    editingQueueItem, setEditingQueueItem,
     onQueueSteer: (sessionId, index) => {
       void steerQueuedPrompt(sessionId, index, jobs.current, promptQueue.current).then(prompt => {
         addFor(sessionId, "you", `Steering: ${prompt}`);

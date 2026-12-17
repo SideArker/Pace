@@ -5,6 +5,7 @@ import type { Progress } from "../core/agent.js";
 import type { ApprovalMode, Route, Session } from "../shared/types.js";
 import { PaceStore, rewindConversation, deleteConversationTurn } from "../core/sessions.js";
 import type { PromptQueue } from "../core/prompt-queue.js";
+import type { DockPanelKind } from "./BottomPanel.js";
 import { isAltDeleteKey, isSteerShortcut } from "./Composer.js";
 import type { Line } from "./Transcript.js";
 import type { PendingApproval, TurnJob } from "./turn-runner.js";
@@ -29,7 +30,7 @@ export function useAppInput(options: {
   activateSession: (session: Session) => Promise<void>;
   approval: Extract<Progress, { kind: "approval" }> | undefined;
   question: Extract<Progress, { kind: "question" }> | undefined;
-  focusPicker: () => boolean;
+  focusPicker: (allowReview?: boolean) => boolean;
   pendingApprovals: MutableRefObject<Map<string, PendingApproval>>;
   activeSessionId: MutableRefObject<string | undefined>;
   jobs: MutableRefObject<Map<string, TurnJob>>;
@@ -96,6 +97,21 @@ export function useAppInput(options: {
   modalOpen?: boolean;
   pickerSearch?: string;
   setPickerSearch?: Dispatch<SetStateAction<string>>;
+  dockPanels?: readonly DockPanelKind[];
+  dockPanel?: DockPanelKind;
+  setDockPanel?: Dispatch<SetStateAction<DockPanelKind>>;
+  dockTaskIndex?: number;
+  setDockTaskIndex?: Dispatch<SetStateAction<number>>;
+  tasksCount?: number;
+  dockQueueIndex?: number;
+  setDockQueueIndex?: Dispatch<SetStateAction<number>>;
+  queuedCount?: number;
+  compactDockOpen?: DockPanelKind;
+  setCompactDockOpen?: Dispatch<SetStateAction<DockPanelKind | undefined>>;
+  onOpenQueueFromDock?: (index: number) => void;
+  onOpenUsageFromDock?: () => void;
+  editingQueueItem?: { sessionId: string; operationId: string; originalDraft: string };
+  setEditingQueueItem?: Dispatch<SetStateAction<{ sessionId: string; operationId: string; originalDraft: string } | undefined>>;
 }) {
   const {
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
@@ -167,6 +183,9 @@ export function useAppInput(options: {
     if (!key.escape) clearEscape();
     else if (pickerFocused || modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu) clearEscape();
     if (matchesKeybinding("app.interrupt", input, key)) {
+      if (options.editingQueueItem) {
+        options.setEditingQueueItem?.(undefined);
+      }
       if (draft) {
         setDraft("");
         return true;
@@ -201,6 +220,8 @@ export function useAppInput(options: {
       return true;
     }
     if (pickerFocused) {
+      const dockPanels = options.dockPanels?.length ? options.dockPanels : (["conversations"] as DockPanelKind[]);
+      const activeDock = options.dockPanel && dockPanels.includes(options.dockPanel) ? options.dockPanel : dockPanels[0]!;
       const query = (pickerSearch ?? "").trim().toLowerCase();
       const effectiveSessions = query
         ? openSessions.filter(session => {
@@ -213,14 +234,45 @@ export function useAppInput(options: {
         : openSessions;
 
       if (key.escape) {
-        if (pickerSearch) {
+        if (options.compactDockOpen) {
+          options.setCompactDockOpen?.(undefined);
+        } else if (pickerSearch && activeDock === "conversations") {
           setPickerSearch?.("");
           setPickerIndex(0);
         } else {
           setPickerFocused(false);
         }
       } else if (matchesKeybinding("dock.back", input, key)) {
+        options.setCompactDockOpen?.(undefined);
         setPickerFocused(false);
+      } else if (!pickerSearch && dockPanels.length > 1 && matchesKeybinding("dock.switchPanel", input, key)) {
+        const currentIndex = dockPanels.indexOf(activeDock);
+        const delta = key.leftArrow ? -1 : 1;
+        const nextPanel = dockPanels[(currentIndex + delta + dockPanels.length) % dockPanels.length]!;
+        options.setCompactDockOpen?.(undefined);
+        options.setDockPanel?.(nextPanel);
+      } else if (activeDock === "tasks") {
+        const maxTasks = Math.max(1, options.tasksCount ?? 1);
+        if (matchesKeybinding("dock.prev", input, key)) {
+          options.setDockTaskIndex?.(value => (value - 1 + maxTasks) % maxTasks);
+        } else if (matchesKeybinding("dock.next", input, key)) {
+          options.setDockTaskIndex?.(value => (value + 1) % maxTasks);
+        } else if (matchesKeybinding("dock.select", input, key)) {
+          options.setCompactDockOpen?.(prev => (prev === "tasks" ? undefined : "tasks"));
+        }
+      } else if (activeDock === "queue") {
+        const maxQueue = Math.max(1, options.queuedCount ?? 1);
+        if (matchesKeybinding("dock.prev", input, key)) {
+          options.setDockQueueIndex?.(value => (value - 1 + maxQueue) % maxQueue);
+        } else if (matchesKeybinding("dock.next", input, key)) {
+          options.setDockQueueIndex?.(value => (value + 1) % maxQueue);
+        } else if (matchesKeybinding("dock.select", input, key)) {
+          options.onOpenQueueFromDock?.(options.dockQueueIndex ?? 0);
+        }
+      } else if (activeDock === "usage") {
+        if (matchesKeybinding("dock.select", input, key)) {
+          options.onOpenUsageFromDock?.();
+        }
       } else if (matchesKeybinding("dock.prev", input, key)) {
         if (pickerIndex === 0) setPickerFocused(false);
         else setPickerIndex(value => value - 1);
@@ -229,6 +281,7 @@ export function useAppInput(options: {
         setPickerIndex(value => (value + 1) % maxLen);
       } else if (matchesKeybinding("dock.select", input, key)) {
         const chosen = effectiveSessions[pickerIndex];
+        options.setCompactDockOpen?.(undefined);
         setPickerFocused(false);
         setPickerSearch?.("");
         if (chosen && missingProjectPaths.includes(chosen.projectPath))
@@ -244,7 +297,7 @@ export function useAppInput(options: {
       return true;
     }
     if (approval) {
-      if (matchesKeybinding("review.switchApproval", input, key) && focusPicker()) return true;
+      if (matchesKeybinding("review.switchApproval", input, key) && focusPicker(true)) return true;
       const pending = activeSessionId.current ? pendingApprovals.current.get(activeSessionId.current) : undefined;
       if (approval.options) {
         const index = Number(input) - 1;
@@ -258,7 +311,7 @@ export function useAppInput(options: {
     }
     if (question) {
       if (matchesKeybinding("review.switchQuestion", input, key)) {
-        focusPicker();
+        focusPicker(true);
         return true;
       }
       if (key.escape) {
@@ -272,6 +325,12 @@ export function useAppInput(options: {
       return true;
     }
     if (key.escape && !modelMenu && !approvalMenu && !usageMenu && !resumeMenu && !convoMenu && !queueMenu && !manualMenu && !pickerFocused) {
+      if (options.editingQueueItem) {
+        setDraft(options.editingQueueItem.originalDraft);
+        options.setEditingQueueItem?.(undefined);
+        add("info", "Cancelled queued edit; original item preserved.");
+        return true;
+      }
       if (options.liveStatusExpanded && options.onCloseLiveStatus) {
         options.onCloseLiveStatus();
         return true;
@@ -419,14 +478,14 @@ export function useAppInput(options: {
         setQueueMenu(false);
         return true;
       }
-      if ((key.shift && key.upArrow) || (!key.ctrl && !key.meta && (input === "K" || input === "["))) {
+      if (matchesKeybinding("queue.moveUp", input, key)) {
         if (menuIndex > 0 && promptQueue.current.move(sessionId, menuIndex, menuIndex - 1)) {
           setQueueVersion((v) => v + 1);
           setMenuIndex(menuIndex - 1);
         }
         return true;
       }
-      if ((key.shift && key.downArrow) || (!key.ctrl && !key.meta && (input === "J" || input === "]"))) {
+      if (matchesKeybinding("queue.moveDown", input, key)) {
         if (menuIndex + 1 < queuedPrompts.length && promptQueue.current.move(sessionId, menuIndex, menuIndex + 1)) {
           setQueueVersion((v) => v + 1);
           setMenuIndex(menuIndex + 1);
@@ -439,21 +498,21 @@ export function useAppInput(options: {
         );
         return true;
       }
-      if ((!key.ctrl && !key.meta && input.toLowerCase() === "s") || matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
+      if (matchesKeybinding("queue.steer", input, key) || matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
         options.onQueueSteer?.(sessionId, menuIndex);
         return true;
       }
-      if (key.rightArrow || key.return || (!key.ctrl && !key.meta && input.toLowerCase() === "e")) {
-        const target = promptQueue.current.remove(sessionId, menuIndex);
-        setQueueVersion((v) => v + 1);
+      if (matchesKeybinding("queue.edit", input, key) || key.return) {
+        const targetOp = promptQueue.current.operations(sessionId)[menuIndex];
         setQueueMenu(false);
-        if (target) {
-          setDraft(target);
-          add("info", `Editing queued message ${menuIndex + 1}. Press Enter to submit.`);
+        if (targetOp) {
+          options.setEditingQueueItem?.({ sessionId, operationId: targetOp.id, originalDraft: draft ?? "" });
+          setDraft(targetOp.text);
+          add("info", `Editing queued message ${menuIndex + 1} in place. Press Enter to save or Esc to cancel.`);
         }
         return true;
       }
-      if (key.delete || key.backspace || input === "d" || isAltDeleteKey(input, key)) {
+      if (matchesKeybinding("queue.delete", input, key) || isAltDeleteKey(input, key)) {
         const removed = promptQueue.current.remove(sessionId, menuIndex);
         setQueueVersion((v) => v + 1);
         const remaining = promptQueue.current.list(sessionId);

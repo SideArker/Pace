@@ -6,7 +6,7 @@ import type { AgentUsage } from "../../integrations/usage.js";
 import { useTheme } from "../../shared/colors.js";
 import type { DockMode, Route, Session, UsageDisplayConfig } from "../../shared/types.js";
 import type { Line } from "../../components/Transcript.js";
-import { BottomPanel } from "../../components/BottomPanel.js";
+import { availableDockPanels, BottomPanel, estimateBottomPanelRows, type DockPanelKind } from "../../components/BottomPanel.js";
 import { ConversationPicker, type ConversationChoice } from "../../components/ConversationMenus.js";
 import { QueuedMessages } from "../../components/QueuedMessages.js";
 import { ThemedRule } from "../../components/ThemedRule.js";
@@ -44,6 +44,10 @@ export type FullscreenShellProps = {
   bottomChromeRows: number;
   sidebar: {
     dockMode?: DockMode;
+    dockFocused?: boolean;
+    activeDockPanel?: DockPanelKind;
+    dockTaskIndex?: number;
+    dockQueueIndex?: number;
     showConversations: boolean;
     conversations: {
       choices: ConversationChoice[];
@@ -114,12 +118,19 @@ export function FullscreenShell({
 }: FullscreenShellProps) {
   const theme = useTheme(session?.kind);
   const branch = useMemo(() => getGitBranch(session?.projectPath ?? project), [session?.projectPath, project]);
-  const hasSidebarCards =
-    sidebar.showConversations ||
-    !!sidebar.tasksSummary?.items.length ||
-    sidebar.queuedPrompts.length > 0 ||
-    sidebar.usageDisplay?.mode !== "off";
+  const dockPanels = availableDockPanels({
+    showConversations: sidebar.showConversations,
+    hasConversationsData: true,
+    tasksCount: sidebar.tasksSummary?.items.length ?? 0,
+    queuedCount: sidebar.queuedPrompts.length,
+    usageDisplay: sidebar.usageDisplay,
+  });
+  const hasSidebarCards = dockPanels.length > 0;
   const dockMode = sidebar.dockMode ?? "auto";
+  const dockFocused = !!sidebar.dockFocused;
+  const activeDockPanel = dockFocused
+    ? (sidebar.activeDockPanel && dockPanels.includes(sidebar.activeDockPanel) ? sidebar.activeDockPanel : dockPanels[0])
+    : undefined;
   const { contentWidth, compact, placement, useRightSidebar, sidebarWidth, leftWidth } = useRightSidebarLayout(
     width,
     height,
@@ -132,9 +143,24 @@ export function FullscreenShell({
   const headerRows = showHeaderRule ? 2 : 1;
   const bodyHeight = Math.max(4, frameHeight - headerRows);
   const noticeRows = liveNotice ? 1 : 0;
-  const fallbackDockRows = !useRightSidebar && sidebar.passive && hasSidebarCards
-    ? placement === "hidden" || compact ? 1 : 9
-    : 0;
+  const dockActive = sidebar.passive || (dockFocused && placement !== "hidden");
+  const fallbackDockRows = !useRightSidebar && dockActive && hasSidebarCards
+    ? estimateBottomPanelRows({
+        width: leftWidth,
+        height: bodyHeight,
+        compact,
+        placement,
+        panels: dockPanels,
+        conversationCount: sidebar.conversations.choices.length,
+        tasksCount: sidebar.tasksSummary?.items.length ?? 0,
+        queuedCount: sidebar.queuedPrompts.length,
+        usageProvidersCount: sidebar.usageProviders?.length ?? 1,
+        usageDisplay: sidebar.usageDisplay,
+        pendingInteraction: sidebar.pendingInteraction,
+      })
+    : !useRightSidebar && placement === "hidden" && hasSidebarCards && (sidebar.passive || dockFocused)
+      ? 1
+      : 0;
   const viewportHeight = Math.max(4, bodyHeight - bottomChromeRows - noticeRows - fallbackDockRows);
 
   const vexTone = vexState === "connected" ? "success" : vexState === "failed" ? "error" : "warning";
@@ -185,14 +211,18 @@ export function FullscreenShell({
             {bannerSlot}
             {composerSlot}
             {bottomOverlaySlot}
-            {!useRightSidebar && sidebar.passive && hasSidebarCards ? (
+            {!useRightSidebar && (sidebar.passive || dockFocused) && hasSidebarCards ? (
               placement === "hidden" ? (
-                <Text color={theme.dim} wrap="truncate">Dock hidden · /dock [auto|right|bottom]</Text>
+                <Text color={theme.dim} wrap="truncate">Dock hidden · Alt+D restore or /dock [auto|right|bottom]</Text>
               ) : (
                 <BottomPanel
                   width={leftWidth}
                   height={bodyHeight}
                   compact={compact}
+                  dockFocused={dockFocused}
+                  activeDockPanel={activeDockPanel}
+                  dockTaskIndex={sidebar.dockTaskIndex}
+                  dockQueueIndex={sidebar.dockQueueIndex}
                   pendingInteraction={sidebar.pendingInteraction}
                   conversations={sidebar.conversations}
                   showConversations={sidebar.showConversations}
@@ -214,7 +244,7 @@ export function FullscreenShell({
                 choices={sidebar.conversations.choices}
                 activeId={sidebar.conversations.activeId}
                 selectedIndex={sidebar.conversations.selectedIndex}
-                focused={sidebar.conversations.focused}
+                focused={dockFocused && activeDockPanel === "conversations"}
                 missingProjectPaths={sidebar.conversations.missingProjectPaths}
                 searchQuery={sidebar.conversations.searchQuery}
                 width={sidebarWidth}
@@ -222,13 +252,21 @@ export function FullscreenShell({
               />
             ) : null}
             {sidebar.tasksSummary?.items.length ? (
-              <TasksDockCard summary={sidebar.tasksSummary} width={sidebarWidth} maxItems={4} />
+              <TasksDockCard
+                summary={sidebar.tasksSummary}
+                width={sidebarWidth}
+                maxItems={4}
+                focused={dockFocused && activeDockPanel === "tasks"}
+                selectedIndex={sidebar.dockTaskIndex}
+              />
             ) : null}
             {sidebar.queuedPrompts.length > 0 ? (
               <QueuedMessages
                 prompts={sidebar.queuedPrompts}
                 width={sidebarWidth}
                 maxItems={3}
+                focused={dockFocused && activeDockPanel === "queue"}
+                selectedIndex={sidebar.dockQueueIndex}
               />
             ) : null}
             {sidebar.usageDisplay?.mode !== "off" ? (
@@ -238,6 +276,7 @@ export function FullscreenShell({
                 height={bodyHeight}
                 display={sidebar.usageDisplay}
                 activeRoute={sidebar.activeRoute}
+                focused={dockFocused && activeDockPanel === "usage"}
               />
             ) : null}
           </Box>

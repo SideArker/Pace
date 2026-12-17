@@ -11,7 +11,8 @@ import { useMemo } from "react";
 import { Box, Static, Text } from "ink";
 import { join } from "node:path";
 import { ApprovalPanel } from "../ApprovalPanel.js";
-import { BottomPanel } from "../BottomPanel.js";
+import { availableDockPanels, BottomPanel } from "../BottomPanel.js";
+import { TasksDockCard } from "../../ui/features/TasksDockCard.js";
 import { Composer } from "../Composer.js";
 import { ComposerFrame } from "../ComposerFrame.js";
 import { FileDiffPanel } from "../FileDiffPanel.js";
@@ -76,19 +77,26 @@ export function AppView({ model }: { model: AppController }) {
   const compact = terminalRows < 16;
   const dockMode = config?.dockMode ?? "auto";
   const planTasksSummary = useMemo(() => extractPlanTasks(session), [session]);
-  const hasSidebarCards =
-    showConversationsTab ||
-    sortedSessions.length > 1 ||
-    pickerFocused ||
-    !!planTasksSummary?.items.length ||
-    queued.length > 0 ||
-    config?.usageDisplay?.mode !== "off";
+  const dockPanels = availableDockPanels({
+    showConversations: showConversationsTab || sortedSessions.length > 1 || pickerFocused,
+    hasConversationsData: true,
+    tasksCount: planTasksSummary?.items.length ?? 0,
+    queuedCount: queued.length,
+    usageDisplay: config?.usageDisplay,
+  });
+  const dockPanel = dockPanels.includes(model.dockPanel) ? model.dockPanel : (dockPanels[0] ?? "conversations");
+  const hasSidebarCards = dockPanels.length > 0;
   const fullscreenLayout = useRightSidebarLayout(terminalColumns, terminalRows, hasSidebarCards, dockMode);
   const chatWidth = isFullscreen ? fullscreenLayout.leftWidth : terminalLayout(terminalColumns, terminalRows).contentWidth;
   const contentWidth = terminalLayout(terminalColumns, terminalRows).contentWidth;
-  const composerChromeRows = (chatWidth < 50 || (chatWidth >= 72 && chatWidth < 112) ? 6 : 5) + (model.memoryStatus.enabled ? 1 : 0);
+  const composerChromeRows = compact
+    ? (model.editingQueueItem ? 3 : 2)
+    : (chatWidth < 50 || (chatWidth >= 72 && chatWidth < 112) ? 6 : 5) +
+      (model.memoryStatus.enabled ? 1 : 0) +
+      (model.editingQueueItem && model.editingQueueItem.sessionId === session?.id ? 1 : 0);
   const extraWorkingRows = (busy && session && liveUsage[session.id] ? 1 : 0) + (busy && workingTip ? 1 : 0);
-  const maxComposerRows = Math.max(1, terminalRows - composerChromeRows - extraWorkingRows - 1);
+  const wrappedDraftRows = Math.max(1, draft.split("\n").reduce((rows, line) => rows + Math.max(1, Math.ceil((line.length + 3) / Math.max(12, chatWidth - 2))), 0));
+  const maxComposerRows = Math.max(1, Math.min(6, terminalRows - composerChromeRows - extraWorkingRows - (compact ? 3 : 5)));
 
   const foreground = model.foreground ?? foregroundPanel(model);
   const passive = foreground === "passive";
@@ -260,8 +268,13 @@ export function AppView({ model }: { model: AppController }) {
     {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
   </>;
 
+  const editingIdx = model.editingQueueItem && model.editingQueueItem.sessionId === session?.id
+    ? model.promptQueue.current.operations(session.id).findIndex(op => op.id === model.editingQueueItem?.operationId)
+    : -1;
+  const editingQueueLabel = editingIdx >= 0 ? `Editing queued #${editingIdx + 1} in place · Enter saves · Esc cancels` : undefined;
+
   const composerSlot = !blocksComposer ? (
-    <ComposerFrame compact={compact} width={chatWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable}>
+    <ComposerFrame compact={compact} width={chatWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable} editingQueueLabel={editingQueueLabel}>
       <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
         onImagePaste={async () => {
           try {
@@ -296,6 +309,12 @@ export function AppView({ model }: { model: AppController }) {
     </ComposerFrame>
   ) : null;
 
+  const dockShowsConversationPicker =
+    !compactPicker &&
+    dockMode !== "hidden" &&
+    dockPanel === "conversations" &&
+    dockPanels.includes("conversations");
+
   const bottomOverlaySlot = <>
     {foreground === "search" && matches.length > 0 ? (
       <CommandMenu
@@ -309,7 +328,9 @@ export function AppView({ model }: { model: AppController }) {
       />
     ) : null}
     {foreground === "search" && !matches.length ? <Text dimColor>No matching commands or skills.</Text> : null}
-    {foreground === "picker" || foreground === "resume" ? <Box flexDirection="column">
+    {foreground === "picker" && model.compactDockOpen === "tasks" && planTasksSummary ? (
+      <TasksDockCard summary={planTasksSummary} width={chatWidth} maxItems={Math.max(2, terminalRows - 7)} focused selectedIndex={model.dockTaskIndex} />
+    ) : foreground === "resume" || (foreground === "picker" && dockPanel === "conversations" && !dockShowsConversationPicker) ? <Box flexDirection="column">
       <ConversationPicker choices={foreground === "resume" ? model.resumeChoices.map(item => ({ state: "done" as const, id: item.id, projectPath: item.projectPath, title: item.title, prompt: item.turns[0]?.prompt ?? "", updatedAt: item.updatedAt })) : pickerChoices}
         activeId={activeSessionId.current} selectedIndex={foreground === "resume" ? menuIndex : pickerIndex} focused width={chatWidth}
         compact={compactPicker} maxItems={compactPicker ? 1 : Math.max(1, Math.min(8, foreground === "resume" ? terminalRows - 8 : Math.floor((terminalRows - 12) / 3)))} missingProjectPaths={missingProjectPaths} searchQuery={foreground === "picker" ? pickerSearch : undefined} />
@@ -318,13 +339,29 @@ export function AppView({ model }: { model: AppController }) {
   </>;
 
   if (isFullscreen) {
-    const draftExtraRows = blocksComposer ? 0 : Math.min(3, Math.max(0, draft.split("\n").length - 1));
+    const draftExtraRows = blocksComposer ? 0 : Math.max(0, Math.min(maxComposerRows, wrappedDraftRows) - 1);
+    const visibleLiveCount = Math.min(4, sessionLiveTasks.length);
+    const detailLineCount = sessionLiveTasks.slice(0, 4).reduce((sum, item) => sum + item.detailLines.length, 0);
     const expandedTaskRows = model.liveStatusExpanded
-      ? Math.min(12, 3 + Math.min(4, Math.max(1, sessionLiveTasks.length)) * 2)
+      ? 2 + Math.max(1, visibleLiveCount + detailLineCount) + 1
       : extraWorkingRows;
-    const workingRows = hasLiveStatus ? 1 + expandedTaskRows + (activeConnection?.state === "waiting_for_user" || activeConnection?.state === "stalled" || activeConnection?.state === "reconnecting" ? 1 : 0) : 0;
+    const hasRecoveryBanner =
+      activeConnection?.state === "waiting_for_user" ||
+      activeConnection?.state === "stalled" ||
+      activeConnection?.state === "reconnecting" ||
+      activeConnection?.state === "interrupted" ||
+      activeConnection?.state === "disconnected";
+    const workingRows = hasLiveStatus ? 1 + expandedTaskRows + (hasRecoveryBanner ? 1 : 0) : 0;
     const extraBannerRows = (!compact && backgroundApprovals.length ? 1 : 0) + (!compact && backgroundQuestions.length ? 1 : 0) + (cancelArmed ? 1 : 0) + (session?.deferredTurn && !busy ? 1 : 0);
-    const menuOverlayRows = (inlineMenuOpen || inlineReviewOpen || foreground === "search" || foreground === "picker" || foreground === "resume") ? 8 : 0;
+    const menuOverlayRows = foreground === "search"
+      ? Math.min(8, Math.max(1, matches.length))
+      : inlineMenuOpen
+        ? Math.min(10, Math.max(4, terminalRows - 10))
+        : (foreground === "resume" || (foreground === "picker" && !dockShowsConversationPicker))
+          ? (compactPicker ? 3 : 7)
+          : inlineReviewOpen
+            ? 8
+            : 0;
     const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + workingRows + extraBannerRows + menuOverlayRows;
 
     return (
@@ -359,6 +396,10 @@ export function AppView({ model }: { model: AppController }) {
         bottomChromeRows={bottomChromeRows}
         sidebar={{
           dockMode,
+          dockFocused: pickerFocused && !fullScreen,
+          activeDockPanel: dockPanel,
+          dockTaskIndex: model.dockTaskIndex,
+          dockQueueIndex: model.dockQueueIndex,
           showConversations: showConversationsTab || sortedSessions.length > 1 || pickerFocused,
           conversations: {
             choices: pickerChoices,
@@ -395,14 +436,18 @@ export function AppView({ model }: { model: AppController }) {
       </Box>
       {composerSlot}
       {bottomOverlaySlot}
-      {passive && hasSidebarCards ? (
+      {(passive || (foreground === "picker" && !compactPicker && model.compactDockOpen !== "tasks")) && hasSidebarCards ? (
         dockMode === "hidden" ? (
-          <Text color={theme.dim} wrap="truncate">Dock hidden · /dock [auto|right|bottom]</Text>
+          <Text color={theme.dim} wrap="truncate">Dock hidden · Alt+D restore or /dock [auto|right|bottom]</Text>
         ) : (
           <BottomPanel
             width={contentWidth}
             height={terminalRows}
             compact={compact}
+            dockFocused={pickerFocused && !fullScreen}
+            activeDockPanel={dockPanel}
+            dockTaskIndex={model.dockTaskIndex}
+            dockQueueIndex={model.dockQueueIndex}
             pendingInteraction={!!question || !!approval}
             conversations={{
               choices: pickerChoices,

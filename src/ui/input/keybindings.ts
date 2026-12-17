@@ -362,6 +362,17 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     category: "Dock & Picker",
   },
   {
+    id: "dock.switchPanel",
+    scope: "dock",
+    chords: [
+      { key: "left", label: "←" },
+      { key: "right", label: "→" },
+    ],
+    label: "← / →",
+    description: "Switch active dock panel (Conversations, Tasks, Queue, Usage)",
+    category: "Dock & Picker",
+  },
+  {
     id: "dock.select",
     scope: "dock",
     chords: [{ key: "return", label: "Enter" }],
@@ -452,6 +463,62 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     ],
     label: "Tab",
     description: "Cycle scope filter in shortcut help",
+    category: "Modals & Menus",
+  },
+  {
+    id: "queue.edit",
+    scope: "modal",
+    chords: [
+      { key: "e", label: "e" },
+      { key: "right", label: "→" },
+    ],
+    label: "e / → / Enter",
+    description: "Edit selected queued prompt in place",
+    category: "Modals & Menus",
+  },
+  {
+    id: "queue.moveUp",
+    scope: "modal",
+    chords: [
+      { key: "up", shift: true, label: "Shift+↑" },
+      { key: "k", shift: true, label: "K" },
+      { key: "[", label: "[" },
+    ],
+    label: "Shift+↑ / K / [",
+    description: "Move selected queued prompt up",
+    category: "Modals & Menus",
+  },
+  {
+    id: "queue.moveDown",
+    scope: "modal",
+    chords: [
+      { key: "down", shift: true, label: "Shift+↓" },
+      { key: "j", shift: true, label: "J" },
+      { key: "]", label: "]" },
+    ],
+    label: "Shift+↓ / J / ]",
+    description: "Move selected queued prompt down",
+    category: "Modals & Menus",
+  },
+  {
+    id: "queue.steer",
+    scope: "modal",
+    chords: [{ key: "s", label: "s" }],
+    label: "s / Alt+M",
+    description: "Send selected queued prompt as mid-turn steering",
+    category: "Modals & Menus",
+  },
+  {
+    id: "queue.delete",
+    scope: "modal",
+    chords: [
+      { key: "d", label: "d" },
+      { key: "backspace", label: "Backspace" },
+      { key: "delete", label: "Delete" },
+      { key: "delete", meta: true, label: "Alt+Delete" },
+    ],
+    label: "d / Backspace / Alt+Del",
+    description: "Delete selected queued prompt",
     category: "Modals & Menus",
   },
 
@@ -637,8 +704,13 @@ function normalizeControlLetter(input: string, key: ScopedKey): string {
 export function matchesKeyChord(input: string, key: ScopedKey, chord: KeyChord): boolean {
   if (Boolean(chord.ctrl) !== Boolean(key.ctrl)) return false;
   if (Boolean(chord.meta) !== Boolean(key.meta)) return false;
-  if (Boolean(chord.shift) !== Boolean(key.shift)) return false;
   const target = chord.key.toLowerCase();
+  const isUppercaseAlphaShift = Boolean(chord.shift)
+    && /^[a-z]$/.test(target)
+    && !key.ctrl
+    && !key.meta
+    && input === target.toUpperCase();
+  if (Boolean(chord.shift) !== Boolean(key.shift) && !isUppercaseAlphaShift) return false;
   if (target === "f1") return Boolean(key.f1 || key.fn === "f1");
   if (target === "f6") return Boolean(key.f6 || key.fn === "f6");
   if (/^f\d+$/.test(target)) return key.fn === target;

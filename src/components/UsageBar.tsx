@@ -171,6 +171,7 @@ export function UsageBar({
   display,
   activeRoute,
   marginTop = 0,
+  focused = false,
 }: {
   providers?: AgentUsage[];
   limits?: UsageLimits;
@@ -180,6 +181,7 @@ export function UsageBar({
   display?: UsageDisplayConfig;
   activeRoute?: Pick<Route, "agent" | "model">;
   marginTop?: number;
+  focused?: boolean;
 }) {
   const theme = useTheme();
   if (display?.mode === "off") return null;
@@ -198,7 +200,7 @@ export function UsageBar({
     : undefined;
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} width={width} marginTop={marginTop}>
+    <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.focus : theme.border} paddingX={1} width={width} marginTop={marginTop}>
       {blocks.map(block => (
         <GroupSection key={block.id} block={block} metrics={metrics} />
       ))}

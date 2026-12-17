@@ -21,7 +21,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     sessionStatuses, shells, lastInterruptAt, setSession,
     setResumeMenu, setConvoMenu, setPickerFocused, setPickerIndex, setDraft, setShowHeader,
     setLines, setApproval, setQuestion, setHistory, setStatus, setQueueVersion,
-    setOpenSessions, setShowConversationsTab, completionNotifier } = state;
+    setOpenSessions, setShowConversationsTab, completionNotifier, editingQueueItem, setEditingQueueItem, setCompactDockOpen } = state;
   const { add, addFor, renderSessionTurns } = transcript;
   const { promptQueue } = queue;
   const { sortedSessions, rememberSession } = conversations;
@@ -30,7 +30,14 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     switchingSession.current = true;
     const previousId = activeSessionId.current;
     let target = jobs.current.get(chosen.id)?.session ?? sessionRecords.current.get(chosen.id) ?? chosen;
-    if (previousId) sessionDrafts.current.set(previousId, draft);
+    if (previousId) {
+      sessionDrafts.current.set(
+        previousId,
+        editingQueueItem && editingQueueItem.sessionId === previousId ? editingQueueItem.originalDraft : draft,
+      );
+    }
+    if (editingQueueItem) setEditingQueueItem(undefined);
+    setCompactDockOpen(undefined);
     activeSessionId.current = target.id;
     try {
       if (!thisPaceIds.current.has(target.id) && !jobs.current.has(target.id)) {

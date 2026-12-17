@@ -36,7 +36,9 @@ function fixture(overrides: Partial<Options> = {}) {
     setMenuModel: vi.fn(), setResumeMenu: vi.fn(), setConvoMenu: vi.fn(),
     setSession: vi.fn(), setDraft: vi.fn(), setHistory: vi.fn(),
     setQueueMenu: vi.fn(), setQueueVersion: vi.fn(),
-    setPickerSearch: vi.fn(),
+    setPickerSearch: vi.fn(), setEditingQueueItem: vi.fn(),
+    setDockPanel: vi.fn(), setDockTaskIndex: vi.fn(), setDockQueueIndex: vi.fn(),
+    setCompactDockOpen: vi.fn(), onOpenQueueFromDock: vi.fn(), onOpenUsageFromDock: vi.fn(),
   };
   const options = {
     ...events, pickerFocused: false, pickerIndex: 0, openSessions: [session, second],
@@ -279,18 +281,61 @@ describe("application keyboard input", () => {
     expect(events.add).toHaveBeenCalledWith("error", expect.stringContaining(second.projectPath));
   });
 
-  it("queue menu edits only the active conversation's selected prompt", async () => {
-    const { options, events, queue, session, second } = fixture({ queueMenu: true, menuIndex: 1 });
+  it("queue menu loads only the active conversation's selected prompt for in-place editing without removing it", async () => {
+    const { options, events, queue, session, second } = fixture({ queueMenu: true, menuIndex: 1, draft: "unsent" });
     queue.add(session.id, "first"); queue.add(session.id, "edit me"); queue.add(second.id, "keep me");
+    const targetOpId = queue.operations(session.id)[1]!.id;
     const ui = await mount(options);
     await ui.key("", { rightArrow: true });
-    expect(queue.list(session.id)).toEqual(["first"]);
+    expect(queue.list(session.id)).toEqual(["first", "edit me"]);
     expect(queue.list(second.id)).toEqual(["keep me"]);
+    expect(events.setEditingQueueItem).toHaveBeenCalledWith({ sessionId: session.id, operationId: targetOpId, originalDraft: "unsent" });
     expect(events.setDraft).toHaveBeenCalledWith("edit me");
     expect(events.setQueueMenu).toHaveBeenCalledWith(false);
   });
 
-  it("queue menu supports editing with 'e' and reordering with K/J and Shift+Up/Down", async () => {
+  it("cancelling an in-place queue edit with Escape restores original draft and preserves queued operation", async () => {
+    const { options, events, queue, session } = fixture({ draft: "edit in progress" });
+    options.editingQueueItem = { sessionId: session.id, operationId: "op-1", originalDraft: "keep draft" };
+    queue.add(session.id, { id: "op-1", sessionId: session.id, text: "original queued", intent: "verify_plan", role: "verifier", createdAt: "now" });
+    const ui = await mount(options);
+    await ui.key("", { escape: true });
+    expect(events.setDraft).toHaveBeenCalledWith("keep draft");
+    expect(events.setEditingQueueItem).toHaveBeenCalledWith(undefined);
+    expect(queue.list(session.id)).toEqual(["original queued"]);
+  });
+
+  it("supports switching dock panels with Left/Right and opening Queue or Usage directly", async () => {
+    const { options, events } = fixture({
+      pickerFocused: true,
+      dockPanels: ["conversations", "tasks", "queue", "usage"],
+      dockPanel: "conversations",
+    });
+    const ui = await mount(options);
+    await ui.key("", { rightArrow: true });
+    expect(events.setDockPanel).toHaveBeenCalledWith("tasks");
+
+    const queueDock = fixture({
+      pickerFocused: true,
+      dockPanels: ["conversations", "tasks", "queue", "usage"],
+      dockPanel: "queue",
+      dockQueueIndex: 1,
+    });
+    const queueUi = await mount(queueDock.options);
+    await queueUi.key("", { return: true });
+    expect(queueDock.events.onOpenQueueFromDock).toHaveBeenCalledWith(1);
+
+    const usageDock = fixture({
+      pickerFocused: true,
+      dockPanels: ["conversations", "tasks", "queue", "usage"],
+      dockPanel: "usage",
+    });
+    const usageUi = await mount(usageDock.options);
+    await usageUi.key("", { return: true });
+    expect(usageDock.events.onOpenUsageFromDock).toHaveBeenCalledOnce();
+  });
+
+  it("queue menu supports editing with 'e' in place and reordering with K/J and Shift+Up/Down", async () => {
     const { options, events, queue, session } = fixture({ queueMenu: true, menuIndex: 1 });
     queue.add(session.id, "one");
     queue.add(session.id, "two");
@@ -304,6 +349,7 @@ describe("application keyboard input", () => {
     expect(queue.list(session.id)).toEqual(["two", "three", "one"]);
 
     await ui.key("e");
+    expect(queue.list(session.id)).toEqual(["two", "three", "one"]);
     expect(events.setDraft).toHaveBeenCalledWith("three");
     expect(events.setQueueMenu).toHaveBeenCalledWith(false);
   });

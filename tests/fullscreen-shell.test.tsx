@@ -298,21 +298,110 @@ describe("fullscreen shell and bounded viewport", () => {
     await vi.waitFor(() => expect(ui.text()).toContain("1/2"));
     expect(ui.text()).toContain("Implement adaptive dock");
 
-    // /dock hidden collapses dock and shows single recovery line
+    // /dock hidden collapses dock and shows single keyboard-recoverable line
     ui.stdout.writes.length = 0;
     await ui.submit("/dock hidden");
     await vi.waitFor(() => expect(ui.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ dockMode: "hidden" })));
-    await vi.waitFor(() => expect(ui.text()).toContain("Dock hidden · /dock [auto|right|bottom]"));
+    await vi.waitFor(() => expect(ui.text()).toContain("Dock hidden · Alt+D restore or /dock [auto|right|bottom]"));
 
-    // /dock bottom switches dock placement cleanly; below 16 rows renders compact header pills
+    // Alt+D restores dock immediately via keyboard and persists
+    ui.stdout.writes.length = 0;
+    ui.stdin.write("\x1bd");
+    await vi.waitFor(() => expect(ui.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ dockMode: "auto" })));
+
+    // /dock bottom switches dock placement cleanly; below 16 rows renders compact header pills & preserves permission mode
     await ui.submit("/dock bottom");
     await vi.waitFor(() => expect(ui.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ dockMode: "bottom" })));
     ui.stdout.writes.length = 0;
     ui.stdout.rows = 14;
     ui.stdout.emit("resize");
     await vi.waitFor(() => expect(ui.text()).toContain("▸ Tasks (1/2)"));
+    expect(ui.text()).toContain("Request Approval");
 
     expect(ui.getState().session?.id).toBe(sessionId);
+  });
+
+  it("avoids duplicate ConversationPickers when dock focuses, allows /dock & Alt+D while busy, and edits queued operations in place", async () => {
+    const sessionA = newSession("/test-project", "manual");
+    sessionA.title = "Active Alpha";
+    const sessionB = newSession("/test-project", "manual");
+    sessionB.title = "Second Beta";
+    const ui = await mountFullscreen({ columns: 120, rows: 30 }, [sessionA, sessionB]);
+    const state = ui.getState();
+    const activeId = state.session!.id;
+
+    // Focus dock via F6 -> F6 -> single ConversationPicker rendered in right dock (not duplicated below composer)
+    ui.stdout.writes.length = 0;
+    ui.stdin.write("\x1b[17~"); // transcript
+    await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
+    ui.stdin.write("\x1b[17~"); // dock
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
+    await ui.instance.waitUntilRenderFlush();
+    const latestNonEmpty = ui.stdout.writes.map(w => stripVTControlCharacters(w)).filter(s => s.includes("Conversations")).at(-1) ?? "";
+    expect(latestNonEmpty.match(/This pace \(/g)).toHaveLength(1);
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(false));
+
+    // Simulate active turn -> /dock bottom AND Alt+D still work without queueing as prompt
+    state.jobs.current.set(activeId, {
+      session: state.session!,
+      controller: new AbortController(),
+      prompt: "active work",
+    });
+    await ui.submit("/dock bottom");
+    await vi.waitFor(() => expect(ui.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ dockMode: "bottom" })));
+    ui.stdin.write("\x1bd");
+    await vi.waitFor(() => expect(ui.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ dockMode: "hidden" })));
+
+    // Safe in-place queue edit with duplicate prompts and verify_plan intent preservation
+    let persisted = structuredClone(sessionA);
+    vi.spyOn(PaceStore.prototype, "update").mockImplementation(async (_identity, mutate) => {
+      const next = structuredClone(persisted);
+      await mutate(next);
+      persisted = next;
+      return next;
+    });
+    await ui.submit("duplicate prompt");
+    await ui.submit("/verify");
+    await ui.submit("duplicate prompt");
+    await vi.waitFor(() => expect(persisted.queuedPrompts).toHaveLength(3));
+    const originalIds = (persisted.queuedPrompts ?? []).map(item => (typeof item === "string" ? item : item.id));
+    expect(persisted.queuedPrompts?.[1]).toMatchObject({ text: "/verify", intent: "verify_plan", role: "verifier" });
+
+    // Edit second queued item (/verify) then cancel with Esc -> unchanged
+    state.setQueueMenu(true);
+    await vi.waitFor(() => expect(ui.getState().queueMenu).toBe(true));
+    ui.stdin.write("\x1b[B");
+    await ui.instance.waitUntilRenderFlush();
+    ui.stdin.write("e");
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem?.operationId).toBe(originalIds[1]));
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem).toBeUndefined());
+    await ui.instance.waitUntilRenderFlush();
+    expect(persisted.queuedPrompts?.map(item => (typeof item === "string" ? item : item.text))).toEqual([
+      "duplicate prompt",
+      "/verify",
+      "duplicate prompt",
+    ]);
+
+    // Edit /verify in place and confirm -> keeps id, intent, role, and position between duplicates
+    state.setQueueMenu(true);
+    await vi.waitFor(() => expect(ui.getState().queueMenu).toBe(true));
+    ui.stdin.write("e");
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem?.operationId).toBe(originalIds[1]));
+    expect(ui.getState().draft).toBe("/verify");
+    await ui.submit(" focus on dock");
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem).toBeUndefined());
+    await vi.waitFor(() => expect(persisted.queuedPrompts?.[1]).toMatchObject({
+      id: originalIds[1],
+      text: "/verify focus on dock",
+      intent: "verify_plan",
+      role: "verifier",
+    }));
+    expect(persisted.queuedPrompts).toHaveLength(3);
+    expect(persisted.queuedPrompts?.map(item => (typeof item === "string" ? item : item.id))).toEqual(originalIds);
+
+    state.jobs.current.delete(activeId);
   });
 
   it("slices large transcripts (500 turns / 2500 activity blocks) rapidly", () => {

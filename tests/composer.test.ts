@@ -564,3 +564,23 @@ it("removes the old file commands from registration, completion and highlighting
     expect(commandRanges(command, commands)).toEqual([]);
   }
 });
+
+it("always shows current permission mode including Full Access in compact short-terminal frames", async () => {
+  const { ComposerFrame } = await import("../src/components/ComposerFrame.js");
+  const { newSession } = await import("../src/core/sessions.js");
+  const session = newSession(process.cwd(), "manual");
+  const compactFull = renderToString(
+    React.createElement(ComposerFrame, {
+      width: 60,
+      compact: true,
+      session,
+      shellMode: false,
+      approvalMode: "full-access",
+      editingQueueLabel: "Editing queued #1 in place · Enter saves · Esc cancels",
+      children: React.createElement(Text, null, "INPUT"),
+    }),
+    { columns: 60 },
+  );
+  expect(compactFull).toContain("Full Access");
+  expect(compactFull).toContain("Editing queued #1 in place");
+});

@@ -8,10 +8,16 @@ import { useTheme } from "../shared/colors.js";
 import { TasksDockCard } from "../ui/features/TasksDockCard.js";
 import type { PlanTaskSummary } from "../ui/features/live-tasks.js";
 
+export type DockPanelKind = "conversations" | "tasks" | "queue" | "usage";
+
 export type BottomPanelProps = {
   width: number;
   height: number;
   compact?: boolean;
+  dockFocused?: boolean;
+  activeDockPanel?: DockPanelKind;
+  dockTaskIndex?: number;
+  dockQueueIndex?: number;
   conversations?: {
     choices: ConversationChoice[];
     activeId?: string;
@@ -34,10 +40,95 @@ export type BottomPanelProps = {
 export { TWO_COLUMN_MIN_WIDTH, THREE_COLUMN_MIN_WIDTH } from "./layout.js";
 import { terminalLayout } from "./layout.js";
 
+export function availableDockPanels({
+  showConversations,
+  hasConversationsData,
+  tasksCount,
+  queuedCount,
+  usageDisplay,
+}: {
+  showConversations: boolean;
+  hasConversationsData: boolean;
+  tasksCount: number;
+  queuedCount: number;
+  usageDisplay?: UsageDisplayConfig;
+}): DockPanelKind[] {
+  const panels: DockPanelKind[] = [];
+  if (showConversations && hasConversationsData) panels.push("conversations");
+  if (tasksCount > 0) panels.push("tasks");
+  if (queuedCount > 0) panels.push("queue");
+  if (usageDisplay?.mode !== "off") panels.push("usage");
+  return panels;
+}
+
+export function estimateBottomPanelRows({
+  width,
+  height,
+  compact,
+  placement,
+  panels,
+  conversationCount,
+  tasksCount,
+  queuedCount,
+  usageProvidersCount,
+  usageDisplay,
+  pendingInteraction,
+}: {
+  width: number;
+  height: number;
+  compact: boolean;
+  placement: "right" | "bottom" | "hidden";
+  panels: readonly DockPanelKind[];
+  conversationCount: number;
+  tasksCount: number;
+  queuedCount: number;
+  usageProvidersCount: number;
+  usageDisplay?: UsageDisplayConfig;
+  pendingInteraction: boolean;
+}): number {
+  if (placement === "right" || !panels.length) return 0;
+  if (placement === "hidden" || compact) return 1;
+  const layout = terminalLayout(width, height);
+  const queuedItems = layout.short ? 2 : 4;
+  const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.min(8, Math.floor((height - 12) / 3)));
+  const panelHeight = (panel: DockPanelKind): number => {
+    switch (panel) {
+      case "conversations":
+        return 4 + Math.max(1, Math.min(conversationItems, Math.max(1, conversationCount)));
+      case "tasks":
+        return 3 + Math.min(queuedItems, tasksCount) + (tasksCount > queuedItems ? 1 : 0);
+      case "queue":
+        return 3 + Math.min(queuedItems, queuedCount) + (queuedCount > queuedItems ? 1 : 0);
+      case "usage": {
+        const bars = Math.min(usageDisplay?.maxBars ?? 2, height < 22 ? 2 : 3);
+        return 3 + Math.max(1, Math.min(4, Math.max(1, usageProvidersCount) * Math.max(1, bars - 1)));
+      }
+    }
+  };
+  const heights = panels.map(panelHeight);
+  if (panels.length === 1) return 1 + heights[0]!;
+  if (panels.length === 2) {
+    return 1 + (layout.columns >= 2 ? Math.max(heights[0]!, heights[1]!) : heights[0]! + heights[1]!);
+  }
+  if (layout.columns >= 3 && panels.length === 3) {
+    return 1 + Math.max(...heights);
+  }
+  if (layout.columns >= 2) {
+    const row1 = Math.max(heights[0]!, heights[1]!);
+    const row2 = panels.length === 4 ? Math.max(heights[2]!, heights[3]!) : heights[2]!;
+    return 1 + row1 + row2;
+  }
+  return 1 + heights.reduce((sum, h) => sum + h, 0);
+}
+
 export function BottomPanel({
   width,
   height,
   compact = false,
+  dockFocused = false,
+  activeDockPanel = "conversations",
+  dockTaskIndex = 0,
+  dockQueueIndex = 0,
   conversations,
   showConversations,
   tasksSummary,
@@ -52,34 +143,45 @@ export function BottomPanel({
   const theme = useTheme();
   const layout = terminalLayout(width, height);
   const hasConversations = showConversations ?? (!!conversations && (conversations.choices.length > 1 || conversations.focused));
-  const hasTasks = !!tasksSummary?.items.length;
-  const hasQueued = queuedPrompts.length > 0;
-  const showUsage = usageDisplay?.mode !== "off";
   const queuedItems = layout.short ? 2 : 4;
   // Reserve space for composer, status, panel borders and section headers.
   const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.min(8, Math.floor((height - 12) / 3)));
 
-  const panels: ("conversations" | "tasks" | "queued" | "usage")[] = [];
-  if (hasConversations && conversations) panels.push("conversations");
-  if (hasTasks) panels.push("tasks");
-  if (hasQueued) panels.push("queued");
-  if (showUsage) panels.push("usage");
+  const panels = availableDockPanels({
+    showConversations: hasConversations,
+    hasConversationsData: !!conversations,
+    tasksCount: tasksSummary?.items.length ?? 0,
+    queuedCount: queuedPrompts.length,
+    usageDisplay,
+  });
   if (!panels.length) return null;
 
+  const focusedPanel = dockFocused ? (panels.includes(activeDockPanel) ? activeDockPanel : panels[0]) : undefined;
+
   if (compact) {
-    const pills: string[] = [];
-    if (hasConversations && conversations) pills.push(`▸ Conversations (${conversations.choices.length})`);
-    if (hasTasks && tasksSummary) pills.push(`▸ Tasks (${tasksSummary.doneCount}/${tasksSummary.totalCount})`);
-    if (hasQueued) pills.push(`▸ Queue (${queuedPrompts.length})`);
-    if (showUsage) pills.push("▸ Usage");
+    const pills: { kind: DockPanelKind; text: string }[] = [];
+    if (panels.includes("conversations") && conversations) pills.push({ kind: "conversations", text: `▸ Conversations (${conversations.choices.length})` });
+    if (panels.includes("tasks") && tasksSummary) pills.push({ kind: "tasks", text: `▸ Tasks (${tasksSummary.doneCount}/${tasksSummary.totalCount})` });
+    if (panels.includes("queue")) pills.push({ kind: "queue", text: `▸ Queue (${queuedPrompts.length})` });
+    if (panels.includes("usage")) pills.push({ kind: "usage", text: "▸ Usage" });
     return (
-      <Text color={theme.dim} wrap="truncate">
-        {pills.join("   ")}
-      </Text>
+      <Box justifyContent="space-between" width={width} gap={1}>
+        <Box gap={2} flexShrink={1}>
+          {pills.map(pill => {
+            const active = focusedPanel === pill.kind;
+            return (
+              <Text key={pill.kind} color={active ? theme.focus : theme.dim} bold={active} wrap="truncate">
+                {active ? `[${pill.text}]` : pill.text}
+              </Text>
+            );
+          })}
+        </Box>
+        {dockFocused ? <Box flexShrink={0}><Text color={theme.dim}>←→ switch · Enter open · Esc</Text></Box> : null}
+      </Box>
     );
   }
 
-  const renderPanel = (type: "conversations" | "tasks" | "queued" | "usage", panelWidth: number) => {
+  const renderPanel = (type: DockPanelKind, panelWidth: number) => {
     switch (type) {
       case "conversations":
         return conversations ? (
@@ -88,7 +190,7 @@ export function BottomPanel({
             choices={conversations.choices}
             activeId={conversations.activeId}
             selectedIndex={conversations.selectedIndex}
-            focused={conversations.focused}
+            focused={conversations.focused && focusedPanel === "conversations"}
             missingProjectPaths={conversations.missingProjectPaths}
             searchQuery={conversations.searchQuery}
             width={panelWidth}
@@ -96,14 +198,25 @@ export function BottomPanel({
           />
         ) : null;
       case "tasks":
-        return <TasksDockCard key="tasks" summary={tasksSummary} width={panelWidth} maxItems={queuedItems} />;
-      case "queued":
+        return (
+          <TasksDockCard
+            key="tasks"
+            summary={tasksSummary}
+            width={panelWidth}
+            maxItems={queuedItems}
+            focused={focusedPanel === "tasks"}
+            selectedIndex={dockTaskIndex}
+          />
+        );
+      case "queue":
         return (
           <QueuedMessages
             key="queued"
             prompts={queuedPrompts}
             width={panelWidth}
             maxItems={queuedItems}
+            focused={focusedPanel === "queue"}
+            selectedIndex={dockQueueIndex}
           />
         );
       case "usage":
@@ -117,6 +230,7 @@ export function BottomPanel({
             height={height}
             display={usageDisplay}
             activeRoute={activeRoute}
+            focused={focusedPanel === "usage"}
           />
         );
     }

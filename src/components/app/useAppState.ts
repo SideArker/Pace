@@ -13,6 +13,7 @@ import type { RunningShell, ShellDirectory } from "../shell-runner.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { CompletionNotifier } from "../../core/completion-events.js";
+import type { DockPanelKind } from "../BottomPanel.js";
 
 export function useAppState(uiMode: UiMode = "inline") {
   const inputConsumed = useRef(false);
@@ -101,6 +102,11 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [inlineDetailsOpen, setInlineDetailsOpen] = useState(false);
   const [liveStatusExpanded, setLiveStatusExpanded] = useState(false);
   const [liveStatusTaskIndex, setLiveStatusTaskIndex] = useState(0);
+  const [dockPanel, setDockPanel] = useState<DockPanelKind>("conversations");
+  const [dockTaskIndex, setDockTaskIndex] = useState(0);
+  const [dockQueueIndex, setDockQueueIndex] = useState(0);
+  const [compactDockOpen, setCompactDockOpen] = useState<DockPanelKind | undefined>(undefined);
+  const [editingQueueItem, setEditingQueueItem] = useState<{ sessionId: string; operationId: string; originalDraft: string } | undefined>(undefined);
   const [transcriptFocused, setTranscriptFocused] = useState(false);
   const [liveNotice, setLiveNotice] = useState<TransientNotice | undefined>(undefined);
   const notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -143,7 +149,9 @@ export function useAppState(uiMode: UiMode = "inline") {
     unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,
-    inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, liveStatusTaskIndex, setLiveStatusTaskIndex, transcriptFocused, setTranscriptFocused,
+    inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, liveStatusTaskIndex, setLiveStatusTaskIndex,
+    dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
+    compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem, transcriptFocused, setTranscriptFocused,
     liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,
     composerCursorRef,
   };
