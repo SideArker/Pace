@@ -18,6 +18,7 @@ const SCOPE_FILTERS: readonly (KeybindingScope | "all")[] = [
   "all",
   "global",
   "composer",
+  "transcript",
   "dock",
   "review",
   "modal",

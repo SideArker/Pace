@@ -6,6 +6,7 @@ export const commands = [
   "/execute",
   "/verify",
   "/theme",
+  "/ui",
   "/usage",
   "/models",
   "/agents",
@@ -41,6 +42,7 @@ export const isRegisteredCommand = (input: string, skillNames: readonly string[]
 };
 export const commandArguments: Record<string, string> = {
   "/theme": `[${COLOR_SCHEMES.join("|")}]`,
+  "/ui": "[fullscreen|inline]",
   "/usage": "[smart|pinned|off|refresh]",
   "/artifacts": "[view <id>|open <id>|folder]",
   "/plan": "[view|prompt|file]",
@@ -60,6 +62,7 @@ export const skillArguments = (skillName: string): string => {
 };
 export const commandDescriptions: Record<string, string> = {
   "/theme": "Preview themes with a diff and conversation, then save",
+  "/ui": "Set default interactive terminal UI mode (fullscreen or inline)",
   "/usage": "Inspect quotas and choose which usage bars appear in the dock",
   "/plan": "Start/toggle planning, view saved plan (/plan view), or load plan file",
   "/execute": "Execute a conversation artifact ID or plan file in a fresh session",

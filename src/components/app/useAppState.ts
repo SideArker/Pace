@@ -1,17 +1,19 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Progress } from "../../core/agent.js";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
 import type { McpSessionAttachment } from "../../core/mcp/types.js";
-import type { Config, OperationIntent, QueuedOperation, Session } from "../../shared/types.js";
+import type { Config, OperationIntent, QueuedOperation, Session, UiMode } from "../../shared/types.js";
 import type { Skill } from "../../core/system/skills.js";
 import type { RemoteHost } from "../../remote/server.js";
 import type { RunningProcess } from "../RunningProcesses.js";
 import type { PendingApproval, PendingQuestion, TurnJob } from "../turn-runner.js";
 import type { Line } from "../Transcript.js";
 import type { RunningShell, ShellDirectory } from "../shell-runner.js";
+import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
+import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 
-export function useAppState() {
+export function useAppState(uiMode: UiMode = "inline") {
   const inputConsumed = useRef(false);
   const inputForeground = useRef<ReturnType<typeof import("../foreground-panel.js").foregroundPanel>>("passive");
   const [config, setConfig] = useState<Config>();
@@ -95,10 +97,27 @@ export function useAppState() {
   const busy = !!session && runningIds.includes(session.id);
   const [showConversationsTab, setShowConversationsTab] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [inlineDetailsOpen, setInlineDetailsOpen] = useState(false);
+  const [transcriptFocused, setTranscriptFocused] = useState(false);
+  const [liveNotice, setLiveNotice] = useState<TransientNotice | undefined>(undefined);
+  const notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const nextNoticeId = useRef(1);
+  const notify = (severity: TransientNotice["severity"], text: string, sessionId?: string) => {
+    if (notifyTimer.current) clearTimeout(notifyTimer.current);
+    const id = nextNoticeId.current++;
+    setLiveNotice({ id, severity, text, sessionId });
+    notifyTimer.current = setTimeout(() => {
+      setLiveNotice(prev => (prev?.id === id ? undefined : prev));
+    }, 5000);
+  };
+  useEffect(() => () => { if (notifyTimer.current) clearTimeout(notifyTimer.current); }, []);
+  const sessionViewports = useRef(new Map<string, TranscriptViewportState>());
+  const [, setViewportRevision] = useState(0);
+  const systemDedupeKeys = useRef(new Map<string, Set<string>>());
   const composerCursorRef = useRef(0);
 
   return {
-    inputConsumed, inputForeground, config, setConfig, latestConfig, skills, setSkills,
+    uiMode, inputConsumed, inputForeground, config, setConfig, latestConfig, skills, setSkills,
     session, setSession, sessionRef, sessionRecords, openSessions,
     setOpenSessions, thisPaceIds, pickerFocused, setPickerFocused, pickerIndex,
     setPickerIndex, pickerSearch, setPickerSearch, lines, setLines,
@@ -119,7 +138,10 @@ export function useAppState() {
     sessionLines, hydratedTranscripts, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
     unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
-    showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen, composerCursorRef,
+    showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,
+    inlineDetailsOpen, setInlineDetailsOpen, transcriptFocused, setTranscriptFocused,
+    liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys,
+    composerCursorRef,
   };
 }
 

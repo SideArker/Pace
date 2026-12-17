@@ -3,6 +3,8 @@ import type { Config, Session, Route } from "../../shared/types.js";
 import { workflowStages, type useModelRouting } from "./useModelRouting.js";
 import type { Line } from "../Transcript.js";
 
+import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
+
 type RoutingOptions = Pick<ReturnType<typeof useModelRouting>,
   "enabledModels" | "availableWorkflows" | "saveRouting" | "saveWorkflow" |
   "setWorkflowOnly" | "setManualWizard" | "setManualMenu" | "setMenuIndex"
@@ -10,16 +12,21 @@ type RoutingOptions = Pick<ReturnType<typeof useModelRouting>,
   config: Config;
   session: Session;
   add: (role: Line["role"], text: string) => void;
+  notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
 };
 
 export async function configureRouting(command: string, parts: string[], {
-  config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add
+  config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add, notify,
 }: RoutingOptions) {
+  const showConfirmation = (severity: TransientNotice["severity"], text: string) => {
+    if (notify) notify(severity, text, session.id);
+    else add("info", text);
+  };
   if (command === "/auto") {
     // Auto selection uses the enabled model list in the orchestrator.
     try {
       await saveRouting(session, "auto");
-      add("info", "Auto routing enabled for the next turn.");
+      showConfirmation("info", "Auto routing enabled for the next turn.");
     } catch (error) {
       add("error", `Could not save routing mode: ${String(error)}`);
     }
@@ -39,7 +46,7 @@ export async function configureRouting(command: string, parts: string[], {
     if (requested === "auto" || requested === "vex") {
       try {
         await saveRouting(session, "auto");
-        add("info", "Workflow choice delegated to Vex.");
+        showConfirmation("info", "Workflow choice delegated to Vex.");
       } catch (error) { add("error", `Could not save routing mode: ${String(error)}`); }
       return;
     }
@@ -67,7 +74,7 @@ export async function configureRouting(command: string, parts: string[], {
     if (parts[0] === "off" || parts[0] === "auto") {
       try {
         await saveRouting(session, "auto");
-        add("info", "Auto routing enabled for the next turn.");
+        showConfirmation("info", "Auto routing enabled for the next turn.");
       } catch (error) {
         add("error", `Could not save routing mode: ${String(error)}`);
       }
@@ -100,7 +107,7 @@ export async function configureRouting(command: string, parts: string[], {
     }
     try {
       await saveRouting(session, { agent: matched.agent, backend: matched.backend, model: matched.model, effort });
-      add("info", `Manual routing enabled: ${modelLabel({ ...matched, effort })}.`);
+      showConfirmation("success", `Manual routing enabled: ${modelLabel({ ...matched, effort })}.`);
     } catch (error) {
       add("error", `Could not save manual route: ${String(error)}`);
     }

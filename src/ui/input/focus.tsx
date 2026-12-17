@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useId, useMemo, useRef, us
 import { useInput, useStdin } from "ink";
 import { parseRawFunctionKey, type KeybindingScope, type ScopedKey } from "./keybindings.js";
 
-export type FocusRegion = "composer" | "dock" | "review" | "modal" | "manager" | "setup";
+export type FocusRegion = "composer" | "transcript" | "dock" | "review" | "modal" | "manager" | "setup";
 
 export type ScopedInputHandler = (input: string, key: ScopedKey) => boolean | void;
 
@@ -51,7 +51,7 @@ const SCOPE_DEFAULT_PRIORITY: Record<KeybindingScope, number> = {
   review: 45,
   dock: 42,
   composer: 40,
-  transcript: 30,
+  transcript: 38,
 };
 
 const FocusActionsContext = createContext<FocusActionsValue | undefined>(undefined);

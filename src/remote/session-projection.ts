@@ -45,7 +45,10 @@ export function workflowProjection(session: Session): Workflow | undefined {
 }
 
 export function sessionTitle(session: Session, activePrompt?: string): string | undefined {
-  for (const candidate of [session.title, session.turns[0]?.displayPrompt, session.turns[0]?.prompt, activePrompt]) {
+  const acpTitle =
+    (session.threadId ? session.acpSessions?.[session.threadId]?.info?.title : undefined) ??
+    Object.values(session.acpSessions ?? {}).find(state => typeof state.info?.title === "string" && state.info.title.trim())?.info?.title;
+  for (const candidate of [session.title, acpTitle, session.turns[0]?.displayPrompt, session.turns[0]?.prompt, activePrompt]) {
     const title = candidate?.trimStart().slice(0, 240).replace(/\s+/g, " ").trim().slice(0, 120);
     if (title) return title;
   }
@@ -61,8 +64,18 @@ function activitySources(session: Session, live: ActivityEntry[] = []): Activity
   const add = (id: string, at: string, read: () => Omit<ActivityEntry, "id" | "at">) => sources.push({ id, at, read: () => ({ id, at, ...read() }) });
   const attempts = new Set((session.attempts ?? []).map(item => item.id));
   const activeTurns = new Set(session.turns.map(turn => turn.at));
-  const addEntry = (entry: import("../shared/types.js").PublicEntry) => add(`public:${entry.id}`, entry.at, () => ({ kind: entry.kind === 'message' || entry.kind === 'question' ? 'answer' : 'activity', title: entry.kind === 'message' ? 'Agent response' : entry.text.split('\n')[0] || entry.kind,
-    text: entry.activity?.detail ?? entry.text, role: entry.role, attemptId: entry.attemptId, status: entry.streaming ? 'running' : 'completed' }));
+  const seenDedupeKeys = new Set<string>();
+  const addEntry = (entry: import("../shared/types.js").PublicEntry) => {
+    if (entry.kind === "system") {
+      if (entry.durability === "transient") return;
+      if (entry.dedupeKey) {
+        if (seenDedupeKeys.has(entry.dedupeKey)) return;
+        seenDedupeKeys.add(entry.dedupeKey);
+      }
+    }
+    add(`public:${entry.id}`, entry.at, () => ({ kind: entry.kind === 'message' || entry.kind === 'question' ? 'answer' : 'activity', title: entry.kind === 'message' ? 'Agent response' : entry.text.split('\n')[0] || entry.kind,
+      text: entry.activity?.detail ?? entry.text, role: entry.role, attemptId: entry.attemptId, status: entry.streaming ? 'running' : 'completed' }));
+  };
   for (const attempt of session.attempts ?? []) {
     if (attempt.publicInactive || attempt.publicTurnAt || attempt.publicTranscript) continue;
     const context = { attemptId: attempt.id, role: attempt.role, route: wireRoute(attempt.route) };

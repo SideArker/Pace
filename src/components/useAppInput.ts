@@ -84,7 +84,9 @@ export function useAppInput(options: {
   onOpenPlanReader?: () => void;
   onApplyVerification?: () => void;
   onToggleHelp?: () => void;
+  onOpenInlineDetails?: () => void;
   onCycleFocus?: () => boolean;
+  inlineMode?: boolean;
   diffOpen?: boolean;
   modalOpen?: boolean;
   pickerSearch?: string;
@@ -168,8 +170,13 @@ export function useAppInput(options: {
       return true;
     }
     if (["question", "approval", "picker", "resume"].includes(foreground) && matchesKeybinding("transcript.toggleOutputs", input, key)) return true;
+    if (matchesKeybinding("transcript.toggleDetails", input, key)) {
+      consumePanelInput(options.inputConsumed);
+      options.onOpenInlineDetails?.();
+      return true;
+    }
     if (matchesKeybinding("transcript.toggleOutputs", input, key)) {
-      redrawTranscript();
+      if (options.inlineMode !== false) redrawTranscript();
       setOutputsExpanded(value => !value);
       return true;
     }

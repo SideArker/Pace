@@ -1,13 +1,20 @@
 import { publicText } from "../../core/public-transcript.js";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { Progress } from "../../core/agent.js";
-import type { Session } from "../../shared/types.js";
+import type { NoticeDurability, Session, SystemNoticeIntent } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
 import { artifactLabel } from "../../core/system/artifacts.js";
 import { linesFromSession } from "../session-transcript.js";
 import { formatCommandActivity } from "../shell-runner.js";
 import { updateProcesses, type RunningProcess } from "../RunningProcesses.js";
 import { settleTurnActivities, type Line } from "../Transcript.js";
+import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
+
+export type AddLineOptions = Pick<Line, "sourceId" | "streaming" | "content"> & {
+  durability?: NoticeDurability;
+  intent?: SystemNoticeIntent;
+  dedupeKey?: string;
+};
 
 type TranscriptOptions = {
   store: PaceStore;
@@ -15,24 +22,41 @@ type TranscriptOptions = {
   activeSessionId: RefObject<string | undefined>;
   sessionLines: RefObject<Map<string, Line[]>>;
   hydratedTranscripts?: RefObject<Set<string>>;
+  systemDedupeKeys?: RefObject<Map<string, Set<string>>>;
   preSessionLines: RefObject<Line[]>;
   lastReasoningTokens: RefObject<Map<string, number>>;
   setLines: Dispatch<SetStateAction<Line[]>>;
   setProcesses: Dispatch<SetStateAction<RunningProcess[]>>;
+  notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
 };
 
 export function createTranscriptActions({
-  store, nextId, activeSessionId, sessionLines, hydratedTranscripts, preSessionLines, lastReasoningTokens, setLines, setProcesses
+  store, nextId, activeSessionId, sessionLines, hydratedTranscripts, systemDedupeKeys, preSessionLines, lastReasoningTokens, setLines, setProcesses, notify,
 }: TranscriptOptions) {
   const hydrated = hydratedTranscripts?.current ?? new Set<string>();
-  const addFor = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content">) => {
+  const addFor = (sessionId: string, role: Line["role"], text: string, options?: AddLineOptions) => {
     text = publicText({ id: sessionId }, text);
+    if (role === "system" && options?.durability === "transient") {
+      notify?.("info", text, sessionId);
+      return;
+    }
+    if (role === "system" && options?.dedupeKey) {
+      let seen = systemDedupeKeys?.current.get(sessionId);
+      if (!seen) {
+        seen = new Set<string>();
+        systemDedupeKeys?.current.set(sessionId, seen);
+      }
+      if (seen.has(options.dedupeKey)) return;
+      seen.add(options.dedupeKey);
+    }
     const old = sessionLines.current.get(sessionId) ?? [];
     const index = options?.sourceId ? old.findIndex(line => line.sourceId === options.sourceId) : -1;
-    const updated: Line[] = index >= 0 ? old.map((line, at) => at === index ? { ...line, text, ...options } : line) : [...old, {
+    const noticeProps = options?.dedupeKey ? { noticeKey: options.dedupeKey } : {};
+    const updated: Line[] = index >= 0 ? old.map((line, at) => at === index ? { ...line, text, ...options, ...noticeProps } : line) : [...old, {
       id: nextId.current++, role, text,
       spaceBefore: role === "you" && old.length > 0,
       ...options,
+      ...noticeProps,
     }];
     sessionLines.current.set(sessionId, updated);
     if (activeSessionId.current === sessionId) setLines(updated);

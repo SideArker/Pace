@@ -6,6 +6,7 @@ import { artifactDirectory, artifactPath, savePlanArtifact } from "../../core/sy
 import { preparePlanExecution, operation } from "../../core/operations.js";
 import { tryReadPlanFile, verifyPlanPrompt } from "../../core/orchestrator-helpers.js";
 import type { PromptQueue } from "../../core/prompt-queue.js";
+import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import type { createTurnRunner, TurnJob } from "../turn-runner.js";
 import type { Line } from "../Transcript.js";
 
@@ -27,14 +28,19 @@ type PlanningOptions = {
   rememberSession: (session: Session) => void;
   showFreshSession: (session: Session, status: string) => void;
   add: (role: Line["role"], text: string) => void;
+  notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
   setSession: Setter<Session | undefined>;
   setLines: Setter<Line[]>;
   setQueueVersion: Setter<number>;
 };
 
 export function createPlanningActions({
-  session, config, store, project, thisPaceIds, switchingSession, activeSessionId, sessionDrafts, sessionLines, runTurnRef, jobs, promptQueue, onClear, rememberSession, showFreshSession, add, setSession, setLines, setQueueVersion
+  session, config, store, project, thisPaceIds, switchingSession, activeSessionId, sessionDrafts, sessionLines, runTurnRef, jobs, promptQueue, onClear, rememberSession, showFreshSession, add, notify, setSession, setLines, setQueueVersion
 }: PlanningOptions) {
+  const showModeNotice = (severity: TransientNotice["severity"], text: string) => {
+    if (notify) notify(severity, text, session?.id);
+    else add("info", text);
+  };
   const startOrTogglePlanning = async (promptText?: string) => {
     if (!session) return;
     const planFile = promptText ? tryReadPlanFile(promptText.replace(/^load\s+/i, ""), session.projectPath) : undefined;
@@ -67,7 +73,7 @@ export function createPlanningActions({
         await store.saveChanges(updated);
         setSession(updated);
         rememberSession(updated);
-        add("info", "◈ Planning mode disabled. The next turn can work in the project workspace.");
+        showModeNotice("info", "◈ Planning mode disabled. The next turn can work in the project workspace.");
       } catch (error) {
         add("error", `Could not update session mode: ${String(error)}`);
       }
@@ -105,7 +111,7 @@ export function createPlanningActions({
           add("info", `◈ Loaded plan from ${basename(planPath)} (${loadedPlan.split("\n").length} lines). Project files remain read-only; use /verify or /execute.`);
           add("codex", `Plan: ${artifactPath(store, updated, updated.planArtifact!)}. Full content is available to /verify and /execute.`);
         } else {
-          add("info", "◈ Planning mode active (purple plan). Explore and draft a plan in conversation artifacts.");
+          showModeNotice("info", "◈ Planning mode active (purple plan). Explore and draft a plan in conversation artifacts.");
           if (promptText && config) void runTurnRef.current?.(promptText, updated, config);
         }
       } catch (error) {

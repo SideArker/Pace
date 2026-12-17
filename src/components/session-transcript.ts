@@ -19,8 +19,25 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
 } {
   targetSession = publicSnapshot(targetSession, targetSession);
   const lines: Line[] = [];
-  const appendEntry = (entry: PublicEntry) => lines.push({ id: id++, role: entry.kind === 'user' ? 'you' : entry.kind === 'message' ? 'codex' : entry.kind === 'activity' ? 'activity' : entry.kind, text: entry.text,
-    sourceId: entry.id, content: entry.content, spaceBefore: false, ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}) });
+  const seenDedupeKeys = new Set<string>();
+  const appendEntry = (entry: PublicEntry) => {
+    if (entry.kind === "system") {
+      if (entry.durability === "transient") return;
+      if (entry.dedupeKey) {
+        if (seenDedupeKeys.has(entry.dedupeKey)) return;
+        seenDedupeKeys.add(entry.dedupeKey);
+      }
+    }
+    lines.push({
+      id: id++,
+      role: entry.kind === 'user' ? 'you' : entry.kind === 'message' ? 'codex' : entry.kind === 'activity' ? 'activity' : entry.kind,
+      text: entry.text,
+      sourceId: entry.id,
+      content: entry.content,
+      spaceBefore: false,
+      ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}),
+    });
+  };
   let id = firstId;
   if (targetSession.executionSource) lines.push({ id: id++, role: "plan", text: targetSession.executionSource.plan, spaceBefore: false });
   for (const turn of targetSession.turns) {

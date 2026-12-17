@@ -3,7 +3,8 @@ import { useRef } from "react";
 import { useApp } from "ink";
 import type { AgentUsage } from "../../integrations/usage.js";
 import type { ColorScheme } from "../../shared/colors.js";
-import type { UsageDisplayConfig } from "../../shared/types.js";
+import type { UiMode, UsageDisplayConfig } from "../../shared/types.js";
+import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import { artifactPath } from "../../core/system/artifacts.js";
 import { useAppState } from "./useAppState.js";
 import { useTerminalDimensions } from "./useTerminalDimensions.js";
@@ -26,9 +27,10 @@ import { createSubmit } from "./submit.js";
 import { useDeferredTurns } from "./useDeferredTurns.js";
 import { store, project } from "./runtime.js";
 
-export function useAppController(onClear: () => void) {
+export function useAppController(onClear: () => void, uiMode: UiMode = "inline") {
   const { exit } = useApp();
-  const state = useAppState();
+  const modeClear = uiMode === "inline" ? onClear : () => {};
+  const state = useAppState(uiMode);
   const saveTheme = async (scheme: ColorScheme) => {
     const updated = { ...state.latestConfig.current!, colorScheme: scheme };
     await store.saveConfig(updated);
@@ -42,7 +44,7 @@ export function useAppController(onClear: () => void) {
     state.setConfig(updated);
   };
   const terminalDimensions = useTerminalDimensions(() => {
-    onClear();
+    modeClear();
     state.setTranscriptRevision(value => value + 1);
   });
   const workingTip = useWorkingTip(state.busy, state.session?.id);
@@ -62,32 +64,33 @@ export function useAppController(onClear: () => void) {
   latestUsage.current = usage.usageProviders;
   const getUsage = () => latestUsage.current;
   const sessions = useSessionActions({
-    state, transcript, queue, conversations, onClear, exit,
+    state, transcript, queue, conversations, onClear: modeClear, exit,
     setStatusFor: interactions.setStatusFor,
   });
   const planning = createPlanningActions({
-    ...state, store, project, onClear,
+    ...state, store, project, onClear: modeClear,
     promptQueue: queue.promptQueue,
     showFreshSession: sessions.showFreshSession,
     rememberSession: conversations.rememberSession,
     add: transcript.add,
+    notify: state.notify,
   });
   const openPlanReader = (explicitPath?: string) => {
     const active = state.sessionRef.current;
     if (!active) return;
     if (explicitPath) {
       state.setPlanReaderTarget({ path: explicitPath });
-      onClear();
+      modeClear();
       return;
     }
     if (active.planArtifact) {
       state.setPlanReaderTarget({ path: artifactPath(store, active, active.planArtifact), fallback: active.plan });
-      onClear();
+      modeClear();
       return;
     }
     if (active.plan) {
       state.setPlanReaderTarget({ fallback: active.plan });
-      onClear();
+      modeClear();
       return;
     }
     transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one, or /artifacts view <id>.");
@@ -96,7 +99,7 @@ export function useAppController(onClear: () => void) {
   state.inputForeground.current = foreground;
   const keyboard = useAppKeyboard({
     foreground,
-    state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear,
+    state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear: modeClear,
     usageProviders: usage.usageProviders, saveUsageDisplay,
   });
   const execution = createExecutionActions({
@@ -111,7 +114,7 @@ export function useAppController(onClear: () => void) {
     handleRemote: remote.handleRemote,
   });
   const { submit, submitReviewComment } = createSubmit({
-    state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay,
+    state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear: modeClear, saveTheme, saveUsageDisplay,
     refreshUsage: usage.refreshUsage,
     usageProviders: usage.usageProviders,
   });
@@ -121,10 +124,19 @@ export function useAppController(onClear: () => void) {
     runTurn: execution.runTurn,
   });
 
+  const activeId = state.session?.id ?? "__default__";
+  const viewportState = state.sessionViewports.current.get(activeId) ?? createTranscriptViewportState();
+  const updateViewportState = (updater: (prev: TranscriptViewportState) => TranscriptViewportState) => {
+    const prev = state.sessionViewports.current.get(activeId) ?? createTranscriptViewportState();
+    state.sessionViewports.current.set(activeId, updater(prev));
+    state.setViewportRevision(v => v + 1);
+  };
+
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
     ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
-    openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear, saveTheme, saveUsageDisplay,
+    openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay,
+    viewportState, updateViewportState,
   };
 }
 

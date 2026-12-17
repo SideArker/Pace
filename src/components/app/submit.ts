@@ -1,5 +1,5 @@
 import { COLOR_SCHEMES, type ColorScheme } from "../../shared/colors.js";
-import type { ApprovalMode, UsageDisplayConfig } from "../../shared/types.js";
+import type { ApprovalMode, UiMode, UsageDisplayConfig } from "../../shared/types.js";
 import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { retryableTurn } from "../../core/sessions.js";
 import { isDebugBuild } from "../../core/build-mode.js";
@@ -43,7 +43,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
     setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setBenchmarkOpen,
     setApprovalMenu, setConfig, latestConfig, setConvoMenu, vexState,
-    setQueueMenu, activeSessionId } = state;
+    setQueueMenu, activeSessionId, notify } = state;
   const { add, addFor } = transcript;
   const { promptQueue } = queue;
   const { setKnownModels, enabledModels, availableWorkflows, saveRouting, saveWorkflow,
@@ -68,14 +68,14 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (!text) return;
     setHistory(old => [...old.slice(-99), raw]);
     if (text === "!") {
-      add("info", shellMode ? "$ !" : "> !");
       setShellMode((value) => !value);
       setDraft("");
-      add(
+      notify(
         "info",
         shellMode
           ? "Bash mode off."
           : "Bash mode on. Output streams below each command. Ctrl+C stops running Bash commands; type ! to return to Pace.",
+        session.id,
       );
       return;
     }
@@ -188,7 +188,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       }
       if (command === "/auto" || command === "/workflow" || command === "/manual") {
         await configureRouting(command, parts, {
-          config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add
+          config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add, notify,
         });
         return;
       }
@@ -200,8 +200,28 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           await saveTheme(scheme);
           onClear();
           state.setTranscriptRevision(value => value + 1);
-          add("info", `Color scheme: ${scheme}.`);
+          notify("success", `Color scheme: ${scheme}.`, session.id);
         } catch (error) { add("error", `Could not save color scheme: ${String(error)}`); }
+        return;
+      }
+      if (command === "/ui") {
+        const arg = parts[0]?.toLowerCase() as UiMode | undefined;
+        if (!arg) {
+          const configured = config.uiMode ?? "fullscreen";
+          notify("info", `UI mode: ${state.uiMode} (configured default: ${configured}). Use /ui fullscreen|inline.`, session.id);
+          return;
+        }
+        if (parts.length !== 1 || (arg !== "fullscreen" && arg !== "inline")) {
+          add("error", "Use /ui fullscreen | inline.");
+          return;
+        }
+        try {
+          const updated = { ...config, uiMode: arg };
+          await store.saveConfig(updated);
+          setConfig(updated);
+          latestConfig.current = updated;
+          notify("success", `UI mode saved: ${arg}. Applies on next interactive launch (--alt-screen / --no-alt-screen override per launch).`, session.id);
+        } catch (error) { add("error", `Could not save UI mode: ${String(error)}`); }
         return;
       }
       if (command === "/usage") {
@@ -218,7 +238,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         }
         if (arg === "refresh") {
           refreshUsage();
-          add("info", "Refreshing usage quotas…");
+          notify("info", "Refreshing usage quotas…", session.id);
           return;
         }
         const current = config.usageDisplay;
@@ -238,9 +258,9 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         };
         try {
           await saveUsageDisplay(next);
-          if (arg === "smart") add("info", `Usage dock: smart (up to ${maxBars} bars, follows active conversation + low quotas).`);
-          else if (arg === "off") add("info", "Usage dock hidden. Run /usage or /usage smart anytime.");
-          else add("info", `Usage dock: pinned (${pinned?.length ?? 0} bar${pinned?.length === 1 ? "" : "s"}). Run /usage to choose bars.`);
+          if (arg === "smart") notify("info", `Usage dock: smart (up to ${maxBars} bars, follows active conversation + low quotas).`, session.id);
+          else if (arg === "off") notify("info", "Usage dock hidden. Run /usage or /usage smart anytime.", session.id);
+          else notify("success", `Usage dock: pinned (${pinned?.length ?? 0} bar${pinned?.length === 1 ? "" : "s"}). Run /usage to choose bars.`, session.id);
         } catch (error) { add("error", `Could not save usage display: ${String(error)}`); }
         return;
       }
@@ -250,7 +270,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           const setup = routing.agentSetups.find(item => item.agent === session.route.agent);
           if (!setup?.modes.some(item => item.id === parts[0]) || parts.length !== 1) { add("error", "Choose a native mode ID shown in /models Functions."); return; }
           await routing.saveRouting(session, { ...session.route, settings: { ...session.route.settings, modeId: parts[0] } });
-          add("info", `${session.route.agent} mode: ${parts[0]}.`);
+          notify("success", `${session.route.agent} mode: ${parts[0]}.`, session.id);
         } else { routing.setMenuModel(JSON.stringify([session.route.agent, session.route.backend, session.route.model])); setModelMenu("functions"); setMenuIndex(0); }
         return;
       }
@@ -268,7 +288,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           await store.saveConfig(updated);
           setConfig(updated);
           latestConfig.current = updated;
-          add("info", `Approval mode: ${mode}. Active turns keep their starting mode.`);
+          notify("success", `Approval mode: ${mode}. Active turns keep their starting mode.`, session.id);
         } catch (error) { add("error", `Could not save approval mode: ${String(error)}`); }
         return;
       }

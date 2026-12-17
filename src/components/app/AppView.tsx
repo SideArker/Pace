@@ -2,6 +2,9 @@ import { useTheme } from "../../shared/colors.js";
 import { retiredOperation } from "../../core/operations.js";
 import { useFocusScope } from "../../ui/input/index.js";
 import { ShortcutHelpModal } from "../../ui/features/ShortcutHelpModal.js";
+import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel.js";
+import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
+import { FullscreenShell, useRightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
 import { Box, Static, Text } from "ink";
@@ -68,11 +71,15 @@ export function AppView({ model }: { model: AppController }) {
     ...(showHeader && config && vexState !== "connecting" ? [{ kind: "status" as const }] : []),
     ...settledLines.map(group => ({ kind: "lines" as const, group })),
   ];
+  const isFullscreen = model.uiMode === "fullscreen";
   const terminalColumns = terminalDimensions.columns;
   const terminalRows = terminalDimensions.rows;
   const compact = terminalRows < 16;
+  const hasSidebarCards = showConversationsTab || sortedSessions.length > 1 || pickerFocused || queued.length > 0 || config?.usageDisplay?.mode !== "off";
+  const fullscreenLayout = useRightSidebarLayout(terminalColumns, terminalRows, hasSidebarCards);
+  const chatWidth = isFullscreen ? fullscreenLayout.leftWidth : terminalLayout(terminalColumns, terminalRows).contentWidth;
   const contentWidth = terminalLayout(terminalColumns, terminalRows).contentWidth;
-  const composerChromeRows = (contentWidth < 50 || (contentWidth >= 72 && contentWidth < 112) ? 6 : 5) + (model.memoryStatus.enabled ? 1 : 0);
+  const composerChromeRows = (chatWidth < 50 || (chatWidth >= 72 && chatWidth < 112) ? 6 : 5) + (model.memoryStatus.enabled ? 1 : 0);
   const extraWorkingRows = (busy && session && liveUsage[session.id] ? 1 : 0) + (busy && workingTip ? 1 : 0);
   const maxComposerRows = Math.max(1, terminalRows - composerChromeRows - extraWorkingRows - 1);
 
@@ -85,7 +92,8 @@ export function AppView({ model }: { model: AppController }) {
 
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
-  const fullScreen = tooSmall || model.helpOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
+  const overlayOpen = (model.helpOpen || model.inlineDetailsOpen) && !tooSmall;
+  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
     !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
   const inlineMenuOpen = !fullScreen && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground);
   const inlineReviewOpen = !fullScreen && (foreground === "approval" || foreground === "question");
@@ -93,12 +101,27 @@ export function AppView({ model }: { model: AppController }) {
     ? "manager"
     : pickerFocused
       ? "dock"
-      : (foreground === "approval" || foreground === "question")
-        ? "review"
-        : "all";
+      : model.transcriptFocused && isFullscreen
+        ? "transcript"
+        : (foreground === "approval" || foreground === "question")
+          ? "review"
+          : "all";
   useFocusScope("dock", pickerFocused && !fullScreen);
   useFocusScope("review", inlineReviewOpen);
   useFocusScope("modal", inlineMenuOpen);
+
+  const activeConnection = session ? model.connectionBySession[session.id] : undefined;
+  const effectiveLiveNotice: TransientNotice | undefined = model.liveNotice && (!model.liveNotice.sessionId || model.liveNotice.sessionId === session?.id)
+    ? model.liveNotice
+    : activeConnection && (activeConnection.state === "stalled" || activeConnection.state === "reconnecting")
+      ? { id: 0, severity: "warning", text: activeConnection.detail ?? "Connection interrupted…" }
+      : undefined;
+  const resolvedSessionTitle = session
+    ? (session.title
+      || (session.threadId ? session.acpSessions?.[session.threadId]?.info?.title : undefined)
+      || Object.values(session.acpSessions ?? {}).find(item => typeof item.info?.title === "string" && item.info.title.trim())?.info?.title
+      || undefined)
+    : undefined;
   const screen = (() => {
   if (tooSmall) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
@@ -110,7 +133,7 @@ export function AppView({ model }: { model: AppController }) {
     onSave={async scheme => {
       await model.saveTheme(scheme);
       model.setThemeOpen(false); onClear(); setTranscriptRevision(value => value + 1);
-      add("info", `Color scheme: ${scheme}.`);
+      model.notify("success", `Color scheme: ${scheme}.`, session?.id);
     }} />;
 
   if (model.remoteOpen) return <RemoteManager width={terminalColumns} height={Math.max(1, terminalRows - 1)}
@@ -171,83 +194,174 @@ export function AppView({ model }: { model: AppController }) {
     onNewConversation={async () => { await submit('/new'); model.setRulesOpen(false); }}
     onClose={() => { model.setRulesOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
+  const menusSlot = <>
+    {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
+    {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} currentMode={config?.approvalMode ?? "request-approval"} /> : null}
+    {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
+    {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
+    {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
+    {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={menuIndex} /> : null}
+  </>;
+
+  const workingStatusSlot = !blocksComposer && !compactPicker ? (
+    <WorkingStatus
+      hasActivity={hasVisibleActivity}
+      busy={busy}
+      status={status}
+      runningCount={runningIds.length}
+      shellJobs={shellJobs}
+      tick={tick}
+      usage={busy && session ? liveUsage[session.id] : undefined}
+      tip={workingTip}
+      waitingSince={session ? model.questionAnsweredAt.current.get(session.id) : undefined}
+    />
+  ) : null;
+
+  const sessionProcesses = processes.filter(process => process.sessionId === session?.id);
+  const bannerSlot = <>
+    {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
+    {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
+    {!compact && passive ? <RunningProcesses processes={sessionProcesses} lines={lines} now={Date.now()} showOutput={false} /> : null}
+    {!compact && passive ? <TaskPanel tasks={session?.tasks ?? []} /> : null}
+    {foreground === "approval" && approval ? <ApprovalPanel approval={approval} /> : null}
+    {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
+    {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
+    {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
+  </>;
+
+  const composerSlot = !blocksComposer ? (
+    <ComposerFrame compact={compact} width={chatWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable}>
+      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
+        onImagePaste={async () => {
+          try {
+            const targetDir = session ? store.conversationDir(session.projectPath, session.id) : join(store.sessionDir(project), "pasted-images");
+            const path = await saveClipboardImage(targetDir);
+            if (path) return `[Pace image: ${path}]`;
+            return await readClipboardText();
+          } catch (error) {
+            add("error", `Could not paste: ${String(error)}`);
+            return undefined;
+          }
+        }}
+        disabled={!session || !config || historyChanging || model.transcriptFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
+        completion={matches[selection] ? (commandArgsWithSkills[matches[selection]!] ? `${matches[selection]} ` : matches[selection]) : matches[0] ? (commandArgsWithSkills[matches[0]!] ? `${matches[0]} ` : matches[0]) : undefined} completionStart={token?.start}
+        onComplete={() => {
+          const chosen = matches[selection] ?? matches[0];
+          const completed = chosen ? (commandArgsWithSkills[chosen] ? `${chosen} ` : chosen) : token?.prefix;
+          setDraft(token ? draft.slice(0, token.start) + (completed ?? token.prefix) : draft);
+        }}
+        onAutoLaunchToggle={matches.length && selectedAutoSkill() ? () => { void changeAutoLaunch(selectedAutoSkill()!.name, true); } : undefined}
+        onHistory={direction => {
+          if (!matches.length) return false;
+          setSelection(value => (value + (direction === "up" ? -1 : 1) + matches.length) % matches.length);
+          return true;
+        }}
+        onMoveDown={focusPicker}
+        onMoveRight={focusQueueMenu}
+        onMoveLeft={() => { setDiffOpen(true); onClear(); }}
+        onDeleteQueued={handleQueueDelete}
+        placeholder={modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu ? "Close menu to type" : shellMode ? "Bash command; ! returns to Pace" : vexState !== "connected" ? "Vex unavailable; manual turns work" : busy ? "Type next prompt to queue it" : "Ask Pace or type /"}
+      />
+    </ComposerFrame>
+  ) : null;
+
+  const bottomOverlaySlot = <>
+    {foreground === "search" && matches.length > 0 ? (
+      <CommandMenu
+        matches={matches}
+        descriptions={commandDescriptionsWithSkills}
+        args={commandArgsWithSkills}
+        selectedIndex={selection}
+        width={chatWidth}
+        skillNames={skillCommands}
+        autoLaunchSkills={session?.autoLaunchSkills}
+      />
+    ) : null}
+    {foreground === "search" && !matches.length ? <Text dimColor>No matching commands or skills.</Text> : null}
+    {foreground === "picker" || foreground === "resume" ? <Box flexDirection="column">
+      <ConversationPicker choices={foreground === "resume" ? model.resumeChoices.map(item => ({ state: "done" as const, id: item.id, projectPath: item.projectPath, title: item.title, prompt: item.turns[0]?.prompt ?? "", updatedAt: item.updatedAt })) : pickerChoices}
+        activeId={activeSessionId.current} selectedIndex={foreground === "resume" ? menuIndex : pickerIndex} focused width={chatWidth}
+        compact={compactPicker} maxItems={compactPicker ? 1 : Math.max(1, Math.min(8, foreground === "resume" ? terminalRows - 8 : Math.floor((terminalRows - 12) / 3)))} missingProjectPaths={missingProjectPaths} searchQuery={foreground === "picker" ? pickerSearch : undefined} />
+      {compact || compactPicker ? <Text dimColor>Enter switch · Esc back</Text> : null}
+    </Box> : null}
+  </>;
+
+  if (isFullscreen) {
+    const planTasks = (session?.tasks ?? []).filter(t => t.source === "agent");
+    const draftExtraRows = blocksComposer ? 0 : Math.min(3, Math.max(0, draft.split("\n").length - 1));
+    const workingRows = !blocksComposer && !compactPicker && (busy || runningIds.length || shellJobs) ? 1 + extraWorkingRows : 0;
+    const processRows = !compact && passive && sessionProcesses.length ? 3 : 0;
+    const taskRows = !compact && passive && planTasks.length ? Math.min(5, planTasks.filter(t => !t.completed).length + 2) : 0;
+    const extraBannerRows = (!compact && backgroundApprovals.length ? 1 : 0) + (!compact && backgroundQuestions.length ? 1 : 0) + (cancelArmed ? 1 : 0) + (session?.deferredTurn && !busy ? 1 : 0);
+    const menuOverlayRows = (inlineMenuOpen || inlineReviewOpen || foreground === "search" || foreground === "picker" || foreground === "resume") ? 8 : 0;
+    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + workingRows + processRows + taskRows + extraBannerRows + menuOverlayRows;
+
+    return (
+      <FullscreenShell
+        width={terminalColumns}
+        height={terminalRows}
+        project={project}
+        session={session}
+        sessionTitle={resolvedSessionTitle}
+        vexState={vexState}
+        lines={lines}
+        tick={tick}
+        outputsExpanded={outputsExpanded}
+        transcriptFocused={model.transcriptFocused && !pickerFocused && !fullScreen}
+        transcriptInputActive={passive && !fullScreen && !inlineMenuOpen && !inlineReviewOpen}
+        viewportState={model.viewportState}
+        onViewportStateChange={model.updateViewportState}
+        onReturnToComposer={() => model.setTranscriptFocused(false)}
+        showChat={showChat}
+        liveNotice={effectiveLiveNotice}
+        emptyState={
+          <Box flexDirection="column" gap={1}>
+            <Text color={theme.muted}>Ask Pace anything, run a skill (`/`), or press `Ctrl+F` to search transcript history.</Text>
+            <Text color={theme.dim}>PgUp/PgDn scroll · F6 cycle focus · Ctrl+O toggle details · Alt+O group drawer · ? help</Text>
+          </Box>
+        }
+        menusSlot={menusSlot}
+        workingStatusSlot={workingStatusSlot}
+        bannerSlot={bannerSlot}
+        composerSlot={composerSlot}
+        bottomOverlaySlot={bottomOverlaySlot}
+        bottomChromeRows={bottomChromeRows}
+        sidebar={{
+          showConversations: showConversationsTab || sortedSessions.length > 1 || pickerFocused,
+          conversations: {
+            choices: pickerChoices,
+            missingProjectPaths,
+            activeId: activeSessionId.current,
+            selectedIndex: pickerIndex,
+            focused: pickerFocused,
+            searchQuery: pickerSearch,
+          },
+          queuedPrompts: queued,
+          usageProviders,
+          usageDisplay: config?.usageDisplay,
+          activeRoute: activeUsageRoute,
+          pendingInteraction: !!question || !!approval,
+          passive,
+        }}
+      />
+    );
+  }
+
   return (
     // Ink clears the terminal on every update when the live frame exceeds the viewport.
     <Box flexDirection="column" paddingX={1} width={terminalColumns} maxHeight={Math.max(1, terminalRows - 1)} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
-        {passive && liveLines.length ? <Text dimColor>Live update · Ctrl+O {outputsExpanded ? "collapse" : "expand"} details</Text> : null}
+        {passive && liveLines.length ? <Text dimColor>Live update · Ctrl+O {outputsExpanded ? "collapse" : "expand"} details · Alt+O group drawer</Text> : null}
         {showChat ? <Transcript tick={tick} lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} /> : null}
       </Box>
-      {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
-      {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} currentMode={config?.approvalMode ?? "request-approval"} /> : null}
-      {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={contentWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
-      {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
-      {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
-      {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={menuIndex} /> : null}
-      {!blocksComposer && !compactPicker ? <WorkingStatus hasActivity={hasVisibleActivity} busy={busy} status={status} runningCount={runningIds.length} shellJobs={shellJobs} tick={tick}
-        usage={busy && session ? liveUsage[session.id] : undefined} tip={workingTip}
-        waitingSince={session ? model.questionAnsweredAt.current.get(session.id) : undefined} /> : null}
-      {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
-      {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
-      {!compact && passive ? <RunningProcesses processes={processes.filter(process => process.sessionId === session?.id)} lines={lines} now={Date.now()} /> : null}
-      {!compact && passive ? <TaskPanel tasks={session?.tasks ?? []} /> : null}
-      {foreground === "approval" && approval ? <ApprovalPanel approval={approval} /> : null}
-      {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={contentWidth} height={Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
-      {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
-      {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
+      {menusSlot}
+      {workingStatusSlot}
+      <TransientNoticeBar notice={effectiveLiveNotice} width={contentWidth} />
+      {bannerSlot}
       </Box>
-      {!blocksComposer ? <ComposerFrame compact={compact} width={contentWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable}>
-        <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={contentWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
-          onImagePaste={async () => {
-            try {
-              const targetDir = session ? store.conversationDir(session.projectPath, session.id) : join(store.sessionDir(project), "pasted-images");
-              const path = await saveClipboardImage(targetDir);
-              if (path) return `[Pace image: ${path}]`;
-              return await readClipboardText();
-            } catch (error) {
-              add("error", `Could not paste: ${String(error)}`);
-              return undefined;
-            }
-          }}
-          disabled={!session || !config || historyChanging || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
-          completion={matches[selection] ? (commandArgsWithSkills[matches[selection]!] ? `${matches[selection]} ` : matches[selection]) : matches[0] ? (commandArgsWithSkills[matches[0]!] ? `${matches[0]} ` : matches[0]) : undefined} completionStart={token?.start}
-          onComplete={() => {
-            const chosen = matches[selection] ?? matches[0];
-            const completed = chosen ? (commandArgsWithSkills[chosen] ? `${chosen} ` : chosen) : token?.prefix;
-            setDraft(token ? draft.slice(0, token.start) + (completed ?? token.prefix) : draft);
-          }}
-          onAutoLaunchToggle={matches.length && selectedAutoSkill() ? () => { void changeAutoLaunch(selectedAutoSkill()!.name, true); } : undefined}
-          onHistory={direction => {
-            if (!matches.length) return false;
-            setSelection(value => (value + (direction === "up" ? -1 : 1) + matches.length) % matches.length);
-            return true;
-          }}
-          onMoveDown={focusPicker}
-          onMoveRight={focusQueueMenu}
-          onMoveLeft={() => { setDiffOpen(true); onClear(); }}
-          onDeleteQueued={handleQueueDelete}
-          placeholder={modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu ? "Close menu to type" : shellMode ? "Bash command; ! returns to Pace" : vexState !== "connected" ? "Vex unavailable; manual turns work" : busy ? "Type next prompt to queue it" : "Ask Pace or type /"}
-        />
-      </ComposerFrame> : null}
-      {foreground === "search" && matches.length > 0 ? (
-        <CommandMenu
-          matches={matches}
-          descriptions={commandDescriptionsWithSkills}
-          args={commandArgsWithSkills}
-          selectedIndex={selection}
-          width={contentWidth}
-          skillNames={skillCommands}
-          autoLaunchSkills={session?.autoLaunchSkills}
-        />
-      ) : null}
-      {foreground === "search" && !matches.length ? <Text dimColor>No matching commands or skills.</Text> : null}
-      {foreground === "picker" || foreground === "resume" ? <Box flexDirection="column">
-        <ConversationPicker choices={foreground === "resume" ? model.resumeChoices.map(item => ({ state: "done" as const, id: item.id, projectPath: item.projectPath, title: item.title, prompt: item.turns[0]?.prompt ?? "", updatedAt: item.updatedAt })) : pickerChoices}
-          activeId={activeSessionId.current} selectedIndex={foreground === "resume" ? menuIndex : pickerIndex} focused width={contentWidth}
-          compact={compactPicker} maxItems={compactPicker ? 1 : Math.max(1, Math.min(8, foreground === "resume" ? terminalRows - 8 : Math.floor((terminalRows - 12) / 3)))} missingProjectPaths={missingProjectPaths} searchQuery={foreground === "picker" ? pickerSearch : undefined} />
-        {compact || compactPicker ? <Text dimColor>Enter switch · Esc back</Text> : null}
-      </Box> : null}
+      {composerSlot}
+      {bottomOverlaySlot}
       {!compact && passive ? <BottomPanel
         width={contentWidth}
         height={terminalRows}
@@ -272,7 +386,7 @@ export function AppView({ model }: { model: AppController }) {
   // Ink can retain a freed descendant Static node when an entire screen is removed.
   // Keep history mounted at a stable root position across manager transitions.
   return <>
-    <Box width={terminalColumns} paddingX={1}>
+    {!isFullscreen ? <Box width={terminalColumns} paddingX={1}>
       <Static key={staticKey} items={fullScreen ? [] : staticItems} style={{ width: contentWidth }}>
         {(item, index) => item.kind === "logo"
           ? <HeaderLogo key="logo" width={contentWidth} />
@@ -280,14 +394,20 @@ export function AppView({ model }: { model: AppController }) {
             ? <HeaderStatus key="status" project={session?.projectPath ?? project} vexState={vexState} sessionKind={session?.kind} width={contentWidth} />
             : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} />}
       </Static>
-    </Box>
+    </Box> : null}
     {model.helpOpen && !tooSmall ? <ShortcutHelpModal
       width={terminalColumns}
       height={Math.max(1, terminalRows - 1)}
       initialScope={helpInitialScope}
       onClose={() => { model.setHelpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
     /> : null}
-    <Box display={model.helpOpen && !tooSmall ? "none" : "flex"} flexDirection="column">
+    {model.inlineDetailsOpen && !tooSmall ? <StaticGroupDetailPanel
+      lines={lines}
+      width={terminalColumns}
+      height={Math.max(10, terminalRows - 2)}
+      onClose={() => { model.setInlineDetailsOpen(false); if (!isFullscreen) { onClear(); setTranscriptRevision(value => value + 1); } }}
+    /> : null}
+    <Box display={overlayOpen ? "none" : "flex"} flexDirection="column">
       {screen}
     </Box>
   </>;

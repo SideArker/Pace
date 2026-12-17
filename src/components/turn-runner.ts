@@ -3,7 +3,7 @@ import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AcpConnectionState, AgentAuthState } from "../shared/acp-contracts.js";
 import type { McpSessionAttachment } from "../core/mcp/types.js";
-import type { Config, Route, Session, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
+import type { Config, NoticeDurability, Route, Session, SystemNoticeIntent, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
 import { AgentRunError } from "../core/agent.js";
 import type { AgentRunner, Progress } from "../core/agent.js";
 import { Orchestrator, VexUnavailableError } from "../core/orchestrator.js";
@@ -37,7 +37,11 @@ type TurnJob = {
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
 type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
-type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content">) => void;
+type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content"> & {
+  durability?: NoticeDurability;
+  intent?: SystemNoticeIntent;
+  dedupeKey?: string;
+}) => void;
 type Status = (sessionId: string, value: string) => void;
 
 export type { TurnJob, PendingApproval, PendingQuestion };
@@ -202,7 +206,9 @@ export function createTurnRunner({
             const label = formatConnectionStatus(progress.state, progress.detail, progress.attempt, progress.maxAttempts);
             onConnectionUpdate?.(sessionId, { state: progress.state, detail: label });
             setStatusFor(sessionId, label);
-            if (progress.state === "stalled" || progress.state === "reconnecting") addFor(sessionId, "system", label);
+            if (progress.state === "stalled" || progress.state === "reconnecting") {
+              addFor(sessionId, "system", label, { durability: "transient", intent: "transient" });
+            }
           }
           if (progress.kind === "userMessage") addFor(sessionId, "you", progress.text, { sourceId: `turn-${turnId}-${progress.attemptId ?? "main"}-user-${progress.id}`, content: progress.content });
           if (progress.kind === "status") {
@@ -221,7 +227,13 @@ export function createTurnRunner({
             recordThoughtUsage(sessionId, turnId, progress.usage.reasoning_output_tokens);
           }
           if (progress.kind === "handoff") addFor(sessionId, "handoff", progress.text);
-          if (progress.kind === "system") addFor(sessionId, "system", progress.text);
+          if (progress.kind === "system") {
+            addFor(sessionId, "system", progress.text, {
+              durability: progress.durability,
+              intent: progress.intent,
+              dedupeKey: progress.dedupeKey,
+            });
+          }
           if (progress.kind === "activity") {
             activityFor(sessionId, { ...progress, id: `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id}` });
             setStatusFor(sessionId, progress.category === "command" ? formatCommandStatus(progress.title) : progress.title);

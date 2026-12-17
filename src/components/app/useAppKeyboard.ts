@@ -26,11 +26,12 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   usageProviders?: AgentUsage[];
   saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
 }) {
-  const { pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
+  const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
     approval, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     setTranscriptRevision, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
-    setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen } = state;
+    setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
+    transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen } = state;
   const { modelMenu, setModelMenu, menuModels, menuEfforts, manualMenu, setManualMenu,
     manualRoutes, selectManualRoute, manualOptions, selectManualOption, menuIndex, setMenuIndex,
     setMenuModel, toggleModel, toggleEffort } = routing;
@@ -61,11 +62,12 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
           maxBars,
         });
         setUsageMenu(false);
-        add(
+        notify(
           "info",
           item.mode === "off"
             ? "Usage dock hidden. Run /usage anytime."
             : `Usage dock: smart (up to ${maxBars} bars, follows active conversation + low quotas).`,
+          session?.id,
         );
         return;
       }
@@ -89,10 +91,26 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   };
   const cycleFocus = () => {
     if (
-      state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen ||
+      state.helpOpen || inlineDetailsOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen ||
       state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen
     ) return false;
     if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
+    if (uiMode === "fullscreen") {
+      if (!transcriptFocused && !pickerFocused) {
+        setTranscriptFocused(true);
+        return true;
+      }
+      if (transcriptFocused) {
+        setTranscriptFocused(false);
+        if (sortedSessions.length > 0) {
+          const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
+          const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
+          setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
+          setPickerFocused(true);
+        }
+        return true;
+      }
+    }
     if (pickerFocused) {
       setPickerFocused(false);
       return true;
@@ -118,7 +136,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         setConfig(updated);
         latestConfig.current = updated;
         setApprovalMenu(false);
-        add("info", `Approval mode: ${mode}. Active turns keep their starting mode.`);
+        notify("success", `Approval mode: ${mode}. Active turns keep their starting mode.`, session?.id);
       } catch (error) { add("error", `Could not save approval mode: ${String(error)}`); }
     },
     usageMenu, setUsageMenu, usageMenuLength: usageItems.length, selectUsageMenuItem,
@@ -139,14 +157,19 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     onOpenPlanReader: () => { openPlanReader(); },
     onApplyVerification: applyVerification,
     onToggleHelp: () => {
-      onClear();
+      if (uiMode === "inline") onClear();
       state.setHelpOpen(prev => {
-        if (prev) setTranscriptRevision(value => value + 1);
+        if (prev && uiMode === "inline") setTranscriptRevision(value => value + 1);
         return !prev;
       });
     },
+    onOpenInlineDetails: () => {
+      if (state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
+      setInlineDetailsOpen(prev => !prev);
+    },
     onCycleFocus: cycleFocus,
-    diffOpen, modalOpen: state.helpOpen || mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
+    inlineMode: uiMode === "inline",
+    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
     if (!queued.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;

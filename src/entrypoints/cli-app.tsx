@@ -10,7 +10,7 @@ import { VexRouter } from "../core/vex/client.js";
 import App from "../components/App.js";
 import { execTurn } from "../core/exec.js";
 import { getGitBranch } from "../core/system/git.js";
-import { interactiveInkOptions } from "./terminal-options.js";
+import { interactiveInkOptions, parseLaunchFlags, resolveLaunchMode } from "./terminal-options.js";
 import { hasConfiguredKey, promptForKey } from "../core/system/keys.js";
 import { RemoteDomain } from "../remote/domain.js";
 import { startRemoteHost } from "../remote/server.js";
@@ -30,11 +30,18 @@ export function runTerminalClear(): void {
   }
 }
 
-const args = process.argv.slice(2);
-if (args.includes("--version")) console.log(`pace ${version}`);
+const rawArgs = process.argv.slice(2);
+const parsedFlags = rawArgs[0] === "exec"
+  ? { setup: false, remainingArgs: rawArgs }
+  : parseLaunchFlags(rawArgs);
+const args = parsedFlags.remainingArgs;
+if (parsedFlags.conflict) {
+  console.error(parsedFlags.conflict);
+  process.exitCode = 2;
+} else if (args.includes("--version")) console.log(`pace ${version}`);
 else if (args.includes("--help"))
   console.log(
-    `Pace ${version} · terminal coding client for ACP agents\n\nUsage: pace [${isDebugBuild ? "benchmark|" : ""}doctor|setup|sessions|agents [arguments...]|mcp [arguments...]|remote start|remote status|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; ${isDebugBuild ? "/benchmark " : ""} /help /theme [scheme] /execute [id|file] /models /mcp /memory /version /auto /manual /workflow /approval /remote /tasks /task /new /convo /compact /context /cancelretry /links [number] /debug [turn] /artifacts [open <id>|folder] /skills /<skill> /stats /clear /exit\nAgents: pace agents list|plan|install|update|repair|remove|verify manages optional Pace-owned ACP adapters and inspects external installs\nMCP: /mcp opens the interactive manager; pace mcp list|get|add|edit|enable|disable|remove|test|login|logout|migrate-codex manages Pace-owned MCP servers across compatible ACP agents; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
+    `Pace ${version} · terminal coding client for ACP agents\n\nUsage: pace [--alt-screen|--no-alt-screen] [${isDebugBuild ? "benchmark|" : ""}doctor|setup|sessions|agents [arguments...]|mcp [arguments...]|remote start|remote status|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; ${isDebugBuild ? "/benchmark " : ""} /help /theme [scheme] /ui [fullscreen|inline] /execute [id|file] /models /mcp /memory /version /auto /manual /workflow /approval /remote /tasks /task /new /convo /compact /context /cancelretry /links [number] /debug [turn] /artifacts [open <id>|folder] /skills /<skill> /stats /clear /exit\nAgents: pace agents list|plan|install|update|repair|remove|verify manages optional Pace-owned ACP adapters and inspects external installs\nMCP: /mcp opens the interactive manager; pace mcp list|get|add|edit|enable|disable|remove|test|login|logout|migrate-codex manages Pace-owned MCP servers across compatible ACP agents; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
   );
 else if (args[0] === "set-key") {
   await promptForKey();
@@ -153,15 +160,15 @@ else if (args[0] === "doctor") {
 } else if (args[0] === "exec") {
   const { AgentRuntime } = await import("../integrations/agent-runtime.js");
   process.exitCode = await execTurn(args.slice(1).join(" "), process.cwd(), new AgentRuntime());
-} else if (args.length && !(args.length === 1 && args[0] === "--setup")) {
+} else if (args.length) {
   console.error(`Unknown command: ${args.join(" ")}. Run pace --help.`);
   process.exitCode = 2;
 } else {
   let start = true;
-  if (args[0] === "--setup" || (process.stdin.isTTY && process.stdout.isTTY)) {
+  if (parsedFlags.setup || (process.stdin.isTTY && process.stdout.isTTY)) {
     try {
       const { needsStartupSetup, runStartupSetup } = await import("./startup-setup.js");
-      if (args[0] === "--setup" || await needsStartupSetup(new PaceStore().baseDir)) {
+      if (parsedFlags.setup || await needsStartupSetup(new PaceStore().baseDir)) {
         start = await runStartupSetup();
       }
     } catch (error) {
@@ -171,12 +178,33 @@ else if (args[0] === "doctor") {
     }
   }
   if (start) {
+    const launchConfig = await new PaceStore().loadConfig().catch(() => undefined);
+    const launch = resolveLaunchMode({
+      altScreenFlag: parsedFlags.altScreenFlag,
+      configUiMode: launchConfig?.uiMode,
+      isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    });
     let instance: ReturnType<typeof render>;
-    instance = render(<App onClear={() => {
-      instance?.clear();
-      runTerminalClear();
-      process.stdout.write("\x1b[3J\x1b[2J\x1b[H");
-    }} />, interactiveInkOptions);
-    await instance.waitUntilExit();
+    instance = render(
+      <App
+        mode={launch.mode}
+        onClear={() => {
+          instance?.clear();
+          if (!launch.alternateScreen) {
+            runTerminalClear();
+            process.stdout.write("\x1b[3J\x1b[2J\x1b[H");
+          }
+        }}
+      />,
+      { ...interactiveInkOptions, alternateScreen: launch.alternateScreen },
+    );
+    try {
+      await instance.waitUntilExit();
+    } catch (error) {
+      if (launch.alternateScreen && process.stdout.isTTY) {
+        process.stdout.write("\x1b[?1049l\x1b[?25h");
+      }
+      throw error;
+    }
   }
 }

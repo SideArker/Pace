@@ -13,11 +13,11 @@ export function updateProcesses(processes: RunningProcess[], sessionId: string, 
   return [...processes, { id: event.id, sessionId, command: event.title.replace(/^Running: /, ""), startedAt: now }];
 }
 
-export function RunningProcesses({ processes, now, lines = [] }: { processes: RunningProcess[]; now: number; lines?: Line[] }) {
+export function RunningProcesses({ processes, now, lines = [], showOutput = true }: { processes: RunningProcess[]; now: number; lines?: Line[]; showOutput?: boolean }) {
   const theme = useTheme();
   if (!processes.length) return null;
   const current = processes.at(-1)!;
-  const output = lines.find(line => line.sourceId === current.id)?.activity?.detail?.trim().split("\n").slice(-3) ?? [];
+  const output = showOutput ? lines.find(line => line.sourceId === current.id)?.activity?.detail?.trim().split("\n").slice(-3) ?? [] : [];
   return <Box flexDirection="column" marginTop={1}>
     <Text color={theme.warning} wrap="truncate">{`Running: ${summarizeCommand(displayCommand(current.command))} · ${Math.floor((now - current.startedAt) / 1000)}s${processes.length > 1 ? ` · ${processes.length} processes` : ""}`}</Text>
     {output.map((line, index) => <Text key={index} color={theme.muted} wrap="truncate">{`  ${line || " "}`}</Text>)}
