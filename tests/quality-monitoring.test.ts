@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -10,7 +10,7 @@ const knipBin = join(process.cwd(), "node_modules", "knip", "bin", "knip.js");
 const jscpdBin = join(process.cwd(), "node_modules", "jscpd", "run-jscpd.js");
 
 it("ESLint detects representative correctness regressions", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pace-eslint-test-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pace-eslint-test-")));
   try {
     writeFileSync(
       join(dir, "eslint.config.mjs"),
@@ -19,7 +19,7 @@ const req = createRequire(${JSON.stringify(join(process.cwd(), "tools", "eslint"
 const tseslint = req("typescript-eslint");
 const reactHooks = req("eslint-plugin-react-hooks");
 export default [{
-  files: ["**/*.ts", "**/*.tsx"],
+  files: ["*.ts", "*.tsx", "**/*.ts", "**/*.tsx"],
   languageOptions: { parser: tseslint.parser, parserOptions: { project: "./tsconfig.json", tsconfigRootDir: ${JSON.stringify(dir)} } },
   plugins: { "@typescript-eslint": tseslint.plugin, "react-hooks": reactHooks },
   rules: {
@@ -44,11 +44,11 @@ export async function bad(flag: boolean) {
 }
 `,
     );
-    const res = spawnSync(process.execPath, [eslintBin, "--config", join(dir, "eslint.config.mjs"), join(dir, "sample.tsx"), "--format", "json"], {
+    const res = spawnSync(process.execPath, [eslintBin, "--config", join(dir, "eslint.config.mjs"), "sample.tsx", "--format", "json"], {
       cwd: dir,
       encoding: "utf8",
     });
-    expect(res.status).toBe(1);
+    expect(res.status, res.stderr || res.stdout).toBe(1);
     const report = JSON.parse(res.stdout) as Array<{ messages: Array<{ ruleId: string }> }>;
     const rules = report[0]!.messages.map(m => m.ruleId);
     expect(rules).toContain("@typescript-eslint/await-thenable");
@@ -60,7 +60,7 @@ export async function bad(flag: boolean) {
 });
 
 it("Knip detects unused files and exports and fails closed on invalid config", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pace-knip-test-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pace-knip-test-")));
   try {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "knip-fixture", private: true, type: "module" }));
     writeFileSync(join(dir, "knip.json"), JSON.stringify({ entry: ["entry.ts"], project: ["*.ts"] }));
