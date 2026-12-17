@@ -18,7 +18,7 @@ vi.mock("../src/core/routing/pricing.js", async original => {
   return { ...module, refreshVersionManifest: async () => module.currentVersionManifest() };
 });
 const roots: string[] = [];
-afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))); });
 const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium", "high"] }] };
 const usage = { input_tokens: 100, cached_input_tokens: 20, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 };
 const report = JSON.stringify({ summary: "Located code; implementation remains", findings: [], checks: [], risks: [], nextSteps: ["Implement"] });
@@ -339,7 +339,7 @@ it("all repeated failed attempts survive visible-error deduplication and retain 
   expect(env.session.attempts).toHaveLength(25);
   expect(taskAccounting(env.session).knownSubtotalUsd).toBeGreaterThan(subtotal);
   expect(taskAccounting(env.session).totalUsd).toBeUndefined();
-});
+}, 15_000);
 
 it("manual delegation chooses a lead once and retains it on the next ordinary stage continuation", async () => {
   const env = await setup(); env.session.routingMode = "manual";

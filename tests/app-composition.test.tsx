@@ -164,7 +164,7 @@ it("reorders conversations when opened and persists that recency for saved lists
       expect(summaries[0]!.updatedAt).toBe(state.session!.updatedAt);
       expect((await load.call(isolated, runtime.project, target.id))!.turns).toEqual(target.turns);
     }
-  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true }); }
+  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }); }
 });
 
 it("opens an older saved conversation and sends new work through the normal composer", async () => {
@@ -202,7 +202,7 @@ it("opens an older saved conversation and sends new work through the normal comp
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Continued older work"));
     expect((await load.call(isolated, project, raw.id))!.turns.map(item => item.result)).toEqual(["First answer", "Continued older work"]);
     expect(await readFile(oldFile, "utf8")).toBe(original);
-  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true }); }
+  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }); }
 });
 
 it("keeps the composer at 40 × 10 and requests resize below that boundary", async () => {
@@ -249,7 +249,7 @@ for (const menu of [false, true]) it(`selects manual routing through ${menu ? "t
       ...(menu ? { manualWorkflow: { shape: "single", routes: { final: { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "high" } } } } : { route: { agent: "codex", backend: "acp", model: "gpt-6.2-sol", effort: "high" } }),
     });
     expect(turn).not.toHaveBeenCalled();
-  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true }); }
+  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }); }
 });
 
 it("saves feedback with or without an optional comment", async () => {
@@ -673,7 +673,7 @@ it.each([
       complete();
       await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Comment task finished"));
     }
-  } finally { ui.instance.unmount(); await rm(directory, { recursive: true, force: true }); }
+  } finally { ui.instance.unmount(); await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }); }
 });
 
 it('changes themes through the mounted command route and keeps the previous scheme on save failure', async () => {
@@ -873,7 +873,7 @@ it('lists an artifact and executes its ID from a normal conversation through the
     expect(turn.mock.calls[1]![0]).toContain('Additional user instructions:\nPreserve tests');
     expect(turn.mock.calls[1]![1].id).not.toBe(source.id);
     await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Selected artifact executed'));
-  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true }); }
+  } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }); }
 });
 
 it.each([40, 80, 140])('keeps the composer and queue usable in a mounted %i-column terminal', async columns => {

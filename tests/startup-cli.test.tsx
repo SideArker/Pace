@@ -196,3 +196,18 @@ it("falls back to inline non-alternate-screen when not a TTY and rejects conflic
   expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Cannot combine"));
   expect(renderApp).not.toHaveBeenCalled();
 });
+
+it("restores alternate screen and cursor when Ink exits with an error", async () => {
+  const writes: string[] = [];
+  const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array) => {
+    writes.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as typeof process.stdout.write);
+  renderApp.mockImplementationOnce(() => ({ waitUntilExit: async () => { throw new Error("boom"); } }));
+  try {
+    await expect(run("--alt-screen")).rejects.toThrow("boom");
+    expect(writes.join("")).toContain("\x1b[?1049l\x1b[?25h");
+  } finally {
+    writeSpy.mockRestore();
+  }
+});

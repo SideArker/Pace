@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { PaceStore } from "../src/core/sessions.js";
+import { PaceStore, newSession } from "../src/core/sessions.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
 
 const cliEntry = resolve(process.cwd(), "dist/entrypoints/cli.js");
@@ -23,13 +23,16 @@ afterEach(async () => {
 function runCliInPty(options: {
   homeDir: string;
   args: string[];
+  cwd?: string;
   rows?: number;
   cols?: number;
   resizeAfterMount?: { rows: number; cols: number };
   sendKey?: string;
+  signalAfterMount?: "SIGTERM";
+  waitText?: string;
 }) {
   const script = `
-import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
+import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
 
 home_dir = sys.argv[1]
 cli_entry = sys.argv[2]
@@ -38,7 +41,14 @@ cols = int(sys.argv[4])
 resize_rows = int(sys.argv[5])
 resize_cols = int(sys.argv[6])
 send_key = sys.argv[7]
-cli_args = sys.argv[8:]
+send_signal = sys.argv[8]
+cwd = sys.argv[9] or os.getcwd()
+wait_text = sys.argv[10]
+cli_args = sys.argv[11:]
+
+ansi_re = re.compile(r"\\x1b\\[[0-9;?]*[ -/]*[@-~]")
+def plain(s):
+    return ansi_re.sub("", s)
 
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -51,6 +61,7 @@ for k in ("CI", "GITHUB_ACTIONS", "CONTINUOUS_INTEGRATION"):
 
 proc = subprocess.Popen(
     ["node", cli_entry, *cli_args],
+    cwd=cwd,
     stdin=slave,
     stdout=slave,
     stderr=slave,
@@ -78,7 +89,8 @@ while time.monotonic() < deadline:
         text = data.decode("utf-8", "replace")
         chunks.append(text)
         joined = "".join(chunks)
-        if not mounted and ("Ask Pace" in joined or "pace" in joined):
+        ready_text = wait_text if wait_text else ""
+        if not mounted and ("Ask Pace" in joined or "pace" in joined) and (not ready_text or ready_text in plain(joined)):
             mounted = True
             if resize_rows > 0 and resize_cols > 0 and not resized:
                 fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", resize_rows, resize_cols, 0, 0))
@@ -91,7 +103,10 @@ while time.monotonic() < deadline:
     if mounted and not sent_exit:
         sent_exit = True
         time.sleep(0.2)
-        os.write(master, send_key.encode("utf-8"))
+        if send_signal == "SIGTERM":
+            os.kill(proc.pid, signal.SIGTERM)
+        else:
+            os.write(master, send_key.encode("utf-8"))
 
     if proc.poll() is not None:
         # Drain remaining output after exit
@@ -133,6 +148,9 @@ sys.stdout.write("".join(chunks))
       String(options.resizeAfterMount?.rows ?? 0),
       String(options.resizeAfterMount?.cols ?? 0),
       options.sendKey ?? "\x03",
+      options.signalAfterMount ?? "",
+      options.cwd ?? "",
+      options.waitText ?? "",
       ...options.args,
     ],
     { encoding: "utf8", timeout: 20_000 },
@@ -211,5 +229,52 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", () => {
     expect(run.exitCode).toBe(0);
     expect(run.rawPty).not.toContain("\x1b[?1049h");
     expect(run.plainText).toContain("Ask Pace or type /");
+  });
+
+  it("restores alternate screen and cursor on SIGTERM termination", async () => {
+    const home = await mkdtemp(join(tmpdir(), "pace-pty-sigterm-"));
+    createdDirs.push(home);
+    const paceDir = new PaceStore(join(home, ".pace")).dataDir;
+    await mkdir(paceDir, { recursive: true });
+    await writeFile(join(paceDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+
+    const run = runCliInPty({
+      homeDir: home,
+      args: ["--alt-screen"],
+      rows: 26,
+      cols: 112,
+      signalAfterMount: "SIGTERM",
+    });
+
+    expect(run.rawPty).toContain("\x1b[?1049h");
+    expect(run.rawPty.lastIndexOf("\x1b[?1049l")).toBeGreaterThan(run.rawPty.indexOf("\x1b[?1049h"));
+    expect(run.rawPty.lastIndexOf("\x1b[?25h")).toBeGreaterThan(run.rawPty.indexOf("\x1b[?1049h"));
+    const outsideAlt = run.rawPty.replace(/\x1b\[\?1049h[\s\S]*\x1b\[\?1049l/, "");
+    expect(outsideAlt).not.toContain("\x1b[3J");
+  });
+
+  it("preserves saved conversations across fullscreen PTY restart without corrupting store", async () => {
+    const home = await mkdtemp(join(tmpdir(), "pace-pty-restart-"));
+    createdDirs.push(home);
+    const project = join(home, "project");
+    await mkdir(project, { recursive: true });
+    const store = new PaceStore(join(home, ".pace"));
+    await mkdir(store.dataDir, { recursive: true });
+    await writeFile(join(store.dataDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+    const saved = newSession(project, "manual");
+    saved.title = "PTY Saved";
+    saved.turns = [{ prompt: "Saved prompt", result: "Saved reply", at: new Date().toISOString() }];
+    await store.saveChanges(saved, true);
+
+    const run1 = runCliInPty({ homeDir: home, cwd: project, args: ["--alt-screen"], rows: 28, cols: 120, sendKey: "\x03", waitText: "PTY Saved" });
+    expect(run1.exitCode).toBe(0);
+    expect(run1.plainText).toContain("PTY Saved");
+
+    const run2 = runCliInPty({ homeDir: home, cwd: project, args: ["--alt-screen"], rows: 28, cols: 120, sendKey: "\x03", waitText: "PTY Saved" });
+    expect(run2.exitCode).toBe(0);
+    expect(run2.plainText).toContain("PTY Saved");
+    const reloaded = (await new PaceStore(join(home, ".pace")).load(project, saved.id))!;
+    expect(reloaded.turns).toHaveLength(1);
+    expect(reloaded.turns[0]!.result).toBe("Saved reply");
   });
 });
