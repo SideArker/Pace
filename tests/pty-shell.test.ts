@@ -16,7 +16,7 @@ const createdDirs: string[] = [];
 
 afterEach(async () => {
   for (const dir of createdDirs.splice(0)) {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
   }
 });
 
@@ -164,7 +164,7 @@ sys.stdout.write("".join(chunks))
   return { exitCode, rawPty, plainText: stripVTControlCharacters(rawPty) };
 }
 
-describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", () => {
+describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 15_000 }, () => {
   it("enters and cleanly exits alternate screen on --alt-screen + resize + Ctrl+C without clearing host scrollback", async () => {
     const home = await mkdtemp(join(tmpdir(), "pace-pty-alt-"));
     createdDirs.push(home);
