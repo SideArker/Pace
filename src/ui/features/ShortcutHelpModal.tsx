@@ -172,8 +172,8 @@ export function ShortcutHelpModal({
               const active = scope === scopeFilter;
               const label = SCOPE_SHORT_LABELS[scope];
               return (
-                <Text key={scope} color={active ? theme.focus : theme.muted} bold={active} inverse={active}>
-                  {` ${label} `}
+                <Text key={scope} color={active ? theme.focus : theme.muted} bold={active}>
+                  {active ? `[${label}]` : ` ${label} `}
                 </Text>
               );
             })}

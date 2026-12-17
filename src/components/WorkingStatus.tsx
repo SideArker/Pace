@@ -101,14 +101,18 @@ export function WorkingStatus({
     return (
       <Box flexDirection="column" flexShrink={0} width={width}>
         <Box justifyContent="space-between" gap={1} width="100%">
-          <Box gap={1} flexShrink={1}>
-            {moving ? <WorkSpinner tick={tick} /> : <Text color={recoveryNotice ? theme.warning : theme.accent}>{recoveryNotice ? "⚠" : "✦"}</Text>}
-            <Text wrap="truncate-end">
-              <ColorSweep text={`${primaryTitle}${elapsedText}`} tick={tick} animated={moving ? undefined : false} />
-            </Text>
+          <Box gap={1} flexShrink={1} minWidth={0}>
+            <Box flexShrink={0}>
+              {moving ? <WorkSpinner tick={tick} /> : <Text color={recoveryNotice ? theme.warning : theme.accent}>{recoveryNotice ? "!" : "✦"}</Text>}
+            </Box>
+            <Box flexShrink={1} minWidth={0}>
+              <Text wrap="truncate-end">
+                <ColorSweep text={`${primaryTitle}${elapsedText}`} tick={tick} animated={moving ? undefined : false} />
+              </Text>
+            </Box>
           </Box>
           <Box flexShrink={0} gap={1}>
-            {shellJobs > 0 ? <Text color={theme.warning}>⚡ {shellJobs} shell</Text> : null}
+            {shellJobs > 0 ? <Text color={theme.warning}>{`⚡ ${shellJobs} shell ·`}</Text> : null}
             <Text color={theme.muted}>{rightSummary}</Text>
           </Box>
         </Box>
@@ -130,14 +134,22 @@ export function WorkingStatus({
                 ? "Pace-owned · stoppable"
                 : "read-only · Esc×2 cancel turn";
               return (
-                <Box key={item.key} flexDirection="column" marginBottom={item.detailLines.length ? 0 : 0}>
+                <Box key={item.key} flexDirection="column">
                   <Box justifyContent="space-between" gap={1} width="100%">
-                    <Box gap={1} flexShrink={1}>
-                      <Text color={item.status === "running" ? theme.accent : theme.warning} bold>[{badge}]</Text>
-                      <Text color={theme.foreground} wrap="truncate-end">{item.title}</Text>
-                      <Text color={theme.muted}>· {itemElapsed}</Text>
+                    <Box gap={1} flexShrink={1} minWidth={0}>
+                      <Box flexShrink={0}>
+                        <Text color={item.status === "running" ? theme.accent : theme.warning} bold>[{badge}]</Text>
+                      </Box>
+                      <Box flexShrink={1} minWidth={0}>
+                        <Text color={theme.foreground} wrap="truncate-end">{item.title}</Text>
+                      </Box>
+                      <Box flexShrink={0}>
+                        <Text color={theme.muted}>· {itemElapsed}</Text>
+                      </Box>
                     </Box>
-                    <Text color={theme.dim} wrap="truncate">{controlHint}</Text>
+                    <Box flexShrink={0} marginLeft={1}>
+                      <Text color={theme.dim} wrap="truncate">{controlHint}</Text>
+                    </Box>
                   </Box>
                   {item.detailLines.map((detail, idx) => (
                     <Text key={`${item.key}-d-${idx}`} color={theme.muted} dimColor wrap="truncate-end">

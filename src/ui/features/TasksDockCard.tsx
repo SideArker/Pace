@@ -49,10 +49,14 @@ export function TasksDockCard({
         const textColor = selected ? theme.primary : item.completed ? theme.muted : theme.dim;
         return (
           <Box key={item.id} gap={1} width="100%">
-            <Text color={selected ? theme.focus : markerColor}>{selected ? "›" : marker}</Text>
-            <Text color={textColor} bold={selected} wrap="truncate">
-              {item.text}
-            </Text>
+            <Box flexShrink={0}>
+              <Text color={selected ? theme.focus : markerColor}>{selected ? "›" : marker}</Text>
+            </Box>
+            <Box flexShrink={1} minWidth={0}>
+              <Text color={textColor} bold={selected} wrap="truncate">
+                {item.text}
+              </Text>
+            </Box>
           </Box>
         );
       })}
