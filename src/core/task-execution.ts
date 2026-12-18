@@ -4,7 +4,7 @@ import { sameAgent, migrateCodexRoute } from "../shared/config.js";
 import { recordPublicProgress, publicText, publicFailure, finishPublic } from "./public-transcript.js";
 import { taskCriteria } from "./task-assessment.js";
 import { randomUUID } from "node:crypto";
-import { mergeAcpState } from "../shared/acp-contracts.js";
+import { mergeAcpState, settleAcpSubagents } from "../shared/acp-contracts.js";
 import type { AgentRole, Session, StageAttempt, WorkflowShape } from "../shared/types.js";
 import type { AgentRunner, Execution, Progress } from "./agent.js";
 import { AgentRunError } from "./agent.js";
@@ -165,6 +165,19 @@ export function durableRunner(
       if (event.kind === "thread") return Promise.resolve(forwarded).then(() => saveProgress());
       return forwarded;
     };
+    const settleTurnSubagents = (stopReason?: string) => {
+      if (role === "status" || !session.acpSessions) return;
+      const attemptThread = current()?.threadId;
+      if (attemptThread && session.acpSessions[attemptThread]) {
+        settleAcpSubagents(session.acpSessions[attemptThread], stopReason);
+      }
+      if (role === "main") {
+        for (const acpState of Object.values(session.acpSessions)) {
+          settleAcpSubagents(acpState, stopReason);
+        }
+      }
+    };
+    settleTurnSubagents();
     let execution: Execution;
     try {
       if (role !== 'status' && !args[10]?.disabled) {
@@ -206,6 +219,7 @@ export function durableRunner(
         if (role === "verifier" && session.verifier) { session.verifier.agentSession = attempt.agentSession; session.verifier.threadId = attempt.threadId; }
         finish(attempt, started);
         setStageStatus(attempt.status);
+        settleTurnSubagents(attempt.status === "cancelled" ? "cancelled" : "error");
         await persistResult();
         if (memoryScope) await finishMemoryAttempt(memoryScope, false).catch(error => output({ kind: "system", text: `Memory capture degraded: ${publicText(session, String(error))}`, taskId, role, attemptId: id }));
         throw error;
@@ -228,6 +242,7 @@ export function durableRunner(
       if (role === "main" && session.activeTask?.workflow) { session.activeTask.workflow.mainAgentSession = attempt.agentSession; session.activeTask.workflow.mainThreadId = attempt.threadId; }
       finish(attempt, started);
       setStageStatus(attempt.status);
+      settleTurnSubagents(attempt.status === "cancelled" ? "cancelled" : attempt.stopReason ?? "end_turn");
       await persistResult();
       if (memoryScope) await finishMemoryAttempt(memoryScope, true).catch(error => output({ kind: "system", text: `Memory capture degraded: ${publicText(session, String(error))}`, taskId, role, attemptId: id }));
       await after?.(id);

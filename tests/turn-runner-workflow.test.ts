@@ -585,3 +585,95 @@ it("prevents mutating an already-dispatched queued operation during delayed exec
   env.source.deferredTurn = undefined;
   expect(queuedOperationBlockReason(op2, env.source, { operationId: undefined, pendingSteerOperationId: op2.id })).toContain("steering");
 });
+
+it("emits completion notification exactly once when switching to an active background conversation before completion", async () => {
+  const { CompletionNotifier, historicalCompletionKeys } = await import("../src/core/completion-events.js");
+  const env = await fixture();
+  const bgSession = newSession(env.root, "manual");
+  await env.store.save(bgSession);
+
+  const notifier = new CompletionNotifier();
+  const emitted: import("../src/core/completion-events.js").TaskCompletionEvent[] = [];
+  notifier.subscribe(event => emitted.push(event));
+
+  let resolveBg!: () => void;
+  env.runner.run = async (_prompt, _cwd, _route, _thread, progress) => {
+    await progress({ kind: "thread", text: "bg-thread" });
+    await new Promise<void>(resolve => { resolveBg = resolve; });
+    return { result: "BG done", completed: true, threadId: "bg-thread", context: { tokens: 50, windowTokens: 1000 } };
+  };
+
+  const runBg = createTurnRunner({
+    turnSequence: { current: 0 }, activeSessionId: env.selected, jobs: env.jobs, promptQueue: { current: env.queue },
+    titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() }, pendingQuestions: { current: new Map() },
+    unreadCompletions: { current: new Set() }, sessionLines: { current: new Map() },
+    runner: env.runner, orchestrator: env.orchestrator, store: env.store,
+    rememberSession: () => {}, onTurnStart: () => {}, setRunningIds: () => {}, addFor: () => {}, activityFor: () => {},
+    recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: () => {},
+    showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {}, setVexState: () => {},
+    refreshUsage: () => {}, readLimits: async () => undefined, setQueueVersion: () => {}, setProcesses: () => {}, setLiveUsage: () => {},
+    getConfig: () => env.config,
+    onCompletion: event => notifier.recordOutcome(event),
+  });
+
+  // Start background turn while env.source is active
+  const bgPromise = runBg("Background work", bgSession, env.config);
+  await vi.waitFor(() => expect(resolveBg).toBeTypeOf("function"));
+  expect(bgSession.attempts?.some(a => a.status === "running")).toBe(true);
+
+  // Switch to bgSession BEFORE completion (simulating activateSession seeding)
+  env.selected.current = bgSession.id;
+  notifier.seedKeys(historicalCompletionKeys(bgSession, { activeJobSession: env.jobs.current.has(bgSession.id) }));
+  // Even without activeJobSession guard, unfinished running attempts are not seeded
+  notifier.seedKeys(historicalCompletionKeys(bgSession));
+
+  resolveBg();
+  expect(await bgPromise).toBe(true);
+  expect(emitted).toHaveLength(1);
+  expect(emitted[0]).toMatchObject({ sessionId: bgSession.id, outcome: "success" });
+
+  // Duplicate attempt event cannot fire a second time
+  expect(notifier.recordOutcome({ ...emitted[0]!, background: false })).toBeUndefined();
+});
+
+it("settles subagent state when a turn fails/interrupted so stale subagents cannot reappear during a subsequent turn", async () => {
+  const { buildSessionLiveTasks } = await import("../src/ui/features/live-tasks.js");
+  const env = await fixture();
+  const s = newSession(env.root, "manual");
+  await env.store.save(s);
+
+  let call = 0;
+  let resolveTurn2!: () => void;
+  env.runner.run = async (_prompt, _cwd, _route, _thread, progress) => {
+    call++;
+    if (call === 1) {
+      await progress({ kind: "thread", text: "t-sub" });
+      await progress({
+        kind: "acpState",
+        sessionId: "t-sub",
+        state: {
+          compactions: {},
+          messages: {},
+          cursors: {},
+          subagents: {
+            "sub-1": { sessionUpdate: "subagent_update", sessionId: "sub-1", title: "Worker Subagent", state: { state: "working" }, startedAt: 1000 } as never,
+          },
+        },
+      });
+      throw new Error("Stream failed mid-subagent");
+    }
+    await new Promise<void>(resolve => { resolveTurn2 = resolve; });
+    return { result: "Turn 2 ok", completed: true, threadId: "t-sub", context: { tokens: 10, windowTokens: 1000 } };
+  };
+
+  expect(await env.runTurn("Turn 1", s, env.config)).toBe(false);
+  expect(s.acpSessions?.["t-sub"]?.subagents["sub-1"]?.title).toBe("Worker Subagent");
+  expect(s.acpSessions?.["t-sub"]?.subagents["sub-1"]?.state?.state).toBe("idle");
+
+  // Start Turn 2 -> stale subagent from Turn 1 must NOT reappear in live tasks
+  const turn2 = env.runTurn("Turn 2", s, env.config);
+  await vi.waitFor(() => expect(resolveTurn2).toBeTypeOf("function"));
+  expect(buildSessionLiveTasks({ session: s, processes: [], lines: [], turnActive: true, connectionState: "connected" })).toEqual([]);
+  resolveTurn2();
+  expect(await turn2).toBe(true);
+});

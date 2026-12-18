@@ -120,8 +120,30 @@ export function WorkingStatus({
   const elapsedLabel = elapsedSeconds === undefined ? "" : formatElapsedSeconds(elapsedSeconds);
   const visibleAction = elapsedLabel ? `${action} · ${elapsedLabel}` : action;
   const showDetailsToggle = liveTasks !== undefined && (tasks.length > 0 || busy || expanded || shellJobs > 0 || bgTurns > 0);
-  const activeCount = tasks.length + (busy && tasks.length === 0 ? 1 : 0);
-  const rightSummary = `${activeCount} running${bgTurns > 0 ? ` · ${bgTurns} bg` : ""} ${expanded ? "▾" : "▸"} · ${(width ?? 80) < 64 ? "Alt+L" : expanded ? "Alt+L hide" : "Alt+L details"}`;
+  const runningTaskCount = tasks.filter(t => t.status === "running" || t.status === "waiting_for_user").length;
+  const nonRunningConnection =
+    connectionState === "interrupted" ||
+    connectionState === "disconnected" ||
+    connectionState === "stalled" ||
+    connectionState === "reconnecting";
+  const activeCount = runningTaskCount + (busy && tasks.length === 0 && !nonRunningConnection ? 1 : 0);
+  const statusSummaryLabel = runningTaskCount > 0 || (busy && tasks.length === 0 && !nonRunningConnection)
+    ? `${activeCount} running`
+    : connectionState === "interrupted"
+      ? `${tasks.length || 1} interrupted`
+      : connectionState === "disconnected"
+        ? `${tasks.length || 1} disconnected`
+        : connectionState === "stalled"
+          ? `${tasks.length || 1} stalled`
+          : connectionState === "reconnecting"
+            ? "reconnecting"
+            : tasks.length > 0
+              ? `${tasks.length} tracked`
+              : bgTurns > 0
+                ? `${bgTurns} bg`
+                : "idle";
+  const bgSuffix = bgTurns > 0 && statusSummaryLabel !== `${bgTurns} bg` ? ` · ${bgTurns} bg` : "";
+  const rightSummary = `${statusSummaryLabel}${bgSuffix} ${expanded ? "▾" : "▸"} · ${(width ?? 80) < 64 ? "Alt+L" : expanded ? "Alt+L hide" : "Alt+L details"}`;
   const resolvedSelectedIndex = selectedTaskKey !== undefined
     ? tasks.findIndex(item => item.key === selectedTaskKey)
     : (tasks.length ? Math.min(Math.max(0, selectedTaskIndex), tasks.length - 1) : -1);

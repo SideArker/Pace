@@ -674,6 +674,21 @@ describe("fullscreen shell and bounded viewport", () => {
     state.jobs.current.delete(activeId);
   });
 
+  it("keeps unresolved interrupted and disconnected ACP recovery states visible in AppView when idle", async () => {
+    const ui = await mountFullscreen({ columns: 100, rows: 24 });
+    const state = ui.getState();
+    const activeId = state.session!.id;
+
+    state.setConnectionBySession({ [activeId]: { state: "interrupted", detail: "Stream interrupted" } });
+    await vi.waitFor(() => expect(ui.text()).toContain("Stream interrupted (outcome unknown)"));
+
+    state.setConnectionBySession({ [activeId]: { state: "disconnected", detail: "ACP disconnected" } });
+    await vi.waitFor(() => expect(ui.text()).toContain("ACP disconnected"));
+
+    state.setConnectionBySession({ [activeId]: { state: "connected" } });
+    await ui.instance.waitUntilRenderFlush();
+  });
+
   it("slices large transcripts (500 turns / 2500 activity blocks) rapidly", () => {
     const lines: Line[] = [];
     for (let t = 0; t < 250; t++) {

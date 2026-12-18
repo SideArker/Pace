@@ -106,6 +106,20 @@ export function mergeAcpState(
   return merged;
 }
 
+/** Settle any non-idle subagents on an ACP state snapshot while preserving historical metadata. */
+export function settleAcpSubagents(acpState: AcpSessionState | undefined, stopReason?: string): void {
+  if (!acpState?.subagents) return;
+  for (const subagent of Object.values(acpState.subagents)) {
+    const currentState = subagent.state?.state;
+    subagent.startedAt = undefined;
+    if (!currentState || currentState === "idle") continue;
+    subagent.state = {
+      state: "idle",
+      ...(stopReason ? { stopReason } : {}),
+    } as TrackedSubagentUpdate["state"];
+  }
+}
+
 export type AgentAuthState = "authenticated" | "unauthenticated" | "not_required" | "unknown";
 
 export type AgentAuthMethod = {

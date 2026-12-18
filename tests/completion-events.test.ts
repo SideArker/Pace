@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CompletionNotifier, type TaskCompletionEvent } from "../src/core/completion-events.js";
+import { CompletionNotifier, historicalCompletionKeys, type TaskCompletionEvent } from "../src/core/completion-events.js";
+import { newSession } from "../src/core/sessions.js";
 
 describe("CompletionNotifier", () => {
   it("emits once per verified outcome and deduplicates across reconnect/replay/multiple subscribers", () => {
@@ -144,5 +145,28 @@ describe("CompletionNotifier", () => {
       outcome: "success",
       background: true,
     });
+  });
+
+  it("seeds only terminal historical completion keys and skips unfinished or active-job sessions", () => {
+    const session = newSession(process.cwd(), "manual");
+    session.turns = [{ prompt: "Done", result: "OK", at: "t1", attemptIds: ["att-done"] }];
+    session.attempts = [
+      { id: "att-done", taskId: "task", generation: 0, stage: "main", role: "main", status: "completed", route: session.route, startedAt: "t0", observations: [] },
+      { id: "att-fail", taskId: "task", generation: 0, stage: "main", role: "main", status: "failed", route: session.route, startedAt: "t1", observations: [] },
+      { id: "att-cancel", taskId: "task", generation: 0, stage: "main", role: "main", status: "cancelled", route: session.route, startedAt: "t2", observations: [] },
+      { id: "att-running", taskId: "task", generation: 0, stage: "main", role: "main", status: "running", route: session.route, startedAt: "t3", observations: [] },
+      { id: "att-pending", taskId: "task", generation: 0, stage: "main", role: "main", status: "pending", route: session.route, startedAt: "t4", observations: [] },
+      { id: "att-wait", taskId: "task", generation: 0, stage: "main", role: "main", status: "awaiting_user", route: session.route, startedAt: "t5", observations: [] },
+    ];
+
+    const keys = historicalCompletionKeys(session);
+    expect(keys).toContain(`${session.id}:turn:t1`);
+    expect(keys).toContain(`${session.id}:attempt:att-done`);
+    expect(keys).toContain(`${session.id}:attempt:att-fail`);
+    expect(keys).toContain(`${session.id}:attempt:att-cancel`);
+    expect(keys).not.toContain(`${session.id}:attempt:att-running`);
+    expect(keys).not.toContain(`${session.id}:attempt:att-pending`);
+    expect(keys).not.toContain(`${session.id}:attempt:att-wait`);
+    expect(historicalCompletionKeys(session, { activeJobSession: true })).toEqual([]);
   });
 });

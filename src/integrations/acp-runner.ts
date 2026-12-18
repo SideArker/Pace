@@ -9,7 +9,7 @@ import type { AgentRunner, Execution, Progress, RunnerMode, UserAnswers, UserQue
 import { AgentRunError, SteeringNotInjectedError } from "../core/agent.js";
 import { buildAcpFailureMetadata, classifyAcpError, hasPositiveNotExecutedEvidence, recoveryDelayMs, resolveAcpResiliencePolicy, type AcpResiliencePolicy } from "../core/acp-resilience.js";
 import { getSharedNetworkMonitor, type NetworkEventKind, type NetworkMonitorLike } from "../core/network/index.js";
-import { mergeAcpState, type AcpConnectionState, type AcpFailureMetadata, type AcpReconciliationState, type AcpSessionState } from "../shared/acp-contracts.js";
+import { mergeAcpState, settleAcpSubagents, type AcpConnectionState, type AcpFailureMetadata, type AcpReconciliationState, type AcpSessionState } from "../shared/acp-contracts.js";
 import type { McpSessionServerEntry } from "../core/mcp/types.js";
 import type { AgentIdentity, Route, Usage } from "../shared/types.js";
 import { isRecord } from "../shared/config.js";
@@ -1007,6 +1007,9 @@ export class AcpRunner implements AgentRunner {
         phase = "load";
         state = await request(agent.request(methods.agent.session.load, { sessionId: threadId, cwd: project, mcpServers }));
         // Pinned adapters finish replay before resolving session/load; never use a settling sleep.
+        for (const loadedState of sessionStates.values()) {
+          settleAcpSubagents(loadedState);
+        }
         phase = "setup";
       } else {
         state = await request(agent.request(methods.agent.session.new, { cwd: project, mcpServers }));

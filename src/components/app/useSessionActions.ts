@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Session } from "../../shared/types.js";
+import { historicalCompletionKeys } from "../../core/completion-events.js";
 import { newSession } from "../../core/sessions.js";
 import { store, project } from "./runtime.js";
 import type { AppState } from "./useAppState.js";
@@ -50,13 +51,9 @@ export function useSessionActions({ state, transcript, queue, conversations, set
         target = full;
       }
       promptQueue.current.restore(target.id, target.queuedPrompts ?? []);
-      const historyKeys: string[] = [];
-      for (const turn of target.turns) {
-        historyKeys.push(`${target.id}:turn:${turn.at}`);
-        for (const attemptId of turn.attemptIds ?? []) historyKeys.push(`${target.id}:attempt:${attemptId}`);
-      }
-      for (const attempt of target.attempts ?? []) historyKeys.push(`${target.id}:attempt:${attempt.id}`);
-      completionNotifier.current.seedKeys(historyKeys);
+      completionNotifier.current.seedKeys(
+        historicalCompletionKeys(target, { activeJobSession: jobs.current.has(target.id) }),
+      );
       sessionRecords.current.set(target.id, target);
       thisPaceIds.current.add(target.id);
       // Opening counts as activity for both live and persisted conversation order.

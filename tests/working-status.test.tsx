@@ -143,3 +143,74 @@ it('renders consolidated session-scoped live status bar with expandable read-onl
   expect(expanded).toContain('14 passed');
   expect(expanded).toContain('Compiling TS...');
 });
+
+it('never represents interrupted, disconnected, or unknown tasks as running', () => {
+  const now = 1_000_000;
+  const interruptedOnly = renderToString(
+    <WorkingStatus
+      busy={false}
+      status="Interrupted"
+      runningCount={0}
+      shellJobs={0}
+      tick={0}
+      connectionState="interrupted"
+      liveTasks={[{
+        key: 's1:main:acp_tool:call-1',
+        id: 'call-1',
+        sessionId: 's1',
+        entityKind: 'acp_tool',
+        title: 'npm test',
+        startedAt: now - 5_000,
+        status: 'interrupted',
+        capabilities: { canStopTask: false, canSendInput: false },
+        detailLines: [],
+      }]}
+      width={100}
+      now={now}
+    />,
+    { columns: 100 },
+  );
+  expect(interruptedOnly).toContain('Stream interrupted (outcome unknown)');
+  expect(interruptedOnly).toContain('1 interrupted');
+  expect(interruptedOnly).not.toContain('running');
+
+  const mixedInterruptedAndShell = renderToString(
+    <WorkingStatus
+      busy={true}
+      status="Working"
+      runningCount={1}
+      shellJobs={1}
+      tick={0}
+      connectionState="interrupted"
+      liveTasks={[
+        {
+          key: 's1:main:acp_tool:call-1',
+          id: 'call-1',
+          sessionId: 's1',
+          entityKind: 'acp_tool',
+          title: 'npm test',
+          startedAt: now - 5_000,
+          status: 'interrupted',
+          capabilities: { canStopTask: false, canSendInput: false },
+          detailLines: [],
+        },
+        {
+          key: 's1:main:pace_shell:shell-1',
+          id: 'shell-1',
+          sessionId: 's1',
+          entityKind: 'pace_shell',
+          title: 'sleep 10',
+          startedAt: now - 3_000,
+          status: 'running',
+          capabilities: { canStopTask: true, canSendInput: false },
+          detailLines: [],
+        },
+      ]}
+      width={100}
+      now={now}
+    />,
+    { columns: 100 },
+  );
+  expect(mixedInterruptedAndShell).toContain('1 running');
+  expect(mixedInterruptedAndShell).not.toContain('2 running');
+});

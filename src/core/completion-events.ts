@@ -1,3 +1,5 @@
+import type { Session } from "../shared/types.js";
+
 export type TaskCompletionOutcome = "success" | "failure" | "cancelled";
 
 export type TaskCompletionEvent = {
@@ -15,6 +17,37 @@ export type TaskCompletionEvent = {
 export type CompletionListener = (event: TaskCompletionEvent) => void;
 
 const MAX_SEEN_KEYS = 512;
+
+const TERMINAL_ATTEMPT_STATUSES = new Set(["completed", "failed", "cancelled"]);
+
+/**
+ * Extract eligible historical completion keys from persisted session history.
+ * Never seeds unfinished attempts (`pending` / `running` / `awaiting_user`), and
+ * skips active in-memory sessions that already have a live turn job running.
+ */
+export function historicalCompletionKeys(
+  session: Pick<Session, "id" | "turns" | "attempts">,
+  options?: { activeJobSession?: boolean },
+): string[] {
+  if (options?.activeJobSession) return [];
+  const attemptStatusById = new Map((session.attempts ?? []).map(attempt => [attempt.id, attempt.status]));
+  const keys: string[] = [];
+  for (const turn of session.turns) {
+    keys.push(`${session.id}:turn:${turn.at}`);
+    for (const attemptId of turn.attemptIds ?? []) {
+      const status = attemptStatusById.get(attemptId);
+      if (!status || TERMINAL_ATTEMPT_STATUSES.has(status)) {
+        keys.push(`${session.id}:attempt:${attemptId}`);
+      }
+    }
+  }
+  for (const attempt of session.attempts ?? []) {
+    if (TERMINAL_ATTEMPT_STATUSES.has(attempt.status)) {
+      keys.push(`${session.id}:attempt:${attempt.id}`);
+    }
+  }
+  return keys;
+}
 
 /**
  * Single typed lifecycle broadcaster for verified terminal task/turn outcomes.
