@@ -10,6 +10,8 @@ import { Orchestrator, VexUnavailableError } from "../core/orchestrator.js";
 import { artifactLabel } from "../core/system/artifacts.js";
 import { PaceStore, SessionConflictError } from "../core/sessions.js";
 import { preparePlanExecution, retiredOperation } from "../core/operations.js";
+import { sanitizeTerminalOutput } from "../core/prompt-trace.js";
+import { publicText } from "../core/public-transcript.js";
 import { durableRunner, TransitionSaveError } from "../core/task-execution.js";
 import { PromptQueue } from "../core/prompt-queue.js";
 import { checkpointDue, createCheckpointIfDue } from "../core/checkpoint.js";
@@ -131,7 +133,7 @@ export function createTurnRunner({
           dedupeKey: `${turnSession.id}:turn:${randomUUID()}`,
           kind: "turn",
           sessionId: turnSession.id,
-          title: (turnSession.title || text).replace(/\s+/g, " ").trim().slice(0, 60) || "Turn",
+          title: sanitizeTerminalOutput(publicText(turnSession, turnSession.title || text)).replace(/\s+/g, " ").trim().slice(0, 60) || "Turn",
           outcome: "failure",
           background: activeSessionId.current !== turnSession.id,
         });
@@ -504,7 +506,7 @@ export function createTurnRunner({
           kind: "turn",
           sessionId,
           ...(latestAttemptId ? { attemptId: latestAttemptId } : {}),
-          title: (turnSession.title || text).replace(/\s+/g, " ").trim().slice(0, 60) || "Turn",
+          title: sanitizeTerminalOutput(publicText(turnSession, turnSession.title || text)).replace(/\s+/g, " ").trim().slice(0, 60) || "Turn",
           outcome: succeeded ? "success" : cancelledTurn ? "cancelled" : "failure",
           background: activeSessionId.current !== sessionId,
         });

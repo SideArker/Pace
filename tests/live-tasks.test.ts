@@ -70,6 +70,9 @@ describe("A10-verified live task projection", () => {
       turnActive: true,
     });
     expect(disconnected[0]?.status).toBe("disconnected");
+    expect(sanitizeTerminalOutput("curl -u user https://bob:secretpass@example.com ghp_12345678901234567890")).toBe(
+      "curl -u user https://[redacted]@example.com [redacted credential]",
+    );
   });
 
   it("hides persisted subagents when idle/reloaded or interrupted and preserves real startedAt timestamps", () => {

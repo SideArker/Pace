@@ -23,6 +23,25 @@ export function redactTrace<T>(value: T, secrets: string[] = []): T {
   return visit(value) as T;
 }
 
+const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const ANSI_SINGLE_RE = /\x1b[@-Z\\-_]/g;
+const CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+const INLINE_SECRET_RE = /\b(Bearer\s+[A-Za-z0-9._\-+/=]{8,}|sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:token|api[_-]?key|password|secret)=[^\s&"']+)/gi;
+
+/** Strip ANSI/OSC terminal escapes and redact inline or configured credentials for user-visible notices. */
+export function sanitizeTerminalOutput(text: string, secrets: string[] = []): string {
+  const cleaned = text
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(ANSI_OSC_RE, "")
+    .replace(ANSI_CSI_RE, "")
+    .replace(ANSI_SINGLE_RE, "")
+    .replace(CONTROL_CHARS_RE, "")
+    .replace(INLINE_SECRET_RE, "[REDACTED]");
+  return redactTrace(cleaned, secrets);
+}
+
 /** Record the changed region, preserving insertion provenance without duplicating the whole prompt. */
 export function promptChange(source: string, before: string, after: string): PromptSection[] {
   if (before === after) return [];

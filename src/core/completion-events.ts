@@ -1,4 +1,5 @@
 import type { Session } from "../shared/types.js";
+import { sanitizeTerminalOutput } from "./prompt-trace.js";
 
 export type TaskCompletionOutcome = "success" | "failure" | "cancelled";
 
@@ -93,13 +94,14 @@ export class CompletionNotifier {
     if (input.replayed || input.outcome === "unknown") return undefined;
     if (this.seen.has(input.dedupeKey)) return undefined;
     this.rememberKey(input.dedupeKey);
+    const safeTitle = sanitizeTerminalOutput(input.title).replace(/\s+/g, " ").trim() || "Task";
     const event: TaskCompletionEvent = {
       dedupeKey: input.dedupeKey,
       kind: input.kind,
       sessionId: input.sessionId,
       ...(input.attemptId ? { attemptId: input.attemptId } : {}),
       ...(input.jobId ? { jobId: input.jobId } : {}),
-      title: input.title,
+      title: safeTitle,
       outcome: input.outcome,
       background: input.background,
       at: input.at ?? new Date().toISOString(),

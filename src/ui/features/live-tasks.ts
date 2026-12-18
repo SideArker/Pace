@@ -1,4 +1,5 @@
 import type { Progress } from "../../core/agent.js";
+import { sanitizeTerminalOutput } from "../../core/prompt-trace.js";
 import type { AcpConnectionState } from "../../shared/acp-contracts.js";
 import type { Session, Task } from "../../shared/types.js";
 
@@ -50,23 +51,7 @@ export type PlanTaskSummary = {
 
 type ObservedLine = { sourceId?: string; activity?: { detail?: string } };
 
-const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-const ANSI_SINGLE_RE = /\x1b[@-Z\\-_]/g;
-const CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
-const INLINE_SECRET_RE = /\b(Bearer\s+[A-Za-z0-9._\-+/=]{8,}|sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:token|api[_-]?key|password|secret)=[^\s&"']+)/gi;
-
-/** Strip ANSI/OSC terminal escapes and obvious inline secrets before displaying bounded task output. */
-export function sanitizeTerminalOutput(text: string): string {
-  return text
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .replace(ANSI_OSC_RE, "")
-    .replace(ANSI_CSI_RE, "")
-    .replace(ANSI_SINGLE_RE, "")
-    .replace(CONTROL_CHARS_RE, "")
-    .replace(INLINE_SECRET_RE, "[REDACTED]");
-}
+export { sanitizeTerminalOutput };
 
 function boundedOutput(detail: string | null | undefined, maxLines = 4, maxLineLength = 180): string[] {
   if (!detail) return [];

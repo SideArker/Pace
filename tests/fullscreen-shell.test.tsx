@@ -689,6 +689,45 @@ describe("fullscreen shell and bounded viewport", () => {
     await ui.instance.waitUntilRenderFlush();
   });
 
+  it("redacts raw credentials, URL passwords, session secrets, and ANSI escapes in Alt+X shell cancellation notices", async () => {
+    const { rememberSecrets } = await import("../src/core/public-transcript.js");
+    const ui = await mountFullscreen({ columns: 100, rows: 24 });
+    const state = ui.getState();
+    const sessionId = state.session!.id;
+    rememberSecrets({ id: sessionId }, [{ id: "s1", header: "Key", question: "Key", options: [], multiSelect: false, isSecret: true }], {
+      s1: { answers: ["SECRET_VAL_42"] },
+    });
+
+    const killSpy = vi.fn(() => true);
+    state.shells.current.add({
+      id: "shell-secret",
+      sessionId,
+      command: "\x1b[31mcurl\x1b[0m https://user:pw123@api.test ghp_12345678901234567890 SECRET_VAL_42",
+      startedAt: Date.now() - 1000,
+      kill: killSpy,
+    });
+    state.setShellJobs(() => 1);
+    state.setProcesses([{
+      id: "shell-secret",
+      sessionId,
+      owner: "pace_shell",
+      command: "\x1b[31mcurl\x1b[0m https://user:pw123@api.test ghp_12345678901234567890 SECRET_VAL_42",
+      startedAt: Date.now() - 1000,
+    }]);
+
+    await vi.waitFor(() => expect(ui.text()).toContain("1 running"));
+    ui.stdin.write("\x1bl"); // Alt+L expand & focus live status
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
+    ui.stdin.write("\x1bx"); // Alt+X stop shell job
+    await vi.waitFor(() => expect(killSpy).toHaveBeenCalledOnce());
+
+    const rendered = ui.text();
+    expect(rendered).toContain("Stopping shell job:");
+    expect(rendered).not.toContain("pw123");
+    expect(rendered).not.toContain("ghp_12345678901234567890");
+    expect(rendered).not.toContain("SECRET_VAL_42");
+  });
+
   it("slices large transcripts (500 turns / 2500 activity blocks) rapidly", () => {
     const lines: Line[] = [];
     for (let t = 0; t < 250; t++) {

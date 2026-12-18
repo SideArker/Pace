@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Progress } from "../core/agent.js";
 import type { Line } from "./Transcript.js";
 import { commandRisk } from "../core/command-protection.js";
+import { sanitizeTerminalOutput } from "../core/prompt-trace.js";
 
 type Activity = Extract<Progress, { kind: "activity" }>;
 
@@ -128,7 +129,7 @@ export function createShellRunner(options: ShellRunnerOptions) {
     const emitComplete = (outcome: "success" | "failure" | "cancelled") => {
       if (completionEmitted) return;
       completionEmitted = true;
-      options.onJobComplete?.({ jobId: id, sessionId: targetSessionId, title: command, outcome });
+      options.onJobComplete?.({ jobId: id, sessionId: targetSessionId, title: sanitizeTerminalOutput(command), outcome });
     };
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const killGroup = (signal: NodeJS.Signals): boolean => {

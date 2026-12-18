@@ -677,3 +677,23 @@ it("settles subagent state when a turn fails/interrupted so stale subagents cann
   resolveTurn2();
   expect(await turn2).toBe(true);
 });
+
+it("redacts secrets, session Q&A values, and ANSI escapes in turn completion event titles", async () => {
+  const { rememberSecrets } = await import("../src/core/public-transcript.js");
+  const env = await fixture();
+  const s = newSession(env.root, "manual");
+  s.title = "\x1b[32mDeploy\x1b[0m https://bob:topsecret@git.test sk-secretkey123456 MY_HIDDEN_VAL";
+  rememberSecrets(s, [{ id: "q1", header: "Secret", question: "Token?", options: [], multiSelect: false, isSecret: true }], { q1: { answers: ["MY_HIDDEN_VAL"] } });
+  await env.store.save(s);
+
+  expect(await env.runTurn("Deploy", s, env.config)).toBe(true);
+  const lastCompletion = env.completions.at(-1) as { title?: string } | undefined;
+  expect(lastCompletion?.title).toBeDefined();
+  expect(lastCompletion?.title).not.toContain("topsecret");
+  expect(lastCompletion?.title).not.toContain("sk-secretkey123456");
+  expect(lastCompletion?.title).not.toContain("MY_HIDDEN_VAL");
+  expect(lastCompletion?.title).not.toContain("\x1b");
+  expect(lastCompletion?.title).toContain("https://[redacted]@git.test");
+  expect(lastCompletion?.title).toContain("[REDACTED]");
+  expect(lastCompletion?.title).toContain("[hidden]");
+});

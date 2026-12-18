@@ -1,6 +1,8 @@
+import { sanitizeTerminalOutput } from "../../core/prompt-trace.js";
+import { publicText } from "../../core/public-transcript.js";
 import type { ApprovalMode, DockMode, UsageDisplayConfig } from "../../shared/types.js";
 import { availableDockPanels } from "../BottomPanel.js";
-import { extractPlanTasks, sanitizeTerminalOutput, type LiveTaskItem } from "../../ui/features/live-tasks.js";
+import { extractPlanTasks, type LiveTaskItem } from "../../ui/features/live-tasks.js";
 import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
@@ -268,7 +270,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       }
       const stopped = stopShellJob(selectedTask.id, id);
       if (stopped) {
-        const safeLabel = sanitizeTerminalOutput(selectedTask.title).replace(/\s+/g, " ").trim().slice(0, 48);
+        const safeLabel = sanitizeTerminalOutput(publicText({ id }, selectedTask.title)).replace(/\s+/g, " ").trim().slice(0, 48);
         notify("info", `Stopping shell job: ${safeLabel}`, id);
       }
       return stopped;

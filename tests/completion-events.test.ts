@@ -169,4 +169,54 @@ describe("CompletionNotifier", () => {
     expect(keys).not.toContain(`${session.id}:attempt:att-wait`);
     expect(historicalCompletionKeys(session, { activeJobSession: true })).toEqual([]);
   });
+
+  it("redacts inline credentials, URL passwords, and ANSI escapes from completion event titles", async () => {
+    const { createShellRunner } = await import("../src/components/shell-runner.js");
+    const notifier = new CompletionNotifier();
+    const received: TaskCompletionEvent[] = [];
+    notifier.subscribe(event => received.push(event));
+
+    notifier.recordOutcome({
+      dedupeKey: "sess-red:turn:1",
+      kind: "turn",
+      sessionId: "sess-red",
+      title: "\x1b[31mDeploy\x1b[0m Bearer supersecret999 ghp_12345678901234567890 https://alice:pass123@example.com/repo",
+      outcome: "success",
+      background: true,
+    });
+    expect(received[0]?.title).not.toContain("supersecret999");
+    expect(received[0]?.title).not.toContain("ghp_12345678901234567890");
+    expect(received[0]?.title).not.toContain("alice:pass123");
+    expect(received[0]?.title).not.toContain("\x1b");
+    expect(received[0]?.title).toContain("[REDACTED]");
+    expect(received[0]?.title).toContain("[redacted credential]");
+    expect(received[0]?.title).toContain("https://[redacted]@example.com/repo");
+
+    const runShell = createShellRunner({
+      project: process.cwd(),
+      sessionId: "sess-red-shell",
+      directories: { current: new Map() },
+      nextId: { current: 1 },
+      shells: { current: new Set() },
+      setShellJobs: () => {},
+      approvalMode: "full-access",
+      requestApproval: async () => true,
+      activity: () => {},
+      add: () => {},
+      onJobComplete: event => notifier.recordOutcome({
+        dedupeKey: `${event.sessionId}:job:${event.jobId}`,
+        kind: "background_job",
+        sessionId: event.sessionId,
+        jobId: event.jobId,
+        title: event.title,
+        outcome: event.outcome,
+        background: true,
+      }),
+    });
+
+    await runShell("echo ok Bearer tokensecret123 sk-antigravitysecret12");
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(received[1]?.title).not.toContain("tokensecret123");
+    expect(received[1]?.title).not.toContain("sk-antigravitysecret12");
+  });
 });
