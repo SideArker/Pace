@@ -121,7 +121,8 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const modalOrOverlayOpen = state.helpOpen || state.inlineDetailsOpen || state.diffOpen || state.mcpOpen ||
     !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen ||
     state.remoteOpen || state.themeOpen;
-  const statusLayoutRef = useRef<{ expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem }>({
+  const statusLayoutRef = useRef<{ hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem }>({
+    hasLiveStatus: false,
     expandedVisible: false,
     canExpand: false,
   });
@@ -319,23 +320,27 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     maxHeight: expandCheckBudget.statusMaxHeight,
   }).expandedVisible;
   statusLayoutRef.current = {
+    hasLiveStatus,
     expandedVisible: !!statusView?.expandedVisible,
     canExpand: canExpandStatus,
     visiblySelectedTask: statusView?.visiblySelectedTask,
   };
   const effectiveLiveStatusFocused = liveStatusFocused && !!hasLiveStatus && !!statusView?.expandedVisible;
+  const prevHasLiveStatusRef = useRef(hasLiveStatus);
 
   useEffect(() => {
-    if (!hasLiveStatus && (state.liveStatusExpanded || state.liveStatusFocused || state.liveStatusTaskKey !== undefined)) {
+    const disappeared = prevHasLiveStatusRef.current && !hasLiveStatus;
+    prevHasLiveStatusRef.current = hasLiveStatus;
+    if (disappeared) {
       state.setLiveStatusExpanded(false);
       state.setLiveStatusFocused(false);
       state.setLiveStatusTaskKey(undefined);
       return;
     }
-    if (state.liveStatusFocused && !statusView?.expandedVisible) {
+    if (state.liveStatusFocused && (!hasLiveStatus || !statusView?.expandedVisible)) {
       state.setLiveStatusFocused(false);
     }
-  }, [hasLiveStatus, statusView?.expandedVisible, state.liveStatusExpanded, state.liveStatusFocused, state.liveStatusTaskKey]);
+  }, [hasLiveStatus, statusView?.expandedVisible, state.liveStatusFocused]);
   const execution = createExecutionActions({
     state, transcript, queue, interactions,
     rememberSession: conversations.rememberSession,

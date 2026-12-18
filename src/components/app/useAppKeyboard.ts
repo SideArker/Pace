@@ -31,7 +31,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
   sessionLiveTasks: readonly LiveTaskItem[];
   liveStatusFocused: boolean;
-  statusLayoutRef: { current: { expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem } };
+  statusLayoutRef: { current: { hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem } };
 }) {
   const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
     approval, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
@@ -234,7 +234,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         setLiveStatusTaskKey(undefined);
         return;
       }
-      if (!statusLayoutRef.current.canExpand) {
+      if (statusLayoutRef.current.hasLiveStatus && !statusLayoutRef.current.canExpand) {
         setLiveStatusExpanded(false);
         setLiveStatusFocused(false);
         notify("info", "Not enough vertical space to expand live task details.", activeSessionId.current);
@@ -243,7 +243,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       setPickerFocused(false);
       setTranscriptFocused(false);
       setLiveStatusExpanded(true);
-      setLiveStatusFocused(true);
+      setLiveStatusFocused(statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand && sessionLiveTasks.length > 0);
       setLiveStatusTaskKey(sessionLiveTasks[0]?.key);
     },
     onCloseLiveStatus: () => {
