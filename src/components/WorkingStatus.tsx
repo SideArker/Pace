@@ -3,6 +3,7 @@ import { Box, Text, useStdout } from "ink";
 import { ColorSchemeContext, supportsAnimation, useTheme } from "../shared/colors.js";
 import type { AcpConnectionState } from "../shared/acp-contracts.js";
 import { sanitizeTerminalOutput, type LiveTaskItem } from "../ui/features/live-tasks.js";
+import { menuWindow } from "./conversation-menu-utils.js";
 
 const spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -67,7 +68,9 @@ export function WorkingStatus({
   liveTasks,
   connectionState,
   expanded = false,
+  focused = false,
   selectedTaskIndex = 0,
+  selectedTaskKey,
   width,
   now,
 }: {
@@ -84,7 +87,9 @@ export function WorkingStatus({
   liveTasks?: readonly LiveTaskItem[];
   connectionState?: AcpConnectionState;
   expanded?: boolean;
+  focused?: boolean;
   selectedTaskIndex?: number;
+  selectedTaskKey?: string;
   width?: number;
   now?: number;
 }) {
@@ -115,9 +120,14 @@ export function WorkingStatus({
   const showDetailsToggle = liveTasks !== undefined && (tasks.length > 0 || busy || expanded || shellJobs > 0 || bgTurns > 0);
   const activeCount = tasks.length + (busy && tasks.length === 0 ? 1 : 0);
   const rightSummary = `${activeCount} running${bgTurns > 0 ? ` · ${bgTurns} bg` : ""} ${expanded ? "▾" : "▸"} · ${(width ?? 80) < 64 ? "Alt+L" : expanded ? "Alt+L hide" : "Alt+L details"}`;
-  const visibleTasks = tasks.slice(0, 4);
+  const resolvedSelectedIndex = selectedTaskKey !== undefined
+    ? tasks.findIndex(item => item.key === selectedTaskKey)
+    : (tasks.length ? Math.min(Math.max(0, selectedTaskIndex), tasks.length - 1) : -1);
+  const { start, end } = menuWindow(tasks.length, Math.max(0, resolvedSelectedIndex), 4);
+  const visibleTasks = tasks.slice(start, end);
   const hiddenTasks = Math.max(0, tasks.length - visibleTasks.length);
-  const hasStoppable = tasks.some(t => t.capabilities.canStopTask);
+  const selectedItem = resolvedSelectedIndex >= 0 ? tasks[resolvedSelectedIndex] : undefined;
+  const canStopSelected = focused && !!selectedItem?.capabilities.canStopTask;
 
   return (
     <Box flexDirection="column" flexShrink={0} width={width}>
@@ -155,27 +165,29 @@ export function WorkingStatus({
         </Text>
       ) : null}
       {expanded ? (
-        <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
+        <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.focus : theme.border} paddingX={1}>
           {visibleTasks.length ? visibleTasks.map((item, idx) => {
+            const globalIdx = start + idx;
             const itemElapsed = item.startedAt === undefined
               ? undefined
               : formatElapsedSeconds(Math.floor(Math.max(0, currentTime - item.startedAt) / 1000));
             const badge = item.entityKind === "pace_shell" ? "SHELL" : item.entityKind === "acp_subagent" ? "SUBAGENT" : "ACP";
-            const selected = idx === Math.min(selectedTaskIndex, visibleTasks.length - 1);
+            const selected = globalIdx === resolvedSelectedIndex;
+            const showCursor = selected && (focused || selectedTaskKey === undefined);
             const controlHint = item.capabilities.canStopTask
-              ? (selected ? "Pace-owned · Alt+X stop" : "Pace-owned · stoppable")
+              ? (selected && focused ? "Pace-owned · Alt+X stop" : "Pace-owned · stoppable")
               : `${item.status === "running" ? "read-only" : item.status} · Esc×2 cancel turn`;
             return (
               <Box key={item.key} flexDirection="column">
                 <Box justifyContent="space-between" gap={1} width="100%">
                   <Box gap={1} flexShrink={1} minWidth={0}>
                     <Box flexShrink={0}>
-                      <Text color={item.status === "running" ? theme.accent : theme.warning} bold>
-                        {selected && hasStoppable ? "▶ " : ""}[{badge}]
+                      <Text color={selected && focused ? theme.focus : item.status === "running" ? theme.accent : theme.warning} bold>
+                        {showCursor ? "▶ " : ""}[{badge}]
                       </Text>
                     </Box>
                     <Box flexShrink={1} minWidth={0}>
-                      <Text color={theme.foreground} wrap="truncate-end">{item.title}</Text>
+                      <Text color={selected && focused ? theme.primary : theme.foreground} bold={selected && focused} wrap="truncate-end">{item.title}</Text>
                     </Box>
                     {itemElapsed ? (
                       <Box flexShrink={0}>
@@ -199,9 +211,9 @@ export function WorkingStatus({
               {busy ? `${workLabel(status)}${elapsedLabel ? ` · ${elapsedLabel}` : ""} · Esc×2 cancels turn` : `${bgTurns} background turn${bgTurns === 1 ? "" : "s"} active`}
             </Text>
           )}
-          {hiddenTasks > 0 ? <Text color={theme.dim}>+{hiddenTasks} more running</Text> : null}
+          {hiddenTasks > 0 ? <Text color={theme.dim}>{`${start + 1}–${end} of ${tasks.length} (+${hiddenTasks} hidden)`}</Text> : null}
           <Text color={theme.dim} wrap="truncate">
-            {hasStoppable ? "Alt+X stop selected shell · " : ""}Esc collapse · Alt+L toggle · Esc×2 cancel turn
+            {canStopSelected ? "Alt+X stop selected shell · " : ""}{focused ? "↑↓ navigate · Tab composer · " : ""}Esc collapse · Alt+L toggle · Esc×2 cancel turn
           </Text>
         </Box>
       ) : (

@@ -1,6 +1,6 @@
 import type { ApprovalMode, DockMode, UsageDisplayConfig } from "../../shared/types.js";
 import { availableDockPanels } from "../BottomPanel.js";
-import { extractPlanTasks } from "../../ui/features/live-tasks.js";
+import { extractPlanTasks, sanitizeTerminalOutput, type LiveTaskItem } from "../../ui/features/live-tasks.js";
 import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
@@ -14,7 +14,7 @@ import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 import type { useConversations } from "./useConversations.js";
 
-export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground, usageProviders, saveUsageDisplay }: {
+export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground, usageProviders, saveUsageDisplay, sessionLiveTasks, liveStatusFocused }: {
   foreground: ReturnType<typeof import("../foreground-panel.js").foregroundPanel>;
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
@@ -27,6 +27,8 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   onClear: () => void;
   usageProviders?: AgentUsage[];
   saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
+  sessionLiveTasks: readonly LiveTaskItem[];
+  liveStatusFocused: boolean;
 }) {
   const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
     approval, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
@@ -34,7 +36,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
     transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded,
-    liveStatusTaskIndex, setLiveStatusTaskIndex, shells,
+    setLiveStatusFocused, liveStatusTaskKey, setLiveStatusTaskKey,
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
     compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem } = state;
   const { modelMenu, setModelMenu, menuModels, menuEfforts, manualMenu, setManualMenu,
@@ -60,6 +62,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
     setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
     setDockPanel(dockPanels.includes("conversations") ? "conversations" : (dockPanels[0] ?? "conversations"));
+    setLiveStatusFocused(false);
     setPickerFocused(true);
     return true;
   };
@@ -110,6 +113,14 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen
     ) return false;
     if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
+    if (liveStatusExpanded && !liveStatusFocused && !transcriptFocused && !pickerFocused) {
+      setLiveStatusFocused(true);
+      if (!liveStatusTaskKey && sessionLiveTasks.length) setLiveStatusTaskKey(sessionLiveTasks[0]!.key);
+      return true;
+    }
+    if (liveStatusFocused) {
+      setLiveStatusFocused(false);
+    }
     if (uiMode === "fullscreen") {
       if (!transcriptFocused && !pickerFocused) {
         setTranscriptFocused(true);
@@ -203,22 +214,61 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       setInlineDetailsOpen(prev => !prev);
     },
     liveStatusExpanded,
+    liveStatusFocused,
     onToggleLiveStatus: () => {
       if (state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
-      setLiveStatusExpanded(prev => !prev);
-      setLiveStatusTaskIndex(0);
+      if (liveStatusExpanded) {
+        setLiveStatusExpanded(false);
+        setLiveStatusFocused(false);
+        setLiveStatusTaskKey(undefined);
+        return;
+      }
+      setPickerFocused(false);
+      setTranscriptFocused(false);
+      setLiveStatusExpanded(true);
+      setLiveStatusFocused(true);
+      setLiveStatusTaskKey(sessionLiveTasks[0]?.key);
     },
-    onCloseLiveStatus: () => setLiveStatusExpanded(false),
+    onCloseLiveStatus: () => {
+      setLiveStatusExpanded(false);
+      setLiveStatusFocused(false);
+      setLiveStatusTaskKey(undefined);
+    },
+    onBlurLiveStatus: () => setLiveStatusFocused(false),
+    onNavigateLiveStatus: (delta: -1 | 1) => {
+      if (!sessionLiveTasks.length) {
+        setLiveStatusTaskKey(undefined);
+        return;
+      }
+      const currentIdx = liveStatusTaskKey
+        ? sessionLiveTasks.findIndex(item => item.key === liveStatusTaskKey)
+        : -1;
+      const nextIdx = currentIdx < 0
+        ? (delta > 0 ? 0 : sessionLiveTasks.length - 1)
+        : (currentIdx + delta + sessionLiveTasks.length) % sessionLiveTasks.length;
+      setLiveStatusTaskKey(sessionLiveTasks[nextIdx]!.key);
+    },
     onStopShellJob: () => {
+      if (!liveStatusExpanded || !liveStatusFocused) return false;
       const id = activeSessionId.current;
-      const sessionShells = [...shells.current].filter(shell => shell.sessionId === id);
-      if (!sessionShells.length) {
-        notify("info", "No active Pace shell job in this conversation.", id);
+      if (!id) return false;
+      const selectedTask = liveStatusTaskKey
+        ? sessionLiveTasks.find(item => item.key === liveStatusTaskKey)
+        : undefined;
+      if (!selectedTask) {
+        notify("info", "No live task selected.", id);
         return false;
       }
-      const target = sessionShells[Math.min(liveStatusTaskIndex, sessionShells.length - 1)] ?? sessionShells[0]!;
-      const stopped = stopShellJob(target.id);
-      if (stopped) notify("info", `Stopping shell job: ${target.command.slice(0, 48)}`, id);
+      if (selectedTask.sessionId !== id) return false;
+      if (selectedTask.entityKind !== "pace_shell" || !selectedTask.capabilities.canStopTask) {
+        notify("info", "Selected task is read-only (ACP); use Esc×2 to cancel turn.", id);
+        return false;
+      }
+      const stopped = stopShellJob(selectedTask.id, id);
+      if (stopped) {
+        const safeLabel = sanitizeTerminalOutput(selectedTask.title).replace(/\s+/g, " ").trim().slice(0, 48);
+        notify("info", `Stopping shell job: ${safeLabel}`, id);
+      }
       return stopped;
     },
     onCycleDockMode: () => {

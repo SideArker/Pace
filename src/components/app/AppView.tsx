@@ -4,7 +4,7 @@ import { useFocusScope } from "../../ui/input/index.js";
 import { ShortcutHelpModal } from "../../ui/features/ShortcutHelpModal.js";
 import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel.js";
 import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
-import { buildSessionLiveTasks, extractPlanTasks } from "../../ui/features/live-tasks.js";
+import { extractPlanTasks } from "../../ui/features/live-tasks.js";
 import { FullscreenShell, useRightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
@@ -45,12 +45,13 @@ export function AppView({ model }: { model: AppController }) {
     rememberSession, mcpOpen, setMcpOpen, outputsExpanded, modelMenu, menuModels, availableModels,
     menuEfforts, modelCatalogStatus, menuModel, menuIndex, config, approvalMenu, usageMenu, manualMenu, manualWizard,
     manualStage, manualOptions, convoMenu, queueMenu, queued, status, runningIds, shellJobs, tick,
-    backgroundApprovals, backgroundQuestions, processes, approval, question, pickerFocused, cancelArmed,
+    backgroundApprovals, backgroundQuestions, approval, question, pickerFocused, cancelArmed,
     shellMode, draft, setDraft, setSelection, submit, history, add, historyChanging, resumeMenu,
     registeredCommands, matches, selection, commandArgsWithSkills, token, selectedAutoSkill,
     changeAutoLaunch, focusPicker, focusQueueMenu, handleQueueDelete,
     commandDescriptionsWithSkills, skillCommands, pickerChoices, missingProjectPaths, activeSessionId,
     pickerIndex, pickerSearch, showConversationsTab, sortedSessions, usageProviders,
+    sessionLiveTasks, activeConnection,
   } = model;
   const staticState = staticHistory.current;
   if (session?.id && staticState.sessionId && session.id !== staticState.sessionId) {
@@ -125,7 +126,6 @@ export function AppView({ model }: { model: AppController }) {
   useFocusScope("review", inlineReviewOpen);
   useFocusScope("modal", inlineMenuOpen);
 
-  const activeConnection = session ? model.connectionBySession[session.id] : undefined;
   const effectiveLiveNotice: TransientNotice | undefined = model.liveNotice && (!model.liveNotice.sessionId || model.liveNotice.sessionId === session?.id)
     ? model.liveNotice
     : undefined;
@@ -135,20 +135,6 @@ export function AppView({ model }: { model: AppController }) {
       || Object.values(session.acpSessions ?? {}).find(item => typeof item.info?.title === "string" && item.info.title.trim())?.info?.title
       || undefined)
     : undefined;
-  const sessionProcesses = useMemo(
-    () => processes.filter(process => process.sessionId === session?.id),
-    [processes, session?.id],
-  );
-  const sessionLiveTasks = useMemo(
-    () => buildSessionLiveTasks({
-      session,
-      processes: sessionProcesses,
-      lines,
-      connectionState: activeConnection?.state,
-      turnActive: busy,
-    }),
-    [session, sessionProcesses, lines, activeConnection?.state, busy],
-  );
   const screen = (() => {
   if (tooSmall) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
@@ -239,6 +225,7 @@ export function AppView({ model }: { model: AppController }) {
     activeConnection?.state === "stalled" ||
     activeConnection?.state === "reconnecting"
   );
+  const effectiveLiveStatusFocused = model.liveStatusFocused && hasLiveStatus;
   const workingStatusSlot = hasLiveStatus ? (
     <WorkingStatus
       hasActivity={hasVisibleActivity}
@@ -254,7 +241,8 @@ export function AppView({ model }: { model: AppController }) {
       liveTasks={sessionLiveTasks}
       connectionState={activeConnection?.state}
       expanded={model.liveStatusExpanded}
-      selectedTaskIndex={model.liveStatusTaskIndex}
+      focused={effectiveLiveStatusFocused}
+      selectedTaskKey={model.liveStatusTaskKey}
       width={chatWidth}
     />
   ) : null;
@@ -275,7 +263,7 @@ export function AppView({ model }: { model: AppController }) {
 
   const composerSlot = !blocksComposer ? (
     <ComposerFrame compact={compact} width={chatWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable} editingQueueLabel={editingQueueLabel}>
-      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
+      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
         onImagePaste={async () => {
           try {
             const targetDir = session ? store.conversationDir(session.projectPath, session.id) : join(store.sessionDir(project), "pasted-images");
@@ -287,7 +275,7 @@ export function AppView({ model }: { model: AppController }) {
             return undefined;
           }
         }}
-        disabled={!session || !config || historyChanging || model.transcriptFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
+        disabled={!session || !config || historyChanging || model.transcriptFocused || effectiveLiveStatusFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
         completion={matches[selection] ? (commandArgsWithSkills[matches[selection]!] ? `${matches[selection]} ` : matches[selection]) : matches[0] ? (commandArgsWithSkills[matches[0]!] ? `${matches[0]} ` : matches[0]) : undefined} completionStart={token?.start}
         onComplete={() => {
           const chosen = matches[selection] ?? matches[0];

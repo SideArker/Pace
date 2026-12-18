@@ -21,7 +21,8 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     sessionStatuses, shells, lastInterruptAt, setSession,
     setResumeMenu, setConvoMenu, setPickerFocused, setPickerIndex, setDraft, setShowHeader,
     setLines, setApproval, setQuestion, setHistory, setStatus, setQueueVersion,
-    setOpenSessions, setShowConversationsTab, completionNotifier, editingQueueItem, setEditingQueueItem, setCompactDockOpen } = state;
+    setOpenSessions, setShowConversationsTab, completionNotifier, editingQueueItem, setEditingQueueItem, setCompactDockOpen,
+    setLiveStatusExpanded, setLiveStatusFocused, setLiveStatusTaskKey } = state;
   const { add, addFor, renderSessionTurns } = transcript;
   const { promptQueue } = queue;
   const { sortedSessions, rememberSession } = conversations;
@@ -37,6 +38,9 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       );
     }
     if (editingQueueItem) setEditingQueueItem(undefined);
+    setLiveStatusExpanded(false);
+    setLiveStatusFocused(false);
+    setLiveStatusTaskKey(undefined);
     setCompactDockOpen(undefined);
     activeSessionId.current = target.id;
     try {
@@ -152,6 +156,9 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     setHistory([]);
     setPickerFocused(false);
     setPickerIndex(0);
+    setLiveStatusExpanded(false);
+    setLiveStatusFocused(false);
+    setLiveStatusTaskKey(undefined);
     setShowHeader(true);
     setStatus(status);
     setApproval(undefined);
@@ -171,6 +178,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
         void store.saveChanges(session).catch(() => { });
       }
     }
+    if (editingQueueItem) setEditingQueueItem(undefined);
     activeSessionId.current = fresh.id;
     try {
       await store.saveChanges(fresh);
@@ -186,8 +194,11 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     }
   };
 
-  const stopShellJob = (jobId: string): boolean => {
-    const target = [...shells.current].find(shell => shell.id === jobId);
+  const stopShellJob = (jobId: string, expectedSessionId?: string): boolean => {
+    if (!expectedSessionId) return false;
+    const target = [...shells.current].find(
+      shell => shell.id === jobId && shell.sessionId === expectedSessionId,
+    );
     if (!target) return false;
     return target.kill();
   };

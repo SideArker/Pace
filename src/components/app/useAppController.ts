@@ -1,9 +1,10 @@
 import { foregroundPanel } from "../foreground-panel.js";
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { useApp } from "ink";
 import type { AgentUsage } from "../../integrations/usage.js";
 import type { ColorScheme } from "../../shared/colors.js";
 import type { UiMode, UsageDisplayConfig } from "../../shared/types.js";
+import { buildSessionLiveTasks } from "../../ui/features/live-tasks.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import { artifactPath } from "../../core/system/artifacts.js";
 import { useAppState } from "./useAppState.js";
@@ -97,10 +98,30 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   };
   const foreground = foregroundPanel({ ...state, ...routing, token: completion.token });
   state.inputForeground.current = foreground;
+  const activeConnection = state.session ? state.connectionBySession[state.session.id] : undefined;
+  const sessionProcesses = useMemo(
+    () => state.processes.filter(process => process.sessionId === state.session?.id),
+    [state.processes, state.session?.id],
+  );
+  const sessionLiveTasks = useMemo(
+    () => buildSessionLiveTasks({
+      session: state.session,
+      processes: sessionProcesses,
+      lines: state.lines,
+      connectionState: activeConnection?.state,
+      turnActive: state.busy,
+    }),
+    [state.session, sessionProcesses, state.lines, activeConnection?.state, state.busy],
+  );
+  const modalOrOverlayOpen = state.helpOpen || state.inlineDetailsOpen || state.diffOpen || state.mcpOpen ||
+    !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen ||
+    state.remoteOpen || state.themeOpen;
+  const liveStatusFocused = state.liveStatusExpanded && state.liveStatusFocused && !modalOrOverlayOpen &&
+    !state.pickerFocused && !state.transcriptFocused && ["passive", "search"].includes(foreground);
   const keyboard = useAppKeyboard({
     foreground,
     state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear: modeClear,
-    usageProviders: usage.usageProviders, saveUsageDisplay,
+    usageProviders: usage.usageProviders, saveUsageDisplay, sessionLiveTasks, liveStatusFocused,
   });
   const execution = createExecutionActions({
     state, transcript, queue, interactions,
@@ -136,7 +157,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
     ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
     openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay,
-    viewportState, updateViewportState,
+    viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused, activeConnection,
   };
 }
 

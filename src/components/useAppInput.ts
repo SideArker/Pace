@@ -87,8 +87,11 @@ export function useAppInput(options: {
   onToggleHelp?: () => void;
   onOpenInlineDetails?: () => void;
   liveStatusExpanded?: boolean;
+  liveStatusFocused?: boolean;
   onToggleLiveStatus?: () => void;
   onCloseLiveStatus?: () => void;
+  onBlurLiveStatus?: () => void;
+  onNavigateLiveStatus?: (delta: -1 | 1) => void;
   onStopShellJob?: () => boolean;
   onCycleDockMode?: () => void;
   onCycleFocus?: () => boolean;
@@ -205,9 +208,12 @@ export function useAppInput(options: {
       return true;
     }
     if (matchesKeybinding("status.stopShell", input, key)) {
-      consumePanelInput(options.inputConsumed);
-      options.onStopShellJob?.();
-      return true;
+      if (options.liveStatusExpanded && options.liveStatusFocused) {
+        consumePanelInput(options.inputConsumed);
+        options.onStopShellJob?.();
+        return true;
+      }
+      return false;
     }
     if (matchesKeybinding("dock.cycleMode", input, key)) {
       consumePanelInput(options.inputConsumed);
@@ -218,6 +224,21 @@ export function useAppInput(options: {
       if (options.inlineMode !== false) redrawTranscript();
       setOutputsExpanded(value => !value);
       return true;
+    }
+    if (options.liveStatusExpanded && options.liveStatusFocused && !pickerFocused && !approval && !question && !modelMenu && !approvalMenu && !usageMenu && !manualMenu && !resumeMenu && !convoMenu && !queueMenu) {
+      if (key.escape) {
+        options.onCloseLiveStatus?.();
+        return true;
+      }
+      if (key.tab) {
+        options.onBlurLiveStatus?.();
+        return true;
+      }
+      if (key.upArrow || key.downArrow) {
+        options.onNavigateLiveStatus?.(key.upArrow ? -1 : 1);
+        return true;
+      }
+      return false;
     }
     if (pickerFocused) {
       const dockPanels = options.dockPanels?.length ? options.dockPanels : (["conversations"] as DockPanelKind[]);

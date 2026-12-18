@@ -404,6 +404,127 @@ describe("fullscreen shell and bounded viewport", () => {
     state.jobs.current.delete(activeId);
   });
 
+  it("navigates mixed ACP/shell live tasks by stable ID, prevents unfocused/collapsed/fallback cancellation, and enforces cross-session ownership", async () => {
+    const sessionA = newSession("/test-project", "manual");
+    sessionA.title = "Session A";
+    const sessionB = newSession("/test-project", "manual");
+    sessionB.title = "Session B";
+    const ui = await mountFullscreen({ columns: 110, rows: 28 }, [sessionA, sessionB]);
+    const state = ui.getState();
+
+    // Activate session A explicitly so openSessions/session state is deterministic
+    state.setPickerFocused(true);
+    state.setPickerSearch("Session A");
+    state.setPickerIndex(0);
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
+    ui.stdin.write("\r");
+    await vi.waitFor(() => expect(ui.getState().session?.id).toBe(sessionA.id));
+
+    const killShell1 = vi.fn(() => true);
+    const killShell2 = vi.fn(() => true);
+    const killShellB = vi.fn(() => true);
+    const shell1 = { id: "shell-1", sessionId: sessionA.id, command: "sleep 10", startedAt: Date.now() - 5000, kill: killShell1 };
+    const shell2 = { id: "shell-2", sessionId: sessionA.id, command: "npm run watch", startedAt: Date.now() - 2000, kill: killShell2 };
+    const shellB = { id: "shell-b", sessionId: sessionB.id, command: "sleep 99", startedAt: Date.now() - 3000, kill: killShellB };
+    state.shells.current.add(shell1);
+    state.shells.current.add(shell2);
+    state.shells.current.add(shellB);
+    state.setShellJobs(() => 3);
+    state.jobs.current.set(sessionA.id, {
+      session: state.session!,
+      controller: new AbortController(),
+      prompt: "run checks",
+    });
+    state.setRunningIds([sessionA.id]);
+    state.setSession(prev => prev ? {
+      ...prev,
+      threadId: "thread-a",
+      acpSessions: {
+        "thread-a": {
+          compactions: {},
+          messages: {},
+          cursors: {},
+          subagents: {
+            "sub-1": { sessionUpdate: "subagent_update", sessionId: "sub-1", title: "Subagent Worker", state: { state: "working" }, startedAt: Date.now() - 4000 } as never,
+          },
+        },
+      },
+    } : prev);
+    state.setProcesses([
+      { id: "acp-tool-1", sessionId: sessionA.id, owner: "acp_tool", command: "npx vitest", startedAt: Date.now() - 6000 },
+      { id: "shell-1", sessionId: sessionA.id, owner: "pace_shell", command: "sleep 10", startedAt: shell1.startedAt },
+      { id: "shell-2", sessionId: sessionA.id, owner: "pace_shell", command: "npm run watch", startedAt: shell2.startedAt },
+      { id: "shell-b", sessionId: sessionB.id, owner: "pace_shell", command: "sleep 99", startedAt: shellB.startedAt },
+    ]);
+    await vi.waitFor(() => expect(ui.text()).toContain("4 running"));
+
+    // 1. Alt+X while collapsed must NOT cancel any shell
+    ui.stdin.write("\x1bx");
+    await ui.instance.waitUntilRenderFlush();
+    expect(killShell1).not.toHaveBeenCalled();
+    expect(killShell2).not.toHaveBeenCalled();
+    expect(killShellB).not.toHaveBeenCalled();
+
+    // 2. Alt+L expands and focuses live status; initial selection is acp-tool-1 -> Alt+X must NOT kill any shell
+    ui.stdin.write("\x1bl");
+    await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
+    expect(ui.getState().liveStatusFocused).toBe(true);
+    expect(ui.getState().liveStatusTaskKey).toContain("acp-tool-1");
+    ui.stdin.write("\x1bx");
+    await ui.instance.waitUntilRenderFlush();
+    expect(killShell1).not.toHaveBeenCalled();
+    expect(killShell2).not.toHaveBeenCalled();
+
+    // 3. Navigate down to shell-2 (across acp_tool -> shell-1 -> shell-2), then blur with Tab -> Alt+X unfocused must NOT kill
+    ui.stdin.write("\x1b[B"); // shell-1
+    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-1"));
+    ui.stdin.write("\x1b[B"); // shell-2
+    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-2"));
+    ui.stdin.write("\t"); // blur back to composer while keeping panel expanded
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(false));
+    expect(ui.getState().liveStatusExpanded).toBe(true);
+    ui.stdin.write("\x1bx");
+    await ui.instance.waitUntilRenderFlush();
+    expect(killShell1).not.toHaveBeenCalled();
+    expect(killShell2).not.toHaveBeenCalled();
+
+    // 4. Re-focus via F6 and press Alt+X -> stops ONLY shell-2 (selected by stable ID), leaving shell-1 and session B's shell-b running
+    ui.stdin.write("\x1b[17~"); // F6 focuses expanded live status
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
+    ui.stdin.write("\x1bx");
+    await vi.waitFor(() => expect(killShell2).toHaveBeenCalledTimes(1));
+    expect(killShell1).not.toHaveBeenCalled();
+    expect(killShellB).not.toHaveBeenCalled();
+
+    // 5. Disappearing task: remove shell-2 while liveStatusTaskKey still points to shell-2 -> must NEVER fall back to shell-1
+    state.shells.current.delete(shell2);
+    state.setProcesses(prev => prev.filter(p => p.id !== "shell-2"));
+    await ui.instance.waitUntilRenderFlush();
+    ui.stdin.write("\x1bx");
+    await ui.instance.waitUntilRenderFlush();
+    expect(killShell1).not.toHaveBeenCalled();
+    expect(killShellB).not.toHaveBeenCalled();
+
+    // 6. Subagent read-only + cross-session isolation: subagent cannot be stopped, and even if a process entry leaked into sessionA, shell-b in sessionB cannot be killed
+    ui.stdin.write("\x1b[A"); // ↑ from missing selection wraps to last item (sub-1)
+    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("sub-1"));
+    ui.stdin.write("\x1bx");
+    await ui.instance.waitUntilRenderFlush();
+    expect(killShell1).not.toHaveBeenCalled();
+    expect(killShellB).not.toHaveBeenCalled();
+
+    state.setProcesses(prev => [...prev, { id: "shell-b", sessionId: sessionA.id, owner: "pace_shell", command: "sleep 99", startedAt: shellB.startedAt }]);
+    await ui.instance.waitUntilRenderFlush();
+    ui.stdin.write("\x1b[A"); // ↑ from sub-1 moves to shell-b
+    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-b"));
+    ui.stdin.write("\x1bx");
+    await ui.instance.waitUntilRenderFlush();
+    expect(killShellB).not.toHaveBeenCalled();
+
+    state.jobs.current.delete(sessionA.id);
+    state.shells.current.clear();
+  });
+
   it("slices large transcripts (500 turns / 2500 activity blocks) rapidly", () => {
     const lines: Line[] = [];
     for (let t = 0; t < 250; t++) {

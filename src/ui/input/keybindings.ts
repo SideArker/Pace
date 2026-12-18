@@ -116,7 +116,7 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     scope: "global",
     chords: [{ key: "x", meta: true, label: "Alt+X" }],
     label: "Alt+X",
-    description: "Stop selected Pace shell job without cancelling other jobs or turns",
+    description: "Stop selected Pace shell job when live task details are focused",
     category: "Session",
     allowInTextInput: true,
   },

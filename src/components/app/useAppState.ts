@@ -101,7 +101,8 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [helpOpen, setHelpOpen] = useState(false);
   const [inlineDetailsOpen, setInlineDetailsOpen] = useState(false);
   const [liveStatusExpanded, setLiveStatusExpanded] = useState(false);
-  const [liveStatusTaskIndex, setLiveStatusTaskIndex] = useState(0);
+  const [liveStatusFocused, setLiveStatusFocused] = useState(false);
+  const [liveStatusTaskKey, setLiveStatusTaskKey] = useState<string | undefined>(undefined);
   const [dockPanel, setDockPanel] = useState<DockPanelKind>("conversations");
   const [dockTaskIndex, setDockTaskIndex] = useState(0);
   const [dockQueueIndex, setDockQueueIndex] = useState(0);
@@ -149,7 +150,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,
-    inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, liveStatusTaskIndex, setLiveStatusTaskIndex,
+    inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, liveStatusFocused, setLiveStatusFocused, liveStatusTaskKey, setLiveStatusTaskKey,
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
     compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem, transcriptFocused, setTranscriptFocused,
     liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,
