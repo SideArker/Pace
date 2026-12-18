@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { resolvePaceHome } from "../../shared/pace-home.js";
 import { join } from "node:path";
 import type { Effort, ModelOption, Route, Usage } from "../../shared/types.js";
 import { EFFORTS, isRecord } from "../../shared/config.js";
@@ -15,7 +15,7 @@ export type VersionManifest = {
   pricing: PriceSnapshot;
 };
 export const MANIFEST_URL = "https://raw.githubusercontent.com/SideArker/Pace/main/versions.json";
-const cachePath = join(homedir(), ".pace", "versions-cache.json");
+const defaultCachePath = () => join(resolvePaceHome(), "versions-cache.json");
 const bundled = parseVersionManifest(JSON.parse(readFileSync(new URL("../../../versions.json", import.meta.url), "utf8")));
 let manifest = bundled;
 let manifestSource: "bundled" | "github" | "cache" = "bundled";
@@ -102,7 +102,7 @@ function shouldUse(candidate: VersionManifest, current: VersionManifest): boolea
 
 export async function refreshVersionManifest(
   fetcher: typeof fetch = fetch,
-  cache = cachePath,
+  cache = defaultCachePath(),
   force = false,
 ): Promise<VersionManifest> {
   if (!force && refreshedAt && Date.now() - refreshedAt < 3_600_000) return manifest;

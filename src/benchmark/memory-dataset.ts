@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, mkdtemp, rm, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { homedir } from 'node:os';
+import { resolvePaceHome } from '../shared/pace-home.js';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { hash, repositoryRoot, assertDebug } from './storage.js';
@@ -18,7 +18,7 @@ export async function memoryInputs() {
   const [pinText, suiteText] = await Promise.all(['dataset.json', 'scenarios.json'].map(name => readFile(join(repositoryRoot, 'benchmark/memory', name), 'utf8')));
   return { pin: memoryPinSchema.parse(JSON.parse(pinText!)), suite: memorySuiteSchema.parse(JSON.parse(suiteText!)), suiteHash: hash(suiteText!) };
 }
-export async function fetchMemoryDataset(pin: MemoryPin, offline = false, signal?: AbortSignal, cacheRoot = join(homedir(), '.pace', 'benchmark-datasets')) {
+export async function fetchMemoryDataset(pin: MemoryPin, offline = false, signal?: AbortSignal, cacheRoot = join(resolvePaceHome(), 'benchmark-datasets')) {
   assertDebug();
   if (!pin.commit || !pin.seedSha256) throw new Error('Memory dataset preparation is incomplete; no fabricated repository URL or seed is configured');
   const target = join(cacheRoot, `${pin.id}-${pin.commit}`);

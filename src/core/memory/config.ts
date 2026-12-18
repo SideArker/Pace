@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, stat, open, unlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { resolvePaceHome } from '../../shared/pace-home.js';
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { atomicJson } from '../sessions.js';
@@ -16,7 +16,7 @@ const readySchema = z.object({
 });
 export type MemoryConfig = z.infer<typeof readySchema>;
 export type MemoryState = { state: 'unconfigured' | 'configuring' | 'ready' | 'disabled' | 'unavailable'; config?: MemoryConfig; error?: string; pending?: unknown };
-export const memoryRoot = (base = join(homedir(), '.pace')) => join(base, 'memory');
+export const memoryRoot = (base = resolvePaceHome()) => join(base, 'memory');
 export async function memoryConfigPath(project: string, base?: string): Promise<string> {
   const canonical = await realpath(project);
   return join(memoryRoot(base), 'projects', createHash('sha256').update(canonical).digest('hex'), 'config.json');

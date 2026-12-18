@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PromptProfile } from "../../shared/types.js";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { resolvePaceHome } from "../../shared/pace-home.js";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "../../shared/config.js";
@@ -163,7 +163,7 @@ function withPromptDefaults(value: unknown): unknown {
 }
 
 export function loadRoutingPrompts(
-  baseDir = join(homedir(), ".pace"),
+  baseDir = resolvePaceHome(),
 ): RoutingPrompts {
   const path = join(baseDir, routingPromptFile);
   try {

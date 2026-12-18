@@ -1,6 +1,6 @@
 import { existsSync, statSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { resolvePaceHome } from "../shared/pace-home.js";
 import { resolve, isAbsolute, join, dirname } from "node:path";
 import type { Session, TurnSummary, Usage } from "../shared/types.js";
 import { sumUsage } from "../shared/usage.js";
@@ -145,7 +145,7 @@ export const pacePlanningStyleInstruction = readFileSync(
   "utf8",
 ).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
 
-export async function loadPlanningInstructions(file = join(homedir(), ".pace", "planning-instructions.md")): Promise<string> {
+export async function loadPlanningInstructions(file = join(resolvePaceHome(), "planning-instructions.md")): Promise<string> {
   await mkdir(dirname(file), { recursive: true });
   try {
     await writeFile(file, `${pacePlanningStyleInstruction}\n`, { flag: "wx" });

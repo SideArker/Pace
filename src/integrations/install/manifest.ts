@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { resolvePaceHome } from "../../shared/pace-home.js";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { SelectableAgentId } from "../../shared/agent-catalog.js";
 
@@ -65,9 +65,7 @@ export type InstallFileOps = {
   writeJournal: (tx: InstallTxRecord, baseDir?: string) => Promise<void>;
 };
 
-export function resolvePaceHome(baseDir?: string): string {
-  return baseDir ?? process.env.PACE_HOME ?? join(homedir(), ".pace");
-}
+export { resolvePaceHome };
 
 export function agentsRootDir(baseDir?: string): string {
   return join(resolvePaceHome(baseDir), "agents");

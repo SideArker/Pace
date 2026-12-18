@@ -15,7 +15,7 @@ import { isDebugBuild } from '../core/build-mode.js';
 import type { Preview, Selection } from '../benchmark/types.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { resolvePaceHome } from '../shared/pace-home.js';
 import { MemoryManager } from './MemoryManager.js';
 const native={preflight,startRun,resumeRun,previewResume,listResults,resultFiles,readResultFile,reviewItems,saveReview,resultSummary,loadPreferences,savePreferences};
 export type BenchmarkService=typeof native;
@@ -37,7 +37,7 @@ export function BenchmarkManager({width,height,onClose,canStart=()=>undefined,se
     if (value.category === 'memory') {
       const next = await service.preflight(value);
       if (!(next.effectiveConfig as { executable?: string } | undefined)?.executable) {
-        const project = join(homedir(), '.pace', 'benchmark-memory-setup'); await mkdir(project, { recursive: true });
+        const project = join(resolvePaceHome(), 'benchmark-memory-setup'); await mkdir(project, { recursive: true });
         setSelection(value); setSetupProject(project); go('memory-setup'); return;
       }
     }
@@ -110,7 +110,7 @@ export function BenchmarkManager({width,height,onClose,canStart=()=>undefined,se
   });};
   const rows=terminalLayout(width,height).listRows,start=Math.max(0,Math.min(index-Math.floor(rows/2),choices.length-rows));
   if(!isDebugBuild)return <Text>Benchmark Center is available only in a debug build.</Text>;
-  if(screen==='memory-setup')return <MemoryManager project={setupProject} baseDir={join(homedir(),'.pace')} width={width} height={height} onClose={()=>go('profiles')}/>;
+  if(screen==='memory-setup')return <MemoryManager project={setupProject} baseDir={resolvePaceHome()} width={width} height={height} onClose={()=>go('profiles')}/>;
   return <PanelFrame width={width} height={height} actions={<>
       {!busy?choices.slice(start,start+rows).map((label,i)=><Text key={i} color={index===start+i?theme.secondary:undefined}>{index===start+i?'❯':' '} {label}</Text>):<Text color={theme.warning}>{screen==='progress'?'Running · Esc cancels only this benchmark':'Working…'}</Text>}
     {error?<Text color={theme.error}>{error}</Text>:null}

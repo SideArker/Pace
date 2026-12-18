@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { homedir } from "node:os";
+import { resolvePaceHome } from "../../shared/pace-home.js";
 import { dirname, join, resolve } from "node:path";
 import { acquireProcessLock } from "../process-lock.js";
 import type { AgentName } from "../../shared/usage.js";
@@ -46,7 +46,7 @@ export class McpStaleMutationError extends Error {
 }
 
 export function mcpBaseDir(baseDir?: string): string {
-  return baseDir ?? process.env.PACE_HOME ?? join(homedir(), ".pace");
+  return resolvePaceHome(baseDir);
 }
 
 export function mcpRegistryPath(baseDir?: string): string {

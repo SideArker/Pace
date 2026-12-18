@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { homedir } from "node:os";
+import { resolvePaceHome } from "../shared/pace-home.js";
 import { basename, dirname, resolve, join } from "node:path";
 import {
   cp,
@@ -87,7 +87,7 @@ async function attemptOwnerIsLive(session: SessionIdentity, id: string, owner?: 
 export class PaceStore {
   private activationQueue: Promise<void> = Promise.resolve();
   constructor(
-    readonly baseDir = join(homedir(), ".pace"),
+    readonly baseDir = resolvePaceHome(),
     readonly notice: Notice = () => {},
   ) {}
   get dataDir(): string { return join(this.baseDir, "v2"); }
