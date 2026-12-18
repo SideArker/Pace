@@ -54,33 +54,12 @@ function recoveryBannerText(state: AcpConnectionState | undefined): string | und
   }
 }
 
-export function WorkingStatus({
-  busy,
-  status,
-  runningCount,
-  backgroundTurns = 0,
-  shellJobs,
-  tick,
-  usage,
-  tip,
-  hasActivity = false,
-  waitingSince,
-  liveTasks,
-  connectionState,
-  expanded = false,
-  focused = false,
-  selectedTaskIndex = 0,
-  selectedTaskKey,
-  width,
-  maxHeight,
-  now,
-}: {
+export type WorkingStatusViewProps = {
   busy: boolean;
   status: string;
   runningCount: number;
   backgroundTurns?: number;
   shellJobs: number;
-  tick: number;
   usage?: string;
   tip?: string;
   hasActivity?: boolean;
@@ -94,13 +73,34 @@ export function WorkingStatus({
   width?: number;
   maxHeight?: number;
   now?: number;
-}) {
-  const theme = useTheme();
+};
+
+/** Compute shared WorkingStatus presentation and bounded visible slice for rendering and keyboard gating. */
+export function resolveWorkingStatusView({
+  busy,
+  status,
+  runningCount,
+  backgroundTurns = 0,
+  shellJobs,
+  usage,
+  tip,
+  hasActivity = false,
+  waitingSince,
+  liveTasks,
+  connectionState,
+  expanded = false,
+  focused = false,
+  selectedTaskIndex = 0,
+  selectedTaskKey,
+  width,
+  maxHeight,
+  now,
+}: WorkingStatusViewProps) {
   const tasks = liveTasks ?? [];
   const recoveryText = recoveryBannerText(connectionState);
   const bgTurns = backgroundTurns || (!busy ? runningCount : 0);
-  if (!busy && !runningCount && !bgTurns && !shellJobs && !tasks.length && !recoveryText) return null;
-
+  const active = !(!busy && !runningCount && !bgTurns && !shellJobs && !tasks.length && !recoveryText);
+  const visible = active && (maxHeight === undefined || maxHeight > 0);
   const currentTime = now ?? Date.now();
   const primary = tasks[0];
   const action = primary
@@ -152,8 +152,9 @@ export function WorkingStatus({
     : (tasks.length ? Math.min(Math.max(0, selectedTaskIndex), tasks.length - 1) : -1);
   const summaryRows = (showAction || shellJobs || showDetailsToggle ? 1 : 0) + (recoveryText ? 1 : 0);
   const expandedBoxBudget = expanded && maxHeight !== undefined ? maxHeight - summaryRows : undefined;
-  const renderExpandedBox = expanded && (expandedBoxBudget === undefined || expandedBoxBudget >= 4);
-  const renderExpandedCompact = expanded && expandedBoxBudget !== undefined && expandedBoxBudget >= 2 && expandedBoxBudget < 4;
+  const renderExpandedBox = visible && expanded && (expandedBoxBudget === undefined || expandedBoxBudget >= 4);
+  const renderExpandedCompact = visible && expanded && expandedBoxBudget !== undefined && expandedBoxBudget >= 2 && expandedBoxBudget < 4;
+  const expandedVisible = renderExpandedBox || renderExpandedCompact;
   const showExpandedFooter = expandedBoxBudget === undefined || expandedBoxBudget >= 5;
   const innerBudget = expandedBoxBudget !== undefined
     ? renderExpandedBox
@@ -164,8 +165,8 @@ export function WorkingStatus({
     ? 4
     : Math.min(4, innerBudget <= 1 ? 1 : tasks.length <= innerBudget ? tasks.length : Math.max(1, innerBudget - 1));
   const { start, end } = menuWindow(tasks.length, Math.max(0, resolvedSelectedIndex), maxVisibleTasks);
-  const visibleTasks = tasks.slice(start, end);
-  const hiddenTasks = Math.max(0, tasks.length - visibleTasks.length);
+  const visibleTasks = expandedVisible ? tasks.slice(start, end) : [];
+  const hiddenTasks = expandedVisible ? Math.max(0, tasks.length - visibleTasks.length) : 0;
   const showOverflowRow = hiddenTasks > 0 && (innerBudget === undefined || innerBudget > visibleTasks.length);
   let remainingDetailLines = innerBudget === undefined
     ? Number.MAX_SAFE_INTEGER
@@ -184,10 +185,80 @@ export function WorkingStatus({
     }
   }
   const selectedItem = resolvedSelectedIndex >= 0 ? tasks[resolvedSelectedIndex] : undefined;
-  const canStopSelected = focused && !!selectedItem?.capabilities.canStopTask;
+  const visiblySelectedTask = expandedVisible &&
+    resolvedSelectedIndex >= start &&
+    resolvedSelectedIndex < end &&
+    (selectedTaskKey === undefined || visibleTasks[resolvedSelectedIndex - start]?.key === selectedTaskKey)
+    ? visibleTasks[resolvedSelectedIndex - start]
+    : undefined;
+  const canStopSelected = focused && !!visiblySelectedTask?.capabilities.canStopTask;
   const collapsedExtraBudget = !expanded && maxHeight !== undefined ? Math.max(0, maxHeight - summaryRows) : undefined;
-  const showUsageRow = !expanded && busy && !!usage && (collapsedExtraBudget === undefined || collapsedExtraBudget >= 1);
-  const showTipRow = !expanded && busy && !!tip && (collapsedExtraBudget === undefined || collapsedExtraBudget >= (showUsageRow ? 2 : 1));
+  const showUsageRow = visible && !expanded && busy && !!usage && (collapsedExtraBudget === undefined || collapsedExtraBudget >= 1);
+  const showTipRow = visible && !expanded && busy && !!tip && (collapsedExtraBudget === undefined || collapsedExtraBudget >= (showUsageRow ? 2 : 1));
+
+  return {
+    visible,
+    tasks,
+    recoveryText,
+    bgTurns,
+    currentTime,
+    action,
+    actionable,
+    moving,
+    showAction,
+    elapsedLabel,
+    visibleAction,
+    showDetailsToggle,
+    rightSummary,
+    resolvedSelectedIndex,
+    summaryRows,
+    renderExpandedBox,
+    renderExpandedCompact,
+    expandedVisible,
+    showExpandedFooter,
+    start,
+    end,
+    visibleTasks,
+    hiddenTasks,
+    showOverflowRow,
+    allocatedDetailCounts,
+    visiblySelectedTask,
+    canStopSelected,
+    showUsageRow,
+    showTipRow,
+  };
+}
+
+export function WorkingStatus(props: WorkingStatusViewProps & { tick: number }) {
+  const { tick, status, busy, shellJobs, usage, tip, focused = false, selectedTaskKey, width } = props;
+  const theme = useTheme();
+  const view = resolveWorkingStatusView(props);
+  if (!view.visible) return null;
+  const {
+    recoveryText,
+    bgTurns,
+    currentTime,
+    moving,
+    showAction,
+    elapsedLabel,
+    visibleAction,
+    showDetailsToggle,
+    rightSummary,
+    resolvedSelectedIndex,
+    renderExpandedBox,
+    renderExpandedCompact,
+    showExpandedFooter,
+    tasks,
+    start,
+    end,
+    visibleTasks,
+    hiddenTasks,
+    showOverflowRow,
+    allocatedDetailCounts,
+    canStopSelected,
+    showUsageRow,
+    showTipRow,
+  } = view;
 
   return (
     <Box flexDirection="column" flexShrink={0} width={width}>

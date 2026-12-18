@@ -259,13 +259,16 @@ export function BottomPanel({
   if (maxHeight !== undefined && fullEstimatedRows > effectiveMaxHeight) {
     const selectedPanel = focusedPanel ?? (panels.includes(activeDockPanel) ? activeDockPanel : panels[0]!);
     const cardBudget = Math.max(4, effectiveMaxHeight - 1);
-    const convOverhead = conversations?.focused ? 5 : 4;
+    const convCount = conversations?.choices.length ?? 0;
+    const convBaseOverhead = conversations?.focused ? 5 : 4;
+    const convShowsSummary = convCount > Math.max(1, cardBudget - convBaseOverhead);
+    const convMaxItems = Math.max(1, cardBudget - convBaseOverhead - (convShowsSummary ? 1 : 0));
     const tasksCount = tasksSummary?.items.length ?? 0;
     return (
       <Box flexDirection="column" width={width} maxHeight={effectiveMaxHeight} overflowY="hidden">
         {renderCompactPills(selectedPanel)}
         {renderPanel(selectedPanel, width, {
-          convMaxItems: Math.max(1, cardBudget - convOverhead),
+          convMaxItems,
           itemMaxItems: Math.max(1, cardBudget - (selectedPanel === "tasks" ? (tasksCount > 1 ? 4 : 3) : queuedPrompts.length > 1 ? 4 : 3)),
           usageHeight: cardBudget,
         })}

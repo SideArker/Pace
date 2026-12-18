@@ -16,7 +16,7 @@ import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 import type { useConversations } from "./useConversations.js";
 
-export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground, usageProviders, saveUsageDisplay, sessionLiveTasks, liveStatusFocused }: {
+export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground, usageProviders, saveUsageDisplay, sessionLiveTasks, liveStatusFocused, statusLayoutRef }: {
   foreground: ReturnType<typeof import("../foreground-panel.js").foregroundPanel>;
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
@@ -31,6 +31,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
   sessionLiveTasks: readonly LiveTaskItem[];
   liveStatusFocused: boolean;
+  statusLayoutRef: { current: { expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem } };
 }) {
   const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
     approval, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
@@ -224,12 +225,19 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     },
     liveStatusExpanded,
     liveStatusFocused,
+    isLiveStatusVisible: () => statusLayoutRef.current.expandedVisible,
     onToggleLiveStatus: () => {
       if (state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
       if (liveStatusExpanded) {
         setLiveStatusExpanded(false);
         setLiveStatusFocused(false);
         setLiveStatusTaskKey(undefined);
+        return;
+      }
+      if (!statusLayoutRef.current.canExpand) {
+        setLiveStatusExpanded(false);
+        setLiveStatusFocused(false);
+        notify("info", "Not enough vertical space to expand live task details.", activeSessionId.current);
         return;
       }
       setPickerFocused(false);
@@ -260,14 +268,12 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       });
     },
     onStopShellJob: () => {
-      if (!liveStatusExpanded || !liveStatusFocused) return false;
+      if (!liveStatusExpanded || !liveStatusFocused || !statusLayoutRef.current.expandedVisible) return false;
       const id = activeSessionId.current;
       if (!id) return false;
-      const selectedTask = liveStatusTaskKey
-        ? sessionLiveTasks.find(item => item.key === liveStatusTaskKey)
-        : undefined;
-      if (!selectedTask) {
-        notify("info", "No live task selected.", id);
+      const selectedTask = statusLayoutRef.current.visiblySelectedTask;
+      if (!selectedTask || (liveStatusTaskKey && selectedTask.key !== liveStatusTaskKey)) {
+        notify("info", "No live task visibly selected.", id);
         return false;
       }
       if (selectedTask.sessionId !== id) return false;

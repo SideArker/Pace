@@ -109,6 +109,8 @@ export function computeFullscreenLayoutBudget({
   height,
   hasSidebarCards,
   dockMode,
+  includeHeader = true,
+  allowRightSidebar = true,
   passive,
   dockFocused,
   hasCompactDockOverlay = false,
@@ -134,6 +136,8 @@ export function computeFullscreenLayoutBudget({
   height: number;
   hasSidebarCards: boolean;
   dockMode: DockMode;
+  includeHeader?: boolean;
+  allowRightSidebar?: boolean;
   passive: boolean;
   dockFocused: boolean;
   hasCompactDockOverlay?: boolean;
@@ -155,9 +159,13 @@ export function computeFullscreenLayoutBudget({
   usageDisplay?: UsageDisplayConfig;
   pendingInteraction: boolean;
 }): FullscreenLayoutBudget {
-  const { compact, placement, useRightSidebar, leftWidth } = rightSidebarLayout(width, height, hasSidebarCards, dockMode);
-  const frameHeight = Math.max(10, height - 1);
-  const headerRows = height >= 14 ? 2 : 1;
+  const sidebarLayout = rightSidebarLayout(width, height, hasSidebarCards, dockMode);
+  const compact = sidebarLayout.compact;
+  const useRightSidebar = allowRightSidebar && sidebarLayout.useRightSidebar;
+  const leftWidth = useRightSidebar ? sidebarLayout.leftWidth : sidebarLayout.contentWidth;
+  const placement = !useRightSidebar && sidebarLayout.placement === "right" ? "bottom" : sidebarLayout.placement;
+  const frameHeight = includeHeader ? Math.min(height, Math.max(9, height - 1)) : Math.max(4, height - 1);
+  const headerRows = includeHeader ? (height >= 14 ? 2 : 1) : 0;
   const bodyHeight = Math.max(4, frameHeight - headerRows);
   const questionHeight = hasQuestion
     ? Math.max(5, Math.min(Math.max(5, height - (compact ? 1 : 5)), bodyHeight - bannerBaseRows - noticeRows))
@@ -261,7 +269,7 @@ export function FullscreenShell({
     dockMode,
   );
 
-  const frameHeight = Math.max(10, height - 1);
+  const frameHeight = Math.min(height, Math.max(9, height - 1));
   const showHeaderRule = height >= 14;
   const headerRows = showHeaderRule ? 2 : 1;
   const bodyHeight = Math.max(4, frameHeight - headerRows);

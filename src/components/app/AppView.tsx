@@ -6,7 +6,7 @@ import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel
 import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { extractPlanTasks } from "../../ui/features/live-tasks.js";
 import { queuedOperationBlockReason } from "../queue-steering.js";
-import { computeFullscreenLayoutBudget, FullscreenShell, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
+import { FullscreenShell, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
 import { Box, Static, Text } from "ink";
@@ -52,7 +52,8 @@ export function AppView({ model }: { model: AppController }) {
     changeAutoLaunch, focusPicker, focusQueueMenu, handleQueueDelete,
     commandDescriptionsWithSkills, skillCommands, pickerChoices, missingProjectPaths, activeSessionId,
     pickerIndex, pickerSearch, showConversationsTab, sortedSessions, usageProviders,
-    sessionLiveTasks, activeConnection,
+    sessionLiveTasks, activeConnection, layoutBudget, approvalMaxHeight, hasLiveStatus,
+    composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows,
   } = model;
   const staticState = staticHistory.current;
   if (session?.id && staticState.sessionId && session.id !== staticState.sessionId) {
@@ -91,14 +92,6 @@ export function AppView({ model }: { model: AppController }) {
   const fullscreenLayout = rightSidebarLayout(terminalColumns, terminalRows, hasSidebarCards, dockMode);
   const chatWidth = isFullscreen ? fullscreenLayout.leftWidth : terminalLayout(terminalColumns, terminalRows).contentWidth;
   const contentWidth = terminalLayout(terminalColumns, terminalRows).contentWidth;
-  const composerChromeRows = compact
-    ? (model.editingQueueItem && model.editingQueueItem.sessionId === session?.id ? 4 : 3)
-    : (chatWidth >= 112 ? 5 : chatWidth < 50 || chatWidth >= 72 ? 7 : 6) +
-      (model.memoryStatus.enabled ? 1 : 0) +
-      (model.editingQueueItem && model.editingQueueItem.sessionId === session?.id ? 1 : 0);
-  const extraWorkingRows = (busy && session && liveUsage[session.id] ? 1 : 0) + (busy && workingTip ? 1 : 0);
-  const wrappedDraftRows = Math.max(1, draft.split("\n").reduce((rows, line) => rows + Math.max(1, Math.ceil((line.length + 3) / Math.max(12, chatWidth - 2))), 0));
-  const maxComposerRows = Math.max(1, Math.min(6, terminalRows - composerChromeRows - extraWorkingRows - (compact ? 3 : 5)));
 
   const foreground = model.foreground ?? foregroundPanel(model);
   const passive = foreground === "passive";
@@ -217,17 +210,6 @@ export function AppView({ model }: { model: AppController }) {
     {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={model.resolvedQueueMenuIndex} /> : null}
   </>;
 
-  const hasLiveStatus = !blocksComposer && !compactPicker && (
-    busy ||
-    runningIds.length > 0 ||
-    shellJobs > 0 ||
-    sessionLiveTasks.length > 0 ||
-    activeConnection?.state === "waiting_for_user" ||
-    activeConnection?.state === "stalled" ||
-    activeConnection?.state === "reconnecting" ||
-    activeConnection?.state === "interrupted" ||
-    activeConnection?.state === "disconnected"
-  );
   const effectiveLiveStatusFocused = model.liveStatusFocused && hasLiveStatus;
   const dockShowsConversationPicker =
     !compactPicker &&
@@ -235,64 +217,6 @@ export function AppView({ model }: { model: AppController }) {
     dockPanel === "conversations" &&
     dockPanels.includes("conversations");
   const hasCompactDockOverlay = foreground === "picker" && model.compactDockOpen === "tasks" && !!planTasksSummary;
-  const draftExtraRows = blocksComposer ? 0 : Math.max(0, Math.min(maxComposerRows, wrappedDraftRows) - 1);
-  const hasRecoveryBanner =
-    activeConnection?.state === "waiting_for_user" ||
-    activeConnection?.state === "stalled" ||
-    activeConnection?.state === "reconnecting" ||
-    activeConnection?.state === "interrupted" ||
-    activeConnection?.state === "disconnected";
-  const minStatusRows = hasLiveStatus ? (1 + (hasRecoveryBanner ? 1 : 0)) : 0;
-  const visibleLiveCount = Math.min(4, sessionLiveTasks.length);
-  const detailLineCount = sessionLiveTasks.slice(0, 4).reduce((sum, item) => sum + item.detailLines.length, 0);
-  const naturalStatusRows = hasLiveStatus
-    ? minStatusRows + (model.liveStatusExpanded ? 2 + Math.max(1, visibleLiveCount + detailLineCount) + (sessionLiveTasks.length > 4 ? 1 : 0) + 1 : extraWorkingRows)
-    : 0;
-  const approvalRows = foreground === "approval" && approval
-    ? 4 + (approval.cwd ? 1 : 0) + (approval.reason ? 1 : 0) + (approval.options?.length ?? 0)
-    : 0;
-  const extraBannerRows = (!compact && backgroundApprovals.length ? 1 : 0) +
-    (!compact && backgroundQuestions.length ? 1 : 0) +
-    (cancelArmed ? 1 : 0) +
-    (session?.deferredTurn && !busy ? 1 : 0) +
-    approvalRows;
-  const menuOverlayRows = foreground === "search"
-    ? Math.min(8, Math.max(1, matches.length))
-    : inlineMenuOpen
-      ? Math.min(10, Math.max(4, terminalRows - 10))
-      : hasCompactDockOverlay
-        ? Math.min(8, 3 + (planTasksSummary?.items.length ?? 0))
-        : (foreground === "resume" || (foreground === "picker" && dockPanel === "conversations" && !dockShowsConversationPicker))
-          ? (compactPicker ? 3 : 7)
-          : 0;
-  const fullscreenBudget = isFullscreen
-    ? computeFullscreenLayoutBudget({
-        width: terminalColumns,
-        height: terminalRows,
-        hasSidebarCards,
-        dockMode,
-        passive,
-        dockFocused: pickerFocused && !fullScreen,
-        hasCompactDockOverlay,
-        showChat,
-        composerRows: blocksComposer ? 0 : composerChromeRows + draftExtraRows,
-        bannerBaseRows: extraBannerRows,
-        hasQuestion: foreground === "question" && !!question,
-        noticeRows: effectiveLiveNotice ? 1 : 0,
-        menuOverlayRows,
-        hasLiveStatus,
-        liveStatusExpanded: model.liveStatusExpanded,
-        naturalStatusRows,
-        minStatusRows,
-        dockPanels,
-        conversationCount: pickerChoices.length,
-        tasksCount: planTasksSummary?.items.length ?? 0,
-        queuedCount: queued.length,
-        usageProvidersCount: usageProviders?.length ?? 1,
-        usageDisplay: config?.usageDisplay,
-        pendingInteraction: !!question || !!approval,
-      })
-    : undefined;
   const workingStatusSlot = hasLiveStatus ? (
     <WorkingStatus
       hasActivity={hasVisibleActivity}
@@ -311,15 +235,15 @@ export function AppView({ model }: { model: AppController }) {
       focused={effectiveLiveStatusFocused}
       selectedTaskKey={model.liveStatusTaskKey}
       width={chatWidth}
-      maxHeight={fullscreenBudget?.statusMaxHeight}
+      maxHeight={layoutBudget.statusMaxHeight}
     />
   ) : null;
 
   const bannerSlot = <>
     {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
     {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
-    {foreground === "approval" && approval ? <ApprovalPanel approval={approval} /> : null}
-    {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={fullscreenBudget?.questionHeight ?? Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
+    {foreground === "approval" && approval ? <ApprovalPanel approval={approval} width={chatWidth} maxHeight={approvalMaxHeight} /> : null}
+    {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={layoutBudget.questionHeight ?? Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
     {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
     {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
   </>;
@@ -401,7 +325,7 @@ export function AppView({ model }: { model: AppController }) {
   </>;
 
   if (isFullscreen) {
-    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + (fullscreenBudget?.statusMaxHeight ?? 0) + extraBannerRows + (fullscreenBudget?.questionHeight ?? 0) + menuOverlayRows;
+    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + layoutBudget.statusMaxHeight + extraBannerRows + layoutBudget.questionHeight + menuOverlayRows;
 
     return (
       <FullscreenShell
@@ -433,8 +357,8 @@ export function AppView({ model }: { model: AppController }) {
         composerSlot={composerSlot}
         bottomOverlaySlot={bottomOverlaySlot}
         bottomChromeRows={bottomChromeRows}
-        dockMaxHeight={fullscreenBudget?.dockMaxHeight}
-        viewportHeight={fullscreenBudget?.viewportHeight}
+        dockMaxHeight={layoutBudget.dockMaxHeight}
+        viewportHeight={layoutBudget.viewportHeight}
         sidebar={{
           dockMode,
           dockFocused: pickerFocused && !fullScreen,
@@ -467,14 +391,14 @@ export function AppView({ model }: { model: AppController }) {
     // Ink clears the terminal on every update when the live frame exceeds the viewport.
     <Box flexDirection="column" paddingX={1} width={terminalColumns} maxHeight={Math.max(1, terminalRows - 1)} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
-      <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
         {passive && liveLines.length ? <Text dimColor>Live update · Ctrl+O {outputsExpanded ? "collapse" : "expand"} details · Alt+O group drawer</Text> : null}
         {showChat ? <Transcript tick={tick} lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} /> : null}
       </Box>
-      {menusSlot}
-      {workingStatusSlot}
-      <TransientNoticeBar notice={effectiveLiveNotice} width={contentWidth} />
-      {bannerSlot}
+      <Box flexDirection="column" flexShrink={0} overflowY="hidden">
+        {menusSlot}
+        {workingStatusSlot}
+        <TransientNoticeBar notice={effectiveLiveNotice} width={contentWidth} />
+        {bannerSlot}
       </Box>
       {composerSlot}
       {bottomOverlaySlot}
@@ -485,6 +409,7 @@ export function AppView({ model }: { model: AppController }) {
           <BottomPanel
             width={contentWidth}
             height={terminalRows}
+            maxHeight={layoutBudget.dockMaxHeight}
             compact={compact}
             dockFocused={pickerFocused && !fullScreen}
             activeDockPanel={dockPanel}

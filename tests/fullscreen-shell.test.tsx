@@ -43,7 +43,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountFullscreen(dimensions?: { columns: number; rows: number }, saved: Session[] = []) {
+async function mountFullscreen(dimensions?: { columns: number; rows: number }, saved: Session[] = [], mode: "fullscreen" | "inline" = "fullscreen") {
   let state!: appState.AppState;
   const origUseAppState = appState.useAppState;
   vi.spyOn(appState, "useAppState").mockImplementation((mode) => {
@@ -92,7 +92,7 @@ async function mountFullscreen(dimensions?: { columns: number; rows: number }, s
     unref: () => {},
   });
   const onClear = vi.fn();
-  const instance = render(<App mode="fullscreen" onClear={onClear} />, {
+  const instance = render(<App mode={mode} onClear={onClear} />, {
     stdin,
     stdout,
     stderr: new PassThrough(),
@@ -870,6 +870,190 @@ describe("fullscreen shell and bounded viewport", () => {
     ui.stdin.write("\r"); // edit selected item
     await vi.waitFor(() => expect(ui.getState().editingQueueItem?.operationId).toBe(initialOps[2]!.id));
     expect(ui.getState().draft).toBe("Last queued item");
+
+    st.jobs.current.delete(sid);
+  });
+
+  it("prevents cancellation of invisible live tasks and reconciles focus after resize or multiline draft", async () => {
+    const ui = await mountFullscreen({ columns: 100, rows: 24 });
+    const st = ui.getState();
+    const sid = st.session!.id;
+    const killShell = vi.fn(() => true);
+    st.shells.current.add({ id: "shell-vis", sessionId: sid, command: "sleep 30", startedAt: Date.now() - 2000, kill: killShell });
+    st.setShellJobs(() => 1);
+    st.jobs.current.set(sid, { session: st.session!, controller: new AbortController(), prompt: "run" });
+    st.setRunningIds([sid]);
+    st.setProcesses([
+      { id: "acp-vis", sessionId: sid, owner: "acp_tool", command: "npm test", startedAt: Date.now() - 4000 },
+      { id: "shell-vis", sessionId: sid, owner: "pace_shell", command: "sleep 30", startedAt: Date.now() - 2000 },
+    ]);
+    await vi.waitFor(() => expect(ui.text()).toContain("2 running"));
+
+    // Expand & focus live status, select the Pace shell
+    ui.stdin.write("\x1bl");
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
+    ui.stdin.write("\x1b[B");
+    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-vis"));
+
+    // 1. Shrink terminal height so expanded task details no longer fit -> focus reconciles & Alt+X is blocked
+    ui.stdout.rows = 10;
+    ui.stdout.emit("resize");
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(false));
+    ui.stdin.write("\x1bx"); // Alt+X while details invisible
+    await ui.instance.waitUntilRenderFlush();
+    expect(killShell).not.toHaveBeenCalled();
+
+    // Composer regains input focus automatically when live status focus reconciles
+    ui.stdin.write("z");
+    await vi.waitFor(() => expect(ui.getState().draft).toBe("z"));
+    ui.stdin.write("\x03"); // clear draft
+    await vi.waitFor(() => expect(ui.getState().draft).toBe(""));
+
+    // 2. Restore 80x16 -> Alt+L toggles off (was still expanded) then on to focus cleanly, Tab blurs, multiline draft collapses details -> cannot stop or focus invisible panel
+    ui.stdout.columns = 80;
+    ui.stdout.rows = 16;
+    ui.stdout.emit("resize");
+    await ui.instance.waitUntilRenderFlush();
+    if (ui.getState().liveStatusExpanded) {
+      ui.stdin.write("\x1bl");
+      await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(false));
+    }
+    ui.stdin.write("\x1bl"); // expand + focus at 80x16
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
+    ui.stdin.write("\x1b[B");
+    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-vis"));
+
+    ui.stdin.write("\t"); // blur to composer while expanded stays on
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(false));
+    st.setDraft("line1\nline2\nline3\nline4\nline5");
+    await ui.instance.waitUntilRenderFlush();
+
+    // Attempt Alt+X -> must NOT kill shell; attempt Alt+L (collapses if was expanded, then re-Alt+L rejects invisible expand)
+    ui.stdin.write("\x1bx");
+    await ui.instance.waitUntilRenderFlush();
+    expect(killShell).not.toHaveBeenCalled();
+    ui.stdin.write("\x1bl"); // toggle off
+    await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(false));
+    ui.stdin.write("\x1bl"); // try expanding into invisible tight space
+    await vi.waitFor(() => expect(ui.text()).toContain("Not enough vertical space"));
+    expect(ui.getState().liveStatusFocused).toBe(false);
+    expect(killShell).not.toHaveBeenCalled();
+
+    // Clear multiline draft (and transient notice) -> Alt+L expands & focuses again and Alt+X now stops the shell
+    st.setDraft("");
+    st.setLiveNotice(undefined);
+    await vi.waitFor(() => {
+      const f = ui.stdout.writes.map(w => stripVTControlCharacters(w)).filter(s => s.includes("Request Approval")).at(-1) ?? "";
+      expect(f).not.toContain("line5");
+      expect(f).not.toContain("Not enough vertical space");
+    });
+    ui.stdin.write("\x1bl");
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
+    ui.stdin.write("\x1b[B");
+    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-vis"));
+    ui.stdin.write("\x1bx");
+    await vi.waitFor(() => expect(killShell).toHaveBeenCalledOnce());
+
+    st.jobs.current.delete(sid);
+    st.shells.current.clear();
+  });
+
+  it.each([
+    { mode: "fullscreen" as const, columns: 40, rows: 10 },
+    { mode: "fullscreen" as const, columns: 60, rows: 20 },
+    { mode: "fullscreen" as const, columns: 80, rows: 16 },
+    { mode: "inline" as const, columns: 40, rows: 10 },
+    { mode: "inline" as const, columns: 60, rows: 20 },
+    { mode: "inline" as const, columns: 80, rows: 16 },
+  ])("keeps all approval options identifiable and unclipped in $mode at $columns×$rows", async ({ mode, columns, rows }) => {
+    const ui = await mountFullscreen({ columns, rows }, [], mode);
+    const st = ui.getState();
+    const sid = st.session!.id;
+    const respond = vi.fn();
+
+    st.pendingApprovals.current.set(sid, {
+      request: {
+        kind: "approval",
+        id: "appr-stress",
+        command: "/usr/local/bin/deploy-production-service --cluster eu-west-1 --config /very/long/nested/config/directory/settings.json --dry-run=false",
+        cwd: "/home/developer/workspaces/extremely-long-monorepo-project-name/packages/service-runner",
+        reason: "Line 1 safety policy warning\nLine 2 explicit confirmation\nLine 3 audit log",
+        options: [
+          { optionId: "o1", name: "Allow once", kind: "allow_once" },
+          { optionId: "o2", name: "Allow always for workspace", kind: "allow_always" },
+          { optionId: "o3", name: "Deny this request", kind: "reject_once" },
+          { optionId: "o4", name: "Deny forever", kind: "reject_always" },
+        ],
+        respond: () => {},
+      },
+      respond,
+    });
+    st.setApproval(st.pendingApprovals.current.get(sid)!.request);
+
+    await vi.waitFor(() => {
+      expect(ui.text()).toContain("Approval required");
+    });
+
+    const latestApprovalFrame = ui.stdout.writes
+      .map(w => stripVTControlCharacters(w))
+      .filter(s => s.includes("Approval required"))
+      .at(-1) ?? "";
+    expect(latestApprovalFrame.split("\n").length).toBeLessThanOrEqual(rows);
+    expect(latestApprovalFrame).toContain("deploy-production");
+    expect(latestApprovalFrame).toContain("1 Allow");
+    expect(latestApprovalFrame).toContain("2 Allow");
+    expect(latestApprovalFrame).toContain("3 Deny");
+    expect(latestApprovalFrame).toContain("4 Deny");
+
+    // Keyboard shortcut '4' triggers option 4 cleanly
+    ui.stdin.write("4");
+    await vi.waitFor(() => expect(respond).toHaveBeenCalledWith({ outcome: "selected", optionId: "o4" }));
+  });
+
+  it("constrains expanded live status and dock height in inline mode at 80×16", async () => {
+    const s1 = newSession("/test-project", "manual");
+    const s2 = newSession("/test-project", "manual");
+    const ui = await mountFullscreen({ columns: 80, rows: 16 }, [s1, s2], "inline");
+    const st = ui.getState();
+    const sid = st.session!.id;
+    let persisted = structuredClone(st.session!);
+    vi.spyOn(PaceStore.prototype, "update").mockImplementation(async (_identity, mutate) => {
+      const next = structuredClone(persisted);
+      await mutate(next);
+      persisted = next;
+      return next;
+    });
+    st.setSession(prev => prev ? {
+      ...prev,
+      tasks: Array.from({ length: 5 }, (_, i) => ({
+        id: `itask-${i + 1}`,
+        text: `Inline task ${i + 1}`,
+        completed: i === 0,
+        source: "agent" as const,
+        status: i === 0 ? "completed" : "in_progress",
+      })),
+    } : prev);
+    st.jobs.current.set(sid, { session: st.session!, controller: new AbortController(), prompt: "active" });
+    st.setRunningIds([sid]);
+    for (let i = 1; i <= 4; i++) await ui.submit(`Inline queue ${i}`);
+    st.setProcesses(Array.from({ length: 4 }, (_, i) => ({
+      id: `in-proc-${i + 1}`,
+      sessionId: sid,
+      owner: i === 0 ? "pace_shell" as const : "acp_tool" as const,
+      command: `inline-cmd-${i + 1}`,
+      startedAt: Date.now() - (4 - i) * 1000,
+    })));
+    await vi.waitFor(() => expect(ui.text()).toContain("4 running"));
+    ui.stdin.write("\x1bl");
+    await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
+
+    const frame = ui.stdout.writes
+      .map(w => stripVTControlCharacters(w))
+      .filter(s => s.includes("Request Approval"))
+      .at(-1) ?? "";
+    expect(frame.split("\n").length).toBeLessThanOrEqual(16);
+    expect(frame).toContain("Type next prompt to queue it");
+    expect(frame).toContain("Request Approval");
 
     st.jobs.current.delete(sid);
   });

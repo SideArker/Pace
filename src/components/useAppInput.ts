@@ -89,6 +89,7 @@ export function useAppInput(options: {
   onOpenInlineDetails?: () => void;
   liveStatusExpanded?: boolean;
   liveStatusFocused?: boolean;
+  isLiveStatusVisible?: () => boolean;
   onToggleLiveStatus?: () => void;
   onCloseLiveStatus?: () => void;
   onBlurLiveStatus?: () => void;
@@ -215,7 +216,7 @@ export function useAppInput(options: {
       return true;
     }
     if (matchesKeybinding("status.stopShell", input, key)) {
-      if (options.liveStatusExpanded && options.liveStatusFocused) {
+      if (options.liveStatusExpanded && options.liveStatusFocused && (options.isLiveStatusVisible?.() ?? true)) {
         consumePanelInput(options.inputConsumed);
         options.onStopShellJob?.();
         return true;
@@ -232,7 +233,7 @@ export function useAppInput(options: {
       setOutputsExpanded(value => !value);
       return true;
     }
-    if (options.liveStatusExpanded && options.liveStatusFocused && !pickerFocused && !approval && !question && !modelMenu && !approvalMenu && !usageMenu && !manualMenu && !resumeMenu && !convoMenu && !queueMenu) {
+    if (options.liveStatusExpanded && options.liveStatusFocused && (options.isLiveStatusVisible?.() ?? true) && !pickerFocused && !approval && !question && !modelMenu && !approvalMenu && !usageMenu && !manualMenu && !resumeMenu && !convoMenu && !queueMenu) {
       if (key.escape) {
         options.onCloseLiveStatus?.();
         return true;

@@ -75,7 +75,7 @@ export function ConversationPicker({
         Conversations {showHints ? <Text dimColor>· ↓ to select · Enter switch · Esc back</Text> : null}
       </Text>
       {focused ? (
-        <Box gap={1} marginY={0}>
+        <Box gap={1} marginY={0} flexShrink={0}>
           <Text color={theme.primary}>Search repo/convo:</Text>
           <Text color={undefined} bold>{searchQuery || ""}</Text>
           <Text color={theme.primary}>█</Text>
