@@ -6,7 +6,7 @@ import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel
 import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { extractPlanTasks } from "../../ui/features/live-tasks.js";
 import { queuedOperationBlockReason } from "../queue-steering.js";
-import { FullscreenShell, useRightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
+import { computeFullscreenLayoutBudget, FullscreenShell, useRightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
 import { Box, Static, Text } from "ink";
@@ -92,8 +92,8 @@ export function AppView({ model }: { model: AppController }) {
   const chatWidth = isFullscreen ? fullscreenLayout.leftWidth : terminalLayout(terminalColumns, terminalRows).contentWidth;
   const contentWidth = terminalLayout(terminalColumns, terminalRows).contentWidth;
   const composerChromeRows = compact
-    ? (model.editingQueueItem ? 3 : 2)
-    : (chatWidth < 50 || (chatWidth >= 72 && chatWidth < 112) ? 6 : 5) +
+    ? (model.editingQueueItem && model.editingQueueItem.sessionId === session?.id ? 4 : 3)
+    : (chatWidth >= 112 ? 5 : chatWidth < 50 || chatWidth >= 72 ? 7 : 6) +
       (model.memoryStatus.enabled ? 1 : 0) +
       (model.editingQueueItem && model.editingQueueItem.sessionId === session?.id ? 1 : 0);
   const extraWorkingRows = (busy && session && liveUsage[session.id] ? 1 : 0) + (busy && workingTip ? 1 : 0);
@@ -224,9 +224,75 @@ export function AppView({ model }: { model: AppController }) {
     sessionLiveTasks.length > 0 ||
     activeConnection?.state === "waiting_for_user" ||
     activeConnection?.state === "stalled" ||
-    activeConnection?.state === "reconnecting"
+    activeConnection?.state === "reconnecting" ||
+    activeConnection?.state === "interrupted" ||
+    activeConnection?.state === "disconnected"
   );
   const effectiveLiveStatusFocused = model.liveStatusFocused && hasLiveStatus;
+  const dockShowsConversationPicker =
+    !compactPicker &&
+    dockMode !== "hidden" &&
+    dockPanel === "conversations" &&
+    dockPanels.includes("conversations");
+  const hasCompactDockOverlay = foreground === "picker" && model.compactDockOpen === "tasks" && !!planTasksSummary;
+  const draftExtraRows = blocksComposer ? 0 : Math.max(0, Math.min(maxComposerRows, wrappedDraftRows) - 1);
+  const hasRecoveryBanner =
+    activeConnection?.state === "waiting_for_user" ||
+    activeConnection?.state === "stalled" ||
+    activeConnection?.state === "reconnecting" ||
+    activeConnection?.state === "interrupted" ||
+    activeConnection?.state === "disconnected";
+  const minStatusRows = hasLiveStatus ? (1 + (hasRecoveryBanner ? 1 : 0)) : 0;
+  const visibleLiveCount = Math.min(4, sessionLiveTasks.length);
+  const detailLineCount = sessionLiveTasks.slice(0, 4).reduce((sum, item) => sum + item.detailLines.length, 0);
+  const naturalStatusRows = hasLiveStatus
+    ? minStatusRows + (model.liveStatusExpanded ? 2 + Math.max(1, visibleLiveCount + detailLineCount) + (sessionLiveTasks.length > 4 ? 1 : 0) + 1 : extraWorkingRows)
+    : 0;
+  const approvalRows = foreground === "approval" && approval
+    ? 4 + (approval.cwd ? 1 : 0) + (approval.reason ? 1 : 0) + (approval.options?.length ?? 0)
+    : 0;
+  const extraBannerRows = (!compact && backgroundApprovals.length ? 1 : 0) +
+    (!compact && backgroundQuestions.length ? 1 : 0) +
+    (cancelArmed ? 1 : 0) +
+    (session?.deferredTurn && !busy ? 1 : 0) +
+    approvalRows;
+  const menuOverlayRows = foreground === "search"
+    ? Math.min(8, Math.max(1, matches.length))
+    : inlineMenuOpen
+      ? Math.min(10, Math.max(4, terminalRows - 10))
+      : hasCompactDockOverlay
+        ? Math.min(8, 3 + (planTasksSummary?.items.length ?? 0))
+        : (foreground === "resume" || (foreground === "picker" && dockPanel === "conversations" && !dockShowsConversationPicker))
+          ? (compactPicker ? 3 : 7)
+          : 0;
+  const fullscreenBudget = isFullscreen
+    ? computeFullscreenLayoutBudget({
+        width: terminalColumns,
+        height: terminalRows,
+        hasSidebarCards,
+        dockMode,
+        passive,
+        dockFocused: pickerFocused && !fullScreen,
+        hasCompactDockOverlay,
+        showChat,
+        composerRows: blocksComposer ? 0 : composerChromeRows + draftExtraRows,
+        bannerBaseRows: extraBannerRows,
+        hasQuestion: foreground === "question" && !!question,
+        noticeRows: effectiveLiveNotice ? 1 : 0,
+        menuOverlayRows,
+        hasLiveStatus,
+        liveStatusExpanded: model.liveStatusExpanded,
+        naturalStatusRows,
+        minStatusRows,
+        dockPanels,
+        conversationCount: pickerChoices.length,
+        tasksCount: planTasksSummary?.items.length ?? 0,
+        queuedCount: queued.length,
+        usageProvidersCount: usageProviders?.length ?? 1,
+        usageDisplay: config?.usageDisplay,
+        pendingInteraction: !!question || !!approval,
+      })
+    : undefined;
   const workingStatusSlot = hasLiveStatus ? (
     <WorkingStatus
       hasActivity={hasVisibleActivity}
@@ -245,6 +311,7 @@ export function AppView({ model }: { model: AppController }) {
       focused={effectiveLiveStatusFocused}
       selectedTaskKey={model.liveStatusTaskKey}
       width={chatWidth}
+      maxHeight={fullscreenBudget?.statusMaxHeight}
     />
   ) : null;
 
@@ -252,7 +319,7 @@ export function AppView({ model }: { model: AppController }) {
     {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
     {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
     {foreground === "approval" && approval ? <ApprovalPanel approval={approval} /> : null}
-    {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
+    {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={fullscreenBudget?.questionHeight ?? Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
     {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
     {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
   </>;
@@ -310,12 +377,6 @@ export function AppView({ model }: { model: AppController }) {
     </ComposerFrame>
   ) : null;
 
-  const dockShowsConversationPicker =
-    !compactPicker &&
-    dockMode !== "hidden" &&
-    dockPanel === "conversations" &&
-    dockPanels.includes("conversations");
-
   const bottomOverlaySlot = <>
     {foreground === "search" && matches.length > 0 ? (
       <CommandMenu
@@ -329,7 +390,7 @@ export function AppView({ model }: { model: AppController }) {
       />
     ) : null}
     {foreground === "search" && !matches.length ? <Text dimColor>No matching commands or skills.</Text> : null}
-    {foreground === "picker" && model.compactDockOpen === "tasks" && planTasksSummary ? (
+    {hasCompactDockOverlay ? (
       <TasksDockCard summary={planTasksSummary} width={chatWidth} maxItems={Math.max(2, terminalRows - 7)} focused selectedIndex={model.dockTaskIndex} />
     ) : foreground === "resume" || (foreground === "picker" && dockPanel === "conversations" && !dockShowsConversationPicker) ? <Box flexDirection="column">
       <ConversationPicker choices={foreground === "resume" ? model.resumeChoices.map(item => ({ state: "done" as const, id: item.id, projectPath: item.projectPath, title: item.title, prompt: item.turns[0]?.prompt ?? "", updatedAt: item.updatedAt })) : pickerChoices}
@@ -340,30 +401,7 @@ export function AppView({ model }: { model: AppController }) {
   </>;
 
   if (isFullscreen) {
-    const draftExtraRows = blocksComposer ? 0 : Math.max(0, Math.min(maxComposerRows, wrappedDraftRows) - 1);
-    const visibleLiveCount = Math.min(4, sessionLiveTasks.length);
-    const detailLineCount = sessionLiveTasks.slice(0, 4).reduce((sum, item) => sum + item.detailLines.length, 0);
-    const expandedTaskRows = model.liveStatusExpanded
-      ? 2 + Math.max(1, visibleLiveCount + detailLineCount) + 1
-      : extraWorkingRows;
-    const hasRecoveryBanner =
-      activeConnection?.state === "waiting_for_user" ||
-      activeConnection?.state === "stalled" ||
-      activeConnection?.state === "reconnecting" ||
-      activeConnection?.state === "interrupted" ||
-      activeConnection?.state === "disconnected";
-    const workingRows = hasLiveStatus ? 1 + expandedTaskRows + (hasRecoveryBanner ? 1 : 0) : 0;
-    const extraBannerRows = (!compact && backgroundApprovals.length ? 1 : 0) + (!compact && backgroundQuestions.length ? 1 : 0) + (cancelArmed ? 1 : 0) + (session?.deferredTurn && !busy ? 1 : 0);
-    const menuOverlayRows = foreground === "search"
-      ? Math.min(8, Math.max(1, matches.length))
-      : inlineMenuOpen
-        ? Math.min(10, Math.max(4, terminalRows - 10))
-        : (foreground === "resume" || (foreground === "picker" && !dockShowsConversationPicker))
-          ? (compactPicker ? 3 : 7)
-          : inlineReviewOpen
-            ? 8
-            : 0;
-    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + workingRows + extraBannerRows + menuOverlayRows;
+    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + (fullscreenBudget?.statusMaxHeight ?? 0) + extraBannerRows + (fullscreenBudget?.questionHeight ?? 0) + menuOverlayRows;
 
     return (
       <FullscreenShell
@@ -395,12 +433,15 @@ export function AppView({ model }: { model: AppController }) {
         composerSlot={composerSlot}
         bottomOverlaySlot={bottomOverlaySlot}
         bottomChromeRows={bottomChromeRows}
+        dockMaxHeight={fullscreenBudget?.dockMaxHeight}
+        viewportHeight={fullscreenBudget?.viewportHeight}
         sidebar={{
           dockMode,
           dockFocused: pickerFocused && !fullScreen,
           activeDockPanel: dockPanel,
           dockTaskIndex: model.dockTaskIndex,
           dockQueueIndex: model.dockQueueIndex,
+          hasCompactDockOverlay,
           showConversations: showConversationsTab || sortedSessions.length > 1 || pickerFocused,
           conversations: {
             choices: pickerChoices,

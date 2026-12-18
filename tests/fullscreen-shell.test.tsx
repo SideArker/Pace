@@ -542,6 +542,138 @@ describe("fullscreen shell and bounded viewport", () => {
     state.shells.current.clear();
   });
 
+  it.each([
+    { columns: 80, rows: 16 },
+    { columns: 60, rows: 20 },
+  ])("enforces fullscreen height budget at $columns×$rows with expanded tasks, queued prompts, stacked dock cards, and pending approvals", async dims => {
+    const sessionA = newSession("/test-project", "manual");
+    sessionA.title = "Constrained Layout Alpha";
+    const sessionB = newSession("/test-project", "manual");
+    sessionB.title = "Constrained Layout Beta";
+
+    const ui = await mountFullscreen(dims, [sessionA, sessionB]);
+    const state = ui.getState();
+    const activeId = state.session!.id;
+    let persisted = structuredClone(state.session!);
+    vi.spyOn(PaceStore.prototype, "update").mockImplementation(async (_identity, mutate) => {
+      const next = structuredClone(persisted);
+      await mutate(next);
+      persisted = next;
+      return next;
+    });
+
+    // Seed transcript, 5 plan tasks, 5 queued prompts, and 5 live tasks with multi-line details
+    const longLines = makeLongTranscriptLines(10);
+    state.sessionLines.current.set(activeId, longLines);
+    state.setLines(longLines);
+    state.setSession(prev => prev ? {
+      ...prev,
+      tasks: Array.from({ length: 5 }, (_, i) => ({
+        id: `plan-${i + 1}`,
+        text: `Plan task ${i + 1}`,
+        completed: i === 0,
+        source: "agent" as const,
+        status: i === 0 ? "completed" : "in_progress",
+      })),
+    } : prev);
+    state.jobs.current.set(activeId, { session: state.session!, controller: new AbortController(), prompt: "active" });
+    state.setRunningIds([activeId]);
+    for (let i = 1; i <= 5; i++) await ui.submit(`Queued task ${i}`);
+    state.setProcesses(Array.from({ length: 5 }, (_, i) => ({
+      id: `proc-${i + 1}`,
+      sessionId: activeId,
+      owner: i % 2 === 0 ? "acp_tool" as const : "pace_shell" as const,
+      command: `task-cmd-${i + 1}`,
+      startedAt: Date.now() - (5 - i) * 1000,
+    })));
+    await vi.waitFor(() => expect(ui.text()).toContain("5 running"));
+    await ui.instance.waitUntilRenderFlush();
+
+    const latestNonEmptyFrame = () =>
+      ui.stdout.writes
+        .map(w => stripVTControlCharacters(w))
+        .filter(s => s.includes("pace") || s.includes("Approval required") || s.includes("Agent question"))
+        .at(-1) ?? "";
+
+    // Collapsed state: composer & permission mode must remain visible and frame must fit terminal rows
+    let frame = latestNonEmptyFrame();
+    expect(frame.split("\n").length).toBeLessThanOrEqual(dims.rows);
+    expect(frame).toContain("Type next prompt to queue it");
+    expect(frame).toContain("Request Approval");
+
+    // Expand live status with Alt+L and navigate down to the 5th (overflowing) task
+    ui.stdin.write("\x1bl");
+    await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
+    for (let i = 0; i < 4; i++) {
+      ui.stdin.write("\x1b[B");
+      await ui.instance.waitUntilRenderFlush();
+    }
+    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("proc-5"));
+
+    frame = latestNonEmptyFrame();
+    expect(frame.split("\n").length).toBeLessThanOrEqual(dims.rows);
+    expect(frame).toContain("Type next prompt to queue it");
+    expect(frame).toContain("Request Approval");
+    expect(frame).toContain("task-cmd-5");
+
+    // Collapse live status and focus dock via F6 -> F6 -> switch to Queue -> navigate to overflowing 5th queued item
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(false));
+    ui.stdin.write("\x1b[17~"); // transcript
+    await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
+    ui.stdin.write("\x1b[17~"); // dock
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
+    ui.stdin.write("\x1b[C"); // -> Tasks
+    await ui.instance.waitUntilRenderFlush();
+    ui.stdin.write("\x1b[C"); // -> Queue
+    await vi.waitFor(() => expect(ui.getState().dockPanel).toBe("queue"));
+    if (dims.rows >= 20) {
+      for (let i = 0; i < 4; i++) {
+        ui.stdin.write("\x1b[B");
+        await ui.instance.waitUntilRenderFlush();
+      }
+      await vi.waitFor(() => expect(ui.getState().dockQueueIndex).toBe(4));
+      await ui.instance.waitUntilRenderFlush();
+      expect(latestNonEmptyFrame()).toContain("Queued task 5");
+    }
+    ui.stdin.write("\x1b"); // return to composer
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(false));
+
+    // Pending approval interaction must remain completely visible even at 80x16 / 60x20
+    state.setApproval({
+      kind: "approval",
+      id: "appr-1",
+      command: "npm test",
+      reason: "Confirm test run",
+      options: [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+      ],
+      respond: () => {},
+    });
+    await vi.waitFor(() => expect(latestNonEmptyFrame()).toContain("Approval required"));
+    frame = latestNonEmptyFrame();
+    expect(frame.split("\n").length).toBeLessThanOrEqual(dims.rows);
+    expect(frame).toContain("Allow once");
+    state.setApproval(undefined);
+
+    // Pending question interaction must also fit within constrained rows
+    state.setQuestion({
+      kind: "question",
+      id: "q-1",
+      message: "Choose scope",
+      questions: [{ id: "scope", header: "Scope", question: "Pick target", options: [{ label: "Src", description: "Source" }], isOther: false, isSecret: false }],
+      respond: () => {},
+    });
+    await vi.waitFor(() => expect(latestNonEmptyFrame()).toContain("Agent question"));
+    frame = latestNonEmptyFrame();
+    expect(frame.split("\n").length).toBeLessThanOrEqual(dims.rows);
+    expect(frame).toContain("Pick target");
+    state.setQuestion(undefined);
+
+    state.jobs.current.delete(activeId);
+  });
+
   it("slices large transcripts (500 turns / 2500 activity blocks) rapidly", () => {
     const lines: Line[] = [];
     for (let t = 0; t < 250; t++) {

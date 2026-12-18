@@ -240,13 +240,15 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         setLiveStatusTaskKey(undefined);
         return;
       }
-      const currentIdx = liveStatusTaskKey
-        ? sessionLiveTasks.findIndex(item => item.key === liveStatusTaskKey)
-        : -1;
-      const nextIdx = currentIdx < 0
-        ? (delta > 0 ? 0 : sessionLiveTasks.length - 1)
-        : (currentIdx + delta + sessionLiveTasks.length) % sessionLiveTasks.length;
-      setLiveStatusTaskKey(sessionLiveTasks[nextIdx]!.key);
+      setLiveStatusTaskKey(prevKey => {
+        const currentIdx = prevKey
+          ? sessionLiveTasks.findIndex(item => item.key === prevKey)
+          : -1;
+        const nextIdx = currentIdx < 0
+          ? (delta > 0 ? 0 : sessionLiveTasks.length - 1)
+          : (currentIdx + delta + sessionLiveTasks.length) % sessionLiveTasks.length;
+        return sessionLiveTasks[nextIdx]!.key;
+      });
     },
     onStopShellJob: () => {
       if (!liveStatusExpanded || !liveStatusFocused) return false;

@@ -42,12 +42,16 @@ export type FullscreenShellProps = {
   composerSlot?: React.ReactNode;
   bottomOverlaySlot?: React.ReactNode;
   bottomChromeRows: number;
+  statusMaxHeight?: number;
+  dockMaxHeight?: number;
+  viewportHeight?: number;
   sidebar: {
     dockMode?: DockMode;
     dockFocused?: boolean;
     activeDockPanel?: DockPanelKind;
     dockTaskIndex?: number;
     dockQueueIndex?: number;
+    hasCompactDockOverlay?: boolean;
     showConversations: boolean;
     conversations: {
       choices: ConversationChoice[];
@@ -90,6 +94,123 @@ export function useRightSidebarLayout(width: number, height: number, hasSidebarC
   };
 }
 
+export type FullscreenLayoutBudget = {
+  frameHeight: number;
+  headerRows: number;
+  bodyHeight: number;
+  questionHeight: number;
+  statusMaxHeight: number;
+  dockMaxHeight: number;
+  viewportHeight: number;
+};
+
+export function computeFullscreenLayoutBudget({
+  width,
+  height,
+  hasSidebarCards,
+  dockMode,
+  passive,
+  dockFocused,
+  hasCompactDockOverlay = false,
+  showChat,
+  composerRows,
+  bannerBaseRows,
+  hasQuestion,
+  noticeRows,
+  menuOverlayRows,
+  hasLiveStatus,
+  liveStatusExpanded,
+  naturalStatusRows,
+  minStatusRows,
+  dockPanels,
+  conversationCount,
+  tasksCount,
+  queuedCount,
+  usageProvidersCount,
+  usageDisplay,
+  pendingInteraction,
+}: {
+  width: number;
+  height: number;
+  hasSidebarCards: boolean;
+  dockMode: DockMode;
+  passive: boolean;
+  dockFocused: boolean;
+  hasCompactDockOverlay?: boolean;
+  showChat: boolean;
+  composerRows: number;
+  bannerBaseRows: number;
+  hasQuestion: boolean;
+  noticeRows: number;
+  menuOverlayRows: number;
+  hasLiveStatus: boolean;
+  liveStatusExpanded: boolean;
+  naturalStatusRows: number;
+  minStatusRows: number;
+  dockPanels: readonly DockPanelKind[];
+  conversationCount: number;
+  tasksCount: number;
+  queuedCount: number;
+  usageProvidersCount: number;
+  usageDisplay?: UsageDisplayConfig;
+  pendingInteraction: boolean;
+}): FullscreenLayoutBudget {
+  const { compact, placement, useRightSidebar, leftWidth } = useRightSidebarLayout(width, height, hasSidebarCards, dockMode);
+  const frameHeight = Math.max(10, height - 1);
+  const headerRows = height >= 14 ? 2 : 1;
+  const bodyHeight = Math.max(4, frameHeight - headerRows);
+  const questionHeight = hasQuestion
+    ? Math.max(5, Math.min(Math.max(5, height - (compact ? 1 : 5)), bodyHeight - bannerBaseRows - noticeRows))
+    : 0;
+  const priorityRows = composerRows + bannerBaseRows + questionHeight + noticeRows + menuOverlayRows;
+  const remainingAfterPriority = Math.max(0, bodyHeight - priorityRows);
+  const dockActive = !useRightSidebar && (passive || (dockFocused && placement !== "hidden")) && hasSidebarCards && !hasCompactDockOverlay;
+  const minDockRows = dockActive ? 1 : 0;
+  const effectiveMinStatusRows = hasLiveStatus ? minStatusRows : 0;
+  const minTranscriptRows = showChat
+    ? Math.min(liveStatusExpanded ? 2 : 4, Math.max(0, remainingAfterPriority - effectiveMinStatusRows - minDockRows))
+    : 0;
+  const footerExtraBudget = Math.max(0, remainingAfterPriority - minTranscriptRows);
+  const statusMaxHeight = hasLiveStatus
+    ? Math.min(naturalStatusRows, Math.max(effectiveMinStatusRows, footerExtraBudget - minDockRows))
+    : 0;
+  const dockRemaining = dockActive ? Math.max(minDockRows, footerExtraBudget - statusMaxHeight) : 0;
+  const fullDockRows = dockActive && placement !== "hidden"
+    ? estimateBottomPanelRows({
+        width: leftWidth,
+        height: bodyHeight,
+        compact,
+        placement,
+        panels: dockPanels,
+        conversationCount,
+        tasksCount,
+        queuedCount,
+        usageProvidersCount,
+        usageDisplay,
+        pendingInteraction,
+      })
+    : dockActive
+      ? 1
+      : 0;
+  const dockMaxHeight = !dockActive
+    ? 0
+    : placement === "hidden" || compact || dockRemaining < 5
+      ? 1
+      : Math.min(dockRemaining, fullDockRows);
+  const viewportHeight = showChat
+    ? Math.max(0, bodyHeight - priorityRows - statusMaxHeight - dockMaxHeight)
+    : 0;
+  return {
+    frameHeight,
+    headerRows,
+    bodyHeight,
+    questionHeight,
+    statusMaxHeight,
+    dockMaxHeight,
+    viewportHeight,
+  };
+}
+
 export function FullscreenShell({
   width,
   height,
@@ -114,6 +235,8 @@ export function FullscreenShell({
   composerSlot,
   bottomOverlaySlot,
   bottomChromeRows,
+  dockMaxHeight: explicitDockMaxHeight,
+  viewportHeight: explicitViewportHeight,
   sidebar,
 }: FullscreenShellProps) {
   const theme = useTheme(session?.kind);
@@ -143,8 +266,8 @@ export function FullscreenShell({
   const headerRows = showHeaderRule ? 2 : 1;
   const bodyHeight = Math.max(4, frameHeight - headerRows);
   const noticeRows = liveNotice ? 1 : 0;
-  const dockActive = sidebar.passive || (dockFocused && placement !== "hidden");
-  const fallbackDockRows = !useRightSidebar && dockActive && hasSidebarCards
+  const dockActive = (sidebar.passive || (dockFocused && placement !== "hidden")) && hasSidebarCards && !sidebar.hasCompactDockOverlay;
+  const fallbackDockRows = !useRightSidebar && dockActive
     ? estimateBottomPanelRows({
         width: leftWidth,
         height: bodyHeight,
@@ -158,10 +281,22 @@ export function FullscreenShell({
         usageDisplay: sidebar.usageDisplay,
         pendingInteraction: sidebar.pendingInteraction,
       })
-    : !useRightSidebar && placement === "hidden" && hasSidebarCards && (sidebar.passive || dockFocused)
-      ? 1
-      : 0;
-  const viewportHeight = Math.max(4, bodyHeight - bottomChromeRows - noticeRows - fallbackDockRows);
+    : 0;
+  const dockMaxHeight = explicitDockMaxHeight ?? (
+    !useRightSidebar && dockActive
+      ? (placement === "hidden" || compact ? 1 : Math.max(1, Math.min(fallbackDockRows, bodyHeight - bottomChromeRows - noticeRows)))
+      : 0
+  );
+  const viewportHeight = explicitViewportHeight ?? (
+    showChat ? Math.max(0, bodyHeight - bottomChromeRows - noticeRows - dockMaxHeight) : 0
+  );
+  const footerMaxHeight = Math.max(0, bodyHeight - viewportHeight);
+  const rightCardCount = (sidebar.showConversations ? 1 : 0)
+    + (sidebar.tasksSummary?.items.length ? 1 : 0)
+    + (sidebar.queuedPrompts.length > 0 ? 1 : 0)
+    + (sidebar.usageDisplay?.mode !== "off" ? 1 : 0);
+  const rightTight = rightCardCount * 5 > bodyHeight;
+  const rightCardBudget = rightCardCount > 0 ? Math.max(4, Math.floor(bodyHeight / rightCardCount)) : bodyHeight;
 
   const vexTone = vexState === "connected" ? "success" : vexState === "failed" ? "error" : "warning";
   const vexLabel = vexState === "connected" ? "● Vex" : vexState === "failed" ? "⨯ Vex" : "◌ Vex";
@@ -184,7 +319,7 @@ export function FullscreenShell({
 
       <Box flexDirection="row" width={contentWidth} height={bodyHeight} gap={useRightSidebar ? 1 : 0} overflowY="hidden">
         <Box flexDirection="column" width={leftWidth} height={bodyHeight} justifyContent="space-between" overflowY="hidden">
-          {showChat ? (
+          {showChat && viewportHeight > 0 ? (
             <Box flexDirection="column" flexGrow={1} minHeight={0} overflowY="hidden">
               <TranscriptViewport
                 lines={lines}
@@ -204,20 +339,21 @@ export function FullscreenShell({
             <Box flexGrow={1} minHeight={0} />
           )}
 
-          <Box flexDirection="column" flexShrink={0}>
+          <Box flexDirection="column" flexShrink={0} maxHeight={footerMaxHeight} overflowY="hidden">
             {menusSlot}
             {workingStatusSlot}
             <TransientNoticeBar notice={liveNotice} width={leftWidth} />
             {bannerSlot}
             {composerSlot}
             {bottomOverlaySlot}
-            {!useRightSidebar && (sidebar.passive || dockFocused) && hasSidebarCards ? (
+            {!useRightSidebar && dockActive ? (
               placement === "hidden" ? (
                 <Text color={theme.dim} wrap="truncate">Dock hidden · Alt+D restore or /dock [auto|right|bottom]</Text>
               ) : (
                 <BottomPanel
                   width={leftWidth}
                   height={bodyHeight}
+                  maxHeight={dockMaxHeight}
                   compact={compact}
                   dockFocused={dockFocused}
                   activeDockPanel={activeDockPanel}
@@ -238,47 +374,70 @@ export function FullscreenShell({
         </Box>
 
         {useRightSidebar ? (
-          <Box flexDirection="column" width={sidebarWidth} height={bodyHeight} gap={1} flexShrink={0} overflowY="hidden">
-            {sidebar.showConversations ? (
-              <ConversationPicker
-                choices={sidebar.conversations.choices}
-                activeId={sidebar.conversations.activeId}
-                selectedIndex={sidebar.conversations.selectedIndex}
-                focused={dockFocused && activeDockPanel === "conversations"}
-                missingProjectPaths={sidebar.conversations.missingProjectPaths}
-                searchQuery={sidebar.conversations.searchQuery}
-                width={sidebarWidth}
-                maxItems={Math.max(2, Math.min(5, Math.floor((bodyHeight - 10) / 2)))}
-              />
-            ) : null}
-            {sidebar.tasksSummary?.items.length ? (
-              <TasksDockCard
-                summary={sidebar.tasksSummary}
-                width={sidebarWidth}
-                maxItems={4}
-                focused={dockFocused && activeDockPanel === "tasks"}
-                selectedIndex={sidebar.dockTaskIndex}
-              />
-            ) : null}
-            {sidebar.queuedPrompts.length > 0 ? (
-              <QueuedMessages
-                prompts={sidebar.queuedPrompts}
-                width={sidebarWidth}
-                maxItems={3}
-                focused={dockFocused && activeDockPanel === "queue"}
-                selectedIndex={sidebar.dockQueueIndex}
-              />
-            ) : null}
-            {sidebar.usageDisplay?.mode !== "off" ? (
-              <UsageBar
-                providers={sidebar.usageProviders}
+          <Box flexDirection="column" width={sidebarWidth} height={bodyHeight} gap={rightTight ? 0 : 1} flexShrink={0} overflowY="hidden">
+            {rightCardCount * 4 > bodyHeight ? (
+              <BottomPanel
                 width={sidebarWidth}
                 height={bodyHeight}
-                display={sidebar.usageDisplay}
+                maxHeight={bodyHeight}
+                compact={compact}
+                dockFocused={dockFocused}
+                activeDockPanel={activeDockPanel}
+                dockTaskIndex={sidebar.dockTaskIndex}
+                dockQueueIndex={sidebar.dockQueueIndex}
+                pendingInteraction={sidebar.pendingInteraction}
+                conversations={sidebar.conversations}
+                showConversations={sidebar.showConversations}
+                tasksSummary={sidebar.tasksSummary}
+                queuedPrompts={sidebar.queuedPrompts}
+                usageProviders={sidebar.usageProviders}
+                usageDisplay={sidebar.usageDisplay}
                 activeRoute={sidebar.activeRoute}
-                focused={dockFocused && activeDockPanel === "usage"}
               />
-            ) : null}
+            ) : (
+              <>
+                {sidebar.showConversations ? (
+                  <ConversationPicker
+                    choices={sidebar.conversations.choices}
+                    activeId={sidebar.conversations.activeId}
+                    selectedIndex={sidebar.conversations.selectedIndex}
+                    focused={dockFocused && activeDockPanel === "conversations"}
+                    missingProjectPaths={sidebar.conversations.missingProjectPaths}
+                    searchQuery={sidebar.conversations.searchQuery}
+                    width={sidebarWidth}
+                    maxItems={rightTight ? Math.max(1, rightCardBudget - 4) : Math.max(2, Math.min(5, Math.floor((bodyHeight - 10) / 2)))}
+                  />
+                ) : null}
+                {sidebar.tasksSummary?.items.length ? (
+                  <TasksDockCard
+                    summary={sidebar.tasksSummary}
+                    width={sidebarWidth}
+                    maxItems={rightTight ? Math.max(1, rightCardBudget - 3) : 4}
+                    focused={dockFocused && activeDockPanel === "tasks"}
+                    selectedIndex={sidebar.dockTaskIndex}
+                  />
+                ) : null}
+                {sidebar.queuedPrompts.length > 0 ? (
+                  <QueuedMessages
+                    prompts={sidebar.queuedPrompts}
+                    width={sidebarWidth}
+                    maxItems={rightTight ? Math.max(1, rightCardBudget - 3) : 3}
+                    focused={dockFocused && activeDockPanel === "queue"}
+                    selectedIndex={sidebar.dockQueueIndex}
+                  />
+                ) : null}
+                {sidebar.usageDisplay?.mode !== "off" ? (
+                  <UsageBar
+                    providers={sidebar.usageProviders}
+                    width={sidebarWidth}
+                    height={rightTight ? rightCardBudget : bodyHeight}
+                    display={sidebar.usageDisplay}
+                    activeRoute={sidebar.activeRoute}
+                    focused={dockFocused && activeDockPanel === "usage"}
+                  />
+                ) : null}
+              </>
+            )}
           </Box>
         ) : null}
       </Box>

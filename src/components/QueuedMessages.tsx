@@ -1,5 +1,6 @@
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
+import { menuWindow } from "./conversation-menu-utils.js";
 
 export function QueuedMessages({
   prompts,
@@ -18,7 +19,9 @@ export function QueuedMessages({
 }) {
   const theme = useTheme();
   if (!prompts.length) return null;
-  const visible = prompts.slice(0, maxItems);
+  const clampedIndex = prompts.length ? Math.min(Math.max(0, selectedIndex), prompts.length - 1) : 0;
+  const { start, end } = menuWindow(prompts.length, focused ? clampedIndex : 0, Math.max(1, maxItems));
+  const visible = prompts.slice(start, end);
   const showHints = width === undefined || width >= 50;
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.focus : theme.border} paddingX={1} width={width} marginTop={marginTop}>
@@ -26,15 +29,20 @@ export function QueuedMessages({
         ◈ Queued messages ({prompts.length}){focused ? <Text color={theme.focus}> · Enter edit/steer</Text> : showHints ? <Text color={theme.muted} dimColor> · ↓ picker · → queue · Alt+M/S steer · Alt+Del remove</Text> : null}
       </Text>
       {visible.map((prompt, index) => {
-        const selected = focused && index === Math.min(selectedIndex, visible.length - 1);
+        const globalIndex = start + index;
+        const selected = focused && globalIndex === clampedIndex;
         return (
-          <Box key={index} gap={1}>
-            <Box flexShrink={0}><Text color={selected ? theme.focus : theme.warning}>{selected ? "▶" : `${index + 1}.`}</Text></Box>
+          <Box key={globalIndex} gap={1}>
+            <Box flexShrink={0}><Text color={selected ? theme.focus : theme.warning}>{selected ? "▶" : `${globalIndex + 1}.`}</Text></Box>
             <Text color={selected ? theme.primary : theme.muted} bold={selected} wrap="truncate">{prompt.replace(/\s+/g, " ").trim()}</Text>
           </Box>
         );
       })}
-      {prompts.length > visible.length ? <Text color={theme.dim}>+{prompts.length - visible.length} more queued</Text> : null}
+      {prompts.length > visible.length ? (
+        <Text color={theme.dim} wrap="truncate">
+          {focused ? `${start + 1}–${end} of ${prompts.length}` : `+${prompts.length - visible.length} more queued`}
+        </Text>
+      ) : null}
     </Box>
   );
 }

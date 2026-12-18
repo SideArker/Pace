@@ -72,6 +72,7 @@ export function WorkingStatus({
   selectedTaskIndex = 0,
   selectedTaskKey,
   width,
+  maxHeight,
   now,
 }: {
   busy: boolean;
@@ -91,6 +92,7 @@ export function WorkingStatus({
   selectedTaskIndex?: number;
   selectedTaskKey?: string;
   width?: number;
+  maxHeight?: number;
   now?: number;
 }) {
   const theme = useTheme();
@@ -123,11 +125,44 @@ export function WorkingStatus({
   const resolvedSelectedIndex = selectedTaskKey !== undefined
     ? tasks.findIndex(item => item.key === selectedTaskKey)
     : (tasks.length ? Math.min(Math.max(0, selectedTaskIndex), tasks.length - 1) : -1);
-  const { start, end } = menuWindow(tasks.length, Math.max(0, resolvedSelectedIndex), 4);
+  const summaryRows = (showAction || shellJobs || showDetailsToggle ? 1 : 0) + (recoveryText ? 1 : 0);
+  const expandedBoxBudget = expanded && maxHeight !== undefined ? maxHeight - summaryRows : undefined;
+  const renderExpandedBox = expanded && (expandedBoxBudget === undefined || expandedBoxBudget >= 4);
+  const renderExpandedCompact = expanded && expandedBoxBudget !== undefined && expandedBoxBudget >= 2 && expandedBoxBudget < 4;
+  const showExpandedFooter = expandedBoxBudget === undefined || expandedBoxBudget >= 5;
+  const innerBudget = expandedBoxBudget !== undefined
+    ? renderExpandedBox
+      ? Math.max(1, expandedBoxBudget - 2 - (showExpandedFooter ? 1 : 0))
+      : Math.max(1, expandedBoxBudget)
+    : undefined;
+  const maxVisibleTasks = innerBudget === undefined
+    ? 4
+    : Math.min(4, innerBudget <= 1 ? 1 : tasks.length <= innerBudget ? tasks.length : Math.max(1, innerBudget - 1));
+  const { start, end } = menuWindow(tasks.length, Math.max(0, resolvedSelectedIndex), maxVisibleTasks);
   const visibleTasks = tasks.slice(start, end);
   const hiddenTasks = Math.max(0, tasks.length - visibleTasks.length);
+  const showOverflowRow = hiddenTasks > 0 && (innerBudget === undefined || innerBudget > visibleTasks.length);
+  let remainingDetailLines = innerBudget === undefined
+    ? Number.MAX_SAFE_INTEGER
+    : Math.max(0, innerBudget - Math.max(1, visibleTasks.length) - (showOverflowRow ? 1 : 0));
+  const allocatedDetailCounts = visibleTasks.map(() => 0);
+  if (remainingDetailLines > 0 && visibleTasks.length > 0) {
+    const selectedVisibleIdx = visibleTasks.findIndex((_, idx) => start + idx === resolvedSelectedIndex);
+    const order = selectedVisibleIdx >= 0
+      ? [selectedVisibleIdx, ...visibleTasks.map((_, idx) => idx).filter(idx => idx !== selectedVisibleIdx)]
+      : visibleTasks.map((_, idx) => idx);
+    for (const idx of order) {
+      if (remainingDetailLines <= 0) break;
+      const take = Math.min(visibleTasks[idx]!.detailLines.length, remainingDetailLines);
+      allocatedDetailCounts[idx] = take;
+      remainingDetailLines -= take;
+    }
+  }
   const selectedItem = resolvedSelectedIndex >= 0 ? tasks[resolvedSelectedIndex] : undefined;
   const canStopSelected = focused && !!selectedItem?.capabilities.canStopTask;
+  const collapsedExtraBudget = !expanded && maxHeight !== undefined ? Math.max(0, maxHeight - summaryRows) : undefined;
+  const showUsageRow = !expanded && busy && !!usage && (collapsedExtraBudget === undefined || collapsedExtraBudget >= 1);
+  const showTipRow = !expanded && busy && !!tip && (collapsedExtraBudget === undefined || collapsedExtraBudget >= (showUsageRow ? 2 : 1));
 
   return (
     <Box flexDirection="column" flexShrink={0} width={width}>
@@ -164,8 +199,13 @@ export function WorkingStatus({
           {recoveryText}
         </Text>
       ) : null}
-      {expanded ? (
-        <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.focus : theme.border} paddingX={1}>
+      {renderExpandedBox || renderExpandedCompact ? (
+        <Box
+          flexDirection="column"
+          borderStyle={renderExpandedBox ? "round" : undefined}
+          borderColor={renderExpandedBox ? (focused ? theme.focus : theme.border) : undefined}
+          paddingX={renderExpandedBox ? 1 : 0}
+        >
           {visibleTasks.length ? visibleTasks.map((item, idx) => {
             const globalIdx = start + idx;
             const itemElapsed = item.startedAt === undefined
@@ -177,6 +217,7 @@ export function WorkingStatus({
             const controlHint = item.capabilities.canStopTask
               ? (selected && focused ? "Pace-owned · Alt+X stop" : "Pace-owned · stoppable")
               : `${item.status === "running" ? "read-only" : item.status} · Esc×2 cancel turn`;
+            const detailSlice = allocatedDetailCounts[idx] ? item.detailLines.slice(-allocatedDetailCounts[idx]!) : [];
             return (
               <Box key={item.key} flexDirection="column">
                 <Box justifyContent="space-between" gap={1} width="100%">
@@ -199,7 +240,7 @@ export function WorkingStatus({
                     <Text color={item.capabilities.canStopTask ? theme.warning : theme.dim} wrap="truncate">{controlHint}</Text>
                   </Box>
                 </Box>
-                {item.detailLines.map((detail, dIdx) => (
+                {detailSlice.map((detail, dIdx) => (
                   <Text key={`${item.key}-d-${dIdx}`} color={theme.muted} dimColor wrap="truncate-end">
                     {"  "}{detail}
                   </Text>
@@ -211,15 +252,17 @@ export function WorkingStatus({
               {busy ? `${workLabel(status)}${elapsedLabel ? ` · ${elapsedLabel}` : ""} · Esc×2 cancels turn` : `${bgTurns} background turn${bgTurns === 1 ? "" : "s"} active`}
             </Text>
           )}
-          {hiddenTasks > 0 ? <Text color={theme.dim}>{`${start + 1}–${end} of ${tasks.length} (+${hiddenTasks} hidden)`}</Text> : null}
-          <Text color={theme.dim} wrap="truncate">
-            {canStopSelected ? "Alt+X stop selected shell · " : ""}{focused ? "↑↓ navigate · Tab composer · " : ""}Esc collapse · Alt+L toggle · Esc×2 cancel turn
-          </Text>
+          {showOverflowRow ? <Text color={theme.dim} wrap="truncate">{`${start + 1}–${end} of ${tasks.length} (+${hiddenTasks} hidden)`}</Text> : null}
+          {renderExpandedBox && showExpandedFooter ? (
+            <Text color={theme.dim} wrap="truncate">
+              {canStopSelected ? "Alt+X stop selected shell · " : ""}{focused ? "↑↓ navigate · Tab composer · " : ""}Esc collapse · Alt+L toggle · Esc×2 cancel turn
+            </Text>
+          ) : null}
         </Box>
       ) : (
         <>
-          {busy && usage ? <Text color={theme.muted} wrap="truncate">{usage}</Text> : null}
-          {busy && tip ? <Text color={theme.dim} wrap="truncate">Tip: {tip}</Text> : null}
+          {showUsageRow ? <Text color={theme.muted} wrap="truncate">{usage}</Text> : null}
+          {showTipRow ? <Text color={theme.dim} wrap="truncate">Tip: {tip}</Text> : null}
         </>
       )}
     </Box>

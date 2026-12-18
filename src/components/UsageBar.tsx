@@ -13,6 +13,9 @@ import {
 
 export function usageBarMaxBars(width?: number, height?: number, configuredMax = DEFAULT_USAGE_MAX_BARS): number {
   void width;
+  if (height !== undefined && height < 6) {
+    return 1;
+  }
   if (height !== undefined && height < 22) {
     return Math.min(configuredMax, 2);
   }
@@ -192,20 +195,43 @@ export function UsageBar({
   const blocks = buildGroupBlocks(readings, selected.bars);
   const innerWidth = Math.max(16, (width ?? 80) - 4);
   const metrics = computeMeterMetrics(selected.bars, innerWidth);
+  const maxContentRows = height !== undefined && height < 10 ? Math.max(1, height - 2) : undefined;
+  const boundedBlocks: GroupBlock[] = [];
+  if (maxContentRows !== undefined) {
+    let used = 0;
+    for (const block of blocks) {
+      if (used >= maxContentRows) break;
+      if (block.kind === "bars") {
+        const room = maxContentRows - used;
+        if (room < 2 && boundedBlocks.length > 0) break;
+        const bars = block.bars.slice(0, Math.max(1, room - 1));
+        boundedBlocks.push({ ...block, bars });
+        used += 1 + bars.length;
+      } else {
+        if (maxContentRows - used < 2 && boundedBlocks.length > 0) break;
+        boundedBlocks.push(block);
+        used += 2;
+      }
+    }
+  } else {
+    boundedBlocks.push(...blocks);
+  }
+  const hiddenByHeight = maxContentRows !== undefined && boundedBlocks.length < blocks.length;
 
-  const footerText = selected.hiddenCount > 0
+  const footerText = selected.hiddenCount > 0 || hiddenByHeight
     ? innerWidth < 38
       ? `${selected.bars.length}/${selected.allBars.length} · /usage`
       : `${selected.mode === "pinned" ? "Pinned" : "Smart"} · ${selected.bars.length}/${selected.allBars.length} shown · /usage`
     : undefined;
+  const showFooter = !!footerText && (maxContentRows === undefined || maxContentRows >= 3);
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.focus : theme.border} paddingX={1} width={width} marginTop={marginTop}>
-      {blocks.map(block => (
+      {boundedBlocks.map(block => (
         <GroupSection key={block.id} block={block} metrics={metrics} />
       ))}
       {providers?.length === 0 ? <Text color={theme.dim} wrap="truncate-end">No installed agents; check /agents</Text> : null}
-      {footerText ? <Text color={theme.dim} wrap="truncate-end">{footerText}</Text> : null}
+      {showFooter ? <Text color={theme.dim} wrap="truncate-end">{footerText}</Text> : null}
     </Box>
   );
 }

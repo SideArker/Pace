@@ -1,4 +1,5 @@
 import { Box, Text } from "ink";
+import { menuWindow } from "../../components/conversation-menu-utils.js";
 import { useTheme } from "../theme/tokens.js";
 import type { PlanTaskSummary } from "./live-tasks.js";
 
@@ -22,7 +23,9 @@ export function TasksDockCard({
   const theme = useTheme();
   if (!summary || !summary.items.length) return null;
 
-  const visible = summary.items.slice(0, maxItems);
+  const clampedIndex = Math.min(Math.max(0, selectedIndex), summary.items.length - 1);
+  const { start, end } = menuWindow(summary.items.length, focused ? clampedIndex : 0, Math.max(1, maxItems));
+  const visible = summary.items.slice(start, end);
   const hiddenCount = Math.max(0, summary.items.length - visible.length);
 
   return (
@@ -43,9 +46,10 @@ export function TasksDockCard({
         </Text>
       </Box>
       {visible.map((item, index) => {
+        const globalIndex = start + index;
         const marker = item.completed ? "✓" : item.status === "in_progress" ? "◐" : "○";
         const markerColor = item.completed ? theme.success : item.status === "in_progress" ? theme.accent : theme.dim;
-        const selected = focused && index === selectedIndex;
+        const selected = focused && globalIndex === clampedIndex;
         const textColor = selected ? theme.primary : item.completed ? theme.muted : theme.dim;
         return (
           <Box key={item.id} gap={1} width="100%">
@@ -61,7 +65,9 @@ export function TasksDockCard({
         );
       })}
       {hiddenCount > 0 ? (
-        <Text color={theme.dim}>+{hiddenCount} more tasks · /tasks</Text>
+        <Text color={theme.dim} wrap="truncate">
+          {focused ? `${start + 1}–${end} of ${summary.items.length} · /tasks` : `+${hiddenCount} more tasks · /tasks`}
+        </Text>
       ) : null}
     </Box>
   );

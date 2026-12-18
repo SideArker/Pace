@@ -13,6 +13,7 @@ export type DockPanelKind = "conversations" | "tasks" | "queue" | "usage";
 export type BottomPanelProps = {
   width: number;
   height: number;
+  maxHeight?: number;
   compact?: boolean;
   dockFocused?: boolean;
   activeDockPanel?: DockPanelKind;
@@ -94,7 +95,7 @@ export function estimateBottomPanelRows({
   const panelHeight = (panel: DockPanelKind): number => {
     switch (panel) {
       case "conversations":
-        return 4 + Math.max(1, Math.min(conversationItems, Math.max(1, conversationCount)));
+        return 5 + Math.max(1, Math.min(conversationItems, Math.max(1, conversationCount)));
       case "tasks":
         return 3 + Math.min(queuedItems, tasksCount) + (tasksCount > queuedItems ? 1 : 0);
       case "queue":
@@ -124,6 +125,7 @@ export function estimateBottomPanelRows({
 export function BottomPanel({
   width,
   height,
+  maxHeight,
   compact = false,
   dockFocused = false,
   activeDockPanel = "conversations",
@@ -157,31 +159,49 @@ export function BottomPanel({
   if (!panels.length) return null;
 
   const focusedPanel = dockFocused ? (panels.includes(activeDockPanel) ? activeDockPanel : panels[0]) : undefined;
+  const effectiveMaxHeight = maxHeight ?? height;
+  const fullEstimatedRows = estimateBottomPanelRows({
+    width,
+    height,
+    compact,
+    placement: "bottom",
+    panels,
+    conversationCount: conversations?.choices.length ?? 0,
+    tasksCount: tasksSummary?.items.length ?? 0,
+    queuedCount: queuedPrompts.length,
+    usageProvidersCount: usageProviders?.length ?? 1,
+    usageDisplay,
+    pendingInteraction,
+  });
 
-  if (compact) {
+  const renderCompactPills = (highlighted?: DockPanelKind) => {
     const pills: { kind: DockPanelKind; text: string }[] = [];
     if (panels.includes("conversations") && conversations) pills.push({ kind: "conversations", text: `▸ Conversations (${conversations.choices.length})` });
     if (panels.includes("tasks") && tasksSummary) pills.push({ kind: "tasks", text: `▸ Tasks (${tasksSummary.doneCount}/${tasksSummary.totalCount})` });
     if (panels.includes("queue")) pills.push({ kind: "queue", text: `▸ Queue (${queuedPrompts.length})` });
     if (panels.includes("usage")) pills.push({ kind: "usage", text: "▸ Usage" });
     return (
-      <Box justifyContent="space-between" width={width} gap={1}>
-        <Box gap={2} flexShrink={1}>
+      <Box justifyContent="space-between" width={width} height={1} gap={1} overflowY="hidden">
+        <Box gap={2} flexShrink={1} minWidth={0}>
           {pills.map(pill => {
-            const active = focusedPanel === pill.kind;
+            const active = highlighted === pill.kind;
             return (
-              <Text key={pill.kind} color={active ? theme.focus : theme.dim} bold={active} wrap="truncate">
+              <Text key={pill.kind} color={active ? (dockFocused ? theme.focus : theme.primary) : theme.dim} bold={active} wrap="truncate">
                 {active ? `[${pill.text}]` : pill.text}
               </Text>
             );
           })}
         </Box>
-        {dockFocused ? <Box flexShrink={0}><Text color={theme.dim}>←→ switch · Enter open · Esc</Text></Box> : null}
+        {dockFocused ? <Box flexShrink={0}><Text color={theme.dim} wrap="truncate">←→ switch · Enter open · Esc</Text></Box> : null}
       </Box>
     );
+  };
+
+  if (compact || (maxHeight !== undefined && effectiveMaxHeight < 5)) {
+    return renderCompactPills(focusedPanel);
   }
 
-  const renderPanel = (type: DockPanelKind, panelWidth: number) => {
+  const renderPanel = (type: DockPanelKind, panelWidth: number, overrides?: { convMaxItems?: number; itemMaxItems?: number; usageHeight?: number }) => {
     switch (type) {
       case "conversations":
         return conversations ? (
@@ -194,7 +214,7 @@ export function BottomPanel({
             missingProjectPaths={conversations.missingProjectPaths}
             searchQuery={conversations.searchQuery}
             width={panelWidth}
-            maxItems={conversationItems}
+            maxItems={overrides?.convMaxItems ?? conversationItems}
           />
         ) : null;
       case "tasks":
@@ -203,7 +223,7 @@ export function BottomPanel({
             key="tasks"
             summary={tasksSummary}
             width={panelWidth}
-            maxItems={queuedItems}
+            maxItems={overrides?.itemMaxItems ?? queuedItems}
             focused={focusedPanel === "tasks"}
             selectedIndex={dockTaskIndex}
           />
@@ -214,7 +234,7 @@ export function BottomPanel({
             key="queued"
             prompts={queuedPrompts}
             width={panelWidth}
-            maxItems={queuedItems}
+            maxItems={overrides?.itemMaxItems ?? queuedItems}
             focused={focusedPanel === "queue"}
             selectedIndex={dockQueueIndex}
           />
@@ -227,7 +247,7 @@ export function BottomPanel({
             limits={usageLimits}
             error={usageError}
             width={panelWidth}
-            height={height}
+            height={overrides?.usageHeight ?? height}
             display={usageDisplay}
             activeRoute={activeRoute}
             focused={focusedPanel === "usage"}
@@ -235,6 +255,23 @@ export function BottomPanel({
         );
     }
   };
+
+  if (maxHeight !== undefined && fullEstimatedRows > effectiveMaxHeight) {
+    const selectedPanel = focusedPanel ?? (panels.includes(activeDockPanel) ? activeDockPanel : panels[0]!);
+    const cardBudget = Math.max(4, effectiveMaxHeight - 1);
+    const convOverhead = conversations?.focused ? 5 : 4;
+    const tasksCount = tasksSummary?.items.length ?? 0;
+    return (
+      <Box flexDirection="column" width={width} maxHeight={effectiveMaxHeight} overflowY="hidden">
+        {renderCompactPills(selectedPanel)}
+        {renderPanel(selectedPanel, width, {
+          convMaxItems: Math.max(1, cardBudget - convOverhead),
+          itemMaxItems: Math.max(1, cardBudget - (selectedPanel === "tasks" ? (tasksCount > 1 ? 4 : 3) : queuedPrompts.length > 1 ? 4 : 3)),
+          usageHeight: cardBudget,
+        })}
+      </Box>
+    );
+  }
 
   if (panels.length === 1) {
     return (
