@@ -84,7 +84,15 @@ export function useModelRouting({
   })();
   const menuModels = allModels.map(modelKey);
   const selectedModel = allModels.find(model => modelKey(model) === menuModel);
-  const menuEfforts: string[] = [...(selectedModel?.efforts ?? []), "Use native defaults"];
+  const discoveredModel = availableModels.find(model => modelKey(model) === menuModel);
+  const manifestEfforts = selectedModel?.agent === "codex"
+    ? currentVersionManifest().models?.[selectedModel.model]?.efforts ?? []
+    : [];
+  const menuEfforts: string[] = [...new Set([
+    ...(discoveredModel?.efforts ?? manifestEfforts),
+    ...(selectedModel?.efforts ?? []),
+    "Use native defaults",
+  ])];
   const functionAgent = modelFromKey(menuModel) ?? session?.route;
   const agentSetup = functionAgent?.backend === "acp" ? agentSetups.find(item => item.agent === functionAgent.agent) : undefined;
   const sessionAgentSetup = session?.route.backend === "acp" ? agentSetups.find(item => item.agent === session.route.agent) : undefined;
