@@ -214,7 +214,7 @@ export function AppView({ model }: { model: AppController }) {
     {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
     {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
     {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
-    {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={menuIndex} /> : null}
+    {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={model.resolvedQueueMenuIndex} /> : null}
   </>;
 
   const hasLiveStatus = !blocksComposer && !compactPicker && (
@@ -440,7 +440,7 @@ export function AppView({ model }: { model: AppController }) {
           dockFocused: pickerFocused && !fullScreen,
           activeDockPanel: dockPanel,
           dockTaskIndex: model.dockTaskIndex,
-          dockQueueIndex: model.dockQueueIndex,
+          dockQueueIndex: model.resolvedDockQueueIndex,
           hasCompactDockOverlay,
           showConversations: showConversationsTab || sortedSessions.length > 1 || pickerFocused,
           conversations: {
@@ -489,7 +489,7 @@ export function AppView({ model }: { model: AppController }) {
             dockFocused={pickerFocused && !fullScreen}
             activeDockPanel={dockPanel}
             dockTaskIndex={model.dockTaskIndex}
-            dockQueueIndex={model.dockQueueIndex}
+            dockQueueIndex={model.resolvedDockQueueIndex}
             pendingInteraction={!!question || !!approval}
             conversations={{
               choices: pickerChoices,

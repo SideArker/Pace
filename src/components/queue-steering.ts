@@ -5,6 +5,20 @@ import { retiredOperation, validateOperationTarget } from "../core/operations.js
 import type { QueuedOperation, Session } from "../shared/types.js";
 import type { TurnJob } from "./turn-runner.js";
 
+/** Resolve index of a tracked queue operation ID, falling back safely if that ID disappeared. */
+export function resolveQueueSelectionIndex(
+  operations: readonly Pick<QueuedOperation, "id">[],
+  selectedOpId: string | undefined,
+  fallbackIndex: number,
+): number {
+  if (!operations.length) return 0;
+  if (selectedOpId) {
+    const idx = operations.findIndex(op => op.id === selectedOpId);
+    if (idx >= 0) return idx;
+  }
+  return Math.max(0, Math.min(fallbackIndex, operations.length - 1));
+}
+
 /** Return a user-facing reason if a queued operation cannot be mutated or steered right now. */
 export function queuedOperationBlockReason(
   op: QueuedOperation,

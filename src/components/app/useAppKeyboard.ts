@@ -6,7 +6,7 @@ import { extractPlanTasks, type LiveTaskItem } from "../../ui/features/live-task
 import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
-import { steerQueuedPrompt } from "../queue-steering.js";
+import { resolveQueueSelectionIndex, steerQueuedPrompt } from "../queue-steering.js";
 import { store } from "./runtime.js";
 import type { useModelRouting } from "./useModelRouting.js";
 import type { useSessionActions } from "./useSessionActions.js";
@@ -40,6 +40,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded,
     setLiveStatusFocused, liveStatusTaskKey, setLiveStatusTaskKey,
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
+    dockQueueOpId, setDockQueueOpId, queueMenuOpId, setQueueMenuOpId,
     compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem } = state;
   const { modelMenu, setModelMenu, menuModels, menuEfforts, manualMenu, setManualMenu,
     manualRoutes, selectManualRoute, manualOptions, selectManualOption, menuIndex, setMenuIndex,
@@ -49,6 +50,9 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   const { sortedSessions } = conversations;
   const { interrupt, cancelRetry, activateSession, stopShellJob } = sessions;
   const { startOrTogglePlanning, handleExecutePlan, applyVerification } = planning;
+  const queueOps = session ? promptQueue.current.operations(session.id) : [];
+  const resolvedDockQueueIndex = resolveQueueSelectionIndex(queueOps, dockQueueOpId, dockQueueIndex);
+  const resolvedQueueMenuIndex = resolveQueueSelectionIndex(queueOps, queueMenuOpId, menuIndex);
   const planTasks = extractPlanTasks(session);
   const dockPanels = availableDockPanels({
     showConversations: state.showConversationsTab || sortedSessions.length > 1 || pickerFocused,
@@ -177,14 +181,17 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     convoMenu, setConvoMenu, session, store, setSession, renderSessionTurns,
     draft, setDraft, setHistory, queueMenu, setQueueMenu, promptQueue, setQueueVersion,
     dockPanels, dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, tasksCount: planTasks?.items.length ?? 0,
-    dockQueueIndex, setDockQueueIndex, queuedCount: queued.length,
+    dockQueueIndex: resolvedDockQueueIndex, setDockQueueIndex, queuedCount: queued.length,
+    resolvedQueueMenuIndex, setDockQueueOpId, setQueueMenuOpId,
     compactDockOpen, setCompactDockOpen,
     onOpenQueueFromDock: (index: number) => {
-      if (!queued.length) return;
+      if (!queueOps.length) return;
+      const targetIndex = resolveQueueSelectionIndex(queueOps, dockQueueOpId, index);
       setCompactDockOpen(undefined);
       setPickerFocused(false);
       setQueueMenu(true);
-      setMenuIndex(Math.min(Math.max(0, index), queued.length - 1));
+      setMenuIndex(targetIndex);
+      setQueueMenuOpId(queueOps[targetIndex]?.id);
     },
     onOpenUsageFromDock: () => {
       setCompactDockOpen(undefined);
@@ -293,11 +300,12 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
-    if (!queued.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
+    if (!queueOps.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
     setQueueMenu(true);
     setMenuIndex(0);
+    setQueueMenuOpId(queueOps[0]?.id);
     return true;
   };
 
-  return { cancelArmed, focusQueueMenu, focusPicker };
+  return { cancelArmed, focusQueueMenu, focusPicker, resolvedDockQueueIndex, resolvedQueueMenuIndex };
 }

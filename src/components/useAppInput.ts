@@ -110,6 +110,9 @@ export function useAppInput(options: {
   dockQueueIndex?: number;
   setDockQueueIndex?: Dispatch<SetStateAction<number>>;
   queuedCount?: number;
+  resolvedQueueMenuIndex?: number;
+  setDockQueueOpId?: Dispatch<SetStateAction<string | undefined>>;
+  setQueueMenuOpId?: Dispatch<SetStateAction<string | undefined>>;
   compactDockOpen?: DockPanelKind;
   setCompactDockOpen?: Dispatch<SetStateAction<DockPanelKind | undefined>>;
   onOpenQueueFromDock?: (index: number) => void;
@@ -276,6 +279,11 @@ export function useAppInput(options: {
         const nextPanel = dockPanels[(currentIndex + delta + dockPanels.length) % dockPanels.length]!;
         options.setCompactDockOpen?.(undefined);
         options.setDockPanel?.(nextPanel);
+        if (nextPanel === "queue") {
+          const ops = session ? promptQueue?.current.operations(session.id) ?? [] : [];
+          const idx = Math.max(0, Math.min(options.dockQueueIndex ?? 0, Math.max(0, ops.length - 1)));
+          options.setDockQueueOpId?.(ops[idx]?.id);
+        }
       } else if (activeDock === "tasks") {
         const maxTasks = Math.max(1, options.tasksCount ?? 1);
         if (matchesKeybinding("dock.prev", input, key)) {
@@ -286,13 +294,22 @@ export function useAppInput(options: {
           options.setCompactDockOpen?.(prev => (prev === "tasks" ? undefined : "tasks"));
         }
       } else if (activeDock === "queue") {
-        const maxQueue = Math.max(1, options.queuedCount ?? 1);
+        const ops = session ? promptQueue?.current.operations(session.id) ?? [] : [];
+        const queueLen = ops.length || options.queuedCount || 0;
+        const maxQueue = Math.max(1, queueLen);
+        const currentDockQueueIndex = queueLen > 0
+          ? Math.max(0, Math.min(options.dockQueueIndex ?? 0, queueLen - 1))
+          : (options.dockQueueIndex ?? 0);
         if (matchesKeybinding("dock.prev", input, key)) {
-          options.setDockQueueIndex?.(value => (value - 1 + maxQueue) % maxQueue);
+          const nextIdx = (currentDockQueueIndex - 1 + maxQueue) % maxQueue;
+          options.setDockQueueIndex?.(nextIdx);
+          options.setDockQueueOpId?.(ops[nextIdx]?.id);
         } else if (matchesKeybinding("dock.next", input, key)) {
-          options.setDockQueueIndex?.(value => (value + 1) % maxQueue);
+          const nextIdx = (currentDockQueueIndex + 1) % maxQueue;
+          options.setDockQueueIndex?.(nextIdx);
+          options.setDockQueueOpId?.(ops[nextIdx]?.id);
         } else if (matchesKeybinding("dock.select", input, key)) {
-          options.onOpenQueueFromDock?.(options.dockQueueIndex ?? 0);
+          options.onOpenQueueFromDock?.(currentDockQueueIndex);
         }
       } else if (activeDock === "usage") {
         if (matchesKeybinding("dock.select", input, key)) {
@@ -498,57 +515,58 @@ export function useAppInput(options: {
     }
     if (queueMenu && promptQueue && setQueueMenu && setQueueVersion) {
       const sessionId = session?.id ?? activeSessionId.current ?? "";
-      const queuedPrompts = promptQueue.current.list(sessionId);
-      if (key.escape || !queuedPrompts.length) {
+      const ops = promptQueue.current.operations(sessionId);
+      const currentQueueIndex = Math.max(0, Math.min(options.resolvedQueueMenuIndex ?? menuIndex, Math.max(0, ops.length - 1)));
+      if (key.escape || !ops.length) {
         setQueueMenu(false);
         return true;
       }
       if (matchesKeybinding("queue.moveUp", input, key)) {
-        if (menuIndex > 0) {
-          const ops = promptQueue.current.operations(sessionId);
+        if (currentQueueIndex > 0) {
           const activeJob = jobs.current.get(sessionId);
-          const blocked = (ops[menuIndex] && queuedOperationBlockReason(ops[menuIndex]!, session, activeJob)) ??
-            (ops[menuIndex - 1] && queuedOperationBlockReason(ops[menuIndex - 1]!, session, activeJob));
+          const blocked = (ops[currentQueueIndex] && queuedOperationBlockReason(ops[currentQueueIndex]!, session, activeJob)) ??
+            (ops[currentQueueIndex - 1] && queuedOperationBlockReason(ops[currentQueueIndex - 1]!, session, activeJob));
           if (blocked) {
             add("info", blocked);
             return true;
           }
-          if (promptQueue.current.move(sessionId, menuIndex, menuIndex - 1)) {
+          if (promptQueue.current.move(sessionId, currentQueueIndex, currentQueueIndex - 1)) {
             setQueueVersion((v) => v + 1);
-            setMenuIndex(menuIndex - 1);
+            setMenuIndex(currentQueueIndex - 1);
+            options.setQueueMenuOpId?.(ops[currentQueueIndex]!.id);
           }
         }
         return true;
       }
       if (matchesKeybinding("queue.moveDown", input, key)) {
-        if (menuIndex + 1 < queuedPrompts.length) {
-          const ops = promptQueue.current.operations(sessionId);
+        if (currentQueueIndex + 1 < ops.length) {
           const activeJob = jobs.current.get(sessionId);
-          const blocked = (ops[menuIndex] && queuedOperationBlockReason(ops[menuIndex]!, session, activeJob)) ??
-            (ops[menuIndex + 1] && queuedOperationBlockReason(ops[menuIndex + 1]!, session, activeJob));
+          const blocked = (ops[currentQueueIndex] && queuedOperationBlockReason(ops[currentQueueIndex]!, session, activeJob)) ??
+            (ops[currentQueueIndex + 1] && queuedOperationBlockReason(ops[currentQueueIndex + 1]!, session, activeJob));
           if (blocked) {
             add("info", blocked);
             return true;
           }
-          if (promptQueue.current.move(sessionId, menuIndex, menuIndex + 1)) {
+          if (promptQueue.current.move(sessionId, currentQueueIndex, currentQueueIndex + 1)) {
             setQueueVersion((v) => v + 1);
-            setMenuIndex(menuIndex + 1);
+            setMenuIndex(currentQueueIndex + 1);
+            options.setQueueMenuOpId?.(ops[currentQueueIndex]!.id);
           }
         }
         return true;
       }
       if (key.upArrow || key.downArrow || key.tab) {
-        setMenuIndex((value) =>
-          (value + (key.upArrow ? -1 : 1) + queuedPrompts.length) % queuedPrompts.length,
-        );
+        const nextIdx = (currentQueueIndex + (key.upArrow ? -1 : 1) + ops.length) % ops.length;
+        setMenuIndex(nextIdx);
+        options.setQueueMenuOpId?.(ops[nextIdx]?.id);
         return true;
       }
       if (matchesKeybinding("queue.steer", input, key) || matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
-        options.onQueueSteer?.(sessionId, menuIndex);
+        options.onQueueSteer?.(sessionId, currentQueueIndex);
         return true;
       }
       if (matchesKeybinding("queue.edit", input, key) || key.return) {
-        const targetOp = promptQueue.current.operations(sessionId)[menuIndex];
+        const targetOp = ops[currentQueueIndex];
         if (!targetOp) {
           setQueueMenu(false);
           return true;
@@ -561,26 +579,29 @@ export function useAppInput(options: {
         setQueueMenu(false);
         options.setEditingQueueItem?.({ sessionId, operationId: targetOp.id, originalDraft: draft ?? "" });
         setDraft(targetOp.text);
-        add("info", `Editing queued message ${menuIndex + 1} in place. Press Enter to save or Esc to cancel.`);
+        add("info", `Editing queued message ${currentQueueIndex + 1} in place. Press Enter to save or Esc to cancel.`);
         return true;
       }
       if (matchesKeybinding("queue.delete", input, key) || isAltDeleteKey(input, key)) {
-        const targetOp = promptQueue.current.operations(sessionId)[menuIndex];
+        const targetOp = ops[currentQueueIndex];
         const blocked = targetOp ? queuedOperationBlockReason(targetOp, session, jobs.current.get(sessionId)) : undefined;
         if (blocked) {
           add("info", blocked);
           return true;
         }
-        const removed = promptQueue.current.remove(sessionId, menuIndex);
+        const removed = promptQueue.current.remove(sessionId, currentQueueIndex);
         setQueueVersion((v) => v + 1);
-        const remaining = promptQueue.current.list(sessionId);
+        const remaining = promptQueue.current.operations(sessionId);
         if (!remaining.length) {
           setQueueMenu(false);
+          options.setQueueMenuOpId?.(undefined);
         } else {
-          setMenuIndex(Math.min(menuIndex, remaining.length - 1));
+          const nextIdx = Math.min(currentQueueIndex, remaining.length - 1);
+          setMenuIndex(nextIdx);
+          options.setQueueMenuOpId?.(remaining[nextIdx]?.id);
         }
         if (removed) {
-          add("info", `Deleted queued message ${menuIndex + 1}.`);
+          add("info", `Deleted queued message ${currentQueueIndex + 1}.`);
         }
         return true;
       }

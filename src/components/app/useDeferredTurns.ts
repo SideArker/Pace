@@ -34,10 +34,12 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
             checking.add(target.id);
             void (async () => {
               const full = await store.load(target.projectPath, target.id);
-              if (retiredOperation(item) || !active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
-              const latestOp = promptQueue.current.operations(target.id).find(op => op.id === item.id);
-              if (!latestOp || retiredOperation(latestOp)) return;
-              await runTurn(latestOp.text, full, latestConfig.current ?? config, latestOp.intent, undefined, false, latestOp);
+              if (!active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
+              // Revalidate the live queue head after async load so reordered or deleted operations
+              // never dispatch ahead of the current head or revive removed work.
+              const latestHead = promptQueue.current.peekOperation(target.id);
+              if (!latestHead || retiredOperation(latestHead)) return;
+              await runTurn(latestHead.text, full, latestConfig.current ?? config, latestHead.intent, undefined, false, latestHead);
             })().catch(error => addFor(target.id, "error", `Could not resume queued operation: ${String(error)}`)).finally(() => checking.delete(target.id));
           }
         }

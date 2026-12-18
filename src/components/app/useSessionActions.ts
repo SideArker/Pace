@@ -42,6 +42,8 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     setLiveStatusExpanded(false);
     setLiveStatusFocused(false);
     setLiveStatusTaskKey(undefined);
+    state.setQueueMenuOpId(undefined);
+    state.setDockQueueOpId(undefined);
     setCompactDockOpen(undefined);
     activeSessionId.current = target.id;
     try {

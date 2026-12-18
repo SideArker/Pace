@@ -728,6 +728,152 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(rendered).not.toContain("SECRET_VAL_42");
   });
 
+  it("revalidates current queue head after async store.load in useDeferredTurns and keeps queue selection attached when preceding entries disappear", async () => {
+    const { useDeferredTurns } = await import("../src/components/app/useDeferredTurns.js");
+    const { PromptQueue } = await import("../src/core/prompt-queue.js");
+    const { operation } = await import("../src/core/operations.js");
+
+    // 1. Reorder during async store.load -> dispatches new queue head B, never demoted A
+    const sessionReorder = newSession("/test-project", "manual");
+    const opA = operation("First queued A", sessionReorder.id);
+    const opB = operation("Promoted queued B", sessionReorder.id);
+    const queue1 = new PromptQueue();
+    queue1.restore(sessionReorder.id, [opA, opB]);
+
+    let resolveLoad1!: (s: Session) => void;
+    vi.spyOn(PaceStore.prototype, "load").mockImplementation(() => new Promise(resolve => { resolveLoad1 = resolve; }));
+    const runTurn1 = vi.fn(async () => true);
+
+    function Harness({ sessions, q, run }: { sessions: Session[]; q: InstanceType<typeof PromptQueue>; run: typeof runTurn1 }) {
+      useDeferredTurns({
+        state: {
+          config: { ...structuredClone(DEFAULT_CONFIG) },
+          openSessions: sessions,
+          jobs: { current: new Map() },
+          latestConfig: { current: undefined },
+          activeSessionId: { current: sessions[0]?.id },
+          sessionLines: { current: new Map() },
+          setSession: () => {},
+          vexState: "connected",
+        } as unknown as appState.AppState,
+        transcript: { addFor: () => {}, renderSessionTurns: () => {} } as never,
+        queue: { promptQueue: { current: q } } as never,
+        rememberSession: () => {},
+        runTurn: run as never,
+      });
+      return null;
+    }
+
+    const term1 = Object.assign(new Terminal(), { columns: 80, rows: 16 });
+    const h1 = render(<Harness sessions={[sessionReorder]} q={queue1} run={runTurn1} />, {
+      stdout: term1 as unknown as NodeJS.WriteStream,
+      stdin: new PassThrough() as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    });
+    instances.push(h1);
+    await vi.waitFor(() => expect(resolveLoad1).toBeTypeOf("function"));
+
+    // User moves B ahead of A while store.load() is awaiting
+    expect(queue1.move(sessionReorder.id, 1, 0)).toBe(true);
+    resolveLoad1(structuredClone(sessionReorder));
+    await vi.waitFor(() => expect(runTurn1).toHaveBeenCalledOnce());
+    expect(runTurn1.mock.calls[0]?.[0]).toBe("Promoted queued B");
+    expect((runTurn1.mock.calls[0]?.[6] as { id?: string } | undefined)?.id).toBe(opB.id);
+    h1.unmount();
+    vi.restoreAllMocks();
+
+    // 2. Removal during async store.load -> dispatches nothing when captured head was deleted
+    const sessionRemoved = newSession("/test-project", "manual");
+    const opOnly = operation("Deleted during load", sessionRemoved.id);
+    const queue2 = new PromptQueue();
+    queue2.restore(sessionRemoved.id, [opOnly]);
+    let resolveLoad2!: (s: Session) => void;
+    vi.spyOn(PaceStore.prototype, "load").mockImplementation(() => new Promise(resolve => { resolveLoad2 = resolve; }));
+    const runTurn2 = vi.fn(async () => true);
+
+    const h2 = render(<Harness sessions={[sessionRemoved]} q={queue2} run={runTurn2} />, {
+      stdout: Object.assign(new Terminal(), { columns: 80, rows: 16 }) as unknown as NodeJS.WriteStream,
+      stdin: new PassThrough() as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    });
+    instances.push(h2);
+    await vi.waitFor(() => expect(resolveLoad2).toBeTypeOf("function"));
+    queue2.remove(sessionRemoved.id, 0);
+    resolveLoad2(structuredClone(sessionRemoved));
+    await new Promise(r => setTimeout(r, 40));
+    expect(runTurn2).not.toHaveBeenCalled();
+    h2.unmount();
+    vi.restoreAllMocks();
+
+    // 3. Dock Queue & QueueMenu selection remain attached to intended operation when preceding entries disappear
+    const promptQueueMod = await import("../src/components/app/usePromptQueue.js");
+    let capturedPromptQueue!: InstanceType<typeof PromptQueue>;
+    const origUsePromptQueue = promptQueueMod.usePromptQueue;
+    vi.spyOn(promptQueueMod, "usePromptQueue").mockImplementation(args => {
+      const result = origUsePromptQueue(args);
+      capturedPromptQueue = result.promptQueue.current;
+      return result;
+    });
+    const sessionA = newSession("/test-project", "manual");
+    sessionA.title = "Queue Tracking Alpha";
+    const ui = await mountFullscreen({ columns: 110, rows: 26 }, [sessionA]);
+    const st = ui.getState();
+    const sid = st.session!.id;
+    let persisted = structuredClone(st.session!);
+    vi.spyOn(PaceStore.prototype, "update").mockImplementation(async (_identity, mutate) => {
+      const next = structuredClone(persisted);
+      await mutate(next);
+      persisted = next;
+      return next;
+    });
+    st.jobs.current.set(sid, { session: st.session!, controller: new AbortController(), prompt: "busy" });
+    st.setRunningIds([sid]);
+    await ui.submit("First queued item");
+    await ui.submit("Target middle item");
+    await ui.submit("Last queued item");
+    const initialOps = [...capturedPromptQueue.operations(sid)];
+    expect(initialOps).toHaveLength(3);
+
+    // Focus dock -> switch to Queue -> select #2 ("Target middle item")
+    ui.stdin.write("\x1b[17~"); // transcript
+    await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
+    ui.stdin.write("\x1b[17~"); // dock
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
+    ui.stdin.write("\x1b[C"); // -> Queue (no Tasks present)
+    await vi.waitFor(() => expect(ui.getState().dockPanel).toBe("queue"));
+    ui.stdin.write("\x1b[B"); // select index 1 ("Target middle item")
+    await vi.waitFor(() => expect(ui.getState().dockQueueOpId).toBe(initialOps[1]!.id));
+
+    // Preceding entry #1 disappears asynchronously
+    capturedPromptQueue.remove(sid, 0);
+    st.setQueueVersion(v => v + 1);
+    await ui.instance.waitUntilRenderFlush();
+
+    // Pressing Enter from dock opens QueueMenu still pointed at "Target middle item" (now index 0), and pressing Enter opens it for edit!
+    ui.stdin.write("\r");
+    await vi.waitFor(() => expect(ui.getState().queueMenu).toBe(true));
+    expect(ui.getState().queueMenuOpId).toBe(initialOps[1]!.id);
+    ui.stdin.write("\r");
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem?.operationId).toBe(initialOps[1]!.id));
+    expect(ui.getState().draft).toBe("Target middle item");
+
+    // Also test direct QueueMenu selection staying attached to Last queued item (#3 -> #2) when Target middle item (#2 -> now #1) disappears
+    ui.stdin.write("\x1b"); // cancel edit
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem).toBeUndefined());
+    st.setQueueMenu(true);
+    await vi.waitFor(() => expect(ui.getState().queueMenu).toBe(true));
+    ui.stdin.write("\x1b[B"); // navigate down to initialOps[2] ("Last queued item")
+    await vi.waitFor(() => expect(ui.getState().queueMenuOpId).toBe(initialOps[2]!.id));
+    capturedPromptQueue.remove(sid, 0);
+    st.setQueueVersion(v => v + 1);
+    await ui.instance.waitUntilRenderFlush();
+    ui.stdin.write("\r"); // edit selected item
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem?.operationId).toBe(initialOps[2]!.id));
+    expect(ui.getState().draft).toBe("Last queued item");
+
+    st.jobs.current.delete(sid);
+  });
+
   it("slices large transcripts (500 turns / 2500 activity blocks) rapidly", () => {
     const lines: Line[] = [];
     for (let t = 0; t < 250; t++) {

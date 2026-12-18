@@ -106,6 +106,8 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [dockPanel, setDockPanel] = useState<DockPanelKind>("conversations");
   const [dockTaskIndex, setDockTaskIndex] = useState(0);
   const [dockQueueIndex, setDockQueueIndex] = useState(0);
+  const [dockQueueOpId, setDockQueueOpId] = useState<string | undefined>(undefined);
+  const [queueMenuOpId, setQueueMenuOpId] = useState<string | undefined>(undefined);
   const [compactDockOpen, setCompactDockOpen] = useState<DockPanelKind | undefined>(undefined);
   const [editingQueueItem, setEditingQueueItem] = useState<{ sessionId: string; operationId: string; originalDraft: string } | undefined>(undefined);
   const [transcriptFocused, setTranscriptFocused] = useState(false);
@@ -152,6 +154,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,
     inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, liveStatusFocused, setLiveStatusFocused, liveStatusTaskKey, setLiveStatusTaskKey,
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
+    dockQueueOpId, setDockQueueOpId, queueMenuOpId, setQueueMenuOpId,
     compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem, transcriptFocused, setTranscriptFocused,
     liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,
     composerCursorRef,
