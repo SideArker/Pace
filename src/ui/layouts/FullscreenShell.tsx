@@ -71,7 +71,7 @@ export type FullscreenShellProps = {
   };
 };
 
-export function useRightSidebarLayout(width: number, height: number, hasSidebarCards: boolean, dockMode: DockMode = "auto") {
+export function rightSidebarLayout(width: number, height: number, hasSidebarCards: boolean, dockMode: DockMode = "auto") {
   const layout = terminalLayout(width, height);
   const compact = height < 16;
   const placement: "right" | "bottom" | "hidden" = !hasSidebarCards || dockMode === "hidden"
@@ -155,7 +155,7 @@ export function computeFullscreenLayoutBudget({
   usageDisplay?: UsageDisplayConfig;
   pendingInteraction: boolean;
 }): FullscreenLayoutBudget {
-  const { compact, placement, useRightSidebar, leftWidth } = useRightSidebarLayout(width, height, hasSidebarCards, dockMode);
+  const { compact, placement, useRightSidebar, leftWidth } = rightSidebarLayout(width, height, hasSidebarCards, dockMode);
   const frameHeight = Math.max(10, height - 1);
   const headerRows = height >= 14 ? 2 : 1;
   const bodyHeight = Math.max(4, frameHeight - headerRows);
@@ -254,7 +254,7 @@ export function FullscreenShell({
   const activeDockPanel = dockFocused
     ? (sidebar.activeDockPanel && dockPanels.includes(sidebar.activeDockPanel) ? sidebar.activeDockPanel : dockPanels[0])
     : undefined;
-  const { contentWidth, compact, placement, useRightSidebar, sidebarWidth, leftWidth } = useRightSidebarLayout(
+  const { contentWidth, compact, placement, useRightSidebar, sidebarWidth, leftWidth } = rightSidebarLayout(
     width,
     height,
     hasSidebarCards,

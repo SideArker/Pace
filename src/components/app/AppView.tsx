@@ -6,7 +6,7 @@ import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel
 import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { extractPlanTasks } from "../../ui/features/live-tasks.js";
 import { queuedOperationBlockReason } from "../queue-steering.js";
-import { computeFullscreenLayoutBudget, FullscreenShell, useRightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
+import { computeFullscreenLayoutBudget, FullscreenShell, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
 import { Box, Static, Text } from "ink";
@@ -88,7 +88,7 @@ export function AppView({ model }: { model: AppController }) {
   });
   const dockPanel = dockPanels.includes(model.dockPanel) ? model.dockPanel : (dockPanels[0] ?? "conversations");
   const hasSidebarCards = dockPanels.length > 0;
-  const fullscreenLayout = useRightSidebarLayout(terminalColumns, terminalRows, hasSidebarCards, dockMode);
+  const fullscreenLayout = rightSidebarLayout(terminalColumns, terminalRows, hasSidebarCards, dockMode);
   const chatWidth = isFullscreen ? fullscreenLayout.leftWidth : terminalLayout(terminalColumns, terminalRows).contentWidth;
   const contentWidth = terminalLayout(terminalColumns, terminalRows).contentWidth;
   const composerChromeRows = compact
