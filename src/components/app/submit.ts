@@ -6,7 +6,7 @@ import { isDebugBuild } from "../../core/build-mode.js";
 import { retiredOperation, operation } from "../../core/operations.js";
 import { enabledSkills, skillCommand, skillOption, skillRequest } from "../../core/system/skills.js";
 import { oneOffShellCommand } from "../shell-runner.js";
-import { steerQueuedPrompt } from "../queue-steering.js";
+import { queuedOperationBlockReason, steerQueuedPrompt } from "../queue-steering.js";
 import { commands, isRegisteredCommand, normalizeNewCommand } from "./commands.js";
 import { infoCommands, showCommandInfo } from "./info-commands.js";
 import { configureRouting } from "./routing-commands.js";
@@ -54,10 +54,38 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   const { handleRemote } = auxiliary;
   const { runTurn, shell, compact } = execution;
   const { setSkills } = state;
+  const commitQueueEdit = (raw: string): boolean => {
+    if (!session || !editingQueueItem || editingQueueItem.sessionId !== session.id) return false;
+    const text = shellMode ? raw.trim() : normalizeNewCommand(raw);
+    if (!text) {
+      setDraft(editingQueueItem.originalDraft);
+      setEditingQueueItem(undefined);
+      notify("info", "Cancelled queued edit; original item preserved.", session.id);
+      return true;
+    }
+    const ops = promptQueue.current.operations(session.id);
+    const idx = ops.findIndex(op => op.id === editingQueueItem.operationId);
+    const targetOp = idx >= 0 ? ops[idx] : undefined;
+    const blockedReason = targetOp
+      ? queuedOperationBlockReason(targetOp, session, jobs.current.get(session.id))
+      : "Original queued operation already started or was removed.";
+    setEditingQueueItem(undefined);
+    if (blockedReason || idx < 0) {
+      setDraft(raw);
+      notify("info", `${blockedReason} Your edited text was kept in the composer; press Enter to send as a new prompt.`, session.id);
+      return true;
+    }
+    promptQueue.current.set(session.id, idx, text);
+    setQueueVersion(value => value + 1);
+    setDraft(editingQueueItem.originalDraft);
+    notify("success", `Updated queued prompt #${idx + 1} in place.`, session.id);
+    return true;
+  };
   const submit = async (raw: string, options?: { steer?: boolean }) => {
     if (historyBusy.current) { add("info", "Wait for file history to finish saving."); return; }
     if (switchingSession.current) return;
     if (!session || !config) return;
+    if (commitQueueEdit(raw)) return;
     const directVerifier = !shellMode && /^v\s+([\s\S]+)$/i.exec(raw.trim());
     if (directVerifier && session.verifierThreadId) {
       continueVerifier(directVerifier[1]!);
@@ -65,28 +93,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       return;
     }
     const text = shellMode ? raw.trim() : normalizeNewCommand(raw);
-    if (!text) {
-      if (editingQueueItem && editingQueueItem.sessionId === session.id) {
-        setDraft(editingQueueItem.originalDraft);
-        setEditingQueueItem(undefined);
-        notify("info", "Cancelled queued edit; original item preserved.", session.id);
-      }
-      return;
-    }
-    if (editingQueueItem && editingQueueItem.sessionId === session.id) {
-      const idx = promptQueue.current.operations(session.id).findIndex(op => op.id === editingQueueItem.operationId);
-      setEditingQueueItem(undefined);
-      setDraft(editingQueueItem.originalDraft);
-      if (idx >= 0) {
-        promptQueue.current.set(session.id, idx, text);
-        setQueueVersion(value => value + 1);
-        notify("success", `Updated queued prompt #${idx + 1} in place.`, session.id);
-        return;
-      }
-      setDraft(raw);
-      notify("info", "Original queued operation already started or was removed; press Enter to send as a new prompt.", session.id);
-      return;
-    }
+    if (!text) return;
     setHistory(old => [...old.slice(-99), raw]);
     if (text === "!") {
       setShellMode((value) => !value);
@@ -419,28 +426,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (!session || !config || switchingSession.current) throw new Error("No active conversation.");
     if (historyBusy.current) throw new Error("Wait for file history to finish saving.");
     const text = raw.trim();
-    if (!text) {
-      if (editingQueueItem && editingQueueItem.sessionId === session.id) {
-        setDraft(editingQueueItem.originalDraft);
-        setEditingQueueItem(undefined);
-        notify("info", "Cancelled queued edit; original item preserved.", session.id);
-      }
-      return;
-    }
-    if (editingQueueItem && editingQueueItem.sessionId === session.id) {
-      const idx = promptQueue.current.operations(session.id).findIndex(op => op.id === editingQueueItem.operationId);
-      setEditingQueueItem(undefined);
-      setDraft(editingQueueItem.originalDraft);
-      if (idx >= 0) {
-        promptQueue.current.set(session.id, idx, text);
-        setQueueVersion(value => value + 1);
-        notify("success", `Updated queued prompt #${idx + 1} in place.`, session.id);
-        return;
-      }
-      setDraft(raw);
-      notify("info", "Original queued operation already started or was removed; press Enter to send as a new prompt.", session.id);
-      return;
-    }
+    if (!text) return;
     if (jobs.current.has(session.id)) {
       const position = promptQueue.current.add(session.id, operation(text, session.id, session.activeTask?.id));
       const id = promptQueue.current.operations(session.id)[position - 1]!.id;

@@ -35,7 +35,9 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
             void (async () => {
               const full = await store.load(target.projectPath, target.id);
               if (retiredOperation(item) || !active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
-              await runTurn(item.text, full, latestConfig.current ?? config, item.intent, undefined, false, item);
+              const latestOp = promptQueue.current.operations(target.id).find(op => op.id === item.id);
+              if (!latestOp || retiredOperation(latestOp)) return;
+              await runTurn(latestOp.text, full, latestConfig.current ?? config, latestOp.intent, undefined, false, latestOp);
             })().catch(error => addFor(target.id, "error", `Could not resume queued operation: ${String(error)}`)).finally(() => checking.delete(target.id));
           }
         }

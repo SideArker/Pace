@@ -97,6 +97,7 @@ async function mountFullscreen(dimensions?: { columns: number; rows: number }, s
     stdout,
     stderr: new PassThrough(),
     interactive: true,
+    exitOnCtrlC: false,
     patchConsole: false,
     alternateScreen: false,
     maxFps: 1000,
@@ -368,15 +369,31 @@ describe("fullscreen shell and bounded viewport", () => {
     const originalIds = (persisted.queuedPrompts ?? []).map(item => (typeof item === "string" ? item : item.id));
     expect(persisted.queuedPrompts?.[1]).toMatchObject({ text: "/verify", intent: "verify_plan", role: "verifier" });
 
-    // Edit second queued item (/verify) then cancel with Esc -> unchanged
+    // Edit second queued item (/verify) then cancel with Esc -> unchanged and original draft restored
+    ui.stdin.write("unsaved composer text");
+    await vi.waitFor(() => expect(ui.getState().draft).toBe("unsaved composer text"));
     state.setQueueMenu(true);
     await vi.waitFor(() => expect(ui.getState().queueMenu).toBe(true));
     ui.stdin.write("\x1b[B");
     await ui.instance.waitUntilRenderFlush();
     ui.stdin.write("e");
     await vi.waitFor(() => expect(ui.getState().editingQueueItem?.operationId).toBe(originalIds[1]));
+    expect(ui.getState().draft).toBe("/verify");
     ui.stdin.write("\x1b");
     await vi.waitFor(() => expect(ui.getState().editingQueueItem).toBeUndefined());
+    await vi.waitFor(() => expect(ui.getState().draft).toBe("unsaved composer text"));
+
+    // Cancel queued edit with Ctrl+C -> must restore originalDraft (NOT clear to "" or abort active turn)
+    state.setQueueMenu(true);
+    await vi.waitFor(() => expect(ui.getState().queueMenu).toBe(true));
+    ui.stdin.write("e");
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem?.operationId).toBe(originalIds[1]));
+    ui.stdin.write("\x03"); // Ctrl+C
+    await vi.waitFor(() => expect(ui.getState().editingQueueItem).toBeUndefined());
+    await vi.waitFor(() => expect(ui.getState().draft).toBe("unsaved composer text"));
+    expect(state.jobs.current.get(activeId)?.controller.signal.aborted).toBe(false);
+    ui.stdin.write("\x03"); // Ctrl+C clears draft back to empty before next edit
+    await vi.waitFor(() => expect(ui.getState().draft).toBe(""));
     await ui.instance.waitUntilRenderFlush();
     expect(persisted.queuedPrompts?.map(item => (typeof item === "string" ? item : item.text))).toEqual([
       "duplicate prompt",

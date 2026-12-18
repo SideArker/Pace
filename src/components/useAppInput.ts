@@ -7,6 +7,7 @@ import { PaceStore, rewindConversation, deleteConversationTurn } from "../core/s
 import type { PromptQueue } from "../core/prompt-queue.js";
 import type { DockPanelKind } from "./BottomPanel.js";
 import { isAltDeleteKey, isSteerShortcut } from "./Composer.js";
+import { queuedOperationBlockReason } from "./queue-steering.js";
 import type { Line } from "./Transcript.js";
 import type { PendingApproval, TurnJob } from "./turn-runner.js";
 
@@ -186,8 +187,11 @@ export function useAppInput(options: {
     if (!key.escape) clearEscape();
     else if (pickerFocused || modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu) clearEscape();
     if (matchesKeybinding("app.interrupt", input, key)) {
-      if (options.editingQueueItem) {
+      if (options.editingQueueItem && options.editingQueueItem.sessionId === activeSessionId.current) {
+        setDraft(options.editingQueueItem.originalDraft);
         options.setEditingQueueItem?.(undefined);
+        add("info", "Cancelled queued edit; original item preserved.");
+        return true;
       }
       if (draft) {
         setDraft("");
@@ -500,16 +504,36 @@ export function useAppInput(options: {
         return true;
       }
       if (matchesKeybinding("queue.moveUp", input, key)) {
-        if (menuIndex > 0 && promptQueue.current.move(sessionId, menuIndex, menuIndex - 1)) {
-          setQueueVersion((v) => v + 1);
-          setMenuIndex(menuIndex - 1);
+        if (menuIndex > 0) {
+          const ops = promptQueue.current.operations(sessionId);
+          const activeJob = jobs.current.get(sessionId);
+          const blocked = (ops[menuIndex] && queuedOperationBlockReason(ops[menuIndex]!, session, activeJob)) ??
+            (ops[menuIndex - 1] && queuedOperationBlockReason(ops[menuIndex - 1]!, session, activeJob));
+          if (blocked) {
+            add("info", blocked);
+            return true;
+          }
+          if (promptQueue.current.move(sessionId, menuIndex, menuIndex - 1)) {
+            setQueueVersion((v) => v + 1);
+            setMenuIndex(menuIndex - 1);
+          }
         }
         return true;
       }
       if (matchesKeybinding("queue.moveDown", input, key)) {
-        if (menuIndex + 1 < queuedPrompts.length && promptQueue.current.move(sessionId, menuIndex, menuIndex + 1)) {
-          setQueueVersion((v) => v + 1);
-          setMenuIndex(menuIndex + 1);
+        if (menuIndex + 1 < queuedPrompts.length) {
+          const ops = promptQueue.current.operations(sessionId);
+          const activeJob = jobs.current.get(sessionId);
+          const blocked = (ops[menuIndex] && queuedOperationBlockReason(ops[menuIndex]!, session, activeJob)) ??
+            (ops[menuIndex + 1] && queuedOperationBlockReason(ops[menuIndex + 1]!, session, activeJob));
+          if (blocked) {
+            add("info", blocked);
+            return true;
+          }
+          if (promptQueue.current.move(sessionId, menuIndex, menuIndex + 1)) {
+            setQueueVersion((v) => v + 1);
+            setMenuIndex(menuIndex + 1);
+          }
         }
         return true;
       }
@@ -525,15 +549,28 @@ export function useAppInput(options: {
       }
       if (matchesKeybinding("queue.edit", input, key) || key.return) {
         const targetOp = promptQueue.current.operations(sessionId)[menuIndex];
-        setQueueMenu(false);
-        if (targetOp) {
-          options.setEditingQueueItem?.({ sessionId, operationId: targetOp.id, originalDraft: draft ?? "" });
-          setDraft(targetOp.text);
-          add("info", `Editing queued message ${menuIndex + 1} in place. Press Enter to save or Esc to cancel.`);
+        if (!targetOp) {
+          setQueueMenu(false);
+          return true;
         }
+        const blocked = queuedOperationBlockReason(targetOp, session, jobs.current.get(sessionId));
+        if (blocked) {
+          add("info", blocked);
+          return true;
+        }
+        setQueueMenu(false);
+        options.setEditingQueueItem?.({ sessionId, operationId: targetOp.id, originalDraft: draft ?? "" });
+        setDraft(targetOp.text);
+        add("info", `Editing queued message ${menuIndex + 1} in place. Press Enter to save or Esc to cancel.`);
         return true;
       }
       if (matchesKeybinding("queue.delete", input, key) || isAltDeleteKey(input, key)) {
+        const targetOp = promptQueue.current.operations(sessionId)[menuIndex];
+        const blocked = targetOp ? queuedOperationBlockReason(targetOp, session, jobs.current.get(sessionId)) : undefined;
+        if (blocked) {
+          add("info", blocked);
+          return true;
+        }
         const removed = promptQueue.current.remove(sessionId, menuIndex);
         setQueueVersion((v) => v + 1);
         const remaining = promptQueue.current.list(sessionId);

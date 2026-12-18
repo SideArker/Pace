@@ -1,8 +1,26 @@
 import { SteeringNotInjectedError } from "../core/agent.js";
 import { randomUUID } from "node:crypto";
 import type { PromptQueue } from "../core/prompt-queue.js";
-import { validateOperationTarget } from "../core/operations.js";
+import { retiredOperation, validateOperationTarget } from "../core/operations.js";
+import type { QueuedOperation, Session } from "../shared/types.js";
 import type { TurnJob } from "./turn-runner.js";
+
+/** Return a user-facing reason if a queued operation cannot be mutated or steered right now. */
+export function queuedOperationBlockReason(
+  op: QueuedOperation,
+  session: Pick<Session, "deferredTurn" | "steeringRecords"> | undefined,
+  job: Pick<TurnJob, "operationId" | "pendingSteerOperationId"> | undefined,
+): string | undefined {
+  if (retiredOperation(op)) return "Retired queued operations cannot be modified.";
+  if (job?.operationId === op.id) return "This queued operation is already executing.";
+  if (job?.pendingSteerOperationId === op.id || session?.steeringRecords?.some(record => record.id === op.id)) {
+    return "This queued operation is already steering an active turn.";
+  }
+  if (session?.deferredTurn?.operation?.id === op.id) {
+    return "This queued operation is owned by a scheduled automatic retry.";
+  }
+  return undefined;
+}
 
 /** Keep the operation queued until the active turn confirms receipt. */
 export async function steerQueuedPrompt(
@@ -17,6 +35,7 @@ export async function steerQueuedPrompt(
   if (!job?.steer || job.controller.signal.aborted) throw new Error("Wait for an active agent turn before steering. The prompt remains queued.");
   if (job.pendingSteer) throw new Error("A steering message is already being sent.");
   if (job.operationId === item.id) throw new Error("This queued prompt is already running.");
+  if (job.session.deferredTurn?.operation?.id === item.id) throw new Error("This queued prompt is owned by a scheduled automatic retry.");
   if (item.intent || item.role !== "main" || item.text.trimStart().startsWith("/"))
     throw new Error("Only regular prompts can steer a turn. Queued commands keep their original action.");
   validateOperationTarget(job.session, item);
@@ -65,7 +84,13 @@ export async function steerQueuedPrompt(
     queue.acknowledge(sessionId, item.id);
     (job.steeredPrompts ??= []).push(text);
   });
+  job.pendingSteerOperationId = item.id;
   job.pendingSteer = pending;
   try { await pending; return text; }
-  finally { if (job.pendingSteer === pending) job.pendingSteer = undefined; }
+  finally {
+    if (job.pendingSteer === pending) {
+      job.pendingSteer = undefined;
+      job.pendingSteerOperationId = undefined;
+    }
+  }
 }

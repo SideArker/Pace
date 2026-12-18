@@ -622,3 +622,36 @@ it.each(['question', 'approval', 'pickerFocused'])('leaves entry expansion uncha
   const ui = await mount(options); await ui.key('o', { ctrl: true });
   expect(events.setOutputsExpanded).not.toHaveBeenCalled(); expect(events.setDraft).not.toHaveBeenCalled();
 });
+
+it("blocks editing, deleting, or reordering dispatched, steering-pending, and retry-owned queued operations", async () => {
+  const { operation } = await import("../src/core/operations.js");
+  const { options, events, session, queue } = fixture({ queueMenu: true, menuIndex: 0, draft: "draft" });
+  const opRunning = operation("running op", session.id, "task");
+  const opNormal = operation("normal op", session.id, "task");
+  queue.add(session.id, opRunning);
+  queue.add(session.id, opNormal);
+  options.jobs.current.set(session.id, { session, controller: new AbortController(), prompt: opRunning.text, operationId: opRunning.id });
+
+  const ui = await mount(options);
+  await ui.key("e");
+  expect(events.setEditingQueueItem).not.toHaveBeenCalled();
+  expect(events.add).toHaveBeenCalledWith("info", expect.stringContaining("already executing"));
+
+  await ui.key("d");
+  expect(queue.list(session.id)).toEqual(["running op", "normal op"]);
+
+  await ui.key("]");
+  expect(queue.list(session.id)).toEqual(["running op", "normal op"]);
+
+  // Steering-pending and retry-owned are equally blocked
+  options.jobs.current.set(session.id, { session, controller: new AbortController(), prompt: "other", pendingSteerOperationId: opRunning.id });
+  await ui.key("e");
+  expect(events.setEditingQueueItem).not.toHaveBeenCalled();
+  expect(events.add).toHaveBeenLastCalledWith("info", expect.stringContaining("steering"));
+
+  options.jobs.current.clear();
+  session.deferredTurn = { prompt: opRunning.text, retryAt: new Date(Date.now() + 60_000).toISOString(), attempt: 1, operation: opRunning };
+  await ui.key("e");
+  expect(events.setEditingQueueItem).not.toHaveBeenCalled();
+  expect(events.add).toHaveBeenLastCalledWith("info", expect.stringContaining("automatic retry"));
+});

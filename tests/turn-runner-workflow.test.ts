@@ -454,3 +454,134 @@ it("handles completion edge cases: pre-turn failure after prior turn, verified f
   const replayKey = events[0]!.dedupeKey;
   expect(notifier.recordOutcome({ dedupeKey: replayKey, kind: "turn", sessionId: envSession.id, title: "Replay", outcome: "success", background: false })).toBeUndefined();
 });
+
+it("prevents mutating an already-dispatched queued operation during delayed execution, preserves edited text, and keeps submitReviewComment & verifier independent", async () => {
+  const { createSubmit } = await import("../src/components/app/submit.js");
+  const { queuedOperationBlockReason } = await import("../src/components/queue-steering.js");
+  const env = await fixture();
+  env.source.verifierThreadId = "verifier-thread";
+
+  let resolveTurn1!: () => void;
+  let resolveTurn2!: () => void;
+  let turnCall = 0;
+  const dispatchedPrompts: string[] = [];
+  env.runner.run = async (prompt, _cwd, _route, _thread, progress) => {
+    turnCall++;
+    dispatchedPrompts.push(prompt);
+    await progress({ kind: "thread", text: `thread-${turnCall}` });
+    if (turnCall === 1) await new Promise<void>(resolve => { resolveTurn1 = resolve; });
+    if (turnCall === 2) await new Promise<void>(resolve => { resolveTurn2 = resolve; });
+    return { result: `Done ${turnCall}`, completed: true, threadId: `thread-${turnCall}`, context: { tokens: 100, windowTokens: 1000 } };
+  };
+
+  let draft = "unsaved original draft";
+  let editingQueueItem: { sessionId: string; operationId: string; originalDraft: string } | undefined;
+  const notices: string[] = [];
+  const continueVerifier = vi.fn();
+  const state = {
+    historyBusy: { current: false },
+    switchingSession: { current: false },
+    session: env.source,
+    config: env.config,
+    setDraft: (next: string | ((prev: string) => string)) => { draft = typeof next === "function" ? next(draft) : next; },
+    shellMode: false,
+    setHistory: vi.fn(),
+    setShellMode: vi.fn(),
+    jobs: env.jobs,
+    setQueueVersion: vi.fn(),
+    skills: [],
+    setSelection: vi.fn(),
+    runTurnRef: { current: env.runTurn },
+    setMcpOpen: vi.fn(),
+    setBenchmarkOpen: vi.fn(),
+    setApprovalMenu: vi.fn(),
+    setConfig: vi.fn(),
+    latestConfig: { current: env.config },
+    setConvoMenu: vi.fn(),
+    vexState: "connected" as const,
+    setQueueMenu: vi.fn(),
+    activeSessionId: env.selected,
+    notify: (_sev: string, text: string) => notices.push(text),
+    editingQueueItem,
+    setEditingQueueItem: (next: typeof editingQueueItem) => { editingQueueItem = next; state.editingQueueItem = next; },
+    queueSaves: { current: new Map() },
+  };
+  const makeSubmit = () => createSubmit({
+    state: state as never,
+    transcript: { add: vi.fn(), addFor: vi.fn() } as never,
+    queue: { promptQueue: { current: env.queue } } as never,
+    routing: { setKnownModels: vi.fn(), enabledModels: [], availableWorkflows: [], saveRouting: vi.fn(), saveWorkflow: vi.fn(), setWorkflowOnly: vi.fn(), setManualWizard: vi.fn(), setManualMenu: vi.fn(), setMenuIndex: vi.fn(), setModelMenu: vi.fn(), refreshModelCatalog: vi.fn() } as never,
+    completion: { registeredCommands: ["/verify", "/dock", "/new"], nativeCommands: [], changeAutoLaunch: vi.fn() } as never,
+    sessions: { startNewConversation: vi.fn(), cancelRetry: vi.fn() } as never,
+    planning: { continueVerifier, startOrTogglePlanning: vi.fn(), handleExecutePlan: vi.fn(), handleVerifyPlan: vi.fn() } as never,
+    auxiliary: { handleRemote: vi.fn() } as never,
+    execution: { runTurn: env.runTurn, shell: vi.fn(), compact: vi.fn() } as never,
+    openPlanReader: vi.fn(),
+    exit: vi.fn(),
+    onClear: vi.fn(),
+    saveTheme: vi.fn(async () => {}),
+    saveUsageDisplay: vi.fn(async () => {}),
+    refreshUsage: vi.fn(),
+  });
+  const submit = (raw: string, opts?: { steer?: boolean }) => makeSubmit().submit(raw, opts);
+  const submitReviewComment = (raw: string) => makeSubmit().submitReviewComment(raw);
+
+  // Start Turn 1 (delayed), queue op1 and op2
+  const turn1Promise = env.runTurn("Turn 1", env.source, env.config);
+  await vi.waitFor(() => expect(resolveTurn1).toBeTypeOf("function"));
+
+  const op1 = operation("first queued prompt", env.source.id, "task");
+  const op2 = operation("second queued prompt", env.source.id, "task");
+  env.queue.add(env.source.id, op1);
+  env.queue.add(env.source.id, op2);
+
+  // 1. Editing op2 with "v check edge cases" while verifierThreadId exists must NOT be intercepted by continueVerifier
+  state.setEditingQueueItem({ sessionId: env.source.id, operationId: op2.id, originalDraft: draft });
+  await submit("v check edge cases");
+  expect(continueVerifier).not.toHaveBeenCalled();
+  expect(env.queue.operations(env.source.id)[1]?.text).toBe("v check edge cases");
+  expect(draft).toBe("unsaved original draft");
+
+  // 2. While editing op1, submitReviewComment must remain independent (steer/run review comment, never mutate op1 or editingQueueItem)
+  state.setEditingQueueItem({ sessionId: env.source.id, operationId: op1.id, originalDraft: "unsaved original draft" });
+  const activeJob = env.jobs.current.get(env.source.id)!;
+  const steered: string[] = [];
+  activeJob.steer = async value => { steered.push(value); };
+  activeJob.persistSteering = async () => {};
+  await submitReviewComment("Review line 42: handle null");
+  expect(steered).toEqual(["Review line 42: handle null"]);
+  expect(env.queue.operations(env.source.id)[0]?.text).toBe("first queued prompt");
+  expect(state.editingQueueItem?.operationId).toBe(op1.id);
+
+  // 3. Turn 1 finishes -> Turn runner dispatches op1 (delayed Turn 2), so op1 is executing while still in promptQueue awaiting acknowledgement
+  resolveTurn1();
+  expect(await turn1Promise).toBe(true);
+  await vi.waitFor(() => expect(env.jobs.current.get(env.source.id)?.operationId).toBe(op1.id));
+  expect(env.queue.operations(env.source.id).some(op => op.id === op1.id)).toBe(true);
+  expect(queuedOperationBlockReason(op1, env.source, env.jobs.current.get(env.source.id))).toContain("already executing");
+
+  // Attempting to commit the edit of op1 while it is already dispatched must fail safely, preserve user's edited draft, and clear editingQueueItem
+  await submit("edited text that must not be lost");
+  expect(state.editingQueueItem).toBeUndefined();
+  expect(draft).toBe("edited text that must not be lost");
+  expect(notices.at(-1)).toContain("already executing");
+  expect(env.queue.operations(env.source.id)[0]?.text).toBe("first queued prompt");
+
+  // Complete Turn 2 -> op1 is acknowledged & removed cleanly, op2 drains with its edited text, and user's draft stays preserved
+  await vi.waitFor(() => expect(resolveTurn2).toBeTypeOf("function"));
+  resolveTurn2();
+  await vi.waitFor(() => expect(env.jobs.current.size).toBe(0));
+  expect(env.queue.operations(env.source.id)).toEqual([]);
+  expect(env.source.turns.slice(1).map(t => t.prompt)).toEqual([
+    "Turn 1",
+    "first queued prompt",
+    "v check edge cases",
+  ]);
+  expect(draft).toBe("edited text that must not be lost");
+
+  // 4. Retry-owned and steering-pending operations are also blocked from mutation
+  env.source.deferredTurn = { prompt: op2.text, retryAt: new Date(Date.now() + 60_000).toISOString(), attempt: 1, operation: op2 };
+  expect(queuedOperationBlockReason(op2, env.source, undefined)).toContain("automatic retry");
+  env.source.deferredTurn = undefined;
+  expect(queuedOperationBlockReason(op2, env.source, { operationId: undefined, pendingSteerOperationId: op2.id })).toContain("steering");
+});

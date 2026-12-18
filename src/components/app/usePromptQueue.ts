@@ -1,6 +1,7 @@
 import { retiredOperation } from "../../core/operations.js";
 import { useRef } from "react";
 import { PromptQueue, applyQueueMutation, type QueueMutation } from "../../core/prompt-queue.js";
+import { queuedOperationBlockReason } from "../queue-steering.js";
 import { store } from "./runtime.js";
 import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
@@ -42,6 +43,13 @@ export function usePromptQueue({ state, transcript }: {
   const queued = session ? promptQueue.current.operations(session.id).map(item => retiredOperation(item) ? `[retired · blocked] ${item.text}` : item.text) : [];
   const handleQueueDelete = () => {
     if (!session) return false;
+    const lastOp = promptQueue.current.operations(session.id).at(-1);
+    if (!lastOp) return false;
+    const blocked = queuedOperationBlockReason(lastOp, session, jobs.current.get(session.id));
+    if (blocked) {
+      add("info", blocked);
+      return true;
+    }
     const popped = promptQueue.current.pop(session.id);
     if (!popped) return false;
     setQueueVersion(v => v + 1);

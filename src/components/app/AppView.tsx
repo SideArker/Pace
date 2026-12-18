@@ -5,6 +5,7 @@ import { ShortcutHelpModal } from "../../ui/features/ShortcutHelpModal.js";
 import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel.js";
 import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { extractPlanTasks } from "../../ui/features/live-tasks.js";
+import { queuedOperationBlockReason } from "../queue-steering.js";
 import { FullscreenShell, useRightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
@@ -256,10 +257,22 @@ export function AppView({ model }: { model: AppController }) {
     {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
   </>;
 
+  const editingOps = model.editingQueueItem && model.editingQueueItem.sessionId === session?.id
+    ? model.promptQueue.current.operations(session!.id)
+    : [];
   const editingIdx = model.editingQueueItem && model.editingQueueItem.sessionId === session?.id
-    ? model.promptQueue.current.operations(session.id).findIndex(op => op.id === model.editingQueueItem?.operationId)
+    ? editingOps.findIndex(op => op.id === model.editingQueueItem?.operationId)
     : -1;
-  const editingQueueLabel = editingIdx >= 0 ? `Editing queued #${editingIdx + 1} in place · Enter saves · Esc cancels` : undefined;
+  const editingBlocked = editingIdx >= 0
+    ? queuedOperationBlockReason(editingOps[editingIdx]!, session, model.jobs.current.get(session!.id))
+    : undefined;
+  const editingQueueLabel = editingIdx >= 0
+    ? (editingBlocked
+        ? `Queued #${editingIdx + 1} is no longer editable (${editingBlocked}) · Enter keeps draft as new prompt · Esc restores draft`
+        : `Editing queued #${editingIdx + 1} in place · Enter saves · Esc cancels`)
+    : model.editingQueueItem && model.editingQueueItem.sessionId === session?.id
+      ? "Original queued item was removed · Enter sends as new prompt · Esc restores draft"
+      : undefined;
 
   const composerSlot = !blocksComposer ? (
     <ComposerFrame compact={compact} width={chatWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable} editingQueueLabel={editingQueueLabel}>

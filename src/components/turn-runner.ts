@@ -33,6 +33,7 @@ type TurnJob = {
   persistSteering?: () => Promise<void>;
   steer?: (prompt: string) => Promise<void>;
   pendingSteer?: Promise<void>;
+  pendingSteerOperationId?: string;
   steeredPrompts?: string[];
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
@@ -112,7 +113,7 @@ export function createTurnRunner({
     }
     if (intent === "execute_plan" && !turnSession.executionSource && (turnSession.kind === "planning" || turnSession.plan || turnSession.planArtifact)) {
       const owner = new AbortController();
-      jobs.current.set(turnSession.id, { session: turnSession, controller: owner, prompt: text });
+      jobs.current.set(turnSession.id, { session: turnSession, controller: owner, prompt: text, operationId: queuedOperation?.id });
       setRunningIds([...jobs.current.keys()]);
       try {
       const argument = (queuedOperation?.text ?? "").replace(/^\/(?:execute|run-plan)(?:\s+|$)/, "").trim();
