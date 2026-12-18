@@ -213,4 +213,34 @@ it('never represents interrupted, disconnected, or unknown tasks as running', ()
   );
   expect(mixedInterruptedAndShell).toContain('1 running');
   expect(mixedInterruptedAndShell).not.toContain('2 running');
+
+  const waitingForUser = renderToString(
+    <WorkingStatus
+      busy={true}
+      status="Working"
+      runningCount={1}
+      shellJobs={0}
+      tick={0}
+      connectionState="waiting_for_user"
+      liveTasks={[{
+        key: 's1:main:acp_tool:call-2',
+        id: 'call-2',
+        sessionId: 's1',
+        entityKind: 'acp_tool',
+        title: 'npm run dev',
+        startedAt: now - 4_000,
+        status: 'unknown',
+        capabilities: { canStopTask: false, canSendInput: false },
+        detailLines: [],
+      }]}
+      width={100}
+      expanded={true}
+      now={now}
+    />,
+    { columns: 100 },
+  );
+  expect(waitingForUser).toContain('Waiting for input or approval above');
+  expect(waitingForUser).toContain('waiting for input');
+  expect(waitingForUser).toContain('unknown · Esc×2 cancel turn');
+  expect(waitingForUser).not.toContain('1 running');
 });

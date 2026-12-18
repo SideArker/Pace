@@ -88,7 +88,8 @@ export function updateProcesses(
 function acpStatusFromConnection(connectionState: AcpConnectionState | undefined, turnActive: boolean): LiveTaskStatus {
   switch (connectionState) {
     case "waiting_for_user":
-      return "waiting_for_user";
+      // Session-wide waiting_for_user does not prove which ACP tool/subagent triggered input or is active.
+      return "unknown";
     case "reconnecting":
       return "reconnecting";
     case "stalled":

@@ -120,8 +120,9 @@ export function WorkingStatus({
   const elapsedLabel = elapsedSeconds === undefined ? "" : formatElapsedSeconds(elapsedSeconds);
   const visibleAction = elapsedLabel ? `${action} · ${elapsedLabel}` : action;
   const showDetailsToggle = liveTasks !== undefined && (tasks.length > 0 || busy || expanded || shellJobs > 0 || bgTurns > 0);
-  const runningTaskCount = tasks.filter(t => t.status === "running" || t.status === "waiting_for_user").length;
+  const runningTaskCount = tasks.filter(t => t.status === "running").length;
   const nonRunningConnection =
+    connectionState === "waiting_for_user" ||
     connectionState === "interrupted" ||
     connectionState === "disconnected" ||
     connectionState === "stalled" ||
@@ -129,19 +130,21 @@ export function WorkingStatus({
   const activeCount = runningTaskCount + (busy && tasks.length === 0 && !nonRunningConnection ? 1 : 0);
   const statusSummaryLabel = runningTaskCount > 0 || (busy && tasks.length === 0 && !nonRunningConnection)
     ? `${activeCount} running`
-    : connectionState === "interrupted"
-      ? `${tasks.length || 1} interrupted`
-      : connectionState === "disconnected"
-        ? `${tasks.length || 1} disconnected`
-        : connectionState === "stalled"
-          ? `${tasks.length || 1} stalled`
-          : connectionState === "reconnecting"
-            ? "reconnecting"
-            : tasks.length > 0
-              ? `${tasks.length} tracked`
-              : bgTurns > 0
-                ? `${bgTurns} bg`
-                : "idle";
+    : connectionState === "waiting_for_user"
+      ? "waiting for input"
+      : connectionState === "interrupted"
+        ? `${tasks.length || 1} interrupted`
+        : connectionState === "disconnected"
+          ? `${tasks.length || 1} disconnected`
+          : connectionState === "stalled"
+            ? `${tasks.length || 1} stalled`
+            : connectionState === "reconnecting"
+              ? "reconnecting"
+              : tasks.length > 0
+                ? `${tasks.length} tracked`
+                : bgTurns > 0
+                  ? `${bgTurns} bg`
+                  : "idle";
   const bgSuffix = bgTurns > 0 && statusSummaryLabel !== `${bgTurns} bg` ? ` · ${bgTurns} bg` : "";
   const rightSummary = `${statusSummaryLabel}${bgSuffix} ${expanded ? "▾" : "▸"} · ${(width ?? 80) < 64 ? "Alt+L" : expanded ? "Alt+L hide" : "Alt+L details"}`;
   const resolvedSelectedIndex = selectedTaskKey !== undefined

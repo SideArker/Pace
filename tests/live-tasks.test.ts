@@ -70,6 +70,31 @@ describe("A10-verified live task projection", () => {
       turnActive: true,
     });
     expect(disconnected[0]?.status).toBe("disconnected");
+
+    const waiting = buildSessionLiveTasks({
+      session: sessionFixture({
+        id: "sess-a",
+        threadId: "t-wait",
+        acpSessions: {
+          "t-wait": {
+            compactions: {},
+            messages: {},
+            cursors: {},
+            subagents: {
+              sub1: { sessionUpdate: "subagent_update", sessionId: "sub1", title: "Subagent W", state: { state: "working" }, startedAt: 2500 } as never,
+            },
+          },
+        },
+      }),
+      processes,
+      lines,
+      connectionState: "waiting_for_user",
+      turnActive: true,
+    });
+    expect(waiting.find(item => item.id === "shell-named-acp")?.status).toBe("unknown");
+    expect(waiting.find(item => item.id === "sub1")?.status).toBe("unknown");
+    expect(waiting.find(item => item.id === "job-custom-id")?.status).toBe("running");
+
     expect(sanitizeTerminalOutput("curl -u user https://bob:secretpass@example.com ghp_12345678901234567890")).toBe(
       "curl -u user https://[redacted]@example.com [redacted credential]",
     );
