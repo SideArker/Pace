@@ -276,8 +276,8 @@ it("keeps the full context footer visible beside hints at medium widths", () => 
     const output = renderToString(React.createElement(ComposerFrame, {
       width, shellMode: false, approvalMode: "full-access", children: React.createElement(Text, null, "Input"),
     }), { columns: width });
-    expect(output).toContain("! for shell");
-    expect(output).toContain("○ Context ? · auto · Full Access");
+    expect(output).toContain("Auto · ○ Context ? · Full Access");
+    expect(output).toContain("F1 Help");
     expect(output.split("\n").every(line => line.length <= width)).toBe(true);
   }
 });
@@ -437,7 +437,7 @@ it("marks only registered commands in multiline input", () => {
   expect(isRegisteredCommand("/unknown and /clear")).toBe(false);
 });
 
-it("frames input with command help and compact routing mode below it", () => {
+it("frames input with concise status, model indicator, and F1 help hint", () => {
   const composer = React.createElement(Composer, {
     value: "", onChange: () => {}, onSubmit: () => {}, history: [], disabled: false,
     shellMode: false, placeholder: "Ask Pace", onComplete: () => {},
@@ -447,35 +447,36 @@ it("frames input with command help and compact routing mode below it", () => {
   }), { columns: 80 });
   expect(output).not.toContain("Auto routing");
   expect(output).not.toContain("/help for commands");
-  expect(output).toContain("! for shell");
+  expect(output).not.toContain("! for shell");
   expect(output).not.toContain("!cmd for bash");
-  expect(output).toContain("Context ? · auto · Request Approval");
+  expect(output).toContain("Auto · ○ Context ? · Request Approval");
   expect(output).toContain("Context ?");
   expect(output.indexOf("Context ?")).toBeGreaterThan(output.indexOf("Ask Pace"));
-  expect(output).toContain("newline");
-  expect(output).toContain("Shift");
+  expect(output).toContain("F1 Help");
   const lines = output.split("\n");
   expect(lines.filter(line => line.includes("───"))).toHaveLength(2);
-  expect(output.indexOf("/ for commands")).toBeLessThan(output.indexOf("! for shell"));
+  expect(output.indexOf("Auto ·")).toBeLessThan(output.indexOf("F1 Help"));
 });
 
-it("keeps both composer hints on one footer row in wide terminals", () => {
+it("keeps status bar and F1 help on one footer row in wide terminals", () => {
   const output = renderToString(React.createElement(ComposerFrame, {
     width: 140, shellMode: false, children: React.createElement(Text, null, "Input"),
   }), { columns: 140 });
-  const hintLine = output.split("\n").find(line => line.includes("/ for commands"));
-  expect(hintLine).toContain("! for shell");
+  const hintLine = output.split("\n").find(line => line.includes("Auto · ○ Context ?"));
+  expect(hintLine).toContain("Request Approval");
+  expect(hintLine).toContain("F1 Help");
 });
 
-it("keeps context visible below input in narrow terminals", () => {
+it("keeps manual model name, context, and approval visible below input in narrow terminals", () => {
   const session = newSession(process.cwd(), "manual");
   session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
   const output = renderToString(React.createElement(ComposerFrame, {
     width: 30, session, shellMode: false, children: React.createElement(Text, null, "Input"),
   }), { columns: 30 });
-  expect(output).toContain("Context ? · manual");
-  expect(output).toContain("Approval: Request Approval");
-  expect(output).toContain("Context ?");
+  expect(output).toContain("Codex/Sol 6 High · ○ Context ?");
+  expect(output).not.toContain("· manual");
+  expect(output).toContain("Request Approval");
+  expect(output).toContain("F1 Help");
   expect(output.indexOf("Context ?")).toBeGreaterThan(output.indexOf("Input"));
   expect(output.split("\n").every(line => line.length <= 30)).toBe(true);
 });

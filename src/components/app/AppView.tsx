@@ -81,7 +81,7 @@ export function AppView({ model }: { model: AppController }) {
   const dockMode = config?.dockMode ?? "auto";
   const planTasksSummary = useMemo(() => extractPlanTasks(session), [session]);
   const dockPanels = availableDockPanels({
-    showConversations: showConversationsTab || sortedSessions.length > 1 || pickerFocused,
+    showConversations: true,
     hasConversationsData: true,
     tasksCount: planTasksSummary?.items.length ?? 0,
     queuedCount: queued.length,
@@ -95,7 +95,7 @@ export function AppView({ model }: { model: AppController }) {
 
   const foreground = model.foreground ?? foregroundPanel(model);
   const passive = foreground === "passive";
-  const showChat = passive || foreground === "picker";
+  const showChat = passive || foreground === "picker" || foreground === "search";
   const compactPicker = terminalLayout(terminalColumns, terminalRows).short && foreground === "picker";
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
   const hasVisibleActivity = liveLines.some(line => line.activity && !line.activity.completed);
@@ -266,7 +266,20 @@ export function AppView({ model }: { model: AppController }) {
       : undefined;
 
   const composerSlot = !blocksComposer ? (
-    <ComposerFrame compact={compact} width={chatWidth} session={session} shellMode={shellMode} shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd} approvalMode={config?.approvalMode} memoryEnabled={model.memoryStatus.enabled} memoryUnavailable={model.memoryStatus.unavailable} editingQueueLabel={editingQueueLabel}>
+    <ComposerFrame
+      compact={compact}
+      width={chatWidth}
+      session={session}
+      shellMode={shellMode}
+      shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd}
+      approvalMode={config?.approvalMode}
+      memoryEnabled={model.memoryStatus.enabled}
+      memoryUnavailable={model.memoryStatus.unavailable}
+      editingQueueLabel={editingQueueLabel}
+      transcriptFocused={model.transcriptFocused && !pickerFocused && !fullScreen}
+      transcriptScrolled={!model.viewportState.autoFollow}
+      routingOverride={model.pendingRoutePreview?.sessionId === session?.id ? model.pendingRoutePreview : undefined}
+    >
       <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
         onImagePaste={async () => {
           try {
@@ -309,6 +322,7 @@ export function AppView({ model }: { model: AppController }) {
         args={commandArgsWithSkills}
         selectedIndex={selection}
         width={chatWidth}
+        maxHeight={model.commandMenuMaxHeight}
         skillNames={skillCommands}
         autoLaunchSkills={session?.autoLaunchSkills}
       />
@@ -346,10 +360,7 @@ export function AppView({ model }: { model: AppController }) {
         showChat={showChat}
         liveNotice={effectiveLiveNotice}
         emptyState={
-          <Box flexDirection="column" gap={1}>
-            <Text color={theme.muted}>Ask Pace anything, run a skill (`/`), or press `Ctrl+F` to search transcript history.</Text>
-            <Text color={theme.dim}>PgUp/PgDn scroll · F6 cycle focus · Ctrl+O toggle details · Alt+O group drawer · ? help</Text>
-          </Box>
+          <Text color={theme.muted}>Ask Pace anything, or type / for commands.</Text>
         }
         menusSlot={menusSlot}
         workingStatusSlot={workingStatusSlot}
@@ -366,7 +377,7 @@ export function AppView({ model }: { model: AppController }) {
           dockTaskIndex: model.dockTaskIndex,
           dockQueueIndex: model.resolvedDockQueueIndex,
           hasCompactDockOverlay,
-          showConversations: showConversationsTab || sortedSessions.length > 1 || pickerFocused,
+          showConversations: true,
           conversations: {
             choices: pickerChoices,
             missingProjectPaths,
@@ -391,7 +402,6 @@ export function AppView({ model }: { model: AppController }) {
     // Ink clears the terminal on every update when the live frame exceeds the viewport.
     <Box flexDirection="column" paddingX={1} width={terminalColumns} maxHeight={Math.max(1, terminalRows - 1)} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
-        {passive && liveLines.length ? <Text dimColor>Live update · Ctrl+O {outputsExpanded ? "collapse" : "expand"} details · Alt+O group drawer</Text> : null}
         {showChat ? <Transcript tick={tick} lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} /> : null}
       </Box>
       <Box flexDirection="column" flexShrink={0} overflowY="hidden">
@@ -400,39 +410,41 @@ export function AppView({ model }: { model: AppController }) {
         <TransientNoticeBar notice={effectiveLiveNotice} width={contentWidth} />
         {bannerSlot}
       </Box>
-      {composerSlot}
-      {bottomOverlaySlot}
-      {(passive || (foreground === "picker" && !compactPicker && model.compactDockOpen !== "tasks")) && hasSidebarCards ? (
-        dockMode === "hidden" ? (
-          <Text color={theme.dim} wrap="truncate">Dock hidden · Alt+D restore or /dock [auto|right|bottom]</Text>
-        ) : (
-          <BottomPanel
-            width={contentWidth}
-            height={terminalRows}
-            maxHeight={layoutBudget.dockMaxHeight}
-            compact={compact}
-            dockFocused={pickerFocused && !fullScreen}
-            activeDockPanel={dockPanel}
-            dockTaskIndex={model.dockTaskIndex}
-            dockQueueIndex={model.resolvedDockQueueIndex}
-            pendingInteraction={!!question || !!approval}
-            conversations={{
-              choices: pickerChoices,
-              missingProjectPaths,
-              activeId: activeSessionId.current,
-              selectedIndex: pickerIndex,
-              focused: pickerFocused,
-              searchQuery: pickerSearch,
-            }}
-            showConversations={showConversationsTab || sortedSessions.length > 1 || pickerFocused}
-            tasksSummary={planTasksSummary}
-            queuedPrompts={queued}
-            usageProviders={usageProviders}
-            usageDisplay={config?.usageDisplay}
-            activeRoute={activeUsageRoute}
-          />
-        )
-      ) : null}
+      <Box flexDirection="column" flexShrink={0}>
+        {composerSlot}
+        {bottomOverlaySlot}
+        {(passive || (foreground === "picker" && !compactPicker && model.compactDockOpen !== "tasks")) && hasSidebarCards ? (
+          dockMode === "hidden" ? (
+            <Text color={theme.dim} wrap="truncate">Dock hidden · Alt+D restore or /dock [auto|right|bottom]</Text>
+          ) : (
+            <BottomPanel
+              width={contentWidth}
+              height={terminalRows}
+              maxHeight={layoutBudget.dockMaxHeight}
+              compact={compact}
+              dockFocused={pickerFocused && !fullScreen}
+              activeDockPanel={dockPanel}
+              dockTaskIndex={model.dockTaskIndex}
+              dockQueueIndex={model.resolvedDockQueueIndex}
+              pendingInteraction={!!question || !!approval}
+              conversations={{
+                choices: pickerChoices,
+                missingProjectPaths,
+                activeId: activeSessionId.current,
+                selectedIndex: pickerIndex,
+                focused: pickerFocused,
+                searchQuery: pickerSearch,
+              }}
+              showConversations
+              tasksSummary={planTasksSummary}
+              queuedPrompts={queued}
+              usageProviders={usageProviders}
+              usageDisplay={config?.usageDisplay}
+              activeRoute={activeUsageRoute}
+            />
+          )
+        ) : null}
+      </Box>
     </Box>
   );
   })();

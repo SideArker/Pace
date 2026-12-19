@@ -1,7 +1,20 @@
 import { publicSnapshot, unfinalizedPublic } from "../core/public-transcript.js";
 import type { PublicEntry, Session, TurnSummary } from "../shared/types.js";
-import { formatTurnFooter } from "./turn-format.js";
+import { formatTurnFooter, formatTurnFooterDetails } from "./turn-format.js";
 import type { Line } from "./Transcript.js";
+
+/** Filter routine orchestrator/ACP routing chatter from the main conversation while keeping warnings/errors. */
+export function isRedundantSystemNotice(text: string, intent?: string, severity?: string): boolean {
+  if (severity === "warning" || severity === "error") return false;
+  if (intent === "notice" && (severity === "info" || severity === "debug" || severity === "trace")) return true;
+  const trimmed = text.trim();
+  return (
+    /^Vex routed to /.test(trimmed) ||
+    /^Vex chose .+ workflow\.?$/.test(trimmed) ||
+    /^Vex defaulted into single workflow/.test(trimmed) ||
+    /^Plan saved: /.test(trimmed)
+  );
+}
 
 /** Older ACP results concatenated working messages and then saved the same text as a final entry. */
 function displayedResult(turn: TurnSummary): string {
@@ -23,18 +36,25 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
   const appendEntry = (entry: PublicEntry) => {
     if (entry.kind === "system") {
       if (entry.durability === "transient") return;
+      if (isRedundantSystemNotice(entry.text, entry.intent, entry.severity)) return;
       if (entry.dedupeKey) {
         if (seenDedupeKeys.has(entry.dedupeKey)) return;
         seenDedupeKeys.add(entry.dedupeKey);
       }
     }
+    const role = entry.kind === 'user' ? 'you' : entry.kind === 'message' ? 'codex' : entry.kind === 'activity' ? 'activity' : entry.kind;
+    const prevRole = lines.at(-1)?.role;
+    const spaceBefore =
+      (role === 'you' && lines.length > 0) ||
+      (role === 'activity' && prevRole === 'you') ||
+      (role === 'codex' && (prevRole === 'you' || prevRole === 'activity' || prevRole === 'system'));
     lines.push({
       id: id++,
-      role: entry.kind === 'user' ? 'you' : entry.kind === 'message' ? 'codex' : entry.kind === 'activity' ? 'activity' : entry.kind,
+      role,
       text: entry.text,
       sourceId: entry.id,
       content: entry.content,
-      spaceBefore: false,
+      spaceBefore,
       ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}),
     });
   };
@@ -56,13 +76,15 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
         appendEntry(entry);
       }
     } else {
-    for (const message of turn.systemMessages ?? []) lines.push({
-      id: id++, role: "system", text: message, spaceBefore: false,
-    });
+    for (const message of turn.systemMessages ?? []) {
+      if (!isRedundantSystemNotice(message)) lines.push({
+        id: id++, role: "system", text: message, spaceBefore: false,
+      });
+    }
     for (const prompt of turn.steeringPrompts ?? []) lines.push({ id: id++, role: "you", text: `Steering: ${prompt}`, spaceBefore: false });
     for (const handoff of handoffsForTurn(turn)) lines.push({ id: id++, role: "handoff", text: handoff, spaceBefore: false });
     for (const action of turn.activities ?? []) lines.push({
-      id: id++, role: "activity", text: action.text, spaceBefore: false,
+      id: id++, role: "activity", text: action.text, spaceBefore: lines.at(-1)?.role === "you",
       activity: { category: action.category, toolKind: action.toolKind, detail: action.detail, completed: true,
         outcome: action.outcome, durationMs: action.durationMs, tokens: action.tokens },
     });
@@ -78,7 +100,16 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
         lines.push({ id: id++, role: 'codex', text: observation.text, sourceId: `legacy:${attempt.id}:${attempt.observations.indexOf(observation)}`, spaceBefore: false });
     }
     }
-    if (!turn.publicTranscript?.some(entry => entry.kind === 'message' && entry.text === result)) lines.push({ id: id++, role: turn.cancelled ? "meta" : turn.failed ? "error" : "codex", text: result, spaceBefore: false });
+    if (!turn.publicTranscript?.some(entry => entry.kind === 'message' && entry.text === result)) {
+      const role = turn.cancelled ? "meta" : turn.failed ? "error" : "codex";
+      const prevRole = lines.at(-1)?.role;
+      lines.push({
+        id: id++,
+        role,
+        text: result,
+        spaceBefore: (role === "codex" || role === "error") && (prevRole === "you" || prevRole === "activity" || prevRole === "system"),
+      });
+    }
     if (turn.intent === "verify_plan" && !turn.failed) lines.push({
       id: id++, role: "verify-actions",
       text: "Planner: `/plan <zmiany>` · verifier: użyj `v <wiadomość>`",
@@ -88,6 +119,7 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
     if ((!turn.failed || turn.usage) && (turn.stages?.length ?? 1) > 0) lines.push({
       id: id++, role: "meta",
       text: formatTurnFooter(turn.route, turn.routeNote, turn.usage, turn.durationMs, turn.estimatedCostUsd),
+      detail: formatTurnFooterDetails(turn.route, turn.routeNote, turn.usage, turn.durationMs, turn.estimatedCostUsd),
       spaceBefore: false,
     });
     for (const artifact of turn.artifacts ?? []) lines.push({

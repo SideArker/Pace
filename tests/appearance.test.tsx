@@ -122,7 +122,8 @@ it.each([40, 49, 50, 71, 72, 77, 78, 111, 112, 117, 118, 140])('fits the dock an
   const composer = render(<Box width={width}><ComposerFrame width={width} session={session} shellMode={false}><Text>Draft remains editable</Text></ComposerFrame></Box>);
   expect(composer).toContain('Request Approval');
   expect(composer).toContain('Context');
-  expect(composer).toContain('←');
+  expect(composer).toContain('Auto');
+  expect(composer).toContain('F1 Help');
   const dock = render(<BottomPanel width={width} height={30} queuedPrompts={['Next request']}
     conversations={{ choices: [{ id: 'first', prompt: 'First conversation', state: 'ready' }, { id: 'second', prompt: 'Second conversation', state: 'running' }], selectedIndex: 0, focused: false }}
     usageLimits={{ primary: { usedPercent: 20, windowDurationMins: 300 }, secondary: { usedPercent: 80, windowDurationMins: 10080 } }} />);

@@ -16,7 +16,8 @@ import { durableRunner, TransitionSaveError } from "../core/task-execution.js";
 import { PromptQueue } from "../core/prompt-queue.js";
 import { checkpointDue, createCheckpointIfDue } from "../core/checkpoint.js";
 import { captureCheckpoint } from '../core/memory/checkpoint.js';
-import { formatLiveUsage, formatTurnFooter, modelName } from "./turn-format.js";
+import { formatLiveUsage, formatTurnFooter, formatTurnFooterDetails, modelName } from "./turn-format.js";
+import { isRedundantSystemNotice } from "./session-transcript.js";
 import type { Line } from "./Transcript.js";
 import { formatCommandStatus } from "./shell-runner.js";
 import { readUsageLimits, usageLimitsForRoute, type AgentUsage, type UsageLimits } from "../integrations/usage.js";
@@ -40,7 +41,7 @@ type TurnJob = {
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
 type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
-type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content"> & {
+type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content" | "detail"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;
   dedupeKey?: string;
@@ -256,11 +257,13 @@ export function createTurnRunner({
           }
           if (progress.kind === "handoff") addFor(sessionId, "handoff", progress.text);
           if (progress.kind === "system") {
-            addFor(sessionId, "system", progress.text, {
-              durability: progress.durability,
-              intent: progress.intent,
-              dedupeKey: progress.dedupeKey,
-            });
+            if (!isRedundantSystemNotice(progress.text, progress.intent, progress.severity)) {
+              addFor(sessionId, "system", progress.text, {
+                durability: progress.durability,
+                intent: progress.intent,
+                dedupeKey: progress.dedupeKey,
+              });
+            }
           }
           if (progress.kind === "activity") {
             activityFor(sessionId, { ...progress, id: `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id}`, owner: "acp_tool" });
@@ -331,6 +334,15 @@ export function createTurnRunner({
           outcome.durationMs,
           outcome.estimatedCostUsd,
         ),
+        {
+          detail: formatTurnFooterDetails(
+            outcome.route,
+            outcome.note,
+            outcome.usage,
+            outcome.durationMs,
+            outcome.estimatedCostUsd,
+          ),
+        },
       );
       for (const artifact of outcome.artifacts) addFor(sessionId, "artifact", artifactLabel(store, outcome.session, artifact));
       addFor(sessionId, "divider", "");
@@ -460,7 +472,14 @@ export function createTurnRunner({
         setStatusFor(sessionId, interruptedUncertain ? "Interrupted — use /retry to continue" : "Failed");
       }
       const failedTurn = !recoveredSession && turnSession.turns.at(-1) !== previousTurn ? turnSession.turns.at(-1) : undefined;
-      if (failedTurn?.usage) addFor(sessionId, "meta", formatTurnFooter(failedTurn.route ?? activeRoute, failedTurn.routeNote ?? "", failedTurn.usage, failedTurn.durationMs ?? 0, failedTurn.estimatedCostUsd));
+      if (failedTurn?.usage) addFor(
+        sessionId,
+        "meta",
+        formatTurnFooter(failedTurn.route ?? activeRoute, failedTurn.routeNote ?? "", failedTurn.usage, failedTurn.durationMs ?? 0, failedTurn.estimatedCostUsd),
+        {
+          detail: formatTurnFooterDetails(failedTurn.route ?? activeRoute, failedTurn.routeNote ?? "", failedTurn.usage, failedTurn.durationMs ?? 0, failedTurn.estimatedCostUsd),
+        },
+      );
     } finally {
       finishTurnActivities(sessionId, turnId);
       const job = jobs.current.get(sessionId);

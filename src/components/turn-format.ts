@@ -57,24 +57,39 @@ function routeSource(note?: string): string {
 
 export function formatTurnFooter(
   route?: Route,
-  note?: string,
+  _note?: string,
   usage?: Usage,
   durationMs?: number,
-  estimatedCostUsd?: number,
+  _estimatedCostUsd?: number,
 ): string {
+  const parts = [modelName(route)];
+  if (durationMs !== undefined) parts.push(`${(durationMs / 1000).toFixed(1)}s`);
+  if (usage) {
+    const total = usage.input_tokens + usage.output_tokens;
+    parts.push(`${compact(total)} tokens`);
+  }
+  return parts.join(" · ");
+}
+
+export function formatTurnFooterDetails(
+  route?: Route,
+  note?: string,
+  usage?: Usage,
+  _durationMs?: number,
+  estimatedCostUsd?: number,
+): string | undefined {
   const model = modelName(route);
-  const first = [model];
-  if (durationMs !== undefined)
-    first.push(`${(durationMs / 1000).toFixed(1)}s`);
-  if (usage)
-    first.push(
-      `${compact(usage.input_tokens)} input tokens`,
-      `${compact(usage.output_tokens)} output tokens`,
-    );
-  if (estimatedCostUsd !== undefined) first.push(`~$${estimatedCostUsd.toFixed(4)} API est. (USD)`);
-  const second = [
-    usage ? `Cache: ${compact(usage.cached_input_tokens)} hit, ${compact(usage.cache_write_input_tokens)} write` : undefined,
-    `Route: ${routeSource(note)} → ${model}`,
-  ].filter(Boolean);
-  return `Completed · ${first.join(" · ")}\n${second.join(" · ")}`;
+  const lines: string[] = [];
+  if (usage) {
+    const usageParts = [`${compact(usage.input_tokens)} in`, `${compact(usage.output_tokens)} out`];
+    if (usage.reasoning_output_tokens) usageParts.push(`${compact(usage.reasoning_output_tokens)} reasoning`);
+    if (estimatedCostUsd !== undefined) usageParts.push(`~$${estimatedCostUsd.toFixed(4)} API est. (USD)`);
+    lines.push(`Usage: ${usageParts.join(" · ")}`);
+    lines.push(`Cache: ${compact(usage.cached_input_tokens)} hit, ${compact(usage.cache_write_input_tokens)} write`);
+  } else if (estimatedCostUsd !== undefined) {
+    lines.push(`Cost: ~$${estimatedCostUsd.toFixed(4)} API est. (USD)`);
+  }
+  const source = routeSource(note);
+  lines.push(`Route: ${source} → ${model}${note ? ` (${note})` : ""}`);
+  return lines.join("\n");
 }

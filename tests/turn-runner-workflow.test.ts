@@ -39,14 +39,14 @@ async function fixture() {
   } };
   const vex = { choose: async (request: import("../src/core/vex/requests.js").VexRequest) => decision(request, request.options.some(item => item.id === "closed") ? "unknown" : request.options.some(item => item.id === "reroute") ? "continue" : request.options[0]?.id === "single" ? "single" : "0:medium") };
   const orchestrator = new Orchestrator(store, runner, vex);
-  const queue = new PromptQueue(); const sessions: Session[] = []; const statuses: string[] = []; const lines: { role: string; text: string }[] = [];
+  const queue = new PromptQueue(); const sessions: Session[] = []; const statuses: string[] = []; const lines: { role: string; text: string; detail?: string }[] = [];
   const jobs = { current: new Map() }; const selected = { current: source.id };
   const completions: unknown[] = [];
   const restored = vi.fn();
   const runTurn = createTurnRunner({
     restoreTranscript: restored,
     turnSequence: { current: 0 }, activeSessionId: selected, jobs, promptQueue: { current: queue }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() }, pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() }, sessionLines: { current: new Map() },
-    runner, orchestrator, store, rememberSession: session => sessions.push(session), onTurnStart: () => {}, setRunningIds: () => {}, addFor: (_id, role, text) => lines.push({ role, text }), activityFor: () => {}, recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: (_id, value) => { statuses.push(value); }, showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, readLimits: async () => undefined, setQueueVersion: () => {}, setProcesses: () => {}, setLiveUsage: () => {}, getConfig: () => config,
+    runner, orchestrator, store, rememberSession: session => sessions.push(session), onTurnStart: () => {}, setRunningIds: () => {}, addFor: (_id, role, text, options) => lines.push({ role, text, detail: options?.detail }), activityFor: () => {}, recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: (_id, value) => { statuses.push(value); }, showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {}, setVexState: () => {}, refreshUsage: () => {}, readLimits: async () => undefined, setQueueVersion: () => {}, setProcesses: () => {}, setLiveUsage: () => {}, getConfig: () => config,
     onCompletion: event => completions.push(event),
   });
   return { store, root, source, config, runner, calls, orchestrator, queue, sessions, statuses, lines, runTurn, jobs, restored, selected, completions };
@@ -306,9 +306,9 @@ it("records turn usage, cost, thread turn count, and measured context when a tur
   expect(lastTurn.estimatedCostUsd).toBeGreaterThan(0);
   expect(env.source.threadTurnCount).toBe(4);
   expect(env.source.contextByThread?.[contextKey(env.source.route, "main-thread")]).toEqual(context);
-  expect(env.lines.some(line => line.role === "meta" && line.text.includes("~$"))).toBe(true);
+  expect(env.lines.some(line => line.role === "meta" && line.text.includes("tokens") && (line.detail?.includes("~$") ?? false))).toBe(true);
   const restored = linesFromSession(env.source, 1, x => x).lines;
-  expect(restored.some(line => line.role === "meta" && line.text.includes("~$"))).toBe(true);
+  expect(restored.some(line => line.role === "meta" && line.text.includes("tokens") && (line.detail?.includes("~$") ?? false))).toBe(true);
 });
 
 it("emits onCompletion with background flag on verified turn outcomes and suppresses unknown/interrupted turns", async () => {

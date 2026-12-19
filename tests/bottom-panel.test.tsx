@@ -46,7 +46,8 @@ describe("BottomPanel dynamic multi-column dock", () => {
     );
 
     expect(output).toContain("Conversations");
-    expect(output).toContain("11111111");
+    expect(output).toContain("First task");
+    expect(output).not.toContain("11111111");
     expect(output).toContain("◈ Codex Usage");
     expect(output).toContain("50% left");
   });
@@ -191,9 +192,11 @@ describe("BottomPanel dynamic multi-column dock", () => {
     expect(convoIndex).toBeGreaterThan(-1);
     expect(usageIndex).toBeGreaterThan(-1);
 
-    // Ensure conversation IDs are not split across lines
-    expect(output).toContain("08ce3944");
-    expect(output).toContain("dfe73a14");
+    // Prioritize readable titles over technical IDs
+    expect(output).toContain("New conversation");
+    expect(output).toContain("Thinking About A Good Way To Handle This");
+    expect(output).not.toContain("08ce3944");
+    expect(output).not.toContain("dfe73a14");
 
     // Both panels are present and meters are intact
     expect(output).toContain("100% left");

@@ -131,7 +131,7 @@ describe("Conversation editing and undo logic", () => {
     }), { columns: 100 });
     expect(output.indexOf("This pace")).toBeLessThan(output.indexOf("Saved conversations"));
     expect(output.indexOf("Newer saved")).toBeLessThan(output.indexOf("Older saved"));
-    expect(output).toContain("▶ saved-ne");
+    expect(output).toContain("▶ Newer saved");
     const compact = renderToString(React.createElement(ConversationPicker, {
       choices, activeId: "local-running", selectedIndex: 2, focused: true, maxItems: 2,
     }), { columns: 80 });
@@ -149,19 +149,19 @@ describe("Conversation editing and undo logic", () => {
       section: includeSaved && index >= 4 ? "saved" as const : "pace" as const,
     }));
     const views = [
-      { selectedIndex: 0, ids: ["row-000", "row-001", "row-002"], showHeader: true },
-      { selectedIndex: 2, ids: ["row-001", "row-002", "row-003"], showHeader: false },
-      { selectedIndex: 3, ids: ["row-002", "row-003", "row-004"], showHeader: false },
-      { selectedIndex: 4, ids: ["row-003", "row-004", "row-005"], showHeader: false },
-      { selectedIndex: 9, ids: ["row-007", "row-008", "row-009"], showHeader: false },
+      { selectedIndex: 0, labels: ["Task 0", "Task 1", "Task 2"], showHeader: true },
+      { selectedIndex: 2, labels: ["Task 1", "Task 2", "Task 3"], showHeader: false },
+      { selectedIndex: 3, labels: ["Task 2", "Task 3", "Task 4"], showHeader: false },
+      { selectedIndex: 4, labels: ["Task 3", "Task 4", "Task 5"], showHeader: false },
+      { selectedIndex: 9, labels: ["Task 7", "Task 8", "Task 9"], showHeader: false },
     ];
     // Browse within This pace, across sections, to the end, then back to the top.
-    for (const { selectedIndex, ids, showHeader } of [...views, ...views.toReversed()]) {
+    for (const { selectedIndex, labels, showHeader } of [...views, ...views.toReversed()]) {
       const output = renderToString(React.createElement(ConversationPicker, {
         choices, selectedIndex, focused: true, maxItems: 3,
       }), { columns: 100 });
-      expect(output.match(/row-\d{3}/g)).toEqual(ids);
-      expect(output).toContain(`▶ ${choices[selectedIndex]!.id}`);
+      expect(output.match(/Task \d/g)).toEqual(labels);
+      expect(output).toContain(`▶ ${choices[selectedIndex]!.prompt}`);
       expect(output.includes("This pace")).toBe(showHeader);
       expect(output).toContain("Showing 3 of 10");
     }
@@ -368,13 +368,14 @@ describe("Conversation editing and undo logic", () => {
         ),
         { columns: 80 },
       );
-      expect(stripVTControlCharacters(christmasUnfocused)).toContain("● curr1111");
+      const plain = stripVTControlCharacters(christmasUnfocused);
+      expect(plain).toContain("● Current convo");
+      expect(plain).not.toContain("curr1111");
+      expect(plain).not.toContain("other222");
       expect(christmasUnfocused).not.toMatch(/\x1b\[48;/);
       expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113m●/);
-      expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113mcurr1111/);
       expect(christmasUnfocused).toMatch(/\x1b\[1m\x1b\[38;2;248;113;113mCurrent convo/);
       // Non-current conversation remains in muted color
-      expect(christmasUnfocused).toMatch(/\x1b\[38;2;226;232;240mother222/);
       expect(christmasUnfocused).toMatch(/\x1b\[38;2;226;232;240mOther convo/);
 
       // When focused on a different row, current keeps ● + primary while selected gets ▶
@@ -393,11 +394,13 @@ describe("Conversation editing and undo logic", () => {
         { columns: 80 },
       );
       const plainFocused = stripVTControlCharacters(focusedOnOther);
-      expect(plainFocused).toContain("● curr1111");
-      expect(plainFocused).toContain("▶ other222");
+      expect(plainFocused).toContain("● Current convo");
+      expect(plainFocused).toContain("▶ Other convo");
+      expect(plainFocused).not.toContain("curr1111");
+      expect(plainFocused).not.toContain("other222");
       expect(focusedOnOther).not.toMatch(/\x1b\[48;/);
       // Default primary is #38BDF8 (56;189;248)
-      expect(focusedOnOther).toMatch(/\x1b\[1m\x1b\[38;2;56;189;248mcurr1111/);
+      expect(focusedOnOther).toMatch(/\x1b\[1m\x1b\[38;2;56;189;248m●/);
       expect(focusedOnOther).toMatch(/\x1b\[1m\x1b\[38;2;56;189;248mCurrent convo/);
 
       // Planning current conversation uses theme accent (#FDE68A = 253;230;138 on christmas)
@@ -419,7 +422,7 @@ describe("Conversation editing and undo logic", () => {
         { columns: 80 },
       );
       expect(planningCurrent).not.toMatch(/\x1b\[48;/);
-      expect(planningCurrent).toMatch(/\x1b\[1m\x1b\[38;2;253;230;138mplan1111/);
+      expect(planningCurrent).toMatch(/\x1b\[1m\x1b\[38;2;253;230;138m●/);
       expect(planningCurrent).toMatch(/\x1b\[38;2;253;230;138mcurrent/);
       expect(planningCurrent).toMatch(/\x1b\[1m\x1b\[38;2;253;230;138mActive plan/);
 
@@ -438,7 +441,9 @@ describe("Conversation editing and undo logic", () => {
         ),
         { columns: 80 },
       );
-      expect(stripVTControlCharacters(mono)).toContain("● curr1111");
+      const plainMono = stripVTControlCharacters(mono);
+      expect(plainMono).toContain("● Current convo");
+      expect(plainMono).not.toContain("curr1111");
       expect(mono).not.toMatch(/\x1b\[(?:38|48);/);
     } finally {
       chalk.level = oldLevel;

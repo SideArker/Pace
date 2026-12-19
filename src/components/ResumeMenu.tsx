@@ -33,11 +33,11 @@ export function ResumeMenu({
     return (
       <Box key={choice.id} gap={1}>
         <Text color={selected ? theme.primary : theme.dim} bold={selected}>{selected ? "▶" : " "}</Text>
-        <Text color={selected ? theme.primary : theme.muted} bold={selected}>{choice.id.slice(0, 8)}</Text>
-        <Text color={theme.dim}>{choice.updatedAt.slice(0, 16).replace("T", " ")}</Text>
+        <Text color={selected ? undefined : theme.muted} bold={selected}>{shortPrompt}</Text>
         {missing ? <Text color={theme.error}>(unavailable)</Text> : null}
-        <Text color={selected ? undefined : theme.muted}>{shortPrompt}</Text>
         {runningIds.includes(choice.id) ? <Text color={theme.warning}>(running)</Text> : null}
+        <Text color={theme.dim}>{choice.updatedAt.slice(0, 16).replace("T", " ")}</Text>
+        <Text color={theme.dim}>{choice.id.slice(0, 8)}</Text>
       </Box>
     );
   };

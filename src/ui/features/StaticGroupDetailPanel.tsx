@@ -4,6 +4,7 @@ import { Panel, KeyHintRow, Divider, StatusBadge } from "../primitives/index.js"
 import { useFocusScope, useScopedInput } from "../input/index.js";
 import { useTheme } from "../theme/tokens.js";
 import type { Line } from "../../components/Transcript.js";
+import { acpToolDiagnosticDetail } from "../../integrations/acp-content.js";
 import { formatActivityTitle, projectTranscript, type ActivityGroupBlock, type ProjectedActivityItem } from "./transcript-projection.js";
 
 export function StaticGroupDetailPanel({
@@ -19,7 +20,7 @@ export function StaticGroupDetailPanel({
 }) {
   const theme = useTheme();
   const groups = useMemo(
-    () => projectTranscript(lines, { outputsExpanded: true }).filter((b): b is ActivityGroupBlock => b.kind === "activity-group"),
+    () => projectTranscript(lines, { expandAllGroups: true, outputsExpanded: true }).filter((b): b is ActivityGroupBlock => b.kind === "activity-group"),
     [lines],
   );
   const flatItems = useMemo<{ groupIndex: number; item: ProjectedActivityItem }[]>(
@@ -28,12 +29,16 @@ export function StaticGroupDetailPanel({
   );
   const [selectedIndex, setSelectedIndex] = useState(() => Math.max(0, flatItems.length - 1));
   const [detailOffset, setDetailOffset] = useState(0);
+  const [showDiagnostic, setShowDiagnostic] = useState(false);
 
   useFocusScope("modal", true);
 
   const clampedIndex = Math.min(selectedIndex, Math.max(0, flatItems.length - 1));
   const selected = flatItems[clampedIndex];
-  const detailText = selected?.item.line.activity?.detail ?? "(No additional output for this action)";
+  const diagnosticText = acpToolDiagnosticDetail(selected?.item.line.activity?.data);
+  const detailText = showDiagnostic && diagnosticText
+    ? diagnosticText
+    : selected?.item.line.activity?.detail ?? diagnosticText ?? "(No additional output for this action)";
   const detailLines = useMemo(() => detailText.split("\n"), [detailText]);
   const innerWidth = Math.max(20, width - 2);
   const listHeight = Math.max(3, Math.min(8, Math.floor((height - 6) * 0.4)));
@@ -67,6 +72,11 @@ export function StaticGroupDetailPanel({
         setDetailOffset(prev => Math.min(maxDetailOffset, prev + Math.max(1, detailHeight - 1)));
         return true;
       }
+      if (input.toLowerCase() === "d" && !key.ctrl && !key.meta) {
+        setShowDiagnostic(prev => !prev);
+        setDetailOffset(0);
+        return true;
+      }
       return true;
     },
     { scope: "modal", trap: true, priority: 115 },
@@ -84,6 +94,7 @@ export function StaticGroupDetailPanel({
           items={[
             { keys: "↑↓", label: "Select action" },
             { keys: "PgUp/PgDn", label: "Scroll output" },
+            ...(diagnosticText ? [{ keys: "D", label: showDiagnostic ? "Output view" : "Diagnostic JSON" }] : []),
             { keys: "Esc / Alt+O", label: "Close", active: true },
           ]}
         />

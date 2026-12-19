@@ -224,6 +224,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 15_000
       rows: 28,
       cols: 100,
       sendKey: "\x03",
+      waitText: "Ask Pace or type /",
     });
 
     expect(run.exitCode).toBe(0);

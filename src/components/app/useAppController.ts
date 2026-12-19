@@ -1,7 +1,7 @@
 import { foregroundPanel } from "../foreground-panel.js";
 import { useEffect, useMemo, useRef } from "react";
 import { useApp } from "ink";
-import type { AgentUsage } from "../../integrations/usage.js";
+import { sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import type { ColorScheme } from "../../shared/colors.js";
 import type { UiMode, UsageDisplayConfig } from "../../shared/types.js";
 import { buildSessionLiveTasks, extractPlanTasks, type LiveTaskItem } from "../../ui/features/live-tasks.js";
@@ -59,7 +59,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const transcript = createTranscriptActions({ ...state, store });
   const queue = usePromptQueue({ state, transcript });
   const routing = useModelRouting({
-    ...state, store, rememberSession: conversations.rememberSession, add: transcript.add,
+    ...state, store, rememberSession: conversations.rememberSession, add: transcript.add, notify: state.notify,
   });
   const interactions = createInteractionActions({ state, transcript });
   const completion = createCommandCompletion({
@@ -141,7 +141,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const dockMode = state.config?.dockMode ?? "auto";
   const planTasksSummary = useMemo(() => extractPlanTasks(state.session), [state.session]);
   const dockPanels = availableDockPanels({
-    showConversations: state.showConversationsTab || conversations.sortedSessions.length > 1 || state.pickerFocused,
+    showConversations: true,
     hasConversationsData: true,
     tasksCount: planTasksSummary?.items.length ?? 0,
     queuedCount: queue.queued.length,
@@ -154,12 +154,13 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const passive = foreground === "passive";
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
   const compactPicker = terminalLayout(terminalColumns, terminalRows).short && foreground === "picker";
-  const showChat = passive || foreground === "picker";
+  const showChat = passive || foreground === "picker" || foreground === "search";
+  const editingQueueActive = !!(state.editingQueueItem && state.editingQueueItem.sessionId === state.session?.id);
   const composerChromeRows = compact
-    ? (state.editingQueueItem && state.editingQueueItem.sessionId === state.session?.id ? 4 : 3)
-    : (chatWidth >= 112 ? 5 : chatWidth < 50 || chatWidth >= 72 ? 7 : 6) +
+    ? (editingQueueActive ? 4 : 3)
+    : (chatWidth >= 50 ? 5 : 6) +
       (memoryStatus.enabled ? 1 : 0) +
-      (state.editingQueueItem && state.editingQueueItem.sessionId === state.session?.id ? 1 : 0);
+      (editingQueueActive ? 1 : 0);
   const extraWorkingRows = (state.busy && state.session && state.liveUsage[state.session.id] ? 1 : 0) + (state.busy && workingTip ? 1 : 0);
   const wrappedDraftRows = Math.max(1, state.draft.split("\n").reduce((rows, line) => rows + Math.max(1, Math.ceil((line.length + 3) / Math.max(12, chatWidth - 2))), 0));
   const maxComposerRows = Math.max(1, Math.min(6, terminalRows - composerChromeRows - extraWorkingRows - (compact ? 3 : 5)));
@@ -199,8 +200,13 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const naturalStatusRows = hasLiveStatus
     ? (state.liveStatusExpanded ? expandedStatusRows : minStatusRows + extraWorkingRows)
     : 0;
+  const commandMenuMaxHeight = foreground === "search"
+    ? Math.max(4, Math.min(14, terminalRows - composerChromeRows - 6))
+    : undefined;
   const menuOverlayRows = foreground === "search"
-    ? Math.min(8, Math.max(1, completion.matches.length))
+    ? (completion.matches.length > 0
+        ? Math.min(commandMenuMaxHeight ?? 14, (commandMenuMaxHeight !== undefined && commandMenuMaxHeight < 14 ? 5 : 10) + Math.min(5, completion.matches.length))
+        : 1)
     : !terminalTooSmall(terminalColumns, terminalRows) && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground)
       ? Math.min(10, Math.max(4, terminalRows - 10))
       : hasCompactDockOverlay
@@ -212,8 +218,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     (!compact && conversations.backgroundQuestions.length ? 1 : 0) +
     (keyboard.cancelArmed ? 1 : 0) +
     (state.session?.deferredTurn && !state.busy ? 1 : 0);
-  const inlineNoticeExtra = !isFullscreen && passive && state.lines.length ? 1 : 0;
-  const totalNoticeRows = (effectiveLiveNotice ? 1 : 0) + inlineNoticeExtra;
+  const totalNoticeRows = effectiveLiveNotice ? 1 : 0;
   const preliminaryBodyHeight = isFullscreen
     ? Math.max(4, Math.min(terminalRows, Math.max(9, terminalRows - 1)) - (terminalRows >= 14 ? 2 : 1))
     : Math.max(4, terminalRows - 1);
@@ -229,6 +234,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     !!(state.session && (state.diffOpen || state.planReaderTarget || state.mcpOpen || state.memoryOpen || state.rulesOpen));
   const layoutShowChat = isFullscreen ? showChat : (showChat && state.lines.length > 0);
   const layoutDockMode = isFullscreen ? dockMode : (dockMode === "right" ? "bottom" : dockMode);
+  const activeUsageRoute = sessionUsageRoute(state.session);
   const layoutBudget = computeFullscreenLayoutBudget({
     width: terminalColumns,
     height: terminalRows,
@@ -254,8 +260,12 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     tasksCount: planTasksSummary?.items.length ?? 0,
     queuedCount: queue.queued.length,
     usageProvidersCount: usage.usageProviders?.length ?? 1,
+    usageProviders: usage.usageProviders,
     usageDisplay: state.config?.usageDisplay,
     pendingInteraction: !!state.question || !!state.approval,
+    activeRoute: activeUsageRoute,
+    conversationsChoices: conversations.pickerChoices,
+    conversationFocused: state.pickerFocused && !fullScreen,
   });
   const statusBaseProps = {
     hasActivity: effectiveHasActivity,
@@ -308,8 +318,12 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
           tasksCount: planTasksSummary?.items.length ?? 0,
           queuedCount: queue.queued.length,
           usageProvidersCount: usage.usageProviders?.length ?? 1,
+          usageProviders: usage.usageProviders,
           usageDisplay: state.config?.usageDisplay,
           pendingInteraction: !!state.question || !!state.approval,
+          activeRoute: activeUsageRoute,
+          conversationsChoices: conversations.pickerChoices,
+          conversationFocused: state.pickerFocused && !fullScreen,
         })
     : undefined;
   const canExpandStatus = !!hasLiveStatus && !!expandCheckBudget && resolveWorkingStatusView({
@@ -376,7 +390,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
     openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
-    layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows,
+    layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,
   };
 }
 

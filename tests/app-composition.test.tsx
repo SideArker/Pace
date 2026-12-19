@@ -886,7 +886,7 @@ it.each([40, 80, 140])('keeps the composer and queue usable in a mounted %i-colu
   await ui.submit('Keep this fixture active');
   await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
   await ui.submit('Queued width fixture');
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Queued messages (1)'));
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain(columns === 40 ? 'Queue' : 'Queued messages (1)'));
   ui.stdout.writes.length = 0;
   ui.stdin.write('Editable draft');
   await ui.instance.waitUntilRenderFlush();
@@ -921,19 +921,19 @@ it('shows one command activity and advances its spinner and text color on the sa
   };
   try {
     await ui.submit('Run the command fixture');
-    await vi.waitFor(() => expect(stripVTControlCharacters(frame())).toContain('Bash(npm test)'));
+    await vi.waitFor(() => expect(stripVTControlCharacters(frame())).toContain('Running(npm test)'));
     const first = frame();
-    expect(stripVTControlCharacters(first).match(/Bash\(npm test\)/g)).toHaveLength(1);
+    expect(stripVTControlCharacters(first).match(/Running\(npm test\)/g)).toHaveLength(1);
     expect(stripVTControlCharacters(first)).not.toContain('Working');
     expect(first).toContain('⠋');
-    expect(first).toMatch(/\x1b\[38;2;56;189;248mB/);
+    expect(first).toMatch(/\x1b\[38;2;56;189;248mR/);
     const tick = intervals.mock.calls.find(call => call[1] === 40)![0] as () => void;
     tick();
     await new Promise(resolve => setImmediate(resolve));
     await ui.instance.waitUntilRenderFlush();
     const next = frame();
     expect(next).toContain('⠙');
-    expect(next).toMatch(/\x1b\[38;2;56;189;248ma/);
+    expect(next).toMatch(/\x1b\[38;2;56;189;248mu/);
     expect(stripVTControlCharacters(next)).not.toContain('Working');
     finish();
     await vi.waitFor(() => expect(stripVTControlCharacters(frame())).toContain('Command fixture finished'));

@@ -56,7 +56,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   const resolvedQueueMenuIndex = resolveQueueSelectionIndex(queueOps, queueMenuOpId, menuIndex);
   const planTasks = extractPlanTasks(session);
   const dockPanels = availableDockPanels({
-    showConversations: state.showConversationsTab || sortedSessions.length > 1 || pickerFocused,
+    showConversations: true,
     hasConversationsData: true,
     tasksCount: planTasks?.items.length ?? 0,
     queuedCount: queued.length,

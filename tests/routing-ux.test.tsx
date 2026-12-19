@@ -37,10 +37,10 @@ it.each([[18, 2], [24, 4], [42, 8]])("shows height %s capacity %s across Pace an
   const choices = Array.from({ length: 16 }, (_, i) => ({ id: `row-${i.toString().padStart(3, "0")}`, prompt: `Task ${i}`, state: "ready" as const, section: i < 8 ? "pace" as const : "saved" as const }));
   for (const width of [60, 100, 160]) {
     const output = renderToString(<BottomPanel width={width} height={height} conversations={{ choices, selectedIndex: 15, focused: true }} queuedPrompts={Array.from({ length: 8 }, (_, i) => `queue-${i}`)} />, { columns: width });
-    expect(output.match(/row-\d{3}/g)).toHaveLength(count);
-    expect(output).toContain("row-015");
+    expect(output.match(/Task \d+/g)).toHaveLength(count);
+    expect(output).toContain("Task 15");
     expect(output).not.toContain("This pace");
-    expect(output).not.toContain("row-000");
+    expect(output).not.toContain("Task 0");
     expect(output).toContain("Saved conversations");
     expect(output).toContain("queue-1");
     expect(output).not.toContain(`queue-${height < 24 ? 2 : 4}`);
@@ -65,8 +65,8 @@ it("previews nine plan lines, expands the full entry, and recovers the saved exe
 it("reserves room for a pending question or approval without reducing the queued-message limit", () => {
   const choices = Array.from({ length: 16 }, (_, i) => ({ id: `row-${i.toString().padStart(3, "0")}`, prompt: `Task ${i}`, state: i === 15 ? "question" as const : "ready" as const, section: i < 8 ? "pace" as const : "saved" as const }));
   const output = renderToString(<BottomPanel width={120} height={42} pendingInteraction conversations={{ choices, activeId: "row-000", selectedIndex: 0, focused: false }} queuedPrompts={Array.from({ length: 6 }, (_, i) => `queue-${i}`)} />, { columns: 120 });
-  expect(output.match(/row-\d{3}/g)).toHaveLength(2);
-  expect(output).toContain("row-015");
+  expect(output.match(/Task \d+/g)).toHaveLength(2);
+  expect(output).toContain("Task 15");
   expect(output).toContain("queue-3");
   expect(output).not.toContain("queue-4");
 });

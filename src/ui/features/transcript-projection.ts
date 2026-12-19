@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { NoticeDurability, SystemNoticeIntent } from "../../shared/types.js";
 import { acpContentText } from "../../integrations/acp-content.js";
 import { wrapDisplayText } from "../../components/display-wrap.js";
-import { summarizeCommand } from "../../components/shell-runner.js";
+import { summarizeCommand, truncateCommandPreview } from "../../components/shell-runner.js";
 import { trimBlankLines } from "../../components/TranscriptMarkdown.js";
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
 
@@ -27,6 +27,7 @@ export type TranscriptLine = {
     | "activity"
     | "verify-actions";
   text: string;
+  detail?: string;
   spaceBefore: boolean;
   content?: unknown[];
   activity?: {
@@ -74,7 +75,12 @@ export type TranscriptEntryBlock = {
   line: TranscriptLine;
 };
 
-export type TranscriptBlock = TranscriptEntryBlock | ActivityGroupBlock;
+export type TranscriptHeaderBlock = {
+  kind: "header";
+  key: "__pace-header__";
+};
+
+export type TranscriptBlock = TranscriptHeaderBlock | TranscriptEntryBlock | ActivityGroupBlock;
 
 const toolKindLabels: Record<string, string> = {
   read: "Read",
@@ -82,12 +88,25 @@ const toolKindLabels: Record<string, string> = {
   delete: "Delete",
   move: "Move",
   search: "Search",
-  execute: "Execute",
   think: "Think",
   fetch: "Fetch",
   switch_mode: "Switch mode",
   other: "Tool",
 };
+
+function commandVerb(activity: NonNullable<TranscriptLine["activity"]>): "Running" | "Failed" | "Ran" {
+  if (!activity.completed) return "Running";
+  return activity.outcome === "failure" ? "Failed" : "Ran";
+}
+
+function stripCommandPrefixes(raw: string): string {
+  return raw
+    .replace(/^(?:Running|Ran|Failed):\s*/, "")
+    .replace(/ \(exit [^)]+\)$/, "")
+    .replace(/^(?:PS \(PowerShell\)|PS|Bash):\s*/, "")
+    .replace(/^Execute\s+(?=\S)/, "")
+    .trim();
+}
 
 export function lineStableKey(line: Pick<TranscriptLine, "id" | "sourceId">): string {
   return line.sourceId ? `src:${line.sourceId}` : `id:${line.id}`;
@@ -112,6 +131,12 @@ export function formatAcpContentSummary(line: Pick<TranscriptLine, "text" | "con
 export function formatActivityTitle(line: TranscriptLine, width: number, full = false, now = Date.now()): string {
   const activity = line.activity;
   if (!activity) return line.text;
+  if (activity.toolKind === "execute") {
+    const cleanBody = stripCommandPrefixes(line.text);
+    const label = commandVerb(activity);
+    if (full) return `${label}(${cleanBody.replace(/\s+/g, " ")})`;
+    return `${label}(${truncateCommandPreview(cleanBody)})`;
+  }
   if (activity.toolKind) {
     const label = Object.hasOwn(toolKindLabels, activity.toolKind) ? toolKindLabels[activity.toolKind] : "Tool";
     return `${label}(${line.text})`;
@@ -128,23 +153,23 @@ export function formatActivityTitle(line: TranscriptLine, width: number, full = 
     const command = text.replace(/ \(exit [^)]+\)$/, "");
     const shell = /^(?:PS \(PowerShell\)|PS): ([\s\S]*)$/.exec(command);
     const bash = /^Bash: ([\s\S]*)$/.exec(command);
-    const body = shell?.[1] ?? bash?.[1] ?? command;
+    const body = (shell?.[1] ?? bash?.[1] ?? command).replace(/^Execute\s+(?=\S)/, "");
     const read = /^(?:cat|head|tail)[ \t]+([^\n|;&]+)$/.exec(body);
-    if (body.includes("\n") && !full) {
-      return `${shell ? "PS" : "Bash"}(${summarizeCommand(body, Math.max(24, Math.min(45, width - 12)))}) ...`;
-    }
-    const maxCmdLen = 45;
     const readTarget = read?.[1]?.trim();
-    const isReadCommand = !!readTarget && !readTarget.startsWith("-");
-    const trimmed = (isReadCommand ? readTarget : body).trim().replace(/\s+/g, " ");
-    const shortBody = !full && trimmed.length > maxCmdLen ? `${trimmed.slice(0, maxCmdLen).trimEnd()}…` : trimmed;
-    const prefix = isReadCommand ? "Read" : shell ? "PS" : "Bash";
-    return `${prefix}(${shortBody}) ...`;
+    if (readTarget && !readTarget.startsWith("-")) {
+      return `Read(${full ? readTarget : truncateCommandPreview(readTarget)})`;
+    }
+    const label = commandVerb(activity);
+    if (body.includes("\n") && !full) {
+      return `${label}(${truncateCommandPreview(summarizeCommand(body, 30))})`;
+    }
+    const cleanBody = body.trim().replace(/\s+/g, " ");
+    return `${label}(${full ? cleanBody : truncateCommandPreview(cleanBody)})`;
   }
   if (activity.category === "files") return `Edit(${text.replace(/^(?:Edited|Failed to edit)\s+/, "")})`;
   if (activity.category === "search") return `Search(${text.replace(/^Web search:\s*/, "")})`;
   if (activity.category === "tool") {
-    return /^(?:Read|Edit|Bash|Search|Tool)\(/.test(text)
+    return /^(?:Read|Edit|Bash|Search|Tool|Ran|Running|Failed)\(/.test(text)
       ? text
       : `Tool(${text.replace(/^Tool\s+/, "").replace(/:\s*(?:in_progress|completed|failed)$/, "")})`;
   }
@@ -187,12 +212,12 @@ function collapseConsecutiveThinking(lines: readonly TranscriptLine[]): Projecte
 function buildActivityGroup(
   rawLines: readonly TranscriptLine[],
   expandedGroupKeys?: ReadonlySet<string>,
-  outputsExpanded = false,
+  expandAllGroups = false,
 ): ActivityGroupBlock {
   const items = collapseConsecutiveThinking(rawLines);
   const firstKey = items[0]?.key ?? "empty";
   const key = `group:${firstKey}`;
-  const expanded = outputsExpanded || !!expandedGroupKeys?.has(key);
+  const expanded = expandAllGroups || !!expandedGroupKeys?.has(key);
   const hasActive = items.some(item => !item.line.activity?.completed);
   const hasFailure = items.some(item => item.line.activity?.outcome === "failure");
 
@@ -246,16 +271,18 @@ export function projectTranscript(
   options?: {
     expandedGroupKeys?: ReadonlySet<string>;
     outputsExpanded?: boolean;
+    expandAllGroups?: boolean;
+    includeHeader?: boolean;
   },
 ): TranscriptBlock[] {
-  const blocks: TranscriptBlock[] = [];
+  const blocks: TranscriptBlock[] = options?.includeHeader ? [{ kind: "header", key: "__pace-header__" }] : [];
   let pendingActivities: TranscriptLine[] = [];
   const seenSystemKeys = new Set<string>();
   let lastSystemText: string | undefined;
 
   const flushActivities = () => {
     if (!pendingActivities.length) return;
-    blocks.push(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.outputsExpanded));
+    blocks.push(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups));
     pendingActivities = [];
   };
 
@@ -292,9 +319,16 @@ function handoffSummaryText(text: string): string {
   }
 }
 
+function sanitizeForMeasure(text: string): string {
+  return stripVTControlCharacters(text)
+    .replace(/\r\n?/g, "\n")
+    .replace(/\t/g, "  ")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
 function wrapCount(text: string, width: number): number {
   if (!text) return 1;
-  return wrapDisplayText(trimBlankLines(text).replace(/\t/g, "  "), Math.max(1, width), { allowOverflow: true }).length || 1;
+  return wrapDisplayText(sanitizeForMeasure(trimBlankLines(text)), Math.max(1, width), { allowOverflow: true }).length || 1;
 }
 
 function estimateActivityItemRows(
@@ -336,6 +370,9 @@ export function measureTranscriptBlock(
     expandedActionKeys?: ReadonlySet<string>;
   } = {},
 ): number {
+  if (block.kind === "header") {
+    return (width >= 42 ? 6 : width >= 24 ? 2 : 1) + 1;
+  }
   const expanded = Boolean(options.outputsExpanded || options.detailsExpanded);
   const livePreview = Boolean(options.livePreview);
   if (block.kind === "activity-group") {
@@ -377,7 +414,12 @@ export function measureTranscriptBlock(
   if (line.role === "error") return space + wrapCount(line.text, Math.max(1, width - 8));
   if (line.role === "artifact") return space + 1;
   if (line.role === "verify-actions") return space + wrapCount(line.text, Math.max(10, width - 16));
-  if (line.role === "meta") return space + wrapCount(line.text, Math.max(1, width - 1));
+  if (line.role === "meta") {
+    const itemExpanded = expanded || !!options.expandedActionKeys?.has(block.key);
+    const baseRows = wrapCount(line.text, Math.max(1, width - 1));
+    const detailRows = itemExpanded && line.detail ? wrapCount(line.detail, Math.max(10, width - 4)) : 0;
+    return space + baseRows + detailRows;
+  }
   return space + wrapCount(line.text, Math.max(1, width));
 }
 
@@ -476,7 +518,7 @@ export function searchTranscriptBlocks(blocks: readonly TranscriptBlock[], query
   for (const block of blocks) {
     if (block.kind === "entry") {
       if (formatAcpContentSummary(block.line).toLowerCase().includes(needle)) matches.push(block.key);
-    } else {
+    } else if (block.kind === "activity-group") {
       const matched = block.items.some(item =>
         item.line.text.toLowerCase().includes(needle) ||
         (item.line.activity?.detail?.toLowerCase().includes(needle) ?? false),

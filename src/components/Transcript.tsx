@@ -17,7 +17,8 @@ import {
   type TranscriptBlock,
   type TranscriptLine,
 } from "../ui/features/transcript-projection.js";
-export { Header, letterGradients } from "./Header.js";
+import { Header, HeaderLogo, letterGradients } from "./Header.js";
+export { Header, letterGradients };
 
 export type Line = TranscriptLine;
 
@@ -44,28 +45,52 @@ const activityColors = {
   plan: "accent",
 } as const;
 
-function DiffDetail({ detail, livePreview }: { detail: string; livePreview: boolean }) {
+function sanitizeDetailText(text: string): string {
+  return stripVTControlCharacters(text)
+    .replace(/\r\n?/g, "\n")
+    .replace(/\t/g, "  ")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
+function wrapPreservingIndent(line: string, width: number): string[] {
+  if (!line) return [" "];
+  const safeWidth = Math.max(1, width);
+  const leading = line.match(/^ +/)?.[0] ?? "";
+  if (!leading || leading.length >= safeWidth) {
+    const wrapped = wrapDisplayText(line, safeWidth, { allowOverflow: true });
+    return wrapped.length ? wrapped : [" "];
+  }
+  const rest = line.slice(leading.length);
+  if (!rest) return [leading];
+  const wrapped = wrapDisplayText(rest, Math.max(1, safeWidth - leading.length), { allowOverflow: true });
+  return wrapped.length ? wrapped.map((part, idx) => (idx === 0 ? leading + part : part)) : [leading];
+}
+
+function DiffDetail({ detail, width, livePreview }: { detail: string; width: number; livePreview: boolean }) {
   const theme = useTheme();
-  const rows = parseDiffRows(detail);
+  const rows = parseDiffRows(sanitizeDetailText(detail));
   // Older saved activities may contain bare +/- lines without hunk headers.
   const bare = !rows.some(row => row.kind === "hunk");
+  const innerWidth = Math.max(10, width - 4);
+  const visibleRows = livePreview ? rows.slice(-2) : rows;
   return (
     <Box flexDirection="column">
-      {(livePreview ? rows.slice(-2) : rows).map((row, index) => (
-        <Text
-          key={index}
-          color={
-            row.kind === "addition" || (bare && row.text.startsWith("+") && !row.text.startsWith("+++"))
-              ? theme.success
-              : row.kind === "deletion" || (bare && row.text.startsWith("-") && !row.text.startsWith("---"))
-                ? theme.error
-                : theme.muted
-          }
-          wrap={livePreview ? "truncate" : "wrap"}
-        >
-          {row.text || " "}
-        </Text>
-      ))}
+      {visibleRows.map((row, index) => {
+        const color =
+          row.kind === "addition" || (bare && row.text.startsWith("+") && !row.text.startsWith("+++"))
+            ? theme.success
+            : row.kind === "deletion" || (bare && row.text.startsWith("-") && !row.text.startsWith("---"))
+              ? theme.error
+              : theme.muted;
+        const textLines = livePreview
+          ? [row.text || " "]
+          : wrapPreservingIndent(row.text, innerWidth);
+        return (
+          <Text key={index} color={color} wrap={livePreview ? "truncate" : undefined}>
+            {textLines.join("\n") || " "}
+          </Text>
+        );
+      })}
     </Box>
   );
 }
@@ -73,10 +98,13 @@ function DiffDetail({ detail, livePreview }: { detail: string; livePreview: bool
 function ShellOutput({ line, width, preview, tick }: { line: Line; width: number; preview: boolean; tick: number }) {
   const theme = useTheme();
   const activity = line.activity!;
-  const plainText = (text: string) =>
-    stripVTControlCharacters(text).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+  const plainText = (text: string) => sanitizeDetailText(text);
   const output = plainText(activity.detail ?? "Waiting for output…").split("\n");
   const hidden = preview ? Math.max(0, output.length - 6) : 0;
+  const innerWidth = Math.max(10, width - 2);
+  const renderedOutput = preview
+    ? output.slice(hidden).join("\n")
+    : output.slice(hidden).flatMap(row => wrapPreservingIndent(row, innerWidth)).join("\n");
   return (
     <Box flexDirection="column" width={width}>
       <Text color={activity.outcome === "failure" ? theme.error : theme.primary} bold wrap={preview ? "truncate" : "wrap"}>
@@ -85,7 +113,7 @@ function ShellOutput({ line, width, preview, tick }: { line: Line; width: number
       </Text>
       {hidden ? <Text color={theme.muted}>[{hidden} earlier lines · Ctrl+O shows retained output]</Text> : null}
       <Box paddingLeft={2} flexDirection="column">
-        <Text wrap={preview ? "truncate" : "wrap"}>{output.slice(hidden).join("\n")}</Text>
+        <Text wrap={preview ? "truncate" : undefined}>{renderedOutput || " "}</Text>
       </Box>
       {!activity.completed ? <Text color={theme.muted}>Ctrl+C stops Bash</Text> : null}
     </Box>
@@ -156,12 +184,19 @@ function ActivityItemRow({
           width={width ? Math.max(10, width - 2) : undefined}
         >
           {activity.category === "files" ? (
-            <DiffDetail detail={activity.detail} livePreview={preview} />
-          ) : (
-            <Text color={theme.dim} wrap={preview ? "truncate" : "wrap"}>
-              {preview ? activity.detail.slice(-500).split("\n").slice(-2).join("\n") : activity.detail}
-            </Text>
-          )}
+            <DiffDetail detail={activity.detail} width={width} livePreview={preview} />
+          ) : (() => {
+            const safeDetail = sanitizeDetailText(activity.detail);
+            const detailWidth = Math.max(10, width - 4);
+            const wrapped = preview
+              ? safeDetail.slice(-500).split("\n").slice(-2)
+              : safeDetail.split("\n").flatMap(row => wrapPreservingIndent(row, detailWidth));
+            return (
+              <Text color={theme.dim} wrap={preview ? "truncate" : undefined}>
+                {wrapped.join("\n") || " "}
+              </Text>
+            );
+          })()}
         </Box>
       ) : null}
     </Box>
@@ -322,8 +357,26 @@ function EntryRow({
       ) : line.role === "divider" ? (
         <ThemedRule width={dividerLength} />
       ) : line.role === "meta" ? (
-        <Box marginLeft={1} width={Math.max(1, width - 1)}>
-          <WrappedText text={line.text} width={Math.max(1, width - 1)} color={theme.dim} />
+        <Box flexDirection="column" marginLeft={1} width={Math.max(1, width - 1)}>
+          <Text color={theme.dim} wrap="wrap">
+            {sanitizeDetailText(trimBlankLines(line.text))}
+            {line.detail ? (expanded ? " ▾" : " ▸") : ""}
+          </Text>
+          {expanded && line.detail ? (
+            <Box
+              marginLeft={1}
+              paddingLeft={1}
+              borderLeft
+              borderStyle="single"
+              borderTop={false}
+              borderRight={false}
+              borderBottom={false}
+              borderColor={theme.border}
+              width={Math.max(10, width - 3)}
+            >
+              <WrappedText text={line.detail} width={Math.max(10, width - 5)} color={theme.dim} />
+            </Box>
+          ) : null}
         </Box>
       ) : line.role === "artifact" ? (
         <Box gap={1} width={width}>
@@ -424,7 +477,11 @@ export function TranscriptBlocksView({
   return (
     <Box flexDirection="column" width={width}>
       {blocks.map(block =>
-        block.kind === "activity-group" ? (
+        block.kind === "header" ? (
+          <Box key={block.key} flexDirection="column" marginBottom={1}>
+            <HeaderLogo width={width} />
+          </Box>
+        ) : block.kind === "activity-group" ? (
           <ActivityGroupView
             key={block.key}
             group={block}
@@ -484,7 +541,8 @@ export function Transcript({
 }
 
 function WrappedText({ text, width, color }: { text: string; width: number; color?: string }) {
-  const lines = wrapDisplayText(trimBlankLines(text).replace(/\t/g, "  "), Math.max(1, width), { allowOverflow: true });
+  const safe = sanitizeDetailText(trimBlankLines(text));
+  const lines = wrapDisplayText(safe, Math.max(1, width), { allowOverflow: true });
   return <Text color={color}>{lines.join("\n") || " "}</Text>;
 }
 

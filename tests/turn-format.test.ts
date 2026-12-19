@@ -1,19 +1,26 @@
 import { expect, it } from "vitest";
 import React from "react";
 import { renderToString } from "ink";
-import { formatLiveUsage, formatTurnFooter, formatUsageLimits } from "../src/components/turn-format.js";
+import { formatLiveUsage, formatTurnFooter, formatTurnFooterDetails, formatUsageLimits } from "../src/components/turn-format.js";
 import { UsageBar } from "../src/components/UsageBar.js";
 import { parseAgyUsage, parseUsageLimits, usageWarnings } from "../src/integrations/usage.js";
 
-it("shows a compact two-line turn footer with the routing source", () => {
+it("shows a compact turn summary with model, elapsed time and total tokens, moving details into expandable lines", () => {
   expect(formatTurnFooter(
     { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "medium" },
     "Selected by Vex",
     { input_tokens: 15878, cached_input_tokens: 11904, cache_write_input_tokens: 0, output_tokens: 27, reasoning_output_tokens: 11 },
     1200,
-  )).toBe("Completed · Codex/Sol 6 Medium · 1.2s · 15.9k input tokens · 27 output tokens\nCache: 11.9k hit, 0 write · Route: auto → Codex/Sol 6 Medium");
+  )).toBe("Codex/Sol 6 Medium · 1.2s · 15.9k tokens");
+  expect(formatTurnFooterDetails(
+    { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "medium" },
+    "Selected by Vex",
+    { input_tokens: 15878, cached_input_tokens: 11904, cache_write_input_tokens: 0, output_tokens: 27, reasoning_output_tokens: 11 },
+  )).toBe("Usage: 15.9k in · 27 out · 11 reasoning\nCache: 11.9k hit, 0 write\nRoute: auto → Codex/Sol 6 Medium (Selected by Vex)");
   expect(formatTurnFooter({ agent: "codex", backend: "acp", model: "gpt-6-luna", effort: "low" }, "Policy fallback after Vex abstained or was uncertain"))
-    .toBe("Completed · Codex/Luna 6 Low\nRoute: auto (policy) → Codex/Luna 6 Low");
+    .toBe("Codex/Luna 6 Low");
+  expect(formatTurnFooterDetails({ agent: "codex", backend: "acp", model: "gpt-6-luna", effort: "low" }, "Policy fallback after Vex abstained or was uncertain"))
+    .toBe("Route: auto (policy) → Codex/Luna 6 Low (Policy fallback after Vex abstained or was uncertain)");
 });
 
 it("formats observed in-turn usage with the active stage price", () => {

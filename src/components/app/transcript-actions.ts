@@ -10,7 +10,7 @@ import { updateProcesses, type RunningProcess } from "../../ui/features/live-tas
 import { settleTurnActivities, type Line } from "../Transcript.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 
-export type AddLineOptions = Pick<Line, "sourceId" | "streaming" | "content"> & {
+export type AddLineOptions = Pick<Line, "sourceId" | "streaming" | "content" | "detail"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;
   dedupeKey?: string;
@@ -52,9 +52,13 @@ export function createTranscriptActions({
     const old = sessionLines.current.get(sessionId) ?? [];
     const index = options?.sourceId ? old.findIndex(line => line.sourceId === options.sourceId) : -1;
     const noticeProps = options?.dedupeKey ? { noticeKey: options.dedupeKey } : {};
+    const prevRole = old.at(-1)?.role;
+    const spaceBefore =
+      (role === "you" && old.length > 0) ||
+      ((role === "codex" || role === "error") && (prevRole === "you" || prevRole === "activity" || prevRole === "system"));
     const updated: Line[] = index >= 0 ? old.map((line, at) => at === index ? { ...line, text, ...options, ...noticeProps } : line) : [...old, {
       id: nextId.current++, role, text,
-      spaceBefore: role === "you" && old.length > 0,
+      spaceBefore,
       ...options,
       ...noticeProps,
     }];
@@ -85,7 +89,7 @@ export function createTranscriptActions({
     } };
     const index = old.findIndex(line => line.sourceId === sourceId);
     const updated: Line[] = index < 0
-      ? [...old, { id: nextId.current++, role: "activity", sourceId, spaceBefore: false, ...update }]
+      ? [...old, { id: nextId.current++, role: "activity", sourceId, spaceBefore: old.at(-1)?.role === "you", ...update }]
       : old.map((line, at) => at === index ? { ...line, ...update } : line);
     sessionLines.current.set(sessionId, updated);
     if (activeSessionId.current === sessionId) setLines(updated);

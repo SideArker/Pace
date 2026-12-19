@@ -1,7 +1,8 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { contextPercent, measuredContext } from "../core/context.js";
-import type { ApprovalMode, Session } from "../shared/types.js";
+import { modelLabel } from "../shared/agents.js";
+import type { ApprovalMode, ManualWorkflow, Route, Session } from "../shared/types.js";
 import { useTheme } from "../shared/colors.js";
 import { keybindingLabel } from "../ui/input/index.js";
 import { ThemedRule } from "./ThemedRule.js";
@@ -14,7 +15,60 @@ export function contextLabel(session: Session | undefined): string {
   return `${gauge} Context ${percent === undefined ? "?" : `${percent}%`}`;
 }
 
-export function ComposerFrame({ children, width, session, shellMode, shellCwd, approvalMode = "request-approval", memoryEnabled = false, memoryUnavailable = false, compact = false, editingQueueLabel }: {
+export function routingModeLabel(
+  session: Pick<Session, "routingMode" | "route" | "manualWorkflow"> | undefined,
+  shellMode = false,
+): string {
+  if (shellMode) return "Bash";
+  if (session?.routingMode !== "manual") return "Auto";
+  const wfFinal = session.manualWorkflow?.routes?.final;
+  if (wfFinal === "vex" || (wfFinal && typeof wfFinal === "object" && wfFinal.selection === "vex")) {
+    return "Auto";
+  }
+  const route = wfFinal && typeof wfFinal === "object" ? wfFinal : session.route;
+  return modelLabel(route);
+}
+
+export function composerStatusHint({
+  width,
+  shellMode,
+  shellCwd,
+  projectPath,
+  isPlanning,
+  transcriptFocused,
+  transcriptScrolled,
+}: {
+  width: number;
+  shellMode: boolean;
+  shellCwd?: string;
+  projectPath?: string;
+  isPlanning: boolean;
+  transcriptFocused?: boolean;
+  transcriptScrolled?: boolean;
+}): string {
+  const helpHint = `${keybindingLabel("help.toggle")} Help`;
+  if (transcriptFocused) return width >= 72 ? `↑↓ Select · Enter Toggle · Esc Back · ${helpHint}` : `Esc Back · ${helpHint}`;
+  if (transcriptScrolled) return width >= 64 ? `↑ Scrolled · End Latest · ${helpHint}` : `↑ Scrolled · ${helpHint}`;
+  if (shellMode) return `cwd: ${shellCwd ?? projectPath ?? ""} · ${helpHint}`;
+  if (isPlanning && width >= 68) return `/execute · /verify · ${helpHint}`;
+  return helpHint;
+}
+
+export function ComposerFrame({
+  children,
+  width,
+  session,
+  shellMode,
+  shellCwd,
+  approvalMode = "request-approval",
+  memoryEnabled = false,
+  memoryUnavailable = false,
+  compact = false,
+  editingQueueLabel,
+  transcriptFocused = false,
+  transcriptScrolled = false,
+  routingOverride,
+}: {
   children: React.ReactNode;
   width: number;
   session?: Session;
@@ -25,23 +79,26 @@ export function ComposerFrame({ children, width, session, shellMode, shellCwd, a
   memoryUnavailable?: boolean;
   compact?: boolean;
   editingQueueLabel?: string;
+  transcriptFocused?: boolean;
+  transcriptScrolled?: boolean;
+  routingOverride?: { routingMode: Session["routingMode"]; route: Route; manualWorkflow?: ManualWorkflow };
 }) {
   const theme = useTheme(session?.kind);
   const isPlanning = session?.kind === "planning";
   const ruleWidth = Math.max(1, width - 4);
-  const mode = shellMode ? "bash" : session?.routingMode === "manual" ? "manual" : "auto";
+  const mode = routingModeLabel(routingOverride ?? session, shellMode);
   const approval = approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval";
   const layout = terminalLayout(width);
-  const wide = layout.wideComposer;
-  const hints = (
-    <Box flexDirection={wide ? "row" : "column"} justifyContent={wide ? "space-between" : "flex-start"} width={wide ? undefined : "100%"} flexGrow={wide ? 1 : 0} flexShrink={1}>
-      <Text color={isPlanning ? theme.accent : theme.dim} wrap="truncate">
-        {shellMode ? `cwd: ${shellCwd ?? session?.projectPath ?? ""}` : layout.narrow ? (isPlanning ? `/execute · /verify · Alt+P · ${keybindingLabel("help.toggle")}` : `/ commands · ← review · ${keybindingLabel("help.toggle")} help`) : isPlanning ? "/execute to run plan · /verify to review · Shift+Enter newline" : "/ for commands · ← at start: review · Shift+Enter newline"}
-      </Text>
-      {width >= 72 ? <Text color={theme.dim} wrap="truncate">{isPlanning ? (width >= 96 || !wide ? `Alt+P/Ctrl+P toggle plan · ${keybindingLabel("help.toggle")} help` : "Alt+P/Ctrl+P toggle plan") : (width >= 96 || !wide ? `! for shell · ${keybindingLabel("help.toggle")} help` : "! for shell")}</Text> : null}
-    </Box>
-  );
-  const metaPrefix = `${isPlanning ? "◈ PLANNING · " : ""}${contextLabel(session)} · ${mode}`;
+  const metaPrefix = `${isPlanning ? "◈ PLANNING · " : ""}${mode} · ${contextLabel(session)}`;
+  const rightHint = composerStatusHint({
+    width,
+    shellMode,
+    shellCwd,
+    projectPath: session?.projectPath,
+    isPlanning,
+    transcriptFocused,
+    transcriptScrolled,
+  });
   return (
     <Box flexDirection="column" width="100%" marginTop={compact ? 0 : 1} flexShrink={0}>
       <ThemedRule width={ruleWidth} />
@@ -53,15 +110,31 @@ export function ComposerFrame({ children, width, session, shellMode, shellCwd, a
             <Text color={theme.muted} wrap="truncate">{`${isPlanning ? "◈ PLAN · " : ""}${mode} · `}</Text>
             <Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"} wrap="truncate">{approval}</Text>
           </Box>
-          <Box flexShrink={0}><Text color={theme.dim}>{`${keybindingLabel("help.toggle")} help`}</Text></Box>
+          <Box flexShrink={0}><Text color={theme.dim}>{`${keybindingLabel("help.toggle")} Help`}</Text></Box>
         </Box>
       ) : (
         <>
           <ThemedRule width={ruleWidth} />
-          <Box flexDirection={wide ? "row" : "column"} justifyContent="space-between" gap={wide ? 2 : 0} width="100%">
-            {hints}
-            {layout.narrow ? <Box flexDirection="column"><Text color={theme.muted} wrap="truncate">{metaPrefix}</Text><Box><Text color={theme.muted}>{"Approval: "}</Text><Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"}>{approval}</Text></Box></Box>
-              : <Box flexShrink={0}><Text color={theme.muted} wrap="truncate">{`${metaPrefix} · `}</Text><Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"} wrap="truncate">{approval}</Text></Box>}
+          <Box flexDirection={layout.narrow ? "column" : "row"} justifyContent="space-between" gap={layout.narrow ? 0 : 2} width="100%">
+            {layout.narrow ? (
+              <>
+                <Text color={theme.muted} wrap="truncate">{metaPrefix}</Text>
+                <Box justifyContent="space-between" width="100%" gap={1}>
+                  <Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"} wrap="truncate">{approval}</Text>
+                  <Text color={theme.dim} wrap="truncate">{rightHint}</Text>
+                </Box>
+              </>
+            ) : (
+              <>
+                <Box flexShrink={1}>
+                  <Text color={theme.muted} wrap="truncate">{`${metaPrefix} · `}</Text>
+                  <Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"} wrap="truncate">{approval}</Text>
+                </Box>
+                <Box flexShrink={0}>
+                  <Text color={isPlanning || transcriptFocused ? theme.accent : transcriptScrolled ? theme.warning : theme.dim} wrap="truncate">{rightHint}</Text>
+                </Box>
+              </>
+            )}
           </Box>
           {memoryEnabled ? <Text color={memoryUnavailable ? theme.warning : theme.secondary} wrap="truncate">Memory Enabled{memoryUnavailable ? ' · connection/configuration unavailable' : ''}</Text> : null}
         </>

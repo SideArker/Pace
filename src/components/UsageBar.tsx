@@ -13,13 +13,70 @@ import {
 
 export function usageBarMaxBars(width?: number, height?: number, configuredMax = DEFAULT_USAGE_MAX_BARS): number {
   void width;
-  if (height !== undefined && height < 6) {
-    return 1;
+  if (height === undefined) return configuredMax;
+  if (height < 6) return 1;
+  // Border (2) + 1 group heading (1) + optional footer (1) leaves (height - 4) bar rows.
+  return Math.max(1, Math.min(configuredMax, height - 4));
+}
+
+function estimateUsageBlocksRows(blocks: readonly GroupBlock[], includeFooter: boolean, innerBudget?: number): number {
+  const contentRows = blocks.reduce(
+    (sum, block) => sum + (block.kind === "bars" ? 1 + block.bars.length : 2),
+    0,
+  );
+  const footerRows = includeFooter && (innerBudget === undefined || innerBudget >= 3) ? 1 : 0;
+  return 2 + contentRows + footerRows;
+}
+
+export function resolveUsageLayout(
+  readings: readonly AgentUsage[],
+  options?: {
+    width?: number;
+    height?: number;
+    display?: UsageDisplayConfig;
+    activeRoute?: Pick<Route, "agent" | "model">;
+  },
+) {
+  const display = options?.display;
+  const activeRoute = options?.activeRoute;
+  const height = options?.height;
+  const isPinned = display?.mode === "pinned" && !!display.pinned?.length;
+  const configuredMax = isPinned
+    ? Math.max(1, display!.pinned!.length)
+    : (display?.maxBars ?? DEFAULT_USAGE_MAX_BARS);
+
+  const probe = selectUsageBars(readings, { display, activeRoute, maxBars: configuredMax });
+  const maxCandidate = Math.max(1, Math.min(configuredMax, probe.bars.length || configuredMax));
+
+  if (height === undefined) {
+    const blocks = buildGroupBlocks(readings, probe.bars);
+    return {
+      selected: probe,
+      blocks,
+      estimatedRows: estimateUsageBlocksRows(blocks, probe.hiddenCount > 0) + (readings.length === 0 ? 1 : 0),
+    };
   }
-  if (height !== undefined && height < 22) {
-    return Math.min(configuredMax, 2);
+
+  const innerBudget = Math.max(1, height - 2);
+  let chosen = selectUsageBars(readings, { display, activeRoute, maxBars: 1 });
+  let chosenBlocks = buildGroupBlocks(readings, chosen.bars);
+
+  for (let k = maxCandidate; k >= 1; k--) {
+    const candidate = k === maxCandidate ? probe : selectUsageBars(readings, { display, activeRoute, maxBars: k });
+    const candidateBlocks = buildGroupBlocks(readings, candidate.bars);
+    const totalRows = estimateUsageBlocksRows(candidateBlocks, candidate.hiddenCount > 0, innerBudget) + (readings.length === 0 ? 1 : 0);
+    if (totalRows <= height) {
+      chosen = candidate;
+      chosenBlocks = candidateBlocks;
+      break;
+    }
   }
-  return configuredMax;
+
+  return {
+    selected: chosen,
+    blocks: chosenBlocks,
+    estimatedRows: Math.min(height, estimateUsageBlocksRows(chosenBlocks, chosen.hiddenCount > 0, innerBudget) + (readings.length === 0 ? 1 : 0)),
+  };
 }
 
 type MeterMetrics = {
@@ -190,25 +247,25 @@ export function UsageBar({
   if (display?.mode === "off") return null;
 
   const readings: AgentUsage[] = providers ?? [{ agent: "codex", limits, error }];
-  const maxBars = usageBarMaxBars(width, height, display?.maxBars ?? DEFAULT_USAGE_MAX_BARS);
-  const selected = selectUsageBars(readings, { display, activeRoute, maxBars });
-  const blocks = buildGroupBlocks(readings, selected.bars);
+  const { selected, blocks } = resolveUsageLayout(readings, { width, height, display, activeRoute });
   const innerWidth = Math.max(16, (width ?? 80) - 4);
   const metrics = computeMeterMetrics(selected.bars, innerWidth);
-  const maxContentRows = height !== undefined && height < 10 ? Math.max(1, height - 2) : undefined;
+  const maxContentRows = height !== undefined ? Math.max(1, height - 2) : undefined;
   const boundedBlocks: GroupBlock[] = [];
   if (maxContentRows !== undefined) {
     let used = 0;
+    const footerReserve = selected.hiddenCount > 0 && maxContentRows >= 3 ? 1 : 0;
+    const contentBudget = Math.max(1, maxContentRows - footerReserve);
     for (const block of blocks) {
-      if (used >= maxContentRows) break;
+      if (used >= contentBudget) break;
       if (block.kind === "bars") {
-        const room = maxContentRows - used;
+        const room = contentBudget - used;
         if (room < 2 && boundedBlocks.length > 0) break;
         const bars = block.bars.slice(0, Math.max(1, room - 1));
         boundedBlocks.push({ ...block, bars });
         used += 1 + bars.length;
       } else {
-        if (maxContentRows - used < 2 && boundedBlocks.length > 0) break;
+        if (contentBudget - used < 2 && boundedBlocks.length > 0) break;
         boundedBlocks.push(block);
         used += 2;
       }
@@ -216,17 +273,18 @@ export function UsageBar({
   } else {
     boundedBlocks.push(...blocks);
   }
-  const hiddenByHeight = maxContentRows !== undefined && boundedBlocks.length < blocks.length;
+  const shownBars = boundedBlocks.reduce((sum, block) => sum + (block.kind === "bars" ? block.bars.length : 0), 0);
+  const hiddenByHeight = maxContentRows !== undefined && (boundedBlocks.length < blocks.length || shownBars < selected.bars.length);
 
   const footerText = selected.hiddenCount > 0 || hiddenByHeight
     ? innerWidth < 38
-      ? `${selected.bars.length}/${selected.allBars.length} · /usage`
-      : `${selected.mode === "pinned" ? "Pinned" : "Smart"} · ${selected.bars.length}/${selected.allBars.length} shown · /usage`
+      ? `${shownBars}/${selected.allBars.length} · /usage`
+      : `${selected.mode === "pinned" ? "Pinned" : "Smart"} · ${shownBars}/${selected.allBars.length} shown · /usage`
     : undefined;
   const showFooter = !!footerText && (maxContentRows === undefined || maxContentRows >= 3);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.focus : theme.border} paddingX={1} width={width} marginTop={marginTop}>
+    <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.focus : theme.border} paddingX={1} width={width} maxHeight={height} overflowY="hidden" marginTop={marginTop}>
       {boundedBlocks.map(block => (
         <GroupSection key={block.id} block={block} metrics={metrics} />
       ))}

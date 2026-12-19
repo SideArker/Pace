@@ -9,6 +9,7 @@ export function CommandMenu({
   args = {},
   selectedIndex,
   width,
+  maxHeight,
   skillNames,
   autoLaunchSkills = [],
 }: {
@@ -17,11 +18,16 @@ export function CommandMenu({
   args?: Record<string, string>;
   selectedIndex: number;
   width?: number;
+  maxHeight?: number;
   skillNames?: ReadonlySet<string> | readonly string[];
   autoLaunchSkills?: readonly string[];
 }) {
   const theme = useTheme();
-  const { start, end } = menuWindow(matches.length, selectedIndex);
+  const compactMode = maxHeight !== undefined && maxHeight < 14;
+  const maxVisible = maxHeight !== undefined
+    ? Math.max(1, Math.min(5, maxHeight - (compactMode ? 5 : 10)))
+    : 5;
+  const { start, end } = menuWindow(matches.length, selectedIndex, maxVisible);
   const skillSet = skillNames instanceof Set ? skillNames : new Set(skillNames ?? []);
   const isSkill = (cmd: string) =>
     (cmd.startsWith("/skills auto ") && (skillSet.has(`/${cmd.slice("/skills auto ".length)}`) || skillSet.has(cmd.slice("/skills auto ".length)))) ||
@@ -46,7 +52,7 @@ export function CommandMenu({
   const allVisibleAreSkills = visibleMatches.length > 0 && visibleMatches.every(isSkill);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} marginTop={1} width={width}>
+    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} marginTop={compactMode ? 0 : 1} width={width} maxHeight={maxHeight} overflowY="hidden">
       <Text color={allVisibleAreSkills ? theme.accent : theme.primary} bold>
         {allVisibleAreSkills ? "◈ Skills" : "◈ Commands"}
       </Text>
@@ -90,7 +96,7 @@ export function CommandMenu({
         );
       })}
       {matches.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {matches.length}</Text> : null}
-      {selectedMatch && selectedDescription ? (
+      {!compactMode && selectedMatch && selectedDescription ? (
         <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="single" borderColor={theme.border} width={width ? Math.max(20, width - 2) : undefined}>
           <Box gap={1}>
             <Text wrap="truncate">

@@ -87,7 +87,7 @@ describe("activity transcript", () => {
     const first = render();
     expect(first).toContain("• Thinking");
     expect(first).not.toContain("Ran:");
-    expect(first).toContain("✓ PS(rg -n foo src) ...");
+    expect(first).toContain("✓ Ran(rg -n foo src) ▸");
     expect(first).not.toContain("Output");
     expect(render(true)).toContain("✓ Thought");
   });
@@ -110,12 +110,12 @@ describe("activity transcript", () => {
       outputsExpanded: false, detailsExpanded: false, width: 80,
     }), { columns: 80 });
     expect(output.trim().split("\n")).toHaveLength(1);
-    expect(output).toContain("Bash(npm run dev");
+    expect(output).toContain("Running(npm run dev");
     expect(output).not.toContain("Running command");
   });
 
   it.each([
-    ['command', 'Running: Bash: npm test', 'Bash(npm test)'],
+    ['command', 'Running: Bash: npm test', 'Running(npm test)'],
     ['files', 'Edited src/main.ts', 'Edit(src/main.ts)'],
     ['search', 'Web search: Ink rendering', 'Search(Ink rendering)'],
     ['tool', 'Tool memory: in_progress', 'Tool(memory)'],
@@ -154,7 +154,7 @@ describe("activity transcript", () => {
     expect(output).toContain("Thought");
     expect(output).toContain("First clue");
     expect(output).toContain("Second clue");
-    expect(output).toContain("Bash(rg foo)");
+    expect(output).toContain("Ran(rg foo)");
     expect(output).toContain("After command");
     expect(output.match(/✓ Thought/g)).toHaveLength(2);
   });
@@ -189,7 +189,7 @@ describe("activity transcript", () => {
       ], outputsExpanded: false, detailsExpanded: false,
     }), { columns: 80 });
     expect(output).toContain("Thought for 2.3 seconds, 42 tokens");
-    expect(output).toContain("✖ Bash(false)");
+    expect(output).toContain("✖ Failed(false)");
     expect(output).toContain("✓ Edit(src/file.ts)");
   });
 

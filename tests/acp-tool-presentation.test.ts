@@ -10,6 +10,7 @@ import { recordPublicProgress } from '../src/core/public-transcript.js';
 import { createTranscriptActions } from '../src/components/app/transcript-actions.js';
 import { linesFromSession } from '../src/components/session-transcript.js';
 import { Transcript, type Line } from '../src/components/Transcript.js';
+import { projectTranscript } from '../src/ui/features/transcript-projection.js';
 import type { StageAttempt } from '../src/shared/types.js';
 
 it('renders ACP kinds consistently in live, saved public, and saved legacy activity history', async () => {
@@ -29,12 +30,25 @@ it('renders ACP kinds consistently in live, saved public, and saved legacy activ
       recordPublicProgress(session, attempt, event);
       transcript.activityFor(session.id, event);
     });
-    const render = (rows: Line[], expanded: boolean) => renderToString(React.createElement(Transcript, { lines: rows, outputsExpanded: expanded, detailsExpanded: expanded, width: 100 }), { columns: 100 });
+    const render = (rows: Line[], expanded: boolean, expandGroups = expanded) => {
+      const groupKeys = expandGroups
+        ? new Set(projectTranscript(rows).filter(block => block.kind === 'activity-group').map(block => block.key))
+        : undefined;
+      return renderToString(React.createElement(Transcript, {
+        lines: rows,
+        outputsExpanded: expanded,
+        detailsExpanded: expanded,
+        expandedGroupKeys: groupKeys,
+        width: 100,
+      }), { columns: 100 });
+    };
     const assertLabels = (rows: Line[]) => {
-      const collapsed = render(rows, false);
+      const collapsed = render(rows, false, false);
       expect(collapsed).toContain('+6 Actions · Expand');
-      const output = render(rows, true);
-      for (const label of ['Read', 'Edit', 'Delete', 'Move', 'Search', 'Execute', 'Think', 'Fetch', 'Switch mode', 'Tool']) expect(output).toContain(`${label}(File)`);
+      const outputOnly = render(rows, true, false);
+      expect(outputOnly).toContain('+6 Actions · Expand');
+      const output = render(rows, true, true);
+      for (const label of ['Read', 'Edit', 'Delete', 'Move', 'Search', 'Ran', 'Think', 'Fetch', 'Switch mode', 'Tool']) expect(output).toContain(`${label}(File)`);
       expect(rows.filter(row => row.activity?.toolKind === 'read')).toHaveLength(2);
     };
     assertLabels(lines);

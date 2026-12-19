@@ -62,16 +62,37 @@ export function displayCommand(command: string): string {
   return `${shell}: ${script || args.trim()}`;
 }
 
+export function truncateCommandPreview(command: string, maxLength = 28): string {
+  const clean = command.replace(/\s+/g, " ").trim();
+  const cap = Math.max(20, Math.min(30, maxLength));
+  if (clean.length <= cap) return clean;
+  const slice = clean.slice(0, cap + 1);
+  let cut = -1;
+  for (let i = Math.min(cap, slice.length - 1); i >= 20; i--) {
+    if (slice[i] === " ") {
+      cut = i;
+      break;
+    }
+  }
+  if (cut < 0) {
+    for (let i = Math.min(cap, slice.length - 1); i >= 20; i--) {
+      if ("/=-,:;".includes(slice[i]!)) {
+        cut = i;
+        break;
+      }
+    }
+  }
+  if (cut < 0) cut = cap;
+  return `${clean.slice(0, cut).trimEnd()}…`;
+}
+
 export function formatCommandStatus(title: string): string {
-  const match = /^(?:Running|Ran|Failed): ([\s\S]*?)(?: \(exit [^)]+\))?$/.exec(title);
-  const raw = match ? match[1]! : title;
+  const verbMatch = /^(Running|Ran|Failed): ([\s\S]*?)(?: \(exit [^)]+\))?$/.exec(title);
+  const label = verbMatch?.[1] ?? "Running";
+  const raw = verbMatch ? verbMatch[2]! : title;
   const shellMatch = /^(?:PS \(PowerShell\)|PS|Bash): ([\s\S]*)$/.exec(raw);
-  const isPs = /^(?:PS \(PowerShell\)|PS):/i.test(raw);
-  const body = (shellMatch ? shellMatch[1]! : raw).trim().replace(/\s+/g, " ");
-  const maxLen = 45;
-  const short = body.length > maxLen ? `${body.slice(0, maxLen).trimEnd()}…` : body;
-  const shellName = isPs ? "PS" : "Bash";
-  return `${shellName}(${short}) ...`;
+  const body = (shellMatch ? shellMatch[1]! : raw).trim();
+  return `${label}(${truncateCommandPreview(body)})`;
 }
 
 export function previewLines(value: string, limit = 10): string {

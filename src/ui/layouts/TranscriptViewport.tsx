@@ -2,6 +2,7 @@ import React, { useMemo } from "react";
 import { Box, Text } from "ink";
 import { useTheme } from "../theme/tokens.js";
 import { useFocusScope, useScopedInput } from "../input/index.js";
+import { HeaderLogo } from "../../components/Header.js";
 import { TranscriptBlocksView, type Line } from "../../components/Transcript.js";
 import {
   buildViewportSlice,
@@ -39,6 +40,7 @@ export function createTranscriptViewportState(): TranscriptViewportState {
 function collectExpandableTargets(blocks: readonly TranscriptBlock[]): string[] {
   const targets: string[] = [];
   for (const block of blocks) {
+    if (block.kind === "header") continue;
     if (block.kind === "activity-group") {
       for (const item of block.visibleItems) {
         if (item.line.activity?.detail) targets.push(item.key);
@@ -46,7 +48,7 @@ function collectExpandableTargets(blocks: readonly TranscriptBlock[]): string[] 
       if (block.hiddenCount > 0 || (block.expanded && block.items.length > 5)) {
         targets.push(block.key);
       }
-    } else if (block.line.role === "plan" || block.line.role === "handoff" || block.line.role === "debug") {
+    } else if (block.line.role === "plan" || block.line.role === "handoff" || block.line.role === "debug" || (block.line.role === "meta" && !!block.line.detail)) {
       targets.push(block.key);
     }
   }
@@ -65,6 +67,7 @@ export function TranscriptViewport({
   onStateChange,
   onReturnToComposer,
   emptyState,
+  showLogo = true,
 }: {
   lines: readonly Line[];
   width: number;
@@ -77,11 +80,12 @@ export function TranscriptViewport({
   onStateChange: (updater: (prev: TranscriptViewportState) => TranscriptViewportState) => void;
   onReturnToComposer: () => void;
   emptyState?: React.ReactNode;
+  showLogo?: boolean;
 }) {
   const theme = useTheme();
   const blocks = useMemo(
-    () => projectTranscript(lines, { expandedGroupKeys: state.expandedGroupKeys, outputsExpanded }),
-    [lines, state.expandedGroupKeys, outputsExpanded],
+    () => projectTranscript(lines, { expandedGroupKeys: state.expandedGroupKeys, outputsExpanded, includeHeader: showLogo }),
+    [lines, state.expandedGroupKeys, outputsExpanded, showLogo],
   );
   const searchMatches = useMemo(
     () => (state.searchOpen && state.searchQuery ? searchTranscriptBlocks(blocks, state.searchQuery) : []),
@@ -94,20 +98,7 @@ export function TranscriptViewport({
   const targets = useMemo(() => collectExpandableTargets(blocks), [blocks]);
 
   const showSearchBar = state.searchOpen;
-  const preliminarySlice = buildViewportSlice(
-    blocks,
-    width,
-    Math.max(1, height - (showSearchBar ? 1 : 0)),
-    {
-      autoFollow: state.autoFollow,
-      anchorBlockKey: state.anchorBlockKey,
-      anchorLineOffset: state.anchorLineOffset,
-    },
-    { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: state.expandedActionKeys },
-  );
-  const showFooterBar = !state.autoFollow || focused || preliminarySlice.totalRows > height;
-  const chromeRows = (showSearchBar ? 1 : 0) + (showFooterBar ? 1 : 0);
-  const bodyHeight = Math.max(1, height - chromeRows);
+  const bodyHeight = Math.max(1, height - (showSearchBar ? 1 : 0));
 
   const slice = useMemo(
     () => buildViewportSlice(
@@ -328,8 +319,15 @@ export function TranscriptViewport({
         </Box>
       ) : null}
       <Box flexDirection="column" width={width} height={bodyHeight} overflowY="hidden">
-        {!blocks.length && emptyState ? (
-          emptyState
+        {!lines.length && emptyState ? (
+          <Box flexDirection="column" width={width} flexShrink={0}>
+            {showLogo ? (
+              <Box flexDirection="column" marginBottom={1}>
+                <HeaderLogo width={width} />
+              </Box>
+            ) : null}
+            {emptyState}
+          </Box>
         ) : (
           <Box flexDirection="column" width={width} flexShrink={0} marginTop={-slice.anchorLineOffset}>
             <TranscriptBlocksView
@@ -340,30 +338,12 @@ export function TranscriptViewport({
               width={width}
               tick={tick}
               expandedActionKeys={state.expandedActionKeys}
-              focusedTargetKey={focused ? state.focusedTargetKey : undefined}
+              focusedTargetKey={focused ? (state.focusedTargetKey ?? targets.at(-1)) : undefined}
               highlightedBlockKeys={highlightedBlockKeys}
             />
           </Box>
         )}
       </Box>
-      {showFooterBar ? (
-        <Box width={width} justifyContent="space-between" flexShrink={0}>
-          <Text color={!state.autoFollow ? theme.warning : focused ? theme.focus : theme.dim} wrap="truncate">
-            {!state.autoFollow
-              ? `↑ Scrolled (${slice.endRow}/${slice.totalRows} rows)`
-              : focused
-                ? "Transcript focused"
-                : "Live"}
-          </Text>
-          <Text color={theme.muted} wrap="truncate">
-            {focused
-              ? "↑↓ Select · Enter Expand · PgUp/PgDn Scroll · End Latest · Esc Composer"
-              : !state.autoFollow
-                ? "PgUp/PgDn Scroll · F6 Focus · End Latest"
-                : "PgUp Scroll · Ctrl+F Find"}
-          </Text>
-        </Box>
-      ) : null}
     </Box>
   );
 }

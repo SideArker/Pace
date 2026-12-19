@@ -3,7 +3,8 @@ import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
 import type { Config, ManualWorkflow, Route, Session } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
-import { saveRoutingSelection } from "../../core/operations.js";
+import { manualSelection, saveRoutingSelection } from "../../core/operations.js";
+import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { EFFORTS, sameAgent, withModels } from "../../shared/config.js";
 import { currentVersionManifest, refreshVersionManifest } from "../../core/routing/pricing.js";
 import { validateCatalogEntry } from "../../shared/agent-catalog.js";
@@ -41,12 +42,13 @@ export type ModelRoutingOptions = {
   store: PaceStore;
   rememberSession: (session: Session) => void;
   add: (role: Line["role"], text: string) => void;
+  notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
   liveAuthBySession?: Record<string, { state: AgentAuthState; accounts: AuthAccount[] }>;
   connectionBySession?: Record<string, { state: AcpConnectionState; detail?: string }>;
 };
 
 export function useModelRouting({
-  config, setConfig, session, setSession, jobs, activeSessionId, store, rememberSession, add, liveAuthBySession, connectionBySession,
+  config, setConfig, session, setSession, jobs, activeSessionId, store, rememberSession, add, notify, liveAuthBySession, connectionBySession,
 }: ModelRoutingOptions) {
   const [agentSetups, setAgentSetups] = useState<AgentSetup[]>([]);
   const [availableModels, setAvailableModels] = useState<AvailableModel[]>([]);
@@ -239,12 +241,32 @@ export function useModelRouting({
       `${modelLabel(selectedModel)}: ${effort} ${present ? "disabled" : "enabled"}.`,
     );
   };
+  const showStatusNotice = (severity: TransientNotice["severity"], text: string, targetSessionId?: string) => {
+    if (notify) notify(severity, text, targetSessionId ?? session?.id);
+    else add("info", text);
+  };
+  const [pendingRoutePreview, setPendingRoutePreview] = useState<{ sessionId: string; routingMode: Session["routingMode"]; route: Route; manualWorkflow?: ManualWorkflow }>();
   const saveRouting = async (target: Session, selection: Route | ManualWorkflow | "auto") => {
     if (jobs.current.has(target.id)) throw new Error("Wait for the current turn to finish before changing routing.");
-    const updated = await saveRoutingSelection(store, target, selection, () => activeSessionId.current === target.id);
-    rememberSession(updated);
-    if (activeSessionId.current === updated.id) setSession(updated);
-    return updated;
+    const preview = selection === "auto"
+      ? { sessionId: target.id, routingMode: "auto" as const, route: target.route, manualWorkflow: undefined }
+      : (() => {
+          const applied = manualSelection(target, selection);
+          return { sessionId: target.id, routingMode: applied.routingMode, route: applied.route, manualWorkflow: applied.manualWorkflow };
+        })();
+    if (activeSessionId.current === target.id) setPendingRoutePreview(preview);
+    try {
+      const updated = await saveRoutingSelection(store, target, selection, () => activeSessionId.current === target.id);
+      rememberSession(updated);
+      if (activeSessionId.current === updated.id) {
+        setPendingRoutePreview(undefined);
+        setSession(updated);
+      }
+      return updated;
+    } catch (error) {
+      if (activeSessionId.current === target.id) setPendingRoutePreview(undefined);
+      throw error;
+    }
   };
   const selectManualRoute = async (target: Route | string) => {
     if (typeof target === "string") {
@@ -261,7 +283,7 @@ export function useModelRouting({
           await store.saveConfig(updated); setConfig(updated);
           await saveRouting(session, base);
           setModelMenu(undefined);
-          add("info", `Manual route: ${modelLabel(discovered)} using native defaults.`);
+          showStatusNotice("success", `Manual route: ${modelLabel(discovered)} using native defaults.`, session.id);
         } catch (error) { add("error", `Could not select model: ${String(error)}`); }
         return;
       }
@@ -277,11 +299,11 @@ export function useModelRouting({
             : model)
           : [...config.models, { ...discovered, efforts: discovered.efforts.includes(effort) ? discovered.efforts : [...discovered.efforts, effort], defaultEffort: discovered.defaultEffort ?? effort, enabled: true }];
         const updatedConfig = withModels(config, models);
+        setConfig(updatedConfig);
         await store.saveConfig(updatedConfig);
         await saveRouting(session, { ...base, effort });
-        setConfig(updatedConfig);
         setModelMenu(undefined);
-        add("info", `Manual route: ${modelLabel({ ...discovered, effort })}.`);
+        showStatusNotice("success", `Manual route: ${modelLabel({ ...discovered, effort })}.`, session.id);
       } catch (error) {
         add("error", `Could not select model: ${String(error)}`);
       }
@@ -297,7 +319,7 @@ export function useModelRouting({
     }
     try {
       await saveRouting(session, route);
-      add("info", `Manual routing enabled: ${modelLabel(route)}.`);
+      showStatusNotice("success", `Manual routing enabled: ${modelLabel(route)}.`, session.id);
     } catch (error) {
       add("error", `Could not save manual route: ${String(error)}`);
     }
@@ -319,7 +341,7 @@ export function useModelRouting({
     try {
       await saveRouting(session, { shape, routes });
       setManualMenu(false);
-      add("info", `Manual ${shape} workflow saved. Send the task as your next message.`);
+      showStatusNotice("success", `Manual ${shape} workflow saved. Send the task as your next message.`, session.id);
     } catch (error) { add("error", `Could not save workflow: ${String(error)}`); }
   };
   const finishManualStage = async (selection: Route | "vex") => {
@@ -339,7 +361,7 @@ export function useModelRouting({
         if (!session) return;
         void saveRouting(session, "auto").then(() => {
           setManualMenu(false);
-          add("info", "Workflow choice delegated to Vex.");
+          showStatusNotice("success", "Workflow choice delegated to Vex.", session.id);
         }).catch(error => add("error", `Could not save routing mode: ${String(error)}`));
         return;
       }
@@ -370,6 +392,6 @@ export function useModelRouting({
     agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
     setWorkflowOnly, manualWizard, setManualWizard, menuModel, setMenuModel, menuIndex, setMenuIndex,
     menuModels, menuEfforts, refreshModelCatalog, toggleModel, toggleEffort, saveRouting, selectManualRoute,
-    enabledModels, manualRoutes, availableWorkflows, manualStage, manualOptions, saveWorkflow, selectManualOption,
+    enabledModels, manualRoutes, availableWorkflows, manualStage, manualOptions, saveWorkflow, selectManualOption, pendingRoutePreview,
   };
 }
