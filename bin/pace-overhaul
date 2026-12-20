@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+production_home="$(realpath -m -- "${HOME:?}/.pace")"
+development_home="$(realpath -m -- "${PACE_OVERHAUL_HOME:-${HOME}/.pace-overhaul}")"
+
+if [[ "$development_home" == "$production_home" || "$development_home" == "$production_home/"* || "$production_home" == "$development_home/"* ]]; then
+  printf '%s\n' 'Refusing to use production Pace storage as the pace-overhaul PACE_HOME.' >&2
+  exit 2
+fi
+
+export PACE_HOME="$development_home"
+node "$repo_dir/dist/entrypoints/import-history.js" "$production_home"
+exec node "$repo_dir/dist/entrypoints/cli.js" "$@"

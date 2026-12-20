@@ -125,6 +125,33 @@ export class PaceStore {
   async saveConfig(config: Config): Promise<void> {
     await atomicJson(this.configPath, parseConfig(config));
   }
+  /** Import one historical snapshot without replacing any existing development conversation. */
+  async importSnapshot(
+    snapshot: Session,
+    prepare?: (snapshot: Session) => Promise<{ snapshot: Session; rollback?: () => Promise<void> }>,
+  ): Promise<boolean> {
+    if (snapshot.metadataOnly) throw new Error("Cannot import picker metadata as a conversation");
+    return this.serial(snapshot, async () => {
+      if (await this.readSaved(snapshot)) return false;
+      let rollback: (() => Promise<void>) | undefined;
+      try {
+        const prepared = prepare ? await prepare(structuredClone(snapshot)) : { snapshot };
+        rollback = prepared.rollback;
+        if (prepared.snapshot.id !== snapshot.id || normalizeProject(prepared.snapshot.projectPath) !== normalizeProject(snapshot.projectPath))
+          throw new Error("An imported conversation must preserve its ID and project");
+        const candidate = { ...prepared.snapshot, revision: 1 };
+        const persisted = parseSession(publicSnapshot(candidate, JSON.parse(JSON.stringify(candidate))), normalizeProject(candidate.projectPath));
+        if (!persisted) throw new Error("Cannot import invalid Pace conversation history");
+        await atomicJson(this.key(persisted), persisted);
+        await this.cacheMetadata(persisted).catch(() => {});
+        this.track(persisted);
+        return true;
+      } catch (error) {
+        await rollback?.().catch(() => {});
+        throw error;
+      }
+    });
+  }
   async load(project: string, sessionId: string): Promise<Session | undefined> {
     const path = this.key({ projectPath: project, id: sessionId });
     let session: Session | undefined;
