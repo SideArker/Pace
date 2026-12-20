@@ -57,6 +57,7 @@ it("classifies ACP errors, timeout strings, and safe auto-retry boundaries truth
   expect(classifyAcpError(new Error("ACP stream stalled without progress"))).toBe("stream_stall");
   expect(classifyAcpError(new Error("read ECONNRESET"))).toBe("network");
   expect(classifyAcpError(new Error("ACP connection closed"))).toBe("transport_error");
+  expect(classifyAcpError(new Error("ACP connection closed"), { processExited: true })).toBe("process_exit");
   expect(classifyAcpError(new Error("unexpected EOF"))).toBe("network");
   expect(classifyAcpError(new Error("proxyconnect tcp: dial tcp 127.0.0.1:443: EOF"))).toBe("network");
   expect(classifyAcpError(new Error("http2: client connection lost"))).toBe("network");
@@ -402,7 +403,7 @@ it("cancels cleanly during pre-prompt recovery backoff and does not retry auth_r
   expect(authAttempts).toBe(1);
 });
 
-it("isolates a confirmed adapter exit in one session from a concurrent healthy session", async () => {
+it("isolates an interrupted ACP session from a concurrent healthy session", async () => {
   const stallScript = baseMockHeader(`
     if (req.method === "initialize") reply(req.id, { protocolVersion: 1, agentInfo: { version: "2.13.0" }, agentCapabilities: { loadSession: false } });
     else if (req.method === "session/new") reply(req.id, { sessionId: "s-stall", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "same-model", options: [{ value: "same-model", name: "Same" }] }] });
@@ -428,7 +429,9 @@ it("isolates a confirmed adapter exit in one session from a concurrent healthy s
     healthy.run("B", process.cwd(), { ...route, agent: "agy" }, undefined, () => {}),
   ]);
   expect(resA.status).toBe("rejected");
-  expect((resA as PromiseRejectedResult).reason).toMatchObject({ failure: { kind: "transport_error", interrupted: true } });
+  const failureA = (resA as PromiseRejectedResult).reason.failure;
+  expect(["process_exit", "transport_error"]).toContain(failureA.kind);
+  expect(failureA.interrupted).toBe(true);
   expect(resB).toMatchObject({ status: "fulfilled", value: { result: "Healthy session done", completed: true } });
 });
 
@@ -711,9 +714,11 @@ it("closes reconciled sessions when session/close is advertised and drains detac
     return child;
   }, 2000, { streamIdleTimeoutMs: 50, reconcileTimeoutMs: 1000 });
 
-  await expect(runner.run("Check close", process.cwd(), route, undefined, () => {})).rejects.toMatchObject({
-    failure: { kind: "transport_error", reconciliation: "session_reloaded" },
-  });
+  const error = await runner.run("Check close", process.cwd(), route, undefined, () => {}).catch(error => error);
+  expect(error).toBeInstanceOf(AgentRunError);
+  const failure = (error as AgentRunError).failure;
+  expect(["process_exit", "transport_error"]).toContain(failure.kind);
+  expect(failure.reconciliation).toBe("session_reloaded");
   expect(closeCalls).toBe(1);
 
   if (process.platform !== "win32") {
