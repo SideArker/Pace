@@ -354,7 +354,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
       cols: 110,
       sendKeys: ["/"],
       signalAfterMount: "SIGTERM",
-      waitText: "",
+      waitAfterKeys: " of ",
     });
     const small = runAtHeight(20);
     const large = runAtHeight(42);
