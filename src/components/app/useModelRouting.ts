@@ -246,8 +246,14 @@ export function useModelRouting({
     else add("info", text);
   };
   const [pendingRoutePreview, setPendingRoutePreview] = useState<{ sessionId: string; routingMode: Session["routingMode"]; route: Route; manualWorkflow?: ManualWorkflow }>();
+  const routeSaveSequence = useRef(new Map<string, number>());
+  useEffect(() => {
+    setPendingRoutePreview(current => current?.sessionId === activeSessionId.current ? current : undefined);
+  }, [session?.id, activeSessionId]);
   const saveRouting = async (target: Session, selection: Route | ManualWorkflow | "auto") => {
     if (jobs.current.has(target.id)) throw new Error("Wait for the current turn to finish before changing routing.");
+    const request = (routeSaveSequence.current.get(target.id) ?? 0) + 1;
+    routeSaveSequence.current.set(target.id, request);
     const preview = selection === "auto"
       ? { sessionId: target.id, routingMode: "auto" as const, route: target.route, manualWorkflow: undefined }
       : (() => {
@@ -257,14 +263,16 @@ export function useModelRouting({
     if (activeSessionId.current === target.id) setPendingRoutePreview(preview);
     try {
       const updated = await saveRoutingSelection(store, target, selection, () => activeSessionId.current === target.id);
-      rememberSession(updated);
-      if (activeSessionId.current === updated.id) {
+      if (routeSaveSequence.current.get(target.id) === request) {
+        rememberSession(updated);
+      }
+      if (activeSessionId.current === updated.id && routeSaveSequence.current.get(target.id) === request) {
         setPendingRoutePreview(undefined);
         setSession(updated);
       }
       return updated;
     } catch (error) {
-      if (activeSessionId.current === target.id) setPendingRoutePreview(undefined);
+      if (activeSessionId.current === target.id && routeSaveSequence.current.get(target.id) === request) setPendingRoutePreview(undefined);
       throw error;
     }
   };
@@ -299,8 +307,8 @@ export function useModelRouting({
             : model)
           : [...config.models, { ...discovered, efforts: discovered.efforts.includes(effort) ? discovered.efforts : [...discovered.efforts, effort], defaultEffort: discovered.defaultEffort ?? effort, enabled: true }];
         const updatedConfig = withModels(config, models);
-        setConfig(updatedConfig);
         await store.saveConfig(updatedConfig);
+        setConfig(updatedConfig);
         await saveRouting(session, { ...base, effort });
         setModelMenu(undefined);
         showStatusNotice("success", `Manual route: ${modelLabel({ ...discovered, effort })}.`, session.id);

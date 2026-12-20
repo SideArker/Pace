@@ -3,21 +3,13 @@ import { Box, Text } from "ink";
 import { agentLabel } from "../shared/agents.js";
 import type { Route, UsageDisplayConfig } from "../shared/types.js";
 import {
-  DEFAULT_USAGE_MAX_BARS,
+  flattenUsageBars,
   formatCompactReset,
   selectUsageBars,
   type AgentUsage,
   type UsageBarEntry,
   type UsageLimits,
 } from "../integrations/usage.js";
-
-export function usageBarMaxBars(width?: number, height?: number, configuredMax = DEFAULT_USAGE_MAX_BARS): number {
-  void width;
-  if (height === undefined) return configuredMax;
-  if (height < 6) return 1;
-  // Border (2) + 1 group heading (1) + optional footer (1) leaves (height - 4) bar rows.
-  return Math.max(1, Math.min(configuredMax, height - 4));
-}
 
 function estimateUsageBlocksRows(blocks: readonly GroupBlock[], includeFooter: boolean, innerBudget?: number): number {
   const contentRows = blocks.reduce(
@@ -42,11 +34,11 @@ export function resolveUsageLayout(
   const height = options?.height;
   const isPinned = display?.mode === "pinned" && !!display.pinned?.length;
   const configuredMax = isPinned
-    ? Math.max(1, display!.pinned!.length)
-    : (display?.maxBars ?? DEFAULT_USAGE_MAX_BARS);
+    ? Math.max(1, Math.min(display!.pinned!.length, display!.maxBars ?? display!.pinned!.length))
+    : (display?.maxBars ?? Math.max(1, flattenUsageBars(readings).length));
 
   const probe = selectUsageBars(readings, { display, activeRoute, maxBars: configuredMax });
-  const maxCandidate = Math.max(1, Math.min(configuredMax, probe.bars.length || configuredMax));
+  const maxCandidate = Math.max(1, Math.min(configuredMax, probe.bars.length || configuredMax, height ?? configuredMax));
 
   if (height === undefined) {
     const blocks = buildGroupBlocks(readings, probe.bars);

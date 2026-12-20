@@ -1,6 +1,6 @@
 import { COLOR_SCHEMES, type ColorScheme } from "../../shared/colors.js";
 import type { ApprovalMode, DockMode, UiMode, UsageDisplayConfig } from "../../shared/types.js";
-import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
+import { selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { retryableTurn } from "../../core/sessions.js";
 import { isDebugBuild } from "../../core/build-mode.js";
 import { retiredOperation, operation } from "../../core/operations.js";
@@ -42,7 +42,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
 }) {
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
     setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setBenchmarkOpen,
-    setApprovalMenu, setConfig, latestConfig, setConvoMenu, vexState,
+    setApprovalMenu, setApprovalMenuStep, setConfig, latestConfig, setConvoMenu, vexState,
     setQueueMenu, activeSessionId, notify, editingQueueItem, setEditingQueueItem } = state;
   const { add, addFor } = transcript;
   const { promptQueue } = queue;
@@ -291,23 +291,23 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           return;
         }
         const current = config.usageDisplay;
-        const maxBars = current?.maxBars ?? DEFAULT_USAGE_MAX_BARS;
+        const maxBars = current?.maxBars;
         const pinned = current?.pinned?.length
           ? current.pinned
           : arg === "pinned"
             ? selectUsageBars(usageProviders, {
-                display: { mode: "smart", maxBars },
+                display: { mode: "smart", ...(maxBars !== undefined ? { maxBars } : {}) },
                 activeRoute: sessionUsageRoute(session),
               }).bars.map(bar => bar.key)
             : undefined;
         const next: UsageDisplayConfig = {
           mode: arg as UsageDisplayConfig["mode"],
           ...(pinned?.length ? { pinned } : {}),
-          maxBars,
+          ...(maxBars !== undefined ? { maxBars } : {}),
         };
         try {
           await saveUsageDisplay(next);
-          if (arg === "smart") notify("info", `Usage dock: smart (up to ${maxBars} bars, follows active conversation + low quotas).`, session.id);
+          if (arg === "smart") notify("info", `Usage dock: smart (fits available space, follows active conversation + low quotas).`, session.id);
           else if (arg === "off") notify("info", "Usage dock hidden. Run /usage or /usage smart anytime.", session.id);
           else notify("success", `Usage dock: pinned (${pinned?.length ?? 0} bar${pinned?.length === 1 ? "" : "s"}). Run /usage to choose bars.`, session.id);
         } catch (error) { add("error", `Could not save usage display: ${String(error)}`); }
@@ -320,15 +320,16 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           if (!setup?.modes.some(item => item.id === parts[0]) || parts.length !== 1) { add("error", "Choose a native mode ID shown in /models Functions."); return; }
           await routing.saveRouting(session, { ...session.route, settings: { ...session.route.settings, modeId: parts[0] } });
           notify("success", `${session.route.agent} mode: ${parts[0]}.`, session.id);
-        } else { routing.setMenuModel(JSON.stringify([session.route.agent, session.route.backend, session.route.model])); setModelMenu("functions"); setMenuIndex(0); }
+        } else { setApprovalMenuStep("scope"); setApprovalMenu(true); setMenuIndex(0); }
         return;
       }
       if (command === "/approval") {
         const approvalParts = parts[0] === "bash" ? parts.slice(1) : parts;
         const mode = approvalParts[0] as ApprovalMode | undefined;
         if (!mode) {
+          setApprovalMenuStep("scope");
           setApprovalMenu(true);
-          setMenuIndex(["request-approval", "limited", "full-access"].indexOf(config.approvalMode ?? "request-approval"));
+          setMenuIndex(0);
           return;
         }
         if (approvalParts.length !== 1 || !["full-access", "request-approval", "limited"].includes(mode)) { add("error", "Use /approval full-access, /approval request-approval, or /approval limited."); return; }

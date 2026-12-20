@@ -47,9 +47,9 @@ export class AgentRuntime implements AgentRunner {
   async run(prompt: string, project: string, route: Route, threadId: string | undefined,
     onProgress: (progress: Progress) => void | Promise<void>, signal?: AbortSignal, mode?: RunnerMode,
     artifactWritableRoots?: string[], approvalMode?: ApprovalMode, artifactDirectory?: string,
-    memory?: Parameters<AgentRunner["run"]>[10]): Promise<Execution> {
+    memory?: Parameters<AgentRunner["run"]>[10], approvalPolicy?: Parameters<AgentRunner["run"]>[11]): Promise<Execution> {
     return this.forRoute(route).run(prompt, project, route, threadId, onProgress, signal, mode,
-      artifactWritableRoots, approvalMode, artifactDirectory, memory);
+      artifactWritableRoots, approvalMode, artifactDirectory, memory, approvalPolicy);
   }
 
   async compact(threadId: string, project: string, route: Route,

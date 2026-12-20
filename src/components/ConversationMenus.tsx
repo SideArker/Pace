@@ -1,28 +1,31 @@
 import { modelLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
-import type { ApprovalMode, Route, TurnSummary } from "../shared/types.js";
+import type { Route, TurnSummary } from "../shared/types.js";
 import { menuWindow } from "./conversation-menu-utils.js";
+import type { ApprovalMenuItem } from "./approval-menu.js";
 
 export { ConversationPicker } from "./ConversationPicker.js";
 export { CommandMenu } from "./CommandMenu.js";
 export { resolveRepoTitle, sortConversations, sectionConversations, menuWindow, truncateWithEllipsis, type ConversationChoice } from "./conversation-menu-utils.js";
 
-export function ApprovalModeMenu({ selectedIndex, currentMode }: { selectedIndex: number; currentMode: ApprovalMode }) {
+export function ApprovalModeMenu({ selectedIndex, items, title, width = 72, maxHeight = 10 }: { selectedIndex: number; items: readonly ApprovalMenuItem[]; title: string; width?: number; maxHeight?: number }) {
   const theme = useTheme();
-  const modes: { id: ApprovalMode; description: string }[] = [
-    { id: "request-approval", description: "Sandboxed turns; ask for risky commands" },
-    { id: "limited", description: "Read-only turns; ask before each typed Bash command" },
-    { id: "full-access", description: "Unrestricted Codex turns; typed Bash still blocks destructive patterns" },
-  ];
-  return <Box flexDirection="column" borderStyle="round" borderColor={theme.warning} paddingX={1} marginTop={1}>
-    <Text color={theme.warning} bold>Approval mode</Text>
-    {modes.map((mode, index) => <Box key={mode.id} gap={1}>
-      <Text color={index === selectedIndex ? theme.secondary : theme.dim}>{index === selectedIndex ? "▶" : " "}</Text>
-      <Text color={index === selectedIndex ? undefined : theme.muted}>{mode.id}{mode.id === currentMode ? " (current)" : ""}</Text>
-      <Text color={theme.dim}>{mode.description}</Text>
-    </Box>)}
-    <Text color={theme.dim}>↑/↓ select · Enter save · Esc close</Text>
+  const maxVisible = Math.max(1, maxHeight - (items.length > maxHeight - 4 ? 5 : 4));
+  const { start, end } = menuWindow(items.length, selectedIndex, maxVisible);
+  return <Box flexDirection="column" borderStyle="round" borderColor={theme.warning} paddingX={1} width={width} maxHeight={maxHeight} overflowY="hidden">
+    <Text color={theme.warning} bold wrap="truncate">{title}</Text>
+    {items.slice(start, end).map((item, offset) => {
+      const index = start + offset;
+      const selected = index === selectedIndex;
+      return <Box key={item.key} gap={1}>
+        <Text color={selected ? theme.secondary : theme.dim}>{selected ? "▶" : " "}</Text>
+        <Text color={selected ? theme.primary : theme.muted} bold={selected} wrap="truncate">{item.label}{item.selected ? " · current" : ""}</Text>
+        {item.detail ? <Text color={theme.dim} wrap="truncate">{item.detail}</Text> : null}
+      </Box>;
+    })}
+    {items.length > end - start ? <Text color={theme.dim}>{start + 1}–{end} of {items.length}</Text> : null}
+    <Text color={theme.dim}>↑/↓ select · Enter choose · Esc back</Text>
   </Box>;
 }
 

@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { TurnSummary } from "../src/shared/types.js";
 import { conversationState } from "../src/components/approval-state.js";
 import { loadResumeChoices } from "../src/components/resume-choices.js";
+import { estimateConversationPickerRows } from "../src/components/ConversationPicker.js";
 
 describe("Conversation editing and undo logic", () => {
   it("shows approval before running for a background turn", () => {
@@ -341,6 +342,27 @@ describe("Conversation editing and undo logic", () => {
     }));
     expect(promptSearch).toContain("Fix database query");
     expect(promptSearch).not.toContain("Build new frontend");
+  });
+
+  it("keeps the keyboard-selected conversation visible while resizing and searching constrained dock layouts", () => {
+    const choices = Array.from({ length: 10 }, (_, index) => ({
+      id: `choice-${index}`, prompt: `Conversation ${index + 1}`, state: "done" as const,
+      section: index < 3 ? "pace" as const : "saved" as const,
+      sectionTitle: index < 3 ? "This pace" : index < 7 ? "Repo A" : "Repo B",
+    }));
+    for (const [width, height] of [[48, 10], [80, 7], [36, 5], [30, 1]]) {
+      const output = stripVTControlCharacters(renderToString(React.createElement(ConversationPicker, {
+        choices, activeId: "choice-0", selectedIndex: 9, focused: true, width, maxHeight: height,
+      }), { columns: width }));
+      expect(output).toContain("Conversation 10");
+      expect(estimateConversationPickerRows({ choices, focused: true, activeId: "choice-0", selectedIndex: 9, maxHeight: height })).toBeLessThanOrEqual(height);
+    }
+
+    const searched = stripVTControlCharacters(renderToString(React.createElement(ConversationPicker, {
+      choices, selectedIndex: 0, focused: true, width: 40, maxHeight: 6, searchQuery: "Conversation 8",
+    }), { columns: 40 }));
+    expect(searched).toContain("Conversation 8");
+    expect(searched).not.toContain("Conversation 7");
   });
 
   it("highlights the current conversation in the theme primary color without background fill", async () => {

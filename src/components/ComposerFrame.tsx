@@ -61,6 +61,7 @@ export function ComposerFrame({
   shellMode,
   shellCwd,
   approvalMode = "request-approval",
+  approvalLabel,
   memoryEnabled = false,
   memoryUnavailable = false,
   compact = false,
@@ -75,6 +76,7 @@ export function ComposerFrame({
   shellMode: boolean;
   shellCwd?: string;
   approvalMode?: ApprovalMode;
+  approvalLabel?: string;
   memoryEnabled?: boolean;
   memoryUnavailable?: boolean;
   compact?: boolean;
@@ -87,7 +89,10 @@ export function ComposerFrame({
   const isPlanning = session?.kind === "planning";
   const ruleWidth = Math.max(1, width - 4);
   const mode = routingModeLabel(routingOverride ?? session, shellMode);
-  const approval = approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval";
+  const approval = shellMode
+    ? approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval"
+    : approvalLabel ?? (approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval");
+  const fullAccess = approval.toLowerCase().includes("full access");
   const layout = terminalLayout(width);
   const metaPrefix = `${isPlanning ? "◈ PLANNING · " : ""}${mode} · ${contextLabel(session)}`;
   const rightHint = composerStatusHint({
@@ -108,7 +113,7 @@ export function ComposerFrame({
         <Box justifyContent="space-between" width="100%" gap={1}>
           <Box flexShrink={1}>
             <Text color={theme.muted} wrap="truncate">{`${isPlanning ? "◈ PLAN · " : ""}${mode} · `}</Text>
-            <Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"} wrap="truncate">{approval}</Text>
+            <Text color={fullAccess ? theme.warning : theme.muted} bold={fullAccess} wrap="truncate">{approval}</Text>
           </Box>
           <Box flexShrink={0}><Text color={theme.dim}>{`${keybindingLabel("help.toggle")} Help`}</Text></Box>
         </Box>
@@ -120,7 +125,7 @@ export function ComposerFrame({
               <>
                 <Text color={theme.muted} wrap="truncate">{metaPrefix}</Text>
                 <Box justifyContent="space-between" width="100%" gap={1}>
-                  <Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"} wrap="truncate">{approval}</Text>
+                <Text color={fullAccess ? theme.warning : theme.muted} bold={fullAccess} wrap="truncate">{approval}</Text>
                   <Text color={theme.dim} wrap="truncate">{rightHint}</Text>
                 </Box>
               </>
@@ -128,7 +133,7 @@ export function ComposerFrame({
               <>
                 <Box flexShrink={1}>
                   <Text color={theme.muted} wrap="truncate">{`${metaPrefix} · `}</Text>
-                  <Text color={approvalMode === "full-access" ? theme.warning : theme.muted} bold={approvalMode === "full-access"} wrap="truncate">{approval}</Text>
+                  <Text color={fullAccess ? theme.warning : theme.muted} bold={fullAccess} wrap="truncate">{approval}</Text>
                 </Box>
                 <Box flexShrink={0}>
                   <Text color={isPlanning || transcriptFocused ? theme.accent : transcriptScrolled ? theme.warning : theme.dim} wrap="truncate">{rightHint}</Text>

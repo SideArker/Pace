@@ -137,9 +137,10 @@ it("opens inline /usage dialog without clearing the screen, toggles pins with En
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({
     usageDisplay: expect.objectContaining({
       mode: "pinned",
-      pinned: expect.arrayContaining(["agy:Claude:300"]),
+      pinned: expect.arrayContaining(["agy:Claude:10080"]),
     }),
   })));
+  expect(saveConfig.mock.calls.at(-1)?.[0].usageDisplay?.pinned).not.toContain("agy:Claude:300");
 
   // Press Esc to close dialog and wait for Ink's escape-sequence timeout to return focus to composer
   const beforeClose = stdout.writes.length;
@@ -158,7 +159,6 @@ it("opens inline /usage dialog without clearing the screen, toggles pins with En
 
   // Direct subcommand /usage smart still works
   await submit("/usage smart");
-  await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({
-    usageDisplay: expect.objectContaining({ mode: "smart" }),
-  })));
+  await vi.waitFor(() => expect(saveConfig.mock.calls.at(-1)?.[0].usageDisplay).toMatchObject({ mode: "smart" }));
+  expect(saveConfig.mock.calls.at(-1)?.[0].usageDisplay).not.toHaveProperty("maxBars");
 });

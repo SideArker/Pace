@@ -29,14 +29,15 @@ function fixture(overrides: Partial<Options> = {}) {
   const events = {
     interrupt: vi.fn(), cancelRetry: vi.fn(), activateSession: vi.fn(async () => {}), focusPicker: vi.fn(() => true),
     redrawTranscript: vi.fn(), toggleModel: vi.fn(), toggleEffort: vi.fn(),
-    selectApprovalMode: vi.fn(async () => {}), add: vi.fn(), renderSessionTurns: vi.fn(),
+    selectApprovalMenuItem: vi.fn(async () => {}), add: vi.fn(), renderSessionTurns: vi.fn(),
     selectManualRoute: vi.fn(async () => {}), setManualMenu: vi.fn(),
     setPickerFocused: vi.fn(), setPickerIndex: vi.fn(), setOutputsExpanded: vi.fn(),
-    setApprovalMenu: vi.fn(), setModelMenu: vi.fn(), setMenuIndex: vi.fn(),
+    setApprovalMenu: vi.fn(), setApprovalMenuStep: vi.fn(), setModelMenu: vi.fn(), setMenuIndex: vi.fn(),
     setMenuModel: vi.fn(), setResumeMenu: vi.fn(), setConvoMenu: vi.fn(),
     setSession: vi.fn(), setDraft: vi.fn(), setHistory: vi.fn(),
     setQueueMenu: vi.fn(), setQueueVersion: vi.fn(),
     setPickerSearch: vi.fn(), setEditingQueueItem: vi.fn(),
+    setApprovalDetailsOffset: vi.fn(),
     setDockPanel: vi.fn(), setDockTaskIndex: vi.fn(), setDockQueueIndex: vi.fn(),
     setCompactDockOpen: vi.fn(), onOpenQueueFromDock: vi.fn(), onOpenUsageFromDock: vi.fn(),
   };
@@ -45,7 +46,12 @@ function fixture(overrides: Partial<Options> = {}) {
     approval: undefined, question: undefined,
     pendingApprovals: { current: new Map() }, activeSessionId: { current: session.id },
     jobs: { current: new Map() },
-    outputsExpanded: false, modelMenu: undefined, approvalMenu: false, manualMenu: false,
+    outputsExpanded: false, modelMenu: undefined, approvalMenu: false, approvalMenuStep: "global",
+    approvalMenuItems: [
+      { key: "request-approval", label: "Request Approval" },
+      { key: "limited", label: "Limited" },
+      { key: "full-access", label: "Full Access" },
+    ], manualMenu: false,
     manualRoutes: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" }, { agent: "codex", backend: "acp", model: "gpt-6-luna", effort: "low" }],
     menuModels: ["first", "second", "third"], menuEfforts: ["medium", "ultra"], menuIndex: 0,
     resumeMenu: false, resumeChoices: [session, second], missingProjectPaths: [],
@@ -139,6 +145,20 @@ describe("application keyboard input", () => {
     expect(respond.mock.calls.map(call => call[0])).toEqual(["accept", "decline"]);
   });
 
+  it("keeps arrow keys on approval details and uses Tab to focus another conversation", async () => {
+    const { options, events, session } = fixture();
+    options.approval = { kind: "approval", options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }] } as Options["approval"];
+    options.pendingApprovals.current.set(session.id, { respond: vi.fn() } as never);
+    const ui = await mount(options);
+
+    await ui.key("", { downArrow: true });
+    expect(events.setApprovalDetailsOffset).toHaveBeenCalledTimes(1);
+    expect(events.focusPicker).not.toHaveBeenCalled();
+
+    await ui.key("", { tab: true });
+    expect(events.focusPicker).toHaveBeenCalledWith(true);
+  });
+
   it("never answers a background conversation's approval", async () => {
     const { options, second } = fixture();
     const respond = vi.fn();
@@ -149,10 +169,10 @@ describe("application keyboard input", () => {
     expect(respond).not.toHaveBeenCalled();
   });
 
-  it("focuses conversations from an approval with Down and from a question with Shift+Tab", async () => {
+  it("focuses conversations from an approval with Tab and from a question with Shift+Tab", async () => {
     const approval = fixture({ approval: { kind: "approval" } as Options["approval"] });
     const first = await mount(approval.options);
-    await first.key("", { downArrow: true });
+    await first.key("", { tab: true });
     expect(approval.events.focusPicker).toHaveBeenCalledOnce();
     const question = fixture({ question: { kind: "question" } as Options["question"] });
     const second = await mount(question.options);
@@ -246,13 +266,35 @@ describe("application keyboard input", () => {
     expect(events.selectManualRoute).toHaveBeenCalledWith("ultra");
   });
 
-  it("approval mode menu wraps and confirms the selected mode", async () => {
+  it("global approval menu wraps and selects the highlighted mode", async () => {
     const { options, events } = fixture({ approvalMenu: true, menuIndex: 2 });
     const ui = await mount(options);
     await ui.key("", { tab: true });
     expect(events.setMenuIndex.mock.calls[0]![0](2)).toBe(0);
     await ui.key("", { return: true });
-    expect(events.selectApprovalMode).toHaveBeenCalledWith("full-access");
+    expect(events.selectApprovalMenuItem).toHaveBeenCalledWith({ key: "full-access", label: "Full Access" });
+  });
+
+  it("approval Escape walks back through the selected scope and never opens model routing", async () => {
+    const leaf = fixture({ approvalMenu: true, approvalMenuStep: "acp:codex" });
+    const leafUi = await mount(leaf.options);
+    await leafUi.key("", { escape: true });
+    expect(leaf.events.setApprovalMenuStep).toHaveBeenLastCalledWith("acp-list");
+    expect(leaf.events.setModelMenu).not.toHaveBeenCalled();
+    leafUi.instance.unmount();
+
+    const list = fixture({ approvalMenu: true, approvalMenuStep: "acp-list" });
+    const listUi = await mount(list.options);
+    await listUi.key("", { escape: true });
+    expect(list.events.setApprovalMenuStep).toHaveBeenLastCalledWith("scope");
+    expect(list.events.setModelMenu).not.toHaveBeenCalled();
+    listUi.instance.unmount();
+
+    const scope = fixture({ approvalMenu: true, approvalMenuStep: "scope" });
+    const scopeUi = await mount(scope.options);
+    await scopeUi.key("", { escape: true });
+    expect(scope.events.setApprovalMenu).toHaveBeenCalledWith(false);
+    expect(scope.events.setModelMenu).not.toHaveBeenCalled();
   });
 
   it("resume menu reports a missing project instead of activating it", async () => {

@@ -12,7 +12,9 @@ import { resolveUsageLayout, UsageBar } from "../src/components/UsageBar.js";
 import { formatCommandActivity, formatCommandStatus, truncateCommandPreview } from "../src/components/shell-runner.js";
 import { linesFromSession } from "../src/components/session-transcript.js";
 import { formatTurnFooter, formatTurnFooterDetails } from "../src/components/turn-format.js";
-import { acpToolDiagnosticDetail, acpToolPresentation } from "../src/integrations/acp-content.js";
+import { acpPermissionPresentation, acpToolDiagnosticDetail, acpToolPresentation } from "../src/integrations/acp-content.js";
+import { layoutApprovalPanel } from "../src/components/ApprovalPanel.js";
+import { isRedundantSystemNotice } from "../src/components/session-transcript.js";
 import { newSession, PaceStore } from "../src/core/sessions.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
 import { VexRouter } from "../src/core/vex/client.js";
@@ -224,6 +226,12 @@ it("dynamically fits usage bars in available dock height and preserves pinned co
   expect(roomy.selected.bars.length).toBe(4);
   expect(roomy.estimatedRows).toBeLessThanOrEqual(12);
 
+  const manyWindows = [{ agent: "codex" as const, limits: { windows: Array.from({ length: 7 }, (_, index) => ({ usedPercent: 10 + index, windowDurationMins: 60 * (index + 1) })) } }];
+  const manyRoomy = resolveUsageLayout(manyWindows, { width: 50, height: 12 });
+  expect(manyRoomy.selected.bars.length).toBeGreaterThan(4);
+  expect(manyRoomy.selected.bars.length).toBeLessThanOrEqual(7);
+  expect(resolveUsageLayout(manyWindows, { width: 50, height: 12, display: { mode: "smart", maxBars: 3 } }).selected.bars).toHaveLength(3);
+
   const pinned = resolveUsageLayout(readings, {
     width: 50,
     height: 12,
@@ -343,6 +351,55 @@ it("truncates command previews at word boundary (20-30 chars + …) and cleans A
   expect(diag).toContain("Output:\n{");
 });
 
+it("keeps ACP permission arguments inspectable, redacted, and separate from compact transcript summaries", () => {
+  const codex = acpPermissionPresentation({
+    toolCallId: "codex-command", kind: "execute", title: "Run build", name: "shell",
+    rawInput: { command: "npm run build", api_key: "private-value" },
+  } as never);
+  expect(codex).toContain('"command": "npm run build"');
+  expect(codex).toContain('"api_key": "[redacted]"');
+  expect(codex).not.toContain("private-value");
+
+  const agy = acpPermissionPresentation({
+    toolCallId: "agy-command", kind: "execute", title: "Run AGY command",
+    rawInput: { CommandLine: "git status --short" },
+  } as never);
+  expect(agy).toContain('"CommandLine": "git status --short"');
+  expect(agy).toContain("Command: git status --short");
+
+  const generic = acpPermissionPresentation({
+    toolCallId: "generic", kind: "other", title: "Write file",
+    rawInput: { path: "/tmp/output.txt", contents: "Bearer abcdefghijklmnop" },
+  } as never);
+  expect(generic).toContain('"path": "/tmp/output.txt"');
+  expect(generic).toContain("Bearer [redacted]");
+
+  const ordinary = acpToolPresentation({
+    toolCallId: "summary", kind: "execute", title: "Run build", rawInput: { command: "npm run build" },
+  } as never);
+  expect(ordinary).not.toContain('"command"');
+
+  const approval = {
+    kind: "approval", command: "Run AGY command", cwd: "/tmp/project", toolCall: {},
+    reason: ["Arguments:", ...Array.from({ length: 10 }, (_, index) => `  \"option-${index}\": \"value-${index}\"`)].join("\n"),
+    options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Reject", kind: "reject_once" }],
+  } as never;
+  const firstPage = layoutApprovalPanel(approval, 36, 8);
+  expect(firstPage.renderedRows).toBeLessThanOrEqual(8);
+  expect(firstPage.detailMaxOffset).toBeGreaterThan(0);
+  expect(firstPage.detailLines.join("\n")).toContain("Operation:");
+  expect(firstPage.optionRows.join("\n")).toContain("Allow once");
+  const pages = Array.from({ length: firstPage.detailMaxOffset + 1 }, (_, offset) => layoutApprovalPanel(approval, 36, 8, offset).detailLines.join("\n")).join("\n");
+  expect(pages).toContain("value-9");
+});
+
+it("filters only structured routine ACP routing notices and preserves informational notices", () => {
+  expect(isRedundantSystemNotice("[info] Routing", "notice", "info", "routing")).toBe(true);
+  expect(isRedundantSystemNotice("[info] Informational ACP notice", "notice", "info")).toBe(false);
+  expect(isRedundantSystemNotice("[debug] Routine diagnostic", "notice", "debug")).toBe(false);
+  expect(isRedundantSystemNotice("[warning] Routing", "notice", "warning", "routing")).toBe(false);
+});
+
 it("adds spacing between user and agent messages, simplifies turn metadata, filters routine notices, and scrolls HeaderLogo without nav hints", () => {
   const session = newSession("/project", "manual");
   session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "medium" };
@@ -368,6 +425,7 @@ it("adds spacing between user and agent messages, simplifies turn metadata, filt
     usage: { input_tokens: 100, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 50 },
     publicTranscript: [
       { id: "sys-info", kind: "system", attemptId: "a1", text: "Routine debug status", severity: "info", intent: "notice", createdAt: "later" },
+      { id: "sys-routing", kind: "system", attemptId: "a1", text: "[info] Routing", severity: "info", intent: "notice", noticeType: "routing", createdAt: "later" },
       { id: "sys-warn", kind: "system", attemptId: "a1", text: "Rate limit nearing threshold", severity: "warning", createdAt: "later" },
       { id: "msg-done", kind: "message", attemptId: "a1", text: "Done.", createdAt: "later" },
     ],
@@ -380,7 +438,8 @@ it("adds spacing between user and agent messages, simplifies turn metadata, filt
   expect(meta.detail).toContain("Route:");
   expect(lines.some(line => line.text.includes("Vex routed to"))).toBe(false);
   expect(lines.some(line => line.text.includes("Plan saved:"))).toBe(false);
-  expect(lines.some(line => line.text.includes("Routine debug status"))).toBe(false);
+  expect(lines.some(line => line.text.includes("Routine debug status"))).toBe(true);
+  expect(lines.some(line => line.text.includes("[info] Routing"))).toBe(false);
   expect(lines.some(line => line.text.includes("Warning: disk space is low."))).toBe(true);
   expect(lines.some(line => line.text.includes("Rate limit nearing threshold"))).toBe(true);
 

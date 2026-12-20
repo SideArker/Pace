@@ -13,6 +13,7 @@ import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 export type AddLineOptions = Pick<Line, "sourceId" | "streaming" | "content" | "detail"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;
+  noticeType?: "routing";
   dedupeKey?: string;
 };
 

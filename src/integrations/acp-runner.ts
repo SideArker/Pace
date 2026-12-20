@@ -22,7 +22,10 @@ import { buildSessionMcpServers } from "./mcp-service.js";
 import { servePaceMemory } from "./pace-memory-mcp.js";
 import { checkAcpInitCompatibility, reserveAcpWorker, spawnAcp, stopAcp, type AcpAgent, type AcpProcessFactory } from "./acp-process.js";
 import { resolveAgentLaunchDescriptorSync } from "./install/descriptors.js";
-import { acpContentText, acpToolPresentation } from "./acp-content.js";
+import { acpContentText, acpPermissionPresentation, acpToolPresentation } from "./acp-content.js";
+import { publicText } from "../core/public-transcript.js";
+import { effectiveAcpPermission } from "./acp-permissions.js";
+import { sanitizeTerminalOutput } from "../core/prompt-trace.js";
 
 import { mergeTool, effectiveRoute, configValue, stopMessage } from "./acp-semantics.js";
 import { applyAcpState, newAcpState, acpSummary } from "./acp-state.js";
@@ -44,6 +47,11 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
 
 function contentHasPayload(content: ContentBlock): boolean {
   return content.type === "text" ? content.text.length > 0 : true;
+}
+
+const ROUTINE_ROUTING_NOTICES = new Set(["routing", "model routing", "route selected", "routing decision"]);
+function acpNoticeType(title: string, severity: string): "routing" | undefined {
+  return severity === "info" && ROUTINE_ROUTING_NOTICES.has(title.trim().toLowerCase()) ? "routing" : undefined;
 }
 
 export function configValues(option: SessionConfigOption): SessionConfigSelectOption[] {
@@ -205,7 +213,7 @@ export class AcpRunner implements AgentRunner {
     let status = "unknown";
     let compactionError: string | null | undefined;
     try {
-      const result = await this.execute("/compact", project, route, threadId, progress, signal, "main", undefined, undefined, undefined, { disabled: true }, (value, error) => { status = value; compactionError = error; });
+      const result = await this.execute("/compact", project, route, threadId, progress, signal, "main", undefined, undefined, undefined, { disabled: true }, undefined, (value, error) => { status = value; compactionError = error; });
       return { ...result, threadId, route, usageComplete: result.usageComplete ?? false, durationMs: Math.round(performance.now() - started), outcome: status === "completed" ? "completed" : status === "cancelled" ? "cancelled" : "failed", ...(status !== "completed" ? { error: compactionError ?? "ACP did not confirm compaction completion" } : {}) };
     } catch (error) {
       const failure = error instanceof AgentRunError ? error : undefined;
@@ -217,8 +225,9 @@ export class AcpRunner implements AgentRunner {
 
   private async execute(prompt: string, project: string, route: Route, threadId: string | undefined,
     onProgress: (progress: Progress) => void | Promise<void>, signal?: AbortSignal, mode: RunnerMode = "main",
-    _artifactWritableRoots?: string[], _approvalMode?: import("../shared/types.js").ApprovalMode, artifactDirectory?: string,
-    memoryOptions?: Parameters<AgentRunner["run"]>[10], onCompacted?: (status: string, error?: string | null) => void): Promise<Execution> {
+    _artifactWritableRoots?: string[], approvalMode?: import("../shared/types.js").ApprovalMode, artifactDirectory?: string,
+    memoryOptions?: Parameters<AgentRunner["run"]>[10], approvalPolicy?: Parameters<AgentRunner["run"]>[11],
+    onCompacted?: (status: string, error?: string | null) => void): Promise<Execution> {
     if (route.agent !== this.identity.agent || route.backend !== "acp" || route.selection === "vex" || !route.model)
       throw new Error(`ACP requires a concrete ${this.identity.agent}/acp route`);
     signal?.throwIfAborted();
@@ -226,7 +235,7 @@ export class AcpRunner implements AgentRunner {
     let resumeId = threadId;
     for (let attempt = 1; ; attempt++) {
       const outcome = await this.executeAttempt(
-        attempt, prompt, project, route, resumeId, onProgress, signal, mode, artifactDirectory, memoryOptions, onCompacted,
+        attempt, prompt, project, route, resumeId, onProgress, signal, mode, artifactDirectory, memoryOptions, approvalMode, approvalPolicy, onCompacted,
       );
       if (outcome.ok) return outcome.execution;
       if (outcome.retry) {
@@ -296,6 +305,8 @@ export class AcpRunner implements AgentRunner {
     mode: RunnerMode = "main",
     artifactDirectory?: string,
     memoryOptions?: Parameters<AgentRunner["run"]>[10],
+    approvalMode?: import("../shared/types.js").ApprovalMode,
+    approvalPolicy?: Parameters<AgentRunner["run"]>[11],
     onCompacted?: (status: string, error?: string | null) => void,
   ): Promise<
     | { ok: true; execution: Execution }
@@ -591,6 +602,7 @@ export class AcpRunner implements AgentRunner {
             kind: "system",
             severity: update.severity,
             intent: "notice",
+            ...(acpNoticeType(update.title, update.severity) ? { noticeType: "routing" as const } : {}),
             durability: update.severity === "debug" || update.severity === "trace" ? "transient" : "durable",
             dedupeKey: `notice:${params.sessionId}:${update.severity ?? "unknown"}:${update.title}:${update.description ?? ""}`,
             text: `[${update.severity}] [${params.sessionId}] ${update.title} ${update.description ?? ""}`,
@@ -655,6 +667,7 @@ export class AcpRunner implements AgentRunner {
           kind: "system",
           severity: update.severity,
           intent: "notice",
+          ...(acpNoticeType(update.title, update.severity) ? { noticeType: "routing" as const } : {}),
           durability: update.severity === "debug" || update.severity === "trace" ? "transient" : "durable",
           dedupeKey: `notice:${params.sessionId}:${update.severity ?? "unknown"}:${update.title}:${update.description ?? ""}`,
           text: [`[${update.severity}] ${update.title}`, update.description].filter(Boolean).join(" — "),
@@ -700,7 +713,17 @@ export class AcpRunner implements AgentRunner {
             resolve({ outcome: selected ? { outcome: "selected", optionId: selected.optionId } : { outcome: "cancelled" } });
           };
           const cancel = () => finish({ outcome: "cancelled" }); addPending(cancel);
-          emit({ kind: "approval", id: `${turnId}:${params.toolCall.toolCallId}:${randomUUID()}`, command: params.toolCall.title || "Agent permission request", toolCall: params.toolCall, reason: acpToolPresentation(params.toolCall), cwd: sessionDirectory(params.sessionId), options: params.options.map(item => ({ ...item })), respond: finish });
+          const safeText = (value: string) => sanitizeTerminalOutput(publicText({ id: params.sessionId }, value));
+          emit({
+            kind: "approval",
+            id: `${turnId}:${params.toolCall.toolCallId}:${randomUUID()}`,
+            command: safeText(params.toolCall.title || "Agent permission request"),
+            toolCall: params.toolCall,
+            reason: publicText({ id: params.sessionId }, acpPermissionPresentation(params.toolCall)),
+            cwd: safeText(sessionDirectory(params.sessionId)),
+            options: params.options.map(item => ({ ...item, name: safeText(item.name), kind: safeText(item.kind) })),
+            respond: finish,
+          });
         });
       })
       .onRequest(methods.client.elicitation.create, async ({ params }) => {
@@ -1022,7 +1045,16 @@ export class AcpRunner implements AgentRunner {
       const initialState = sessionState(activeSessionId);
       initialState.configOptions ??= state.configOptions ?? [];
       initialState.currentModeId ??= state.modes?.currentModeId;
-      const modeId = route.settings?.modeId ?? (route.settings?.profileId && this.identity.agent === "codex" ? `permission-profile:${route.settings.profileId}` : route.settings?.profileId);
+      const permissionRoute = route.settings?.profileId && !route.settings.modeId
+        ? { ...route, settings: { ...route.settings, modeId: this.identity.agent === "codex" ? `permission-profile:${route.settings.profileId}` : route.settings.profileId } }
+        : route;
+      const permission = effectiveAcpPermission(
+        permissionRoute,
+        approvalMode ?? "request-approval",
+        approvalPolicy,
+        (state.modes?.availableModes ?? []).map(({ id, name, description }) => ({ id, name, ...(description ? { description } : {}) })),
+      );
+      const modeId = permission.modeId;
       if (modeId) {
         if (!state.modes?.availableModes.some(item => item.id === modeId)) throw new Error(`ACP mode is unavailable: ${modeId}`);
         await request(agent.request(methods.agent.session.setMode, { sessionId: activeSessionId, modeId }));

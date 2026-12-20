@@ -3,7 +3,6 @@ import { agentLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import type { Route, UsageDisplayConfig } from "../shared/types.js";
 import {
-  DEFAULT_USAGE_MAX_BARS,
   flattenUsageBars,
   formatCompactReset,
   selectUsageBars,
@@ -41,11 +40,10 @@ export function UsageMenu({
 }) {
   const theme = useTheme();
   const mode = display?.mode ?? "smart";
-  const maxBars = display?.maxBars ?? DEFAULT_USAGE_MAX_BARS;
   const items = usageMenuItems(providers);
   const allBars = flattenUsageBars(providers);
   const smartKeys = new Set(
-    selectUsageBars(providers, { display: { mode: "smart", maxBars }, activeRoute }).bars.map(bar => bar.key),
+    selectUsageBars(providers, { display: { mode: "smart", ...(display?.maxBars !== undefined ? { maxBars: display.maxBars } : {}) }, activeRoute }).bars.map(bar => bar.key),
   );
   const pinnedSet = new Set(display?.pinned ?? []);
   const errors = (providers ?? []).filter(item => !!item.error && !item.limits);
@@ -78,7 +76,7 @@ export function UsageMenu({
           const active = mode === item.mode;
           const label = item.mode === "smart" ? "Smart" : "Off  ";
           const desc = item.mode === "smart"
-            ? `Follow active convo + low quotas (<25%), up to ${maxBars} bars`
+            ? `Follow active convo + low quotas (<25%), ${display?.maxBars === undefined ? "fits available space" : `up to ${display.maxBars} bars`}`
             : "Hide usage dock";
           return (
             <Box key={item.mode} width={innerWidth} overflowX="hidden">

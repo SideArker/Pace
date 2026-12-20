@@ -19,7 +19,7 @@ import {
   usageBarKey,
 } from '../src/integrations/usage.js';
 import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
-import { UsageBar } from '../src/components/UsageBar.js';
+import { resolveUsageLayout, UsageBar } from '../src/components/UsageBar.js';
 import * as login from '../src/integrations/agent-login.js';
 import * as status from '../src/integrations/agent-status.js';
 import { showCommandInfo } from '../src/components/app/info-commands.js';
@@ -56,7 +56,7 @@ it('extracts JSON safely from noisy AGY stdout and validates usageDisplay config
   expect(() => parseConfig({ ...DEFAULT_CONFIG, usageDisplay: { mode: 'smart', maxBars: 0 } })).toThrow(/usageDisplay\.maxBars/);
 });
 
-it('smart-selects up to 4 bars per active conversation, promotes low quotas (<25%), and supports pinned/off modes', () => {
+it('Smart mode exposes available bars for layout selection, prioritizes the active route, and supports pinned/off modes', () => {
   const providers = [
     {
       agent: 'codex' as const,
@@ -80,15 +80,17 @@ it('smart-selects up to 4 bars per active conversation, promotes low quotas (<25
     },
   ];
 
-  // Conversation on Codex -> Codex 5h/7d + Agy 5h/7d (4 of 6)
+  // Layout selection can choose from every available window, with the active route first.
   const codexSelection = selectUsageBars(providers, { activeRoute: { agent: 'codex', model: 'gpt-6.2-sol' } });
   expect(codexSelection.bars.map(bar => bar.key)).toEqual([
     'codex:default:300',
     'codex:default:10080',
     'agy:default:300',
     'agy:default:10080',
+    'agy:Claude:300',
+    'agy:Claude:10080',
   ]);
-  expect(codexSelection.hiddenCount).toBe(2);
+  expect(codexSelection.hiddenCount).toBe(0);
 
   // Conversation on AGY Claude -> Agy Claude 5h/7d prioritized first
   const claudeSelection = selectUsageBars(providers, { activeRoute: { agent: 'agy', model: 'claude-sonnet-4' } });
@@ -96,7 +98,7 @@ it('smart-selects up to 4 bars per active conversation, promotes low quotas (<25
     'agy:Claude:300',
     'agy:Claude:10080',
   ]);
-  expect(claudeSelection.bars).toHaveLength(4);
+  expect(claudeSelection.bars).toHaveLength(6);
 
   // Low quota (<25% left) on AGY Claude gets promoted even during a Codex conversation
   const lowClaudeProviders = [
@@ -175,7 +177,7 @@ it('uses only advertised /status in a disposable ACP session and closes the work
   expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null).toBe(true);
 });
 
-it.each([30, 80])('standardizes native quota names, uses compact single-line meters, and caps default dock view at 4 bars at %i columns', width => {
+it.each([30, 80])('standardizes native quota names and shows all Smart bars when height is not constrained at %i columns', width => {
   const codex = parseCodexStatus('**codex 5h limit:** 74% left (resets 12:00)\n**codex Weekly limit:** 34% left');
   const agy = parseAgyUsage({ command: { data: { groups: [
     { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.58 }, { window: '5h', remaining_fraction: 0.99 }] },
@@ -184,10 +186,9 @@ it.each([30, 80])('standardizes native quota names, uses compact single-line met
   ] } } });
   const providers = [{ agent: 'codex' as const, limits: codex }, { agent: 'agy' as const, limits: agy }];
 
-  // Default smart view caps at 4 bars, keeps uniform bar widths across rows, and points to /usage
+  // Smart mode uses available height rather than a fixed four-bar limit.
   const compactText = renderToString(<UsageBar width={width} providers={providers} />, { columns: width });
-  expect(compactText.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
-  expect(compactText).toContain('/usage');
+  expect(compactText.match(/\[(?:5h|7d)\]/g)).toHaveLength(7);
   expect(compactText).not.toContain('Reset time unavailable');
   expect(compactText).not.toContain('Account limits');
   expect(compactText).not.toContain('Weekly');
@@ -205,13 +206,25 @@ it.each([30, 80])('standardizes native quota names, uses compact single-line met
   expect(fullText).toContain('58% left');
   expect(fullText).toContain('99% left');
 
-  // Switching activeRoute to an AGY Claude model brings Agy Claude Usage into the 4-bar dock
+  // Switching activeRoute keeps Agy Claude Usage prominent without hiding other available windows.
   const claudeText = renderToString(
     <UsageBar width={width} providers={providers} activeRoute={{ agent: 'agy', model: 'claude-sonnet-4' }} />,
     { columns: width },
   );
   expect(claudeText).toContain('Agy Claude Usage');
-  expect(claudeText.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
+  expect(claudeText.match(/\[(?:5h|7d)\]/g)).toHaveLength(7);
+});
+
+it('derives Smart bar count from available height while preserving explicit limits', () => {
+  const readings = [{ agent: 'codex' as const, limits: { windows: Array.from({ length: 9 }, (_, index) => ({ usedPercent: index * 10, windowDurationMins: 60 * (index + 1) })) } }];
+  expect(selectUsageBars(readings).bars).toHaveLength(9);
+  const roomy = resolveUsageLayout(readings, { width: 60, height: 16 });
+  expect(roomy.selected.bars.length).toBeGreaterThan(4);
+  expect(roomy.selected.bars).toHaveLength(9);
+  const limited = resolveUsageLayout(readings, { width: 60, height: 12, display: { mode: 'smart', maxBars: 3 } });
+  expect(limited.selected.bars).toHaveLength(3);
+  const pinned = selectUsageBars(readings, { display: { mode: 'pinned', pinned: readings[0]!.limits.windows.map(window => `codex:default:${window.windowDurationMins}`), maxBars: 3 } });
+  expect(pinned.bars).toHaveLength(3);
 });
 
 it('parses AGY ACP /usage quota sections strictly without inferring limits from session token totals or calling native CLI', async () => {

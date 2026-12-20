@@ -47,6 +47,7 @@ export type TranscriptLine = {
   durability?: NoticeDurability;
   severity?: string;
   intent?: SystemNoticeIntent;
+  noticeType?: "routing";
   noticeKey?: string;
   pendingApproval?: boolean;
 };

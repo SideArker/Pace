@@ -2,7 +2,8 @@ import { foregroundPanel, consumePanelInput } from "./foreground-panel.js";
 import { matchesKeybinding, useScopedInput, type ScopedKey } from "../ui/input/index.js";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { Progress } from "../core/agent.js";
-import type { ApprovalMode, Route, Session } from "../shared/types.js";
+import type { Route, Session } from "../shared/types.js";
+import type { ApprovalMenuItem, ApprovalMenuStep } from "./approval-menu.js";
 import { PaceStore, rewindConversation, deleteConversationTurn } from "../core/sessions.js";
 import type { PromptQueue } from "../core/prompt-queue.js";
 import type { DockPanelKind } from "./BottomPanel.js";
@@ -30,6 +31,7 @@ export function useAppInput(options: {
   openSessions: Session[];
   activateSession: (session: Session) => Promise<void>;
   approval: Extract<Progress, { kind: "approval" }> | undefined;
+  setApprovalDetailsOffset: Dispatch<SetStateAction<number>>;
   question: Extract<Progress, { kind: "question" }> | undefined;
   focusPicker: (allowReview?: boolean) => boolean;
   pendingApprovals: MutableRefObject<Map<string, PendingApproval>>;
@@ -41,7 +43,10 @@ export function useAppInput(options: {
   modelMenu: "models" | "efforts" | "functions" | undefined;
   approvalMenu: boolean;
   setApprovalMenu: Dispatch<SetStateAction<boolean>>;
-  selectApprovalMode: (mode: ApprovalMode) => Promise<void>;
+  approvalMenuStep: ApprovalMenuStep;
+  setApprovalMenuStep: Dispatch<SetStateAction<ApprovalMenuStep>>;
+  approvalMenuItems: readonly ApprovalMenuItem[];
+  selectApprovalMenuItem: (item: ApprovalMenuItem) => Promise<void>;
   usageMenu?: boolean;
   setUsageMenu?: Dispatch<SetStateAction<boolean>>;
   usageMenuLength?: number;
@@ -123,9 +128,9 @@ export function useAppInput(options: {
 }) {
   const {
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
-    openSessions, activateSession, approval, question, focusPicker, pendingApprovals,
+    openSessions, activateSession, approval, setApprovalDetailsOffset, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, setOutputsExpanded, redrawTranscript,
-    modelMenu, setModelMenu, approvalMenu, setApprovalMenu, selectApprovalMode,
+    modelMenu, setModelMenu, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, approvalMenuItems, selectApprovalMenuItem,
     usageMenu, setUsageMenu, usageMenuLength, selectUsageMenuItem,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,
     menuModels, menuEfforts, menuIndex,
@@ -342,7 +347,10 @@ export function useAppInput(options: {
     if (approval) {
       if (matchesKeybinding("review.switchApproval", input, key) && focusPicker(true)) return true;
       const pending = activeSessionId.current ? pendingApprovals.current.get(activeSessionId.current) : undefined;
-      if (approval.options) {
+      if (key.upArrow || key.downArrow || key.pageUp || key.pageDown) {
+        const step = key.pageUp || key.pageDown ? 5 : 1;
+        setApprovalDetailsOffset(offset => Math.max(0, offset + (key.upArrow || key.pageUp ? -step : step)));
+      } else if (approval.options) {
         const index = Number(input) - 1;
         const option = /^\d$/.test(input) ? approval.options[index] : undefined;
         if (option) pending?.respond({ outcome: "selected", optionId: option.optionId });
@@ -407,11 +415,23 @@ export function useAppInput(options: {
       return true;
     }
     if (approvalMenu) {
-      const modes: ApprovalMode[] = ["request-approval", "limited", "full-access"];
-      if (key.escape) setApprovalMenu(false);
+      const step = approvalMenuStep;
+      if (key.escape) {
+        if (step === "scope") setApprovalMenu(false);
+        else setApprovalMenuStep(step === "global" || step === "acp-list" || step === "model-list" ? "scope" : step.startsWith("acp:") ? "acp-list" : "model-list");
+        setMenuIndex(0);
+      }
       else if (key.upArrow || key.downArrow || key.tab)
-        setMenuIndex(value => (value + (key.upArrow ? -1 : 1) + modes.length) % modes.length);
-      else if (key.return) void selectApprovalMode(modes[menuIndex] ?? modes[0]!);
+        setMenuIndex(value => (value + (key.upArrow ? -1 : 1) + Math.max(1, approvalMenuItems.length)) % Math.max(1, approvalMenuItems.length));
+      else if (key.return) {
+        const item = approvalMenuItems[menuIndex];
+        if (!item) return true;
+        if (step === "scope") setApprovalMenuStep(item.key as ApprovalMenuStep);
+        else if (step === "acp-list") setApprovalMenuStep(`acp:${item.key}`);
+        else if (step === "model-list") setApprovalMenuStep(`model:${item.key}`);
+        else void selectApprovalMenuItem(item);
+        setMenuIndex(0);
+      }
       return true;
     }
     if (usageMenu) {

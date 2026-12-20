@@ -1,4 +1,5 @@
 import type { ContentBlock, Diff, ToolCallContent, ToolCallUpdate } from "@agentclientprotocol/sdk/unstable";
+import { redactTrace, sanitizeTerminalOutput } from "../core/prompt-trace.js";
 
 /** ACP carries before/after contents. Trim shared edges to render a focused, valid hunk. */
 export function acpDiff(diff: Diff): string {
@@ -43,8 +44,9 @@ function extractCommandFromInput(rawInput: unknown): string | undefined {
   if (typeof rawInput === "string") return rawInput.trim() || undefined;
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
   const record = rawInput as Record<string, unknown>;
-  for (const key of ["command", "cmd", "script"]) {
-    const value = record[key];
+  for (const [rawKey, value] of Object.entries(record)) {
+    const key = rawKey.toLowerCase();
+    if (!["command", "cmd", "script", "commandline"].includes(key)) continue;
     if (typeof value === "string" && value.trim()) return value.trim();
     if (Array.isArray(value) && value.every(item => typeof item === "string")) {
       const joined = value.join(" ").trim();
@@ -52,6 +54,25 @@ function extractCommandFromInput(rawInput: unknown): string | undefined {
     }
   }
   return undefined;
+}
+
+/** Approval-only details keep the concise activity summary out of the authorization prompt. */
+export function acpPermissionPresentation(tool: ToolCallUpdate): string {
+  const clean = (value: unknown): unknown => typeof value === "string" ? sanitizeTerminalOutput(value)
+    : Array.isArray(value) ? value.map(clean)
+    : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [sanitizeTerminalOutput(key), clean(item)]))
+    : value;
+  const argumentsText = tool.rawInput === undefined ? "" : `Arguments:\n${JSON.stringify(clean(redactTrace(tool.rawInput)), null, 2)}`;
+  const sections = [
+    tool.name ? `Tool: ${tool.name}` : "",
+    tool.kind ? `Kind: ${tool.kind}` : "",
+    tool.title ? `Operation: ${tool.title}` : "",
+    ...((tool.locations ?? []).map(location => `Location: ${location.path}${location.line == null ? "" : `:${location.line}`}`)),
+    argumentsText,
+  ].filter(Boolean);
+  const command = extractCommandFromInput(tool.rawInput);
+  if (command && !sections.some(section => section === `Command: ${command}`)) sections.push(`Command: ${command}`);
+  return sections.map(section => section === argumentsText ? section : sanitizeTerminalOutput(section)).filter(Boolean).join("\n\n");
 }
 
 function extractOutputFromRaw(rawOutput: unknown): { text?: string; exitCode?: number } {

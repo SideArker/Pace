@@ -11,6 +11,7 @@ import type { PendingApproval, PendingQuestion, TurnJob } from "../turn-runner.j
 import type { Line } from "../Transcript.js";
 import type { RunningShell, ShellDirectory } from "../shell-runner.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
+import type { ApprovalMenuStep } from "../approval-menu.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { CompletionNotifier } from "../../core/completion-events.js";
 import type { DockPanelKind } from "../BottomPanel.js";
@@ -59,11 +60,14 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [connectionBySession, setConnectionBySession] = useState<Record<string, { state: AcpConnectionState; detail?: string }>>({});
   const [sessionMcpBySession, setSessionMcpBySession] = useState<Record<string, Partial<Record<"codex" | "agy", McpSessionAttachment>>>>({});
   const [approval, setApproval] = useState<Extract<Progress, { kind: "approval" }>>();
+  const [approvalDetailsOffset, setApprovalDetailsOffset] = useState(0);
+  useEffect(() => { setApprovalDetailsOffset(0); }, [approval?.id]);
   const [question, setQuestion] = useState<PendingQuestion>();
   const [pendingRevision, setPendingRevision] = useState(0);
   const runTurnRef = useRef<((text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry?: boolean, operation?: QueuedOperation) => Promise<boolean>) | undefined>(undefined);
   const remoteHost = useRef<RemoteHost | undefined>(undefined);
   const [approvalMenu, setApprovalMenu] = useState(false);
+  const [approvalMenuStep, setApprovalMenuStep] = useState<ApprovalMenuStep>("scope");
   const [usageMenu, setUsageMenu] = useState(false);
   const [vexState, setVexState] = useState<
     "connecting" | "connected" | "failed"
@@ -142,8 +146,8 @@ export function useAppState(uiMode: UiMode = "inline") {
     tick, setTick, shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
     liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpBySession, setSessionMcpBySession,
-    approval, setApproval, question, setQuestion, pendingRevision,
-    setPendingRevision, runTurnRef, remoteHost, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu,
+    approval, setApproval, approvalDetailsOffset, setApprovalDetailsOffset, question, setQuestion, pendingRevision,
+    setPendingRevision, runTurnRef, remoteHost, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu,
     vexState, setVexState, resumeMenu, setResumeMenu, convoMenu,
     setConvoMenu, queueMenu, setQueueMenu, resumeChoices, setResumeChoices,
     resumeProcessIds, setResumeProcessIds, missingProjectPaths, setMissingProjectPaths, nextId,

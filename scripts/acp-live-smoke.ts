@@ -50,20 +50,22 @@ if (name !== 'codex' && name !== 'agy') throw new Error('Use --acp --agent=codex
 const root = await mkdtemp(join(tmpdir(), `pace-${name}-acp-`));
 const project = join(root, 'project'); await mkdir(project); await writeFile(join(project, 'value.txt'), 'before\n');
 const modeOverride = process.argv.find(arg => arg.startsWith('--mode='))?.split('=')[1];
+const approvalProbe = process.argv.includes('--approval-probe');
 const route = {
   agent: name,
   backend: 'acp',
   model: process.env.PACE_LIVE_MODEL ?? (name === 'codex' ? 'gpt-6.1-sol' : 'gemini-4-neon'),
   effort: process.env.PACE_LIVE_EFFORT ?? 'low',
-  settings: { modeId: modeOverride ?? (name === 'codex' ? 'workspace-write' : 'accept-edits') },
+  ...(!approvalProbe ? { settings: { modeId: modeOverride ?? (name === 'codex' ? 'workspace-write' : 'accept-edits') } } : {}),
 };
 const config = { ...structuredClone(DEFAULT_CONFIG), routingMode: 'manual' as const, defaultRoute: route, models: [{ agent: route.agent, backend: route.backend, model: route.model, efforts: [route.effort] }], skillFolder: null, autoLaunchSkills: [] };
 const cases: Record<string, unknown>[] = [];
 let session = newSession(project, 'manual'); session.route = route;
 let store = new PaceStore(join(root, 'store'));
 let runtime = new AgentRuntime();
-let questions = 0, approvals = 0;
+let questions = 0, approvals = 0, effectiveModeId: string | undefined;
 const output = (event: Progress) => {
+  if (event.kind === 'acpState' && event.state.currentModeId) effectiveModeId = event.state.currentModeId;
   if (event.kind === 'approval') {
     approvals++;
     const once = event.options?.find(option => option.kind === 'allow_once');
@@ -76,7 +78,7 @@ const invoke = async (label: string, prompt: string, callback: (event: Progress)
   try { return await new Orchestrator(store, runtime).turn(`${prompt}\nOnly use this disposable fixture. Do not use subagents, network, skills or unrelated files.`, session, config, callback, AbortSignal.any([AbortSignal.timeout(90_000), ...(signal ? [signal] : [])]), false); }
   finally {
     const attempt = (session.attempts?.length ?? 0) > priorAttempts ? session.attempts!.at(-1) : undefined;
-    cases.push({ label, status: attempt?.status ?? 'not-started', threadId: attempt?.threadId, agent: attempt?.route.agent ?? route.agent, usage: attempt?.knownUsage ?? null, usageComplete: attempt?.usageComplete ?? false });
+    cases.push({ label, status: attempt?.status ?? 'not-started', threadId: attempt?.threadId, agent: attempt?.route.agent ?? route.agent, effectiveModeId, usage: attempt?.knownUsage ?? null, usageComplete: attempt?.usageComplete ?? false });
     console.error(`${name}: ${label}: ${attempt?.status ?? 'not-started'}`);
   }
 };
@@ -141,6 +143,11 @@ try {
   } else {
     await invoke('write-and-question', 'Remember synthetic marker PACE_ACP_42. Use a filesystem tool to replace value.txt with exactly after followed by a newline. Ask me one question using your structured user input tool if available, then finish under 20 words.');
     assert.equal(await readFile(join(project, 'value.txt'), 'utf8'), 'after\n');
+    if (approvalProbe) {
+      assert.equal(effectiveModeId, name === 'codex' ? 'read-only' : 'default', 'Global Request Approval did not select the discovered native mode before the turn');
+      if (name === 'codex') assert(approvals > 0, 'The disposable write did not produce an inspectable native permission request');
+      else assert.equal(approvals, 0, 'AGY default unexpectedly appeared to request approval for its disposable workspace edit');
+    }
     const id = session.threadId; assert(id);
     store = new PaceStore(store.baseDir); runtime = new AgentRuntime(); session = (await store.load(project, session.id))!;
     const resumed = await invoke('restart-and-resume', 'What synthetic marker did I ask you to remember? Reply with that marker. Also read value.txt and verify it contains after. Do not change files.');

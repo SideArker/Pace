@@ -3,7 +3,7 @@ import { publicText } from "../../core/public-transcript.js";
 import type { ApprovalMode, DockMode, UsageDisplayConfig } from "../../shared/types.js";
 import { availableDockPanels } from "../BottomPanel.js";
 import { extractPlanTasks, type LiveTaskItem } from "../../ui/features/live-tasks.js";
-import { DEFAULT_USAGE_MAX_BARS, selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
+import { selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
 import { resolveQueueSelectionIndex, steerQueuedPrompt } from "../queue-steering.js";
@@ -15,6 +15,8 @@ import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 import type { useConversations } from "./useConversations.js";
+import { approvalMenuItems as buildApprovalMenuItems, type ApprovalMenuItem } from "../approval-menu.js";
+import { acpModelKey } from "../../integrations/acp-permissions.js";
 
 export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground, usageProviders, saveUsageDisplay, sessionLiveTasks, liveStatusFocused, statusLayoutRef }: {
   foreground: ReturnType<typeof import("../foreground-panel.js").foregroundPanel>;
@@ -34,8 +36,8 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   statusLayoutRef: { current: { hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem } };
 }) {
   const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
-    approval, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
-    setTranscriptRevision, approvalMenu, setApprovalMenu, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
+    approval, approvalDetailsOffset, setApprovalDetailsOffset, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
+    setTranscriptRevision, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
     transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded,
@@ -46,6 +48,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   const { modelMenu, setModelMenu, menuModels, menuEfforts, manualMenu, setManualMenu,
     manualRoutes, selectManualRoute, manualOptions, selectManualOption, menuIndex, setMenuIndex,
     setMenuModel, toggleModel, toggleEffort } = routing;
+  const approvalItems = buildApprovalMenuItems(approvalMenuStep, latestConfig.current, routing.agentSetups, routing.availableModels, state.session?.route);
   const { add, addFor, renderSessionTurns } = transcript;
   const { promptQueue, queued } = queue;
   const { sortedSessions } = conversations;
@@ -78,20 +81,20 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     const item = usageItems[selectedIndex];
     const current = latestConfig.current?.usageDisplay;
     if (!item || !latestConfig.current) return;
-    const maxBars = current?.maxBars ?? DEFAULT_USAGE_MAX_BARS;
+    const maxBars = current?.maxBars;
     try {
       if (item.kind === "mode") {
         await saveUsageDisplay({
           mode: item.mode,
           ...(current?.pinned?.length ? { pinned: current.pinned } : {}),
-          maxBars,
+          ...(maxBars !== undefined ? { maxBars } : {}),
         });
         setUsageMenu(false);
         notify(
           "info",
           item.mode === "off"
             ? "Usage dock hidden. Run /usage anytime."
-            : `Usage dock: smart (up to ${maxBars} bars, follows active conversation + low quotas).`,
+            : `Usage dock: smart (fits available space, follows active conversation + low quotas).`,
           session?.id,
         );
         return;
@@ -99,7 +102,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       const base = current?.mode === "pinned"
         ? (current.pinned ?? [])
         : selectUsageBars(usageProviders, {
-            display: { mode: "smart", maxBars },
+            display: { mode: "smart", ...(maxBars !== undefined ? { maxBars } : {}) },
             activeRoute: sessionUsageRoute(session),
           }).bars.map(bar => bar.key);
       const nextPinned = base.includes(item.bar.key)
@@ -108,7 +111,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       await saveUsageDisplay({
         mode: "pinned",
         ...(nextPinned.length ? { pinned: nextPinned } : {}),
-        maxBars,
+        ...(maxBars !== undefined ? { maxBars } : {}),
       });
     } catch (error) {
       add("error", `Could not save usage display: ${String(error)}`);
@@ -161,19 +164,53 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     foreground, inputConsumed: state.inputConsumed,
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
     pickerSearch, setPickerSearch,
-    openSessions: sortedSessions, activateSession, approval, question, focusPicker, pendingApprovals,
+    openSessions: sortedSessions, activateSession, approval, setApprovalDetailsOffset, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
     modelMenu, setModelMenu, menuModels, menuEfforts, nativeModes: routing.nativeModes, selectNativeMode: routing.selectNativeMode,
-    approvalMenu, setApprovalMenu, selectApprovalMode: async (mode: ApprovalMode) => {
+    approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, approvalMenuItems: approvalItems,
+    selectApprovalMenuItem: async (item: ApprovalMenuItem) => {
+      const current = latestConfig.current;
+      if (!current) return;
+      let updated: typeof current;
+      let notice: string;
+      let parent: "scope" | "acp-list" | "model-list" = "scope";
+      if (approvalMenuStep === "global") {
+        if (!("request-approval" === item.key || "limited" === item.key || "full-access" === item.key)) return;
+        updated = { ...current, approvalMode: item.key as ApprovalMode };
+        notice = `Global approval default saved: ${item.label}.`;
+      } else if (approvalMenuStep.startsWith("acp:")) {
+        const agent = approvalMenuStep.slice(4);
+        const byAgent = { ...current.acpApprovalPolicy?.byAgent };
+        if (item.key === "__inherit__") delete byAgent[agent]; else byAgent[agent] = item.key;
+        const byModel = current.acpApprovalPolicy?.byModel;
+        const acpApprovalPolicy = { ...(Object.keys(byAgent).length ? { byAgent } : {}), ...(byModel && Object.keys(byModel).length ? { byModel } : {}) };
+        updated = { ...current, acpApprovalPolicy: Object.keys(acpApprovalPolicy).length ? acpApprovalPolicy : undefined };
+        notice = item.key === "__inherit__" ? `${agent} now inherits the global approval default.` : `${agent} native mode saved: ${item.label}; it is applied before the next turn.`;
+        parent = "acp-list";
+      } else if (approvalMenuStep.startsWith("model:")) {
+        const key = approvalMenuStep.slice(6);
+        const byModel = { ...current.acpApprovalPolicy?.byModel };
+        if (item.key === "__inherit__") delete byModel[key]; else byModel[key] = item.key;
+        const byAgent = current.acpApprovalPolicy?.byAgent;
+        const acpApprovalPolicy = { ...(byAgent && Object.keys(byAgent).length ? { byAgent } : {}), ...(Object.keys(byModel).length ? { byModel } : {}) };
+        updated = { ...current, acpApprovalPolicy: Object.keys(acpApprovalPolicy).length ? acpApprovalPolicy : undefined };
+        notice = item.key === "__inherit__" ? "Model now inherits its ACP approval default." : `Model native mode saved: ${item.label}; it is applied before the next turn.`;
+        parent = "model-list";
+        if (session?.route.backend === "acp" && acpModelKey(session.route) === key && session.route.settings?.modeId) {
+          const settings = { ...session.route.settings };
+          delete settings.modeId;
+          await routing.saveRouting(session, { ...session.route, settings });
+        }
+      } else return;
       try {
-        const updated = { ...latestConfig.current!, approvalMode: mode };
         await store.saveConfig(updated);
         setConfig(updated);
         latestConfig.current = updated;
-        setApprovalMenu(false);
-        notify("success", `Approval mode: ${mode}. Active turns keep their starting mode.`, session?.id);
-      } catch (error) { add("error", `Could not save approval mode: ${String(error)}`); }
+        setApprovalMenuStep(parent);
+        setMenuIndex(0);
+        notify("success", notice, session?.id);
+      } catch (error) { add("error", `Could not save approval policy: ${String(error)}`); }
     },
     usageMenu, setUsageMenu, usageMenuLength: usageItems.length, selectUsageMenuItem,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,

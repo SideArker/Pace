@@ -72,13 +72,14 @@ export function estimateBottomPanelRows({
   conversationCount,
   tasksCount,
   queuedCount,
-  usageProvidersCount,
   usageProviders,
   usageDisplay,
   pendingInteraction,
   activeRoute,
   conversationsChoices,
   conversationFocused = false,
+  conversationActiveId,
+  conversationSelectedIndex = 0,
 }: {
   width: number;
   height: number;
@@ -88,13 +89,14 @@ export function estimateBottomPanelRows({
   conversationCount: number;
   tasksCount: number;
   queuedCount: number;
-  usageProvidersCount: number;
   usageProviders?: readonly AgentUsage[];
   usageDisplay?: UsageDisplayConfig;
   pendingInteraction: boolean;
   activeRoute?: Pick<Route, "agent" | "model">;
   conversationsChoices?: readonly ConversationChoice[];
   conversationFocused?: boolean;
+  conversationActiveId?: string;
+  conversationSelectedIndex?: number;
 }): number {
   if (placement === "right" || !panels.length) return 0;
   if (placement === "hidden" || compact) return 1;
@@ -109,6 +111,8 @@ export function estimateBottomPanelRows({
               choices: conversationsChoices,
               focused: conversationFocused,
               maxItems: conversationItems,
+              activeId: conversationActiveId,
+              selectedIndex: conversationSelectedIndex,
             })
           : 4 + Math.max(1, Math.min(conversationItems, Math.max(1, conversationCount)));
       case "tasks":
@@ -116,12 +120,7 @@ export function estimateBottomPanelRows({
       case "queue":
         return 3 + Math.min(queuedItems, queuedCount) + (queuedCount > queuedItems ? 1 : 0);
       case "usage": {
-        const readings: AgentUsage[] = usageProviders && usageProviders.length
-          ? [...usageProviders]
-          : Array.from({ length: Math.max(1, usageProvidersCount) }, (_, i) => ({
-              agent: i === 0 ? "codex" : "agy",
-              limits: { primary: { usedPercent: 0, windowDurationMins: 300 }, secondary: { usedPercent: 0, windowDurationMins: 10080 } },
-            }));
+        const readings: AgentUsage[] = usageProviders ? [...usageProviders] : [];
         return resolveUsageLayout(readings, { width, display: usageDisplay, activeRoute }).estimatedRows;
       }
     }
@@ -189,13 +188,14 @@ export function BottomPanel({
     conversationCount: conversations?.choices.length ?? 0,
     tasksCount: tasksSummary?.items.length ?? 0,
     queuedCount: queuedPrompts.length,
-    usageProvidersCount: usageProviders?.length ?? 1,
     usageProviders,
     usageDisplay,
     pendingInteraction,
     activeRoute,
     conversationsChoices: conversations?.choices,
     conversationFocused: Boolean(conversations?.focused) && (!dockFocused || focusedPanel === "conversations"),
+    conversationActiveId: conversations?.activeId,
+    conversationSelectedIndex: conversations?.selectedIndex,
   });
 
   const renderCompactPills = (highlighted?: DockPanelKind) => {

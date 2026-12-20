@@ -61,6 +61,7 @@ export function recordPublicProgress(session: Session, attempt: StageAttempt, ev
       kind: 'system',
       severity: safe.severity,
       ...(safe.intent ? { intent: safe.intent } : {}),
+      ...(safe.noticeType ? { noticeType: safe.noticeType } : {}),
       ...(safe.durability ? { durability: safe.durability } : {}),
       ...(safe.dedupeKey ? { dedupeKey: safe.dedupeKey } : {}),
       text: safe.text,

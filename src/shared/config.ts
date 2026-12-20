@@ -169,6 +169,22 @@ export function parseConfig(value: unknown): Config {
       ...(maxBars !== undefined ? { maxBars } : {}),
     };
   }
+  let acpApprovalPolicy: Config["acpApprovalPolicy"];
+  if (value.acpApprovalPolicy !== undefined) {
+    if (!isRecord(value.acpApprovalPolicy)) throw new Error("acpApprovalPolicy must be an object");
+    const parseOverrides = (raw: unknown, path: string): Record<string, string> | undefined => {
+      if (raw === undefined) return undefined;
+      if (!isRecord(raw) || Object.entries(raw).some(([key, mode]) => !key || key.length > 300 || typeof mode !== "string" || !mode || mode.length > 120))
+        throw new Error(`${path} must map keys to native mode IDs`);
+      return Object.fromEntries(Object.entries(raw).map(([key, mode]) => [key, mode as string]));
+    };
+    const byAgent = parseOverrides(value.acpApprovalPolicy.byAgent, "acpApprovalPolicy.byAgent");
+    const byModel = parseOverrides(value.acpApprovalPolicy.byModel, "acpApprovalPolicy.byModel");
+    acpApprovalPolicy = {
+      ...(byAgent ? { byAgent } : {}),
+      ...(byModel ? { byModel } : {}),
+    };
+  }
   return {
     schemaVersion: 2,
     ...(value.uiMode ? { uiMode: value.uiMode as Config["uiMode"] } : {}),
@@ -182,6 +198,7 @@ export function parseConfig(value: unknown): Config {
     defaultRoute: migrateCodexRoute(defaultRoute),
     routingMode: value.routingMode,
     approvalMode: (value.approvalMode ?? "request-approval") as Config["approvalMode"],
+    ...(acpApprovalPolicy ? { acpApprovalPolicy } : {}),
     skillFolder: value.skillFolder as string | null | undefined,
     disabledSkills: value.disabledSkills as string[] | undefined,
     autoLaunchSkills: value.autoLaunchSkills as string[] | undefined,

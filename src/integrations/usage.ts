@@ -30,7 +30,6 @@ export {
   type UsageWindow,
 };
 
-export const DEFAULT_USAGE_MAX_BARS = 4;
 export const LOW_QUOTA_THRESHOLD = 25;
 
 export function usageWindowShortLabel(window: UsageWindow): string {
@@ -143,14 +142,16 @@ export function selectUsageBars(
     return { mode, bars: [], allBars, hiddenCount: allBars.length, errors, target };
   }
 
-  const configuredLimit = display?.maxBars ?? DEFAULT_USAGE_MAX_BARS;
+  // Without an explicit user limit, selection includes every real window. The
+  // renderer applies the terminal-height budget after prioritizing the bars.
+  const configuredLimit = display?.maxBars ?? allBars.length;
   const limit = Math.max(1, options?.maxBars !== undefined ? Math.min(configuredLimit, options.maxBars) : configuredLimit);
 
   if (mode === "pinned" && display?.pinned?.length) {
     const byKey = new Map(allBars.map(bar => [bar.key, bar]));
     const pinnedBars = display.pinned.map(key => byKey.get(key)).filter((bar): bar is UsageBarEntry => !!bar);
     if (pinnedBars.length) {
-      const bars = pinnedBars.slice(0, options?.maxBars ?? pinnedBars.length);
+      const bars = pinnedBars.slice(0, Math.min(pinnedBars.length, options?.maxBars ?? display?.maxBars ?? pinnedBars.length));
       return { mode, bars, allBars, hiddenCount: Math.max(0, allBars.length - bars.length), errors, target };
     }
   }

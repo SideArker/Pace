@@ -26,7 +26,13 @@ it('separates repeated replay from live text, tasks, usage and late updates', as
 });
 it('returns exact native permission IDs, including rejection, and never expands legacy accept', async () => {
   for (const decision of [{ outcome: 'selected' as const, optionId: 'no-native' }, 'accept' as const]) {
-    const result = await runner('permission').run('Run', process.cwd(), route, undefined, e => { if (e.kind === 'approval') e.respond(decision); });
+    const result = await runner('permission').run('Run', process.cwd(), route, undefined, e => {
+      if (e.kind === 'approval') {
+        expect(e.reason).toContain('"command": "pwd"');
+        expect(e.reason).toContain('Operation: Run command');
+        e.respond(decision);
+      }
+    });
     expect(JSON.parse(result.result)).toEqual({ outcome: typeof decision === 'string' ? { outcome: 'cancelled' } : decision });
   }
 });
@@ -60,6 +66,14 @@ it('requires native mode IDs and confirms compaction only from lifecycle events'
   await expect(runner().run('Hello', process.cwd(), { ...route, settings: { modeId: 'invented' } }, undefined, () => {})).rejects.toThrow('mode is unavailable');
   expect(await runner().compact('saved', process.cwd(), route, () => {})).toMatchObject({ outcome: 'completed' });
   await expect(new AcpRunner('agy').compact('saved', process.cwd(), { ...route, agent: 'agy' }, () => {})).rejects.toThrow('unconfirmed');
+});
+it('applies the effective native permission mode before sending the prompt', async () => {
+  const global = await runner('echo-mode').run('Hello', process.cwd(), route, undefined, () => {}, undefined, 'main', undefined, 'request-approval');
+  expect(JSON.parse(global.result).mode).toBe('read-only');
+  const acpOverride = await runner('echo-mode').run('Hello', process.cwd(), route, undefined, () => {}, undefined, 'main', undefined, 'request-approval', undefined, undefined, { byAgent: { codex: 'workspace-write' } });
+  expect(JSON.parse(acpOverride.result).mode).toBe('workspace-write');
+  const modelOverride = await runner('echo-mode').run('Hello', process.cwd(), { ...route, settings: { modeId: 'agent-full-access' } }, undefined, () => {}, undefined, 'main', undefined, 'request-approval', undefined, undefined, { byAgent: { codex: 'workspace-write' } });
+  expect(JSON.parse(modelOverride.result).mode).toBe('agent-full-access');
 });
 it('bounds concurrent workers and releases capacity exactly once', () => {
   const releases = Array.from({ length: 4 }, () => reserveAcpWorker());

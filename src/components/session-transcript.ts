@@ -4,15 +4,15 @@ import { formatTurnFooter, formatTurnFooterDetails } from "./turn-format.js";
 import type { Line } from "./Transcript.js";
 
 /** Filter routine orchestrator/ACP routing chatter from the main conversation while keeping warnings/errors. */
-export function isRedundantSystemNotice(text: string, intent?: string, severity?: string): boolean {
+export function isRedundantSystemNotice(text: string, intent?: string, severity?: string, noticeType?: string): boolean {
   if (severity === "warning" || severity === "error") return false;
-  if (intent === "notice" && (severity === "info" || severity === "debug" || severity === "trace")) return true;
+  if (intent === "notice" && noticeType === "routing" && severity === "info") return true;
   const trimmed = text.trim();
   return (
-    /^Vex routed to /.test(trimmed) ||
-    /^Vex chose .+ workflow\.?$/.test(trimmed) ||
-    /^Vex defaulted into single workflow/.test(trimmed) ||
-    /^Plan saved: /.test(trimmed)
+    trimmed.startsWith("Vex routed to ") ||
+    (trimmed.startsWith("Vex chose ") && trimmed.endsWith(" workflow.")) ||
+    trimmed.startsWith("Vex defaulted into single workflow") ||
+    trimmed.startsWith("Plan saved: ")
   );
 }
 
@@ -36,7 +36,7 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
   const appendEntry = (entry: PublicEntry) => {
     if (entry.kind === "system") {
       if (entry.durability === "transient") return;
-      if (isRedundantSystemNotice(entry.text, entry.intent, entry.severity)) return;
+      if (isRedundantSystemNotice(entry.text, entry.intent, entry.severity, entry.noticeType)) return;
       if (entry.dedupeKey) {
         if (seenDedupeKeys.has(entry.dedupeKey)) return;
         seenDedupeKeys.add(entry.dedupeKey);

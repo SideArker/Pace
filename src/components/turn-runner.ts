@@ -44,6 +44,7 @@ type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: Abort
 type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content" | "detail"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;
+  noticeType?: "routing";
   dedupeKey?: string;
 }) => void;
 type Status = (sessionId: string, value: string) => void;
@@ -257,10 +258,11 @@ export function createTurnRunner({
           }
           if (progress.kind === "handoff") addFor(sessionId, "handoff", progress.text);
           if (progress.kind === "system") {
-            if (!isRedundantSystemNotice(progress.text, progress.intent, progress.severity)) {
+            if (!isRedundantSystemNotice(progress.text, progress.intent, progress.severity, progress.noticeType)) {
               addFor(sessionId, "system", progress.text, {
                 durability: progress.durability,
                 intent: progress.intent,
+                noticeType: progress.noticeType,
                 dedupeKey: progress.dedupeKey,
               });
             }

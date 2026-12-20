@@ -129,13 +129,14 @@ export function computeFullscreenLayoutBudget({
   conversationCount,
   tasksCount,
   queuedCount,
-  usageProvidersCount,
   usageProviders,
   usageDisplay,
   pendingInteraction,
   activeRoute,
   conversationsChoices,
   conversationFocused,
+  conversationActiveId,
+  conversationSelectedIndex,
 }: {
   width: number;
   height: number;
@@ -160,13 +161,14 @@ export function computeFullscreenLayoutBudget({
   conversationCount: number;
   tasksCount: number;
   queuedCount: number;
-  usageProvidersCount: number;
   usageProviders?: readonly AgentUsage[];
   usageDisplay?: UsageDisplayConfig;
   pendingInteraction: boolean;
   activeRoute?: Pick<Route, "agent" | "model">;
   conversationsChoices?: readonly ConversationChoice[];
   conversationFocused?: boolean;
+  conversationActiveId?: string;
+  conversationSelectedIndex?: number;
 }): FullscreenLayoutBudget {
   const sidebarLayout = rightSidebarLayout(width, height, hasSidebarCards, dockMode);
   const compact = sidebarLayout.compact;
@@ -202,13 +204,14 @@ export function computeFullscreenLayoutBudget({
         conversationCount,
         tasksCount,
         queuedCount,
-        usageProvidersCount,
         usageProviders,
         usageDisplay,
         pendingInteraction,
         activeRoute,
         conversationsChoices,
         conversationFocused,
+        conversationActiveId,
+        conversationSelectedIndex,
       })
     : dockActive
       ? 1
@@ -298,13 +301,14 @@ export function FullscreenShell({
         conversationCount: sidebar.conversations.choices.length,
         tasksCount: sidebar.tasksSummary?.items.length ?? 0,
         queuedCount: sidebar.queuedPrompts.length,
-        usageProvidersCount: sidebar.usageProviders?.length ?? 1,
         usageProviders: sidebar.usageProviders,
         usageDisplay: sidebar.usageDisplay,
         pendingInteraction: sidebar.pendingInteraction,
         activeRoute: sidebar.activeRoute,
         conversationsChoices: sidebar.conversations.choices,
         conversationFocused: dockFocused && activeDockPanel === "conversations",
+        conversationActiveId: sidebar.conversations.activeId,
+        conversationSelectedIndex: sidebar.conversations.selectedIndex,
       })
     : 0;
   const dockMaxHeight = explicitDockMaxHeight ?? (

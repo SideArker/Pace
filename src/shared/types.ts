@@ -57,6 +57,10 @@ export type ManualWorkflow = {
 };
 /** Transitional permissions for native Codex and Pace Bash, not a shared agent sandbox policy. */
 export type ApprovalMode = "full-access" | "request-approval" | "limited";
+export type AcpApprovalPolicy = {
+  byAgent?: Record<string, string>;
+  byModel?: Record<string, string>;
+};
 export type Task = { status?: string; priority?: string; id: string; text: string; completed: boolean; source: "user" | "agent" };
 export type TurnActivity = {
   data?: unknown;
@@ -94,6 +98,7 @@ export type Config = {
   defaultRoute: Route;
   routingMode: "auto" | "manual";
   approvalMode?: ApprovalMode;
+  acpApprovalPolicy?: AcpApprovalPolicy;
   skillFolder?: string | null;
   disabledSkills?: string[];
   autoLaunchSkills?: string[];
@@ -104,6 +109,7 @@ export type PublicEntry = {
   kind: "message" | "user" | "activity" | "question" | "system";
   severity?: string;
   intent?: SystemNoticeIntent;
+  noticeType?: "routing";
   durability?: NoticeDurability;
   dedupeKey?: string;
   text: string; content?: unknown[]; activity?: TurnActivity; streaming?: boolean;

@@ -16,6 +16,7 @@ import { availableDockPanels, BottomPanel } from "../BottomPanel.js";
 import { TasksDockCard } from "../../ui/features/TasksDockCard.js";
 import { Composer } from "../Composer.js";
 import { ComposerFrame } from "../ComposerFrame.js";
+import { approvalMenuTitle } from "../approval-menu.js";
 import { FileDiffPanel } from "../FileDiffPanel.js";
 import { PlanReaderPanel } from "../PlanReaderPanel.js";
 import { openLink } from "../../core/system/links.js";
@@ -46,16 +47,17 @@ export function AppView({ model }: { model: AppController }) {
     rememberSession, mcpOpen, setMcpOpen, outputsExpanded, modelMenu, menuModels, availableModels,
     menuEfforts, modelCatalogStatus, menuModel, menuIndex, config, approvalMenu, usageMenu, manualMenu, manualWizard,
     manualStage, manualOptions, convoMenu, queueMenu, queued, status, runningIds, shellJobs, tick,
-    backgroundApprovals, backgroundQuestions, approval, question, pickerFocused, cancelArmed,
+    backgroundApprovals, backgroundQuestions, approval, approvalDetailsOffset, question, pickerFocused, cancelArmed,
     shellMode, draft, setDraft, setSelection, submit, history, add, historyChanging, resumeMenu,
     registeredCommands, matches, selection, commandArgsWithSkills, token, selectedAutoSkill,
     changeAutoLaunch, focusPicker, focusQueueMenu, handleQueueDelete,
     commandDescriptionsWithSkills, skillCommands, pickerChoices, missingProjectPaths, activeSessionId,
     pickerIndex, pickerSearch, showConversationsTab, sortedSessions, usageProviders,
     sessionLiveTasks, activeConnection, layoutBudget, approvalMaxHeight, hasLiveStatus,
-    composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows,
+    composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, approvalMenuItems, approvalMenuMaxHeight,
   } = model;
   const staticState = staticHistory.current;
+  const pendingRoutePreview = model.pendingRoutePreview;
   if (session?.id && staticState.sessionId && session.id !== staticState.sessionId) {
     staticState.key++;
     staticState.firstId = lines[0]?.id;
@@ -203,7 +205,7 @@ export function AppView({ model }: { model: AppController }) {
 
   const menusSlot = <>
     {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
-    {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} currentMode={config?.approvalMode ?? "request-approval"} /> : null}
+    {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} items={approvalMenuItems} title={approvalMenuTitle(model.approvalMenuStep)} width={chatWidth} maxHeight={approvalMenuMaxHeight} /> : null}
     {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
     {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
     {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
@@ -242,7 +244,7 @@ export function AppView({ model }: { model: AppController }) {
   const bannerSlot = <>
     {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
     {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
-    {foreground === "approval" && approval ? <ApprovalPanel approval={approval} width={chatWidth} maxHeight={approvalMaxHeight} /> : null}
+    {foreground === "approval" && approval ? <ApprovalPanel approval={approval} width={chatWidth} maxHeight={approvalMaxHeight} detailOffset={approvalDetailsOffset} /> : null}
     {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={layoutBudget.questionHeight ?? Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
     {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
     {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
@@ -273,12 +275,13 @@ export function AppView({ model }: { model: AppController }) {
       shellMode={shellMode}
       shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd}
       approvalMode={config?.approvalMode}
+      approvalLabel={model.approvalLabel}
       memoryEnabled={model.memoryStatus.enabled}
       memoryUnavailable={model.memoryStatus.unavailable}
       editingQueueLabel={editingQueueLabel}
       transcriptFocused={model.transcriptFocused && !pickerFocused && !fullScreen}
       transcriptScrolled={!model.viewportState.autoFollow}
-      routingOverride={model.pendingRoutePreview?.sessionId === session?.id ? model.pendingRoutePreview : undefined}
+      routingOverride={pendingRoutePreview && pendingRoutePreview.sessionId === session?.id && pendingRoutePreview.sessionId === model.activeSessionId.current ? pendingRoutePreview : undefined}
     >
       <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
         onImagePaste={async () => {

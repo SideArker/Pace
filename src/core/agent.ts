@@ -28,7 +28,7 @@ export type Progress = (
   | { kind: "prompt"; threadId: string; input: unknown[] }
   | { kind: "handoff"; text: string }
   | { kind: "steering"; steer?: (prompt: string) => Promise<void> }
-  | { kind: "status" | "error" | "thread" | "system"; text: string; severity?: string; intent?: SystemNoticeIntent; durability?: NoticeDurability; dedupeKey?: string }
+  | { kind: "status" | "error" | "thread" | "system"; text: string; severity?: string; intent?: SystemNoticeIntent; noticeType?: "routing"; durability?: NoticeDurability; dedupeKey?: string }
   | { kind: "message"; text: string; id?: string; completed?: boolean; content?: unknown[] }
   | { kind: "route"; route: Route }
   | { kind: "usage"; usage: Usage }
@@ -83,5 +83,6 @@ export interface AgentRunner {
     approvalMode?: ApprovalMode,
     artifactDirectory?: string,
     memory?: { resolved?: import("./memory/resolved.js").ResolvedMemory; scope?: import('./memory/access.js').MemoryScope; global?: import('./memory/global.js').GlobalMemory; recallQuery?: string; disabled?: boolean },
+    approvalPolicy?: import("../shared/types.js").AcpApprovalPolicy,
   ): Promise<Execution>;
 }

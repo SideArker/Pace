@@ -420,8 +420,8 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
   {
     id: "review.switchApproval",
     scope: "review",
-    chords: [{ key: "down", label: "↓" }],
-    label: "↓",
+    chords: [{ key: "tab", label: "Tab" }],
+    label: "Tab",
     description: "Move focus to conversation dock during approval",
     category: "Approvals & Questions",
   },

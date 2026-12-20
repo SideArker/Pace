@@ -575,6 +575,7 @@ export class Orchestrator {
           config.approvalMode,
           conversationArtifacts,
           { resolved: effectiveMemory, recallQuery: taskRelation === 'replace' || !runThreadId ? prompt : undefined },
+          config.acpApprovalPolicy,
         );
       } catch (error) {
         if (error instanceof AgentRunError) {
