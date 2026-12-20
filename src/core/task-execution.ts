@@ -206,6 +206,10 @@ export function durableRunner(
         attempt.error = publicText(session, String(error));
         finishPublic(attempt);
         if (error instanceof AgentRunError) {
+          if (error.failure) {
+            if (error.failure.diagnostics) error.failure.diagnostics.attemptId = id;
+            attempt.acpFailure = structuredClone(error.failure);
+          }
           attempt.usage = error.usage; attempt.knownUsage = error.accounting?.knownUsage ?? error.usage;
           attempt.usageComplete = error.accounting?.usageComplete ?? !!error.usage;
           attempt.stopReason = error.accounting?.stopReason;

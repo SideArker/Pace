@@ -23,20 +23,12 @@ export function isSafeAutoRetry(error: unknown): boolean {
 export function transientRetryReason(error: unknown): "network" | "capacity" | undefined {
   if (error instanceof AgentRunError && error.failure) {
     if (error.failure.kind === "capacity") return "capacity";
-    if (
-      error.failure.kind === "network" ||
-      error.failure.kind === "stream_stall" ||
-      error.failure.kind === "request_timeout" ||
-      error.failure.kind === "process_exit" ||
-      error.failure.kind === "transport_error"
-    ) {
-      return "network";
-    }
+    if (error.failure.kind === "network") return "network";
     return undefined;
   }
   const kind = classifyAcpError(error);
   if (kind === "capacity") return "capacity";
-  if (kind === "network" || kind === "stream_stall" || kind === "request_timeout") return "network";
+  if (kind === "network") return "network";
   return undefined;
 }
 
@@ -55,11 +47,7 @@ export function classifyTurnRetry(error: unknown, preDispatchReason?: RetryReaso
         ? "usage"
         : failure.kind === "capacity"
           ? "capacity"
-          : failure.kind === "network" ||
-              failure.kind === "stream_stall" ||
-              failure.kind === "request_timeout" ||
-              failure.kind === "process_exit" ||
-              failure.kind === "transport_error"
+          : failure.kind === "network"
             ? "network"
             : undefined;
     return {

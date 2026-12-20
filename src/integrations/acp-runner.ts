@@ -75,12 +75,11 @@ export class AcpRunner implements AgentRunner {
     agent: AcpAgent,
     private readonly processFactory: AcpProcessFactory = spawnAcp,
     private readonly requestTimeout = 20_000,
-    private readonly promptTimeout = 30 * 60_000,
     resilience?: Partial<AcpResiliencePolicy>,
     private readonly networkMonitor: NetworkMonitorLike = getSharedNetworkMonitor(),
   ) {
     this.identity = { agent, backend: "acp" };
-    this.policy = resolveAcpResiliencePolicy(requestTimeout, promptTimeout, resilience);
+    this.policy = resolveAcpResiliencePolicy(requestTimeout, resilience);
     this.capabilities = {
       resume: { status: "available" }, questions: { status: "available" },
       approvals: { status: "available" }, images: { status: "available" }, steering: { status: agent === "codex" ? "available" : "partial", detail: agent === "codex" ? "Pinned _session/steering extension" : "Concurrent native prompt; extra prompt accounting stays incomplete" },
@@ -279,6 +278,7 @@ export class AcpRunner implements AgentRunner {
       } else {
         meta.reconciliation = "none";
       }
+      if (meta.diagnostics) meta.diagnostics.recoveryOutcome = meta.reconciliation;
       if (meta.kind !== "cancelled") {
         await onProgress({
           kind: "connection",
@@ -352,6 +352,10 @@ export class AcpRunner implements AgentRunner {
       }
       throw error;
     }
+    const turnStartedAt = performance.now();
+    let adapterVersion: string | undefined;
+    let lastRequestMethod = "initialize";
+    let maxEventLoopDelayMs = 0;
     const ref = (id: string) => ({ ...this.identity, id });
     let activeSessionId = threadId;
     let phase: "setup" | "load" | "live" | "done" = "setup";
@@ -367,7 +371,6 @@ export class AcpRunner implements AgentRunner {
     let hadToolExecution = false;
     let supportsLoadSession = false;
     let requestTimedOut = false;
-    let stalled = false;
     let processExited = false;
     let authRequired = false;
     let agySteered = false;
@@ -593,6 +596,7 @@ export class AcpRunner implements AgentRunner {
           const key = `${params.sessionId}:${"toolCallId" in update ? "tool" : update.sessionUpdate}:${"toolCallId" in update ? update.toolCallId : "messageId" in update ? chunkId(params.sessionId, update.sessionUpdate, update.messageId) : update.sessionUpdate}`;
           if (["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"].includes(update.sessionUpdate) && "content" in update) {
             if (phase === "load") return;
+            if (phase === "live" && contentHasPayload(update.content as ContentBlock)) noteProgress();
             const text = (childText.get(key) ?? "") + acpContentText(update.content as ContentBlock); childText.set(key, text);
             childContent.set(key, [...childContent.get(key) ?? [], update.content as ContentBlock]);
             emit({ kind: "activity", id: key, category: update.sessionUpdate === "agent_thought_chunk" ? "thinking" : "tool", title: `[${params.sessionId}] ${update.sessionUpdate}`, detail: text, data: { ...update, content: childContent.get(key) }, completed: false });
@@ -831,8 +835,9 @@ export class AcpRunner implements AgentRunner {
     };
     signal?.addEventListener("abort", abort, { once: true });
     child.stderr?.resume();
-    const request = async <T>(value: Promise<T>, timeout = this.policy.requestTimeoutMs): Promise<T> => {
+    const request = async <T>(method: string, value: Promise<T>, timeout = this.policy.requestTimeoutMs): Promise<T> => {
       let timer: NodeJS.Timeout | undefined;
+      lastRequestMethod = method;
       try {
         return await Promise.race([
           value,
@@ -844,16 +849,15 @@ export class AcpRunner implements AgentRunner {
         ]);
       } finally { if (timer) clearTimeout(timer); }
     };
-    const promptRequest = async <T>(value: Promise<T>): Promise<T> => {
+    const promptRequest = async <T>(method: string, value: Promise<T>): Promise<T> => {
+      lastRequestMethod = method;
       lastProgressAt = Date.now();
       let supervisor: NodeJS.Timeout | undefined;
       let secondaryProbeTriggered = false;
-      let lastTickAt = Date.now();
-      let activeElapsedMs = 0;
+      let supervisorTickAt = performance.now();
       const minThreshold = Math.min(
         this.policy.streamIdleTimeoutMs,
         this.policy.networkChangeIdleTimeoutMs,
-        this.policy.networkOfflineKillMs,
       );
       const tickMs = Math.min(500, Math.max(20, Math.floor(minThreshold / 4)));
       const unsubscribeNetwork = this.networkMonitor.subscribe(event => {
@@ -871,20 +875,20 @@ export class AcpRunner implements AgentRunner {
           emit({
             kind: "connection",
             state: "stalled",
-            detail: "Network offline — waiting for connectivity or stream progress…",
+            detail: "Host network reports no route; ACP provider status is uncertain. Cancellation remains available.",
           });
         } else if (event.kind === "connectivity_degraded" && connectionState !== "stalled") {
           connectionState = "stalled";
           emit({
             kind: "connection",
             state: "stalled",
-            detail: "Connectivity check failed (inconclusive) — monitoring adapter stream…",
+            detail: "Host connectivity check is inconclusive; ACP provider status is uncertain. Cancellation remains available.",
           });
         } else if (event.kind === "connectivity_restored" && connectionState === "stalled") {
           emit({
             kind: "connection",
             state: "stalled",
-            detail: "Network restored — monitoring adapter stream…",
+            detail: "Host network restored; ACP stream status remains under observation.",
           });
         }
       });
@@ -895,36 +899,23 @@ export class AcpRunner implements AgentRunner {
           aborted,
           new Promise<never>((_resolve, reject) => {
             supervisor = setInterval(() => {
+              const tickAt = performance.now();
+              maxEventLoopDelayMs = Math.max(maxEventLoopDelayMs, Math.max(0, tickAt - supervisorTickAt - tickMs));
+              supervisorTickAt = tickAt;
               const now = Date.now();
-              const delta = Math.max(0, now - lastTickAt);
-              lastTickAt = now;
               if (pending.size > 0) return; // Pause supervision while waiting for user approval/question.
-              activeElapsedMs += delta;
-              if (activeElapsedMs >= this.policy.promptTimeoutMs) {
-                requestTimedOut = true;
-                reject(new Error("ACP request timed out"));
-                return;
-              }
               const idleMs = now - lastProgressAt;
               if (activeTools.size > 0) {
                 const toolWarnMs = this.policy.toolIdleTimeoutMs;
-                const toolKillMs = Math.min(this.policy.promptTimeoutMs, Math.max(this.policy.toolIdleTimeoutMs * 2, this.policy.streamStallKillMs));
                 if (idleMs >= toolWarnMs && connectionState !== "stalled") {
                   connectionState = "stalled";
-                  emit({ kind: "connection", state: "stalled", detail: "Waiting on long-running tool…" });
-                }
-                if (idleMs >= toolKillMs) {
-                  stalled = true;
-                  reject(new Error("ACP stream stalled without progress"));
+                  emit({ kind: "connection", state: "stalled", detail: "No recent tool update; agent status is uncertain. Cancellation remains available." });
                 }
                 return;
               }
 
               // Adaptive post-network-event supervision:
-              // - Suspected signals (interface change, inconclusive public probe failure, restoration)
-              //   surface fast diagnostics without prematurely terminating healthy silent reasoning.
-              // - Only confirmed local link loss (`connectivity_lost` with confirmed === true) justifies
-              //   accelerated termination (`networkOfflineKillMs`), while still preserving the stream if progress arrives.
+              // - Network observations are host evidence only; they cannot prove the adapter/provider stream is dead.
               if (networkAlert) {
                 const sinceAlertMs = now - networkAlert.at;
                 const isConfirmedLinkLoss = networkAlert.kind === "connectivity_lost" && networkAlert.confirmed;
@@ -937,18 +928,13 @@ export class AcpRunner implements AgentRunner {
                     kind: "connection",
                     state: "stalled",
                     detail: isConfirmedLinkLoss
-                      ? "Network offline — waiting for connectivity or stream progress…"
+                      ? "Host network reports no route; ACP provider status is uncertain. Cancellation remains available."
                       : networkAlert.kind === "connectivity_degraded"
-                        ? "Connectivity check failed (inconclusive) — monitoring adapter stream…"
+                        ? "Host connectivity check is inconclusive; ACP provider status is uncertain. Cancellation remains available."
                         : networkAlert.kind === "connectivity_restored"
-                          ? "Network restored — monitoring adapter stream…"
-                          : "Network changed — monitoring adapter stream…",
+                          ? "Host network restored; ACP stream status remains under observation."
+                          : "Host network changed; ACP provider status is uncertain. Cancellation remains available.",
                   });
-                }
-                if (isConfirmedLinkLoss && sinceAlertMs >= this.policy.networkOfflineKillMs) {
-                  stalled = true;
-                  reject(new Error("ACP stream stalled after network connectivity loss"));
-                  return;
                 }
               }
 
@@ -960,19 +946,15 @@ export class AcpRunner implements AgentRunner {
                   kind: "connection",
                   state: "stalled",
                   detail: hostAvailability === "online"
-                    ? "Host network online, but agent stream stalled — monitoring adapter connection…"
+                    ? "No recent ACP progress; connection status is uncertain. Cancellation remains available."
                     : hostAvailability === "inconclusive"
-                      ? "Public connectivity probe inconclusive; monitoring adapter stream…"
-                      : "No stream progress from agent; monitoring adapter connection…",
+                      ? "Connectivity evidence is inconclusive; agent status is uncertain. Cancellation remains available."
+                      : "No recent ACP progress; agent status is uncertain. Cancellation remains available.",
                 });
                 if (!secondaryProbeTriggered && this.policy.streamIdleTimeoutMs >= 1_000) {
                   secondaryProbeTriggered = true;
                   void this.networkMonitor.checkAvailability();
                 }
-              }
-              if (idleMs >= this.policy.streamStallKillMs) {
-                stalled = true;
-                reject(new Error("ACP stream stalled without progress"));
               }
             }, tickMs);
           }),
@@ -986,9 +968,10 @@ export class AcpRunner implements AgentRunner {
     try {
       if (signal?.aborted) abort();
       if (child.pid) await onProgress({ kind: "process", pid: child.pid, worker: "acp" });
-      const init = await request(agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
+      const init = await request(methods.agent.initialize, agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false }, terminal: false, plan: {}, subagents: {}, elicitation: { form: {}, url: {} }, session: { compaction: {}, notices: {}, cursors: {} },
       } }));
+      adapterVersion = init.agentInfo?.version || undefined;
       const compat = checkAcpInitCompatibility(
         this.identity.agent,
         init.protocolVersion,
@@ -1000,7 +983,7 @@ export class AcpRunner implements AgentRunner {
       }
       supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
       if (init.agentCapabilities?.auth?.status) {
-        const auth = await request(agent.request(methods.agent.auth.status, {}));
+        const auth = await request(methods.agent.auth.status, agent.request(methods.agent.auth.status, {}));
         emitConnection({ kind: "auth", state: ["authenticated", "unauthenticated", "not_required"].includes(auth.state) ? auth.state : "unknown", accounts: auth.accounts ?? [] });
         if (auth.state === "unauthenticated") {
           authRequired = true;
@@ -1028,14 +1011,14 @@ export class AcpRunner implements AgentRunner {
       if (threadId) {
         if (!init.agentCapabilities?.loadSession) throw new Error("This ACP agent cannot resume the selected session");
         phase = "load";
-        state = await request(agent.request(methods.agent.session.load, { sessionId: threadId, cwd: project, mcpServers }));
+        state = await request(methods.agent.session.load, agent.request(methods.agent.session.load, { sessionId: threadId, cwd: project, mcpServers }));
         // Pinned adapters finish replay before resolving session/load; never use a settling sleep.
         for (const loadedState of sessionStates.values()) {
           settleAcpSubagents(loadedState);
         }
         phase = "setup";
       } else {
-        state = await request(agent.request(methods.agent.session.new, { cwd: project, mcpServers }));
+        state = await request(methods.agent.session.new, agent.request(methods.agent.session.new, { cwd: project, mcpServers }));
         activeSessionId = state.sessionId;
       }
       if (!activeSessionId) throw new Error("ACP agent did not return a session ID");
@@ -1057,7 +1040,7 @@ export class AcpRunner implements AgentRunner {
       const modeId = permission.modeId;
       if (modeId) {
         if (!state.modes?.availableModes.some(item => item.id === modeId)) throw new Error(`ACP mode is unavailable: ${modeId}`);
-        await request(agent.request(methods.agent.session.setMode, { sessionId: activeSessionId, modeId }));
+        await request(methods.agent.session.setMode, agent.request(methods.agent.session.setMode, { sessionId: activeSessionId, modeId }));
         initialState.currentModeId = modeId;
       }
 
@@ -1066,7 +1049,7 @@ export class AcpRunner implements AgentRunner {
       for (const [id, value] of Object.entries(selected)) {
         const option: SessionConfigOption | undefined = initialState.configOptions?.find(item => item.id === id);
         if (!option) throw new Error(`ACP setting is unavailable: ${id}=${value}`);
-        const updated: { configOptions: SessionConfigOption[] } = await request(agent.request(methods.agent.session.setConfigOption, { sessionId: activeSessionId, configId: id, value: configValue(option, value) }));
+        const updated: { configOptions: SessionConfigOption[] } = await request(methods.agent.session.setConfigOption, agent.request(methods.agent.session.setConfigOption, { sessionId: activeSessionId, configId: id, value: configValue(option, value) }));
         initialState.configOptions = updated.configOptions;
       }
       if (!memoryOptions?.disabled && (memoryOptions?.recallQuery || !threadId)) {
@@ -1106,20 +1089,25 @@ export class AcpRunner implements AgentRunner {
         : this.identity.agent === "codex";
       if (this.identity.agent === "codex" && steeringSupported) emit({ kind: "steering", steer: async value => {
         if (phase !== "live" || promptEnded) throw new SteeringNotInjectedError("Turn ended; instruction remains queued");
-        const result = await request(agent.request("_session/steering", { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }], _meta: { steering: { idleBehavior: "promptRequired" } } })) as { outcome?: string };
+        const result = await request("_session/steering", agent.request("_session/steering", { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }], _meta: { steering: { idleBehavior: "promptRequired" } } })) as { outcome?: string };
         if (result.outcome !== "injected") throw new SteeringNotInjectedError("Steering was not injected; instruction remains queued");
       } });
       if (this.identity.agent === "agy") emit({ kind: "steering", steer: async value => {
         if (phase !== "live" || promptEnded) throw new SteeringNotInjectedError("Turn ended; instruction remains queued");
         agySteered = true;
-        const delivered = request(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }] }), this.policy.promptTimeoutMs).then(response => {
+        lastRequestMethod = methods.agent.session.prompt;
+        const delivered = Promise.race([
+          agent.request(methods.agent.session.prompt, { sessionId: activeSessionId!, prompt: [{ type: "text", text: value }] }),
+          exited,
+          aborted,
+        ]).then(response => {
           if (response.stopReason !== "end_turn") throw new Error("AGY did not confirm the steering prompt");
         });
         steering.add(delivered);
         try { await delivered; } finally { steering.delete(delivered); }
       } });
       promptDispatched = true;
-      const result = await promptRequest(agent.request(methods.agent.session.prompt, { sessionId: activeSessionId, prompt: content })) as PromptResponse;
+      const result = await promptRequest(methods.agent.session.prompt, agent.request(methods.agent.session.prompt, { sessionId: activeSessionId, prompt: content })) as PromptResponse;
       stopReason = result.stopReason;
       promptEnded = true;
       await Promise.allSettled([...steering]);
@@ -1143,7 +1131,6 @@ export class AcpRunner implements AgentRunner {
       forceKillOnExit = true;
       const kind = classifyAcpError(error, {
         aborted: Boolean(signal?.aborted),
-        stalled,
         processExited,
         requestTimedOut,
         authRequired,
@@ -1156,6 +1143,26 @@ export class AcpRunner implements AgentRunner {
         hadToolExecution,
         attempt,
       });
+      const hostAvailability = this.networkMonitor.getSnapshot().availability;
+      const runningSubagents = Object.values(activeSessionId ? sessionStates.get(activeSessionId)?.subagents ?? {} : {})
+        .filter(item => item.state?.state !== "idle").length;
+      failureMeta.diagnostics = {
+        adapter: this.identity.agent,
+        ...(adapterVersion ? { adapterVersion } : {}),
+        requestMethod: lastRequestMethod,
+        ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+        turnId,
+        classification: kind,
+        elapsedMs: Math.max(0, Math.round(performance.now() - turnStartedAt)),
+        lastMeaningfulProgressAgoMs: Math.max(0, Date.now() - lastProgressAt),
+        activeTools: [...new Set([...activeTools].map(key => toolData.get(key)?.kind ?? "other"))],
+        activeSubagents: runningSubagents,
+        pendingUserInteractions: pending.size,
+        hostNetwork: hostAvailability,
+        ...(networkAlert ? { networkEvent: { kind: networkAlert.kind, confirmed: networkAlert.confirmed, ageMs: Math.max(0, Date.now() - networkAlert.at) } } : {}),
+        eventLoopDelayMs: Math.round(maxEventLoopDelayMs),
+        recoveryOutcome: "none",
+      };
       const canPrePromptRetry =
         !promptDispatched &&
         failureMeta.safeAutoRetry &&

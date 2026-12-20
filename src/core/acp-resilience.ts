@@ -3,17 +3,11 @@ import type { AcpConnectionState, AcpFailureKind, AcpFailureMetadata, AcpReconci
 export type AcpResiliencePolicy = {
   /** Timeout for control RPCs (initialize, session/new, session/load, setMode, setConfigOption, steering). */
   requestTimeoutMs: number;
-  /** Hard upper bound on a single session/prompt operation (excluding user-interaction pauses). */
-  promptTimeoutMs: number;
-  /** Silence threshold (no active tool, no pending user prompt) before marking stream as stalled (monitoring). */
+  /** Silence threshold before surfacing an uncertain stream status; never terminates a prompt. */
   streamIdleTimeoutMs: number;
-  /** Silence threshold (no active tool, no pending user prompt) before terminating a blackholed stream. */
-  streamStallKillMs: number;
-  /** Faster diagnostic threshold after a suspected network change before marking a silent stream stalled (warning only; does not terminate). */
+  /** Faster status threshold after a suspected network change; never terminates a prompt. */
   networkChangeIdleTimeoutMs: number;
-  /** Faster kill threshold ONLY for confirmed local link loss (zero routable OS interfaces) when the stream stays silent. */
-  networkOfflineKillMs: number;
-  /** Extended silence threshold while an agent tool call is in pending/in_progress state. */
+  /** Silence threshold while an ACP tool is active before surfacing an uncertain status. */
   toolIdleTimeoutMs: number;
   /** Bounded automatic reconnect attempts ONLY for proven pre-prompt failures with zero side effects. */
   maxPrePromptRecoveries: number;
@@ -25,11 +19,8 @@ export type AcpResiliencePolicy = {
 
 export const DEFAULT_ACP_RESILIENCE_POLICY: AcpResiliencePolicy = {
   requestTimeoutMs: 20_000,
-  promptTimeoutMs: 30 * 60_000,
   streamIdleTimeoutMs: 90_000,
-  streamStallKillMs: 180_000,
   networkChangeIdleTimeoutMs: 5_000,
-  networkOfflineKillMs: 10_000,
   toolIdleTimeoutMs: 10 * 60_000,
   maxPrePromptRecoveries: 2,
   recoveryBackoffBaseMs: 1_500,
@@ -38,30 +29,23 @@ export const DEFAULT_ACP_RESILIENCE_POLICY: AcpResiliencePolicy = {
 
 export function resolveAcpResiliencePolicy(
   requestTimeoutMs = DEFAULT_ACP_RESILIENCE_POLICY.requestTimeoutMs,
-  promptTimeoutMs = DEFAULT_ACP_RESILIENCE_POLICY.promptTimeoutMs,
   overrides?: Partial<AcpResiliencePolicy>,
 ): AcpResiliencePolicy {
   const base: AcpResiliencePolicy = {
     ...DEFAULT_ACP_RESILIENCE_POLICY,
     requestTimeoutMs,
-    promptTimeoutMs,
     ...overrides,
   };
-  // Keep stream thresholds coherent when callers pass small promptTimeoutMs in tests.
-  const kill = Math.min(Math.max(1, base.streamStallKillMs), Math.max(1, base.promptTimeoutMs));
-  const idle = Math.min(Math.max(1, base.streamIdleTimeoutMs), kill);
+  const idle = Math.max(1, base.streamIdleTimeoutMs);
   const networkChangeIdle = Math.min(Math.max(1, base.networkChangeIdleTimeoutMs), idle);
-  const networkOfflineKill = Math.min(Math.max(1, base.networkOfflineKillMs), kill);
-  const toolIdle = Math.min(Math.max(idle, base.toolIdleTimeoutMs), Math.max(1, base.promptTimeoutMs));
+  const toolIdle = Math.max(idle, base.toolIdleTimeoutMs);
   const backoff = overrides?.recoveryBackoffBaseMs !== undefined
     ? Math.max(10, overrides.recoveryBackoffBaseMs)
     : Math.min(base.recoveryBackoffBaseMs, Math.max(10, Math.floor(base.requestTimeoutMs / 2)));
   return {
     ...base,
     streamIdleTimeoutMs: idle,
-    streamStallKillMs: kill,
     networkChangeIdleTimeoutMs: networkChangeIdle,
-    networkOfflineKillMs: networkOfflineKill,
     toolIdleTimeoutMs: toolIdle,
     maxPrePromptRecoveries: Math.max(0, Math.min(5, Math.floor(base.maxPrePromptRecoveries))),
     recoveryBackoffBaseMs: backoff,
@@ -99,9 +83,9 @@ export function classifyAcpError(
   if (CAPACITY_PATTERN.test(message)) return "capacity";
   if (context.stalled || /ACP stream stalled/i.test(message)) return "stream_stall";
   if (context.requestTimedOut || /ACP request timed out/i.test(message)) return "request_timeout";
-  if (NETWORK_PATTERN.test(message)) return "network";
   if (context.processExited || /ACP process exited/i.test(message)) return "process_exit";
-  if (/(?:ndjson|json-?rpc|stdio|stream closed|transport)/i.test(message)) return "transport_error";
+  if (/ACP connection closed|(?:ndjson|json-?rpc|stdio|stream closed|transport)/i.test(message)) return "transport_error";
+  if (NETWORK_PATTERN.test(message)) return "network";
   return "unknown";
 }
 

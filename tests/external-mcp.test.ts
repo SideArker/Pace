@@ -234,7 +234,8 @@ it('wires Pace-managed MCP servers into ACP session/new, session/load, and recon
             send({ method: "session/update", params: { sessionId: req.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
             send({ id: req.id, result: { stopReason: "end_turn" } });
           }
-          // mode === "stall": stall so reconcileSession runs session/load
+          // A confirmed process exit exercises reconciliation; silence is not proof of failure.
+          if (mode === "stall") setTimeout(() => process.exit(1), 20);
         }
       }
     });
@@ -257,13 +258,13 @@ it('wires Pace-managed MCP servers into ACP session/new, session/load, and recon
       }
     });
     return child;
-  }, 2000, 4000, { streamIdleTimeoutMs: 50, streamStallKillMs: 110, reconcileTimeoutMs: 1000 });
+  }, 2000, { streamIdleTimeoutMs: 50, reconcileTimeoutMs: 1000 });
 
   const mcpLifecycles: Array<{ sessionId: string; lifecycle: string; servers: string[] }> = [];
   await expect(runner.run('Test MCP wire', process.cwd(), { agent: 'codex', backend: 'acp', model: 'm1' }, undefined, p => {
     if (p.kind === 'mcpSession') mcpLifecycles.push({ sessionId: p.sessionId, lifecycle: p.lifecycle, servers: p.servers.map(s => s.name) });
   })).rejects.toMatchObject({
-    failure: { kind: 'stream_stall', reconciliation: 'session_reloaded' },
+    failure: { kind: 'transport_error', reconciliation: 'session_reloaded' },
   });
   expect(seenMcp.new?.sort()).toEqual(['echo-stdio', 'remote-http']);
   expect(seenMcp.reconcile?.sort()).toEqual(['echo-stdio', 'remote-http']);

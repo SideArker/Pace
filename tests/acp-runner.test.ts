@@ -11,7 +11,7 @@ import { reserveAcpWorker } from '../src/integrations/acp-process.js';
 const route = { agent: 'codex', backend: 'acp', model: 'same-model' };
 const fixture = fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url));
 function runner(scenario = 'normal', timeout = 1000, sessionName?: string) {
-  return new AcpRunner('codex', () => spawn(process.execPath, [fixture, scenario, ...(sessionName ? [sessionName] : [])], { stdio: ['pipe', 'pipe', 'pipe'] }), timeout, timeout);
+  return new AcpRunner('codex', () => spawn(process.execPath, [fixture, scenario, ...(sessionName ? [sessionName] : [])], { stdio: ['pipe', 'pipe', 'pipe'] }), timeout);
 }
 it('separates repeated replay from live text, tasks, usage and late updates', async () => {
   for (let i = 0; i < 2; i++) {
@@ -87,7 +87,7 @@ it('rejects invalid billing and keeps null usage unknown', () => {
 });
 
 it('awaits concurrent AGY steering and marks its multi-prompt accounting incomplete', async () => {
-  const agent = new AcpRunner('agy', () => spawn(process.execPath, [fixture, 'agy-steer'], { stdio: ['pipe', 'pipe', 'pipe'] }), 1000, 1000);
+  const agent = new AcpRunner('agy', () => spawn(process.execPath, [fixture, 'agy-steer'], { stdio: ['pipe', 'pipe', 'pipe'] }), 1000);
   let delivered: Promise<void> | undefined;
   const result = await agent.run('Hello', process.cwd(), { ...route, agent: 'agy' }, undefined, event => { if (event.kind === 'steering') delivered = event.steer!('More'); });
   await delivered;

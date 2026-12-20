@@ -70,9 +70,18 @@ export function tracedRunner(runner: AgentRunner, trace: PromptTrace): AgentRunn
 
 export function debugTurn(session: Session, index = session.turns.length - 1): string {
   const turn = session.turns[index];
-  if (!turn) return "No saved turn selected.";
+  const recentAcpFailures = (session.attempts ?? []).filter(attempt => attempt.acpFailure?.diagnostics).slice(-5);
+  const diagnostics = recentAcpFailures.length
+    ? ["Recent ACP failure diagnostics (redacted; no prompt or tool arguments):", ...recentAcpFailures.map(attempt => `${attempt.startedAt} · ${attempt.role}/${attempt.stage}\n${JSON.stringify(attempt.acpFailure!.diagnostics, null, 2)}`)]
+    : [];
+  if (!turn) return diagnostics.length ? ["No saved turn selected.", ...diagnostics].join("\n\n") : "No saved turn selected.";
   const trace = turn.promptTrace;
-  if (!trace) return `Turn ${index + 1}: legacy turn; effective Codex input was not recorded.\nUser request:\n${redactTrace(turn.prompt)}\nRouting decisions:\n${JSON.stringify(redactTrace(turn.routing ?? []), null, 2)}`;
+  if (!trace) return redactTrace([
+    `Turn ${index + 1}: legacy turn; effective Codex input was not recorded.`,
+    `User request:\n${turn.prompt}`,
+    `Routing decisions:\n${JSON.stringify(turn.routing ?? [], null, 2)}`,
+    ...diagnostics,
+  ].join("\n\n"));
   return redactTrace([
     `Turn ${index + 1} · local read-only trace · redacted where needed`,
     `User request:\n${trace.request}`,
@@ -82,6 +91,7 @@ export function debugTurn(session: Session, index = session.turns.length - 1): s
     ...trace.calls.map((call, i) => `Codex call ${i + 1} · ${call.mode} · ${call.route.model} / ${call.route.effort}\nResumed thread: ${call.resumedThreadId ?? "none (fresh; retained history may be in input)"}\nActual thread: ${call.threadId ?? "unavailable"}\nAssembled runner prompt:\n${call.assembledPrompt}\nActual turn/start input:\n${call.input ? JSON.stringify(call.input, null, 2) : "Unavailable: transport did not emit input; assembled prompt above is not proof of turn/start."}`),
     "Vex request / validated decision (separate decision agent; this is NOT Codex input):",
     JSON.stringify(trace.vex, null, 2),
+    ...diagnostics,
   ].join("\n\n"));
 }
 

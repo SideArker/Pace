@@ -161,6 +161,25 @@ export type AcpFailureKind =
 
 export type AcpReconciliationState = "none" | "session_reloaded" | "failed";
 
+export type AcpFailureDiagnostics = {
+  adapter: string;
+  adapterVersion?: string;
+  requestMethod: string;
+  sessionId?: string;
+  attemptId?: string;
+  turnId: string;
+  classification: AcpFailureKind;
+  elapsedMs: number;
+  lastMeaningfulProgressAgoMs: number;
+  activeTools: string[];
+  activeSubagents: number;
+  pendingUserInteractions: number;
+  hostNetwork: "online" | "offline" | "inconclusive" | "unknown";
+  networkEvent?: { kind: string; confirmed: boolean; ageMs: number };
+  eventLoopDelayMs: number;
+  recoveryOutcome: AcpReconciliationState;
+};
+
 export type AcpFailureMetadata = {
   kind: AcpFailureKind;
   retryable: boolean;
@@ -173,6 +192,7 @@ export type AcpFailureMetadata = {
   hadPartialOutput: boolean;
   hadToolExecution: boolean;
   attempt?: number;
+  diagnostics?: AcpFailureDiagnostics;
 };
 
 export type AgentReadyState = "ready" | "auth_required" | "partial" | "unknown" | "unavailable";

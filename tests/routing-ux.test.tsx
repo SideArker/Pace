@@ -121,10 +121,23 @@ it("captures final transport input separately from Vex and redacts secret values
   await runner.run("Assembled input", "/project", { agent: "codex", backend: "acp" }, undefined, () => {});
   const session = newSession("/project", "manual");
   session.turns = [{ prompt: "User", result: "done", at: "now", promptTrace: trace }];
+  session.attempts = [{
+    id: "attempt", taskId: "task", generation: 0, stage: "final", role: "main", status: "failed",
+    route: { agent: "codex", backend: "acp", model: "same-model" }, startedAt: "now", observations: [],
+    acpFailure: { kind: "transport_error", retryable: true, safeAutoRetry: false, confirmedNotExecuted: false, interrupted: true,
+      hadPartialOutput: true, hadToolExecution: false, diagnostics: { adapter: "codex", adapterVersion: "2.13.0", requestMethod: "session/prompt",
+        sessionId: "safe-session-id", attemptId: "safe-attempt-id", turnId: "safe-turn-id", classification: "transport_error", elapsedMs: 1200,
+        lastMeaningfulProgressAgoMs: 800, activeTools: ["execute"], activeSubagents: 1, pendingUserInteractions: 0,
+        hostNetwork: "online", eventLoopDelayMs: 2, recoveryOutcome: "session_reloaded" } },
+  }];
   expect(trace.calls[0]?.input).toEqual([{ type: "text", text: "Actual input with artifact instruction" }]);
   expect(trace.calls[0]?.assembledPrompt).not.toContain("Vex-only");
   expect(debugTurn(session)).toContain("NOT Codex input");
   expect(debugTurn(session)).toContain("none (fresh");
+  expect(debugTurn(session)).toContain("Recent ACP failure diagnostics");
+  expect(debugTurn(session)).toContain("safe-session-id");
+  session.turns = [];
+  expect(debugTurn(session)).toContain("Recent ACP failure diagnostics");
   expect(JSON.stringify(redactTrace({ question: "Secret question value", answer: "my answer", prompt: "api_key=abcdefgh Authorization: Bearer abcdefghij" }, ["Secret question value", "my answer"]))).not.toMatch(/Secret question value|my answer|abcdefgh/);
 });
 

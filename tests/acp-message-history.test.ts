@@ -15,7 +15,7 @@ it.each(['tool', 'message'] as const)('commits commentary before the next %s ins
     setLines: value => { lines = typeof value === 'function' ? value(lines) : value; }, setProcesses: () => {},
   });
   const events: Progress[] = [];
-  const runner = new AcpRunner('codex', () => messageHistoryAgent(boundary), 3000, 3000);
+  const runner = new AcpRunner('codex', () => messageHistoryAgent(boundary), 3000);
   const result = await runner.run('Work', '/tmp', { agent: 'codex', backend: 'acp', model: 'test' }, undefined, event => {
     events.push(event);
     if (event.kind === 'message') {

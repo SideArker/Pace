@@ -1,4 +1,5 @@
 import type {
+  AcpFailureMetadata,
   AcpSessionState,
   AgentCapabilities,
   LockOwner,
@@ -258,7 +259,7 @@ export type StageAttempt = {
   id: string; taskId: string; generation: number; stage: string; role: AgentRole;
   status: "pending" | "running" | "completed" | "failed" | "cancelled" | "awaiting_user";
   route: Route; agentSession?: AgentSessionRef; threadId?: string; turnId?: string; stopReason?: string; startedAt: string; finishedAt?: string;
-  durationMs?: number; result?: string; error?: string; handoff?: string;
+  durationMs?: number; result?: string; error?: string; handoff?: string; acpFailure?: AcpFailureMetadata;
   usage?: Usage; knownUsage?: Usage; usageComplete?: boolean; estimatedCostUsd?: number; knownCostUsd?: number;
   observations: AttemptObservation[];
   assessment?: CompletionAssessment;
