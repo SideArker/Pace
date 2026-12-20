@@ -23,11 +23,6 @@ export function CommandMenu({
   autoLaunchSkills?: readonly string[];
 }) {
   const theme = useTheme();
-  const compactMode = maxHeight !== undefined && maxHeight < 14;
-  const maxVisible = maxHeight !== undefined
-    ? Math.max(1, Math.min(5, maxHeight - (compactMode ? 5 : 10)))
-    : 5;
-  const { start, end } = menuWindow(matches.length, selectedIndex, maxVisible);
   const skillSet = skillNames instanceof Set ? skillNames : new Set(skillNames ?? []);
   const isSkill = (cmd: string) =>
     (cmd.startsWith("/skills auto ") && (skillSet.has(`/${cmd.slice("/skills auto ".length)}`) || skillSet.has(cmd.slice("/skills auto ".length)))) ||
@@ -44,15 +39,28 @@ export function CommandMenu({
   const commandColWidth = Math.max(12, Math.min(maxColWidth, maxMatchLength));
   const maxDescWidth = Math.max(15, termWidth - commandColWidth - 8);
 
-  const selectedMatch = matches[selectedIndex];
-  const selectedDescription = selectedMatch ? descriptions[selectedMatch] : undefined;
-  const selectedArg = selectedMatch ? args[selectedMatch] : undefined;
+  const maxVisible = (() => {
+    if (maxHeight === undefined) return matches.length;
+    const capacity = Math.max(1, maxHeight - 5);
+    for (let count = Math.min(matches.length, capacity); count >= 1; count--) {
+      const { start: windowStart, end: windowEnd } = menuWindow(matches.length, selectedIndex, count);
+      const window = matches.slice(windowStart, windowEnd);
+      const hasSkills = window.some(isSkill);
+      const hasCommands = window.some(match => !isSkill(match));
+      const rows = 4 + count + (matches.length > count ? 1 : 0) + (hasSkills && hasCommands ? 1 : 0);
+      if (rows <= maxHeight) return count;
+    }
+    return 1;
+  })();
+  const { start, end } = menuWindow(matches.length, selectedIndex, maxVisible);
+  const window = matches.slice(start, end);
+  const hasCommands = window.some(match => !isSkill(match));
 
   const visibleMatches = matches.slice(start, end);
   const allVisibleAreSkills = visibleMatches.length > 0 && visibleMatches.every(isSkill);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} marginTop={compactMode ? 0 : 1} width={width} maxHeight={maxHeight} overflowY="hidden">
+    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} width={width} maxHeight={maxHeight} overflowY="hidden">
       <Text color={allVisibleAreSkills ? theme.accent : theme.primary} bold>
         {allVisibleAreSkills ? "◈ Skills" : "◈ Commands"}
       </Text>
@@ -65,7 +73,7 @@ export function CommandMenu({
         const matchIsSkill = isSkill(match);
         const autoSkillName = match.startsWith("/skills auto ") ? match.slice("/skills auto ".length) : match.replace(/^[/@]/, "");
         const onLaunch = matchIsSkill && autoLaunchSkills.includes(autoSkillName);
-        const isFirstSkillInWindow = !allVisibleAreSkills && matchIsSkill && (offset === 0 ? false : !isSkill(visibleMatches[offset - 1]!));
+        const isFirstSkillInWindow = hasCommands && matchIsSkill && (offset === 0 ? false : !isSkill(visibleMatches[offset - 1]!));
 
         return (
           <React.Fragment key={match}>
@@ -95,20 +103,7 @@ export function CommandMenu({
           </React.Fragment>
         );
       })}
-      {matches.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {matches.length}</Text> : null}
-      {!compactMode && selectedMatch && selectedDescription ? (
-        <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="single" borderColor={theme.border} width={width ? Math.max(20, width - 2) : undefined}>
-          <Box gap={1}>
-            <Text wrap="truncate">
-              <Text color={isSkill(selectedMatch) ? theme.accent : theme.primary} bold>{selectedMatch}</Text>
-              {selectedArg ? <Text color={theme.muted}> {selectedArg}</Text> : null}
-            </Text>
-          </Box>
-          <Text color={theme.muted} wrap="wrap">
-            {selectedDescription.split(/\r?\n/).slice(0, 4).join("\n")}
-          </Text>
-        </Box>
-      ) : null}
+      {matches.length > visibleMatches.length ? <Text color={theme.dim}>{start + 1}–{end} of {matches.length}</Text> : null}
       <Box marginTop={0}>
         <Text color={theme.dim}>↑/↓ select · Tab complete · Alt+A toggle skill</Text>
       </Box>

@@ -221,6 +221,38 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(ui.getState().sessionViewports.current.get(sessionA.id)?.autoFollow ?? true).toBe(true);
   });
 
+  it("scrolls fullscreen history with mouse wheel during streaming and restores auto-follow at the latest message", async () => {
+    const ui = await mountFullscreen({ columns: 80, rows: 24 });
+    const sessionId = ui.getState().session!.id;
+    const longBody = Array.from({ length: 60 }, (_, index) => `long message line ${index + 1}`).join("\n");
+    const initial = [
+      { id: 1, role: "you" as const, text: "A long conversation", spaceBefore: false },
+      { id: 2, role: "codex" as const, text: longBody, spaceBefore: false },
+      ...makeLongTranscriptLines(20).map((line, index) => ({ ...line, id: 10 + index })),
+    ];
+    ui.getState().sessionLines.current.set(sessionId, initial);
+    ui.getState().setLines(initial);
+    await vi.waitFor(() => expect(ui.text()).toContain("Prompt number 20"));
+
+    expect(ui.stdout.writes.join("")).toContain("\u001b[?1000h\u001b[?1006h");
+    ui.stdin.write("\u001b[<64;40;5M");
+    await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.autoFollow).toBe(false));
+    const anchor = ui.getState().sessionViewports.current.get(sessionId)?.anchorBlockKey;
+    expect(anchor).toBeTruthy();
+
+    const streamed = [...initial, { id: 1000, role: "codex" as const, text: "new streaming content", spaceBefore: false }];
+    ui.getState().sessionLines.current.set(sessionId, streamed);
+    ui.getState().setLines(streamed);
+    await ui.instance.waitUntilRenderFlush();
+    expect(ui.getState().sessionViewports.current.get(sessionId)?.autoFollow).toBe(false);
+    expect(ui.getState().sessionViewports.current.get(sessionId)?.anchorBlockKey).toBe(anchor);
+
+    for (let i = 0; i < 30; i++) ui.stdin.write("\u001b[<65;40;5M");
+    await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.autoFollow).toBe(true));
+    ui.instance.unmount();
+    expect(ui.stdout.writes.join("")).toContain("\u001b[?1006l\u001b[?1000l");
+  });
+
   it("opens Ctrl+F history search, highlights matches, cycles F6 focus into transcript to expand +N Actions locally, and opens Alt+O details without clearing", async () => {
     const ui = await mountFullscreen({ columns: 120, rows: 30 });
     const sessionId = ui.getState().session!.id;

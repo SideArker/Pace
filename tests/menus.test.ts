@@ -19,19 +19,24 @@ it("keeps selected entry inside a five-row window", () => {
 });
 
 it("shows current approval mode and keyboard choices", () => {
-  const output = renderToString(React.createElement(ApprovalModeMenu, { selectedIndex: 1, currentMode: "request-approval" }));
-  expect(output).toContain("request-approval (current)");
-  expect(output).toContain("▶ limited");
-  expect(output).toContain("Enter save");
+  const output = renderToString(React.createElement(ApprovalModeMenu, {
+    selectedIndex: 1, title: "Approval · Global default", items: [
+      { key: "request-approval", label: "Request Approval", selected: true },
+      { key: "limited", label: "Limited", detail: "ACP adapters may not support this Pace mode" },
+      { key: "full-access", label: "Full Access" },
+    ],
+  }));
+  expect(output).toContain("Request Approval · current");
+  expect(output).toContain("▶ Limited");
+  expect(output).toContain("Enter choose");
 });
 
-it("scrolls command matches and conversation turns with selection", () => {
+it("keeps an explicit conversation window while showing all command matches when height is unknown", () => {
   const matches = Array.from({ length: 12 }, (_, index) => `/command${index}`);
   const commands = renderToString(React.createElement(CommandMenu, { matches, selectedIndex: 8 }));
   expect(commands).toContain("/command8");
-  expect(commands).toContain("7–11 of 12");
-  expect(commands).not.toContain("/command0");
-  expect(commands).not.toContain("/command11");
+  expect(commands).toContain("/command0");
+  expect(commands).toContain("/command11");
 
   const turns = matches.map(prompt => ({ prompt, result: "", at: "2026-09-29T12:00:00Z" }));
   const conversation = renderToString(React.createElement(ConvoMenu, { turns, selectedIndex: 8 }));
@@ -40,7 +45,7 @@ it("scrolls command matches and conversation turns with selection", () => {
   expect(conversation).not.toContain("/command11");
 });
 
-it("renders command arguments, truncates descriptions with ellipsis, and shows selected detail preview", () => {
+it("renders command arguments and inline descriptions without a redundant detail panel", () => {
   const matches = ["/plan", "/models", "/exit", "/@caveman"];
   const args = { "/plan": "<prompt>", "/@caveman": "[mode]" };
   const descriptions = {
@@ -61,7 +66,19 @@ it("renders command arguments, truncates descriptions with ellipsis, and shows s
   expect(rendered).toContain("/@caveman");
   expect(rendered).toContain("[mode]");
   expect(rendered).toContain("...");
-  expect(rendered).toContain("Second line explanation of caveman mode.");
+  expect(rendered).not.toContain("Second line explanation of caveman mode.");
+});
+
+it("uses available terminal rows for command matches and keeps a deep selection visible", () => {
+  const matches = Array.from({ length: 20 }, (_, index) => `/command-${index + 1}`);
+  const rendered = renderToString(React.createElement(CommandMenu, {
+    matches, descriptions: Object.fromEntries(matches.map(match => [match, `Description for ${match}`])),
+    selectedIndex: 17, width: 80, maxHeight: 12,
+  }));
+  expect(rendered).toContain("/command-18");
+  expect(rendered).toContain("of 20");
+  expect(rendered).not.toContain("/command-1 ");
+  expect(rendered.match(/Description for/g)).toHaveLength(7);
 });
 
 it("limits resume and model menus while retaining selected entry", () => {

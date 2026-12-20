@@ -1,5 +1,5 @@
-import React, { useMemo } from "react";
-import { Box, Text } from "ink";
+import React, { useEffect, useMemo, useRef } from "react";
+import { Box, Text, useStdin, useStdout } from "ink";
 import { useTheme } from "../theme/tokens.js";
 import { useFocusScope, useScopedInput } from "../input/index.js";
 import { HeaderLogo } from "../../components/Header.js";
@@ -83,6 +83,13 @@ export function TranscriptViewport({
   showLogo?: boolean;
 }) {
   const theme = useTheme();
+  const { internal_eventEmitter } = useStdin() as { internal_eventEmitter?: { on?: (event: string, listener: (data: unknown) => void) => void; off?: (event: string, listener: (data: unknown) => void) => void; removeListener?: (event: string, listener: (data: unknown) => void) => void } };
+  const { stdout } = useStdout();
+  useEffect(() => {
+    // Fullscreen owns transcript scrolling, so ask the terminal to report wheel input.
+    stdout.write("\u001b[?1000h\u001b[?1006h");
+    return () => { stdout.write("\u001b[?1006l\u001b[?1000l"); };
+  }, [stdout]);
   const blocks = useMemo(
     () => projectTranscript(lines, { expandedGroupKeys: state.expandedGroupKeys, outputsExpanded, includeHeader: showLogo }),
     [lines, state.expandedGroupKeys, outputsExpanded, showLogo],
@@ -135,6 +142,21 @@ export function TranscriptViewport({
       anchorLineOffset: next.anchorLineOffset,
     }));
   };
+  const wheelHandler = useRef<(data: unknown) => void>(() => {});
+  wheelHandler.current = data => {
+    if (!inputActive || typeof data !== "string") return;
+    const wheel = /\u001b?\[<(64|65);\d+;\d+M/.exec(data);
+    if (wheel) scrollBy(wheel[1] === "64" ? -3 : 3);
+  };
+  useEffect(() => {
+    if (!internal_eventEmitter?.on) return;
+    const onInput = (data: unknown) => wheelHandler.current(data);
+    internal_eventEmitter.on("input", onInput);
+    return () => {
+      if (internal_eventEmitter.off) internal_eventEmitter.off("input", onInput);
+      else internal_eventEmitter.removeListener?.("input", onInput);
+    };
+  }, [internal_eventEmitter]);
 
   const jumpToBlock = (blockKey: string) => {
     onStateChange(prev => ({
@@ -150,6 +172,7 @@ export function TranscriptViewport({
   // Global scroll & search shortcuts while passive fullscreen chat is active.
   useScopedInput(
     (input, key) => {
+      if (/\u001b?\[<\d+;\d+;\d+[Mm]/.test(input)) return true;
       if (!inputActive) return false;
       if (key.pageUp) {
         scrollBy(-Math.max(1, bodyHeight - 2));

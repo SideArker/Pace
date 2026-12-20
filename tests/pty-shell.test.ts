@@ -23,28 +23,38 @@ afterEach(async () => {
 function runCliInPty(options: {
   homeDir: string;
   args: string[];
+  commandPrefix?: string[];
+  entry?: string;
   cwd?: string;
   rows?: number;
   cols?: number;
   resizeAfterMount?: { rows: number; cols: number };
   sendKey?: string;
+  sendKeys?: string[];
+  sendKeysAfterWait?: string[];
+  finalKey?: string;
+  waitAfterKeys?: string;
   signalAfterMount?: "SIGTERM";
   waitText?: string;
 }) {
   const script = `
-import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+import fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, termios, time
 
 home_dir = sys.argv[1]
-cli_entry = sys.argv[2]
-rows = int(sys.argv[3])
-cols = int(sys.argv[4])
-resize_rows = int(sys.argv[5])
-resize_cols = int(sys.argv[6])
-send_key = sys.argv[7]
-send_signal = sys.argv[8]
-cwd = sys.argv[9] or os.getcwd()
-wait_text = sys.argv[10]
-cli_args = sys.argv[11:]
+command_prefix = json.loads(sys.argv[2])
+entry = sys.argv[3]
+rows = int(sys.argv[4])
+cols = int(sys.argv[5])
+resize_rows = int(sys.argv[6])
+resize_cols = int(sys.argv[7])
+send_keys = json.loads(sys.argv[8])
+send_keys_after_wait = json.loads(sys.argv[9])
+final_key = sys.argv[10]
+send_signal = sys.argv[11]
+cwd = sys.argv[12] or os.getcwd()
+wait_text = sys.argv[13]
+wait_after_keys = sys.argv[14]
+cli_args = sys.argv[15:]
 
 ansi_re = re.compile(r"\\x1b\\[[0-9;?]*[ -/]*[@-~]")
 def plain(s):
@@ -55,12 +65,13 @@ fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 env = os.environ.copy()
 env["HOME"] = home_dir
+env["PACE_HOME"] = os.path.join(home_dir, ".pace")
 env["TERM"] = "xterm-256color"
 for k in ("CI", "GITHUB_ACTIONS", "CONTINUOUS_INTEGRATION"):
     env.pop(k, None)
 
 proc = subprocess.Popen(
-    ["node", cli_entry, *cli_args],
+    [*command_prefix, *([entry] if entry else []), *cli_args],
     cwd=cwd,
     stdin=slave,
     stdout=slave,
@@ -76,6 +87,9 @@ deadline = time.monotonic() + 12.0
 mounted = False
 resized = False
 sent_exit = False
+next_key = 0
+next_key_after_wait = 0
+last_key_at = 0.0
 
 while time.monotonic() < deadline:
     r, _, _ = select.select([master], [], [], 0.1)
@@ -89,8 +103,9 @@ while time.monotonic() < deadline:
         text = data.decode("utf-8", "replace")
         chunks.append(text)
         joined = "".join(chunks)
+        visible = plain(joined)
         ready_text = wait_text if wait_text else ""
-        if not mounted and ("Ask Pace" in joined or "pace" in joined) and (not ready_text or ready_text in plain(joined)):
+        if not mounted and ("Ask Pace" in visible or "pace" in visible or "\x1b[?1049h" in joined) and (not ready_text or ready_text in visible):
             mounted = True
             if resize_rows > 0 and resize_cols > 0 and not resized:
                 fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", resize_rows, resize_cols, 0, 0))
@@ -101,12 +116,23 @@ while time.monotonic() < deadline:
         break
 
     if mounted and not sent_exit:
-        sent_exit = True
-        time.sleep(0.2)
-        if send_signal == "SIGTERM":
-            os.kill(proc.pid, signal.SIGTERM)
-        else:
-            os.write(master, send_key.encode("utf-8"))
+        if next_key < len(send_keys):
+            time.sleep(0.15)
+            os.write(master, send_keys[next_key].encode("utf-8"))
+            next_key += 1
+            last_key_at = time.monotonic()
+        elif (not wait_after_keys or wait_after_keys in visible) and (not next_key or time.monotonic() - last_key_at >= 0.7):
+            if next_key_after_wait < len(send_keys_after_wait):
+                os.write(master, send_keys_after_wait[next_key_after_wait].encode("utf-8"))
+                next_key_after_wait += 1
+                last_key_at = time.monotonic()
+            elif not next_key_after_wait or time.monotonic() - last_key_at >= 0.7:
+                sent_exit = True
+                time.sleep(0.2)
+                if send_signal == "SIGTERM":
+                    os.kill(proc.pid, signal.SIGTERM)
+                elif final_key:
+                    os.write(master, final_key.encode("utf-8"))
 
     if proc.poll() is not None:
         # Drain remaining output after exit
@@ -142,15 +168,19 @@ sys.stdout.write("".join(chunks))
       "-c",
       script,
       options.homeDir,
-      cliEntry,
+      JSON.stringify(options.commandPrefix ?? ["node"]),
+      options.entry ?? cliEntry,
       String(options.rows ?? 28),
       String(options.cols ?? 110),
       String(options.resizeAfterMount?.rows ?? 0),
       String(options.resizeAfterMount?.cols ?? 0),
-      options.sendKey ?? "\x03",
+      JSON.stringify(options.sendKeys ?? []),
+      JSON.stringify(options.sendKeysAfterWait ?? []),
+      options.finalKey ?? options.sendKey ?? "\x03",
       options.signalAfterMount ?? "",
       options.cwd ?? "",
       options.waitText ?? "",
+      options.waitAfterKeys ?? "",
       ...options.args,
     ],
     { encoding: "utf8", timeout: 20_000 },
@@ -164,7 +194,7 @@ sys.stdout.write("".join(chunks))
   return { exitCode, rawPty, plainText: stripVTControlCharacters(rawPty) };
 }
 
-describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 15_000 }, () => {
+describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000 }, () => {
   it("enters and cleanly exits alternate screen on --alt-screen + resize + Ctrl+C without clearing host scrollback", async () => {
     const home = await mkdtemp(join(tmpdir(), "pace-pty-alt-"));
     createdDirs.push(home);
@@ -277,5 +307,88 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 15_000
     const reloaded = (await new PaceStore(join(home, ".pace")).load(project, saved.id))!;
     expect(reloaded.turns).toHaveLength(1);
     expect(reloaded.turns[0]!.result).toBe("Saved reply");
+  });
+
+  it("scrolls an oversized transcript in a real PTY during streaming, keeps the composer fixed, and resumes at End", async () => {
+    const home = await mkdtemp(join(tmpdir(), "pace-pty-wheel-fixture-"));
+    createdDirs.push(home);
+    const fixture = resolve(process.cwd(), "tests/fixtures/transcript-viewport-pty.tsx");
+    const run = runCliInPty({
+      homeDir: home,
+      args: [],
+      commandPrefix: ["node", "--import", "tsx"],
+      entry: fixture,
+      rows: 22,
+      cols: 90,
+      waitText: "",
+      waitAfterKeys: "fixture-stream-chunk-02",
+      sendKeysAfterWait: [
+        ...Array.from({ length: 28 }, () => "\u001b[<64;1;1M"),
+        "\u001b[F",
+      ],
+    });
+
+    expect(run.exitCode).toBe(0);
+    expect(run.rawPty).toContain("\u001b[?1000h\u001b[?1006h");
+    expect(run.rawPty).toContain("\u001b[?1006l\u001b[?1000l");
+    expect(run.plainText).toContain("fixture-history-00");
+    expect(run.plainText).toContain("fixture-oversized-47");
+    expect(run.plainText).toContain("FIXED_COMPOSER");
+    expect(run.plainText).toContain("FIXED_DOCK");
+    const resultText = run.plainText.match(/WHEEL_FIXTURE_RESULT=(\{[^\n]+\})/)?.[1];
+    expect(resultText).toBeDefined();
+    expect(JSON.parse(resultText!)).toMatchObject({ autoFollow: true, detachedWhileStreaming: true, resumed: true });
+    expect(JSON.parse(resultText!).streamed).toBeGreaterThan(2);
+  });
+
+  it("sizes the full command registry from actual PTY height", async () => {
+    const home = await mkdtemp(join(tmpdir(), "pace-pty-menu-"));
+    createdDirs.push(home);
+    const paceDir = new PaceStore(join(home, ".pace")).dataDir;
+    await mkdir(paceDir, { recursive: true });
+    await writeFile(join(paceDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+    const runAtHeight = (rows: number) => runCliInPty({
+      homeDir: home,
+      args: ["--alt-screen"],
+      rows,
+      cols: 110,
+      sendKeys: ["/"],
+      signalAfterMount: "SIGTERM",
+      waitText: "",
+    });
+    const small = runAtHeight(20);
+    const large = runAtHeight(42);
+    const visibleCount = (value: string) => [...value.matchAll(/1\s*[–-]\s*(\d+)\s+of\s+(\d+)/g)].map(match => Number(match[1])).at(-1);
+
+    expect(small.exitCode).toBe(-15);
+    expect(large.exitCode).toBe(-15);
+    expect(visibleCount(small.plainText)).toBeDefined();
+    expect(visibleCount(large.plainText)).toBeDefined();
+    expect(visibleCount(large.plainText)!).toBeGreaterThan(visibleCount(small.plainText)!);
+  });
+
+  it("renders all real Smart Usage windows that fit a large right dock in a real PTY", async () => {
+    const home = await mkdtemp(join(tmpdir(), "pace-pty-usage-"));
+    createdDirs.push(home);
+    const fixture = resolve(process.cwd(), "tests/fixtures/usage-bar-pty.tsx");
+    const run = runCliInPty({
+      homeDir: home,
+      args: [],
+      commandPrefix: ["node", "--import", "tsx"],
+      entry: fixture,
+      rows: 42,
+      cols: 120,
+      waitText: "USAGE_FIXTURE_RESULT=",
+    });
+
+    expect(run.exitCode).toBe(0);
+    expect(run.plainText).toContain("RIGHT_DOCK_USAGE");
+    expect(run.plainText).toContain("FIXED_COMPOSER");
+    for (const label of ["[5m]", "[1h]", "[2h]", "[5h]", "[8h]", "[12h]", "[1d]", "[7d]", "[30d]"]) {
+      expect(run.plainText).toContain(label);
+    }
+    const resultText = run.plainText.match(/USAGE_FIXTURE_RESULT=(\{[^\n]+\})/)?.[1];
+    expect(resultText).toBeDefined();
+    expect(JSON.parse(resultText!)).toEqual({ selected: 9, height: 36 });
   });
 });
