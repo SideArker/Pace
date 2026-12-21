@@ -1,5 +1,3 @@
-import { useStdout } from "ink";
-import { supportsAnimation } from "../../shared/colors.js";
 import { useEffect } from "react";
 import { PaceStore, newSession } from "../../core/sessions.js";
 import { historicalCompletionKeys } from "../../core/completion-events.js";
@@ -18,14 +16,10 @@ export function useAppLifecycle({ state, transcript, queue }: {
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
 }) {
-  const { runningIds, shellJobs, processes, lines, setTick, remoteHost, pendingApprovals,
+  const { remoteHost, pendingApprovals,
     pendingQuestions, jobs, titleAborts, shells, setVexState, setConfig, latestConfig, setSkills,
     sessionRecords, thisPaceIds, activeSessionId, sessionLines, hydratedTranscripts, preSessionLines, setSession,
     setOpenSessions, setMissingProjectPaths, setStatus } = state;
-  const { stdout } = useStdout();
-  const animate = supportsAnimation(stdout, process.env, state.config?.colorScheme);
-  const activeThinking = lines.some(line => line.activity?.category === "thinking" && !line.activity.completed);
-  const waitingForCodex = state.questionAnsweredAt.current.size > 0;
   const { add } = transcript;
   const { promptQueue } = queue;
   useEffect(() => {
@@ -36,14 +30,9 @@ export function useAppLifecycle({ state, transcript, queue }: {
     });
     return () => { active = false; };
   }, []);
-  useEffect(() => {
-    if (!runningIds.length && !shellJobs && !processes.length && !activeThinking) return;
-    if (!animate && !shellJobs && !processes.length && !activeThinking && !waitingForCodex) return;
-    const timer = setInterval(() => setTick((value) => value + 1), activeThinking ? 100 : animate && !waitingForCodex ? 40 : 1000);
-    return () => clearInterval(timer);
-  }, [runningIds.length, shellJobs, processes.length, animate, activeThinking, waitingForCodex]);
   useEffect(
     () => () => {
+      transcript.dispose();
       void remoteHost.current?.close();
       for (const pending of pendingApprovals.current.values()) pending.respond("decline");
       for (const pending of pendingQuestions.current.values()) pending.respond({});

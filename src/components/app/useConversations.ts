@@ -33,6 +33,7 @@ export function useConversations(state: AppState) {
     const metadata = new Map(unloaded.map(record => [record.id, conversationMetadata(record)]));
     for (const record of unloaded) {
       state.sessionLines.current.delete(record.id);
+      state.lineSourceIndexes.current.delete(record.id);
       state.hydratedTranscripts.current.delete(record.id);
       state.lastReasoningTokens.current.delete(record.id);
       state.sessionStatuses.current.delete(record.id);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Progress } from "../../core/agent.js";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
@@ -32,7 +32,15 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [pickerFocused, setPickerFocused] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
   const [pickerSearch, setPickerSearch] = useState("");
-  const [lines, setLines] = useState<Line[]>([]);
+  const [lineState, setLineState] = useState<{ lines: Line[]; revision: number; changedFrom: number }>({ lines: [], revision: 0, changedFrom: 0 });
+  const lines = lineState.lines;
+  const lineRevision = lineState.revision;
+  const lineChangedFrom = lineState.changedFrom;
+  const setLines = useCallback((action: SetStateAction<Line[]>, changedFrom = 0) => setLineState(previous => ({
+    lines: typeof action === "function" ? action(previous.lines) : action,
+    revision: previous.revision + 1,
+    changedFrom: Math.max(0, changedFrom),
+  })), []);
   const [status, setStatus] = useState("Loading…");
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
@@ -51,7 +59,6 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [transcriptRevision, setTranscriptRevision] = useState(0);
   const [showHeader, setShowHeader] = useState(true);
   const [selection, setSelection] = useState(0);
-  const [tick, setTick] = useState(0);
   const [shellMode, setShellMode] = useState(false);
   const [shellJobs, setShellJobs] = useState(0);
   const [processes, setProcesses] = useState<RunningProcess[]>([]);
@@ -85,6 +92,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [, setQueueVersion] = useState(0);
   const activeSessionId = useRef<string | undefined>(undefined);
   const sessionLines = useRef(new Map<string, Line[]>());
+  const lineSourceIndexes = useRef(new Map<string, { lines: Line[]; indexes: Map<string, number> }>());
   const hydratedTranscripts = useRef(new Set<string>());
   const lastReasoningTokens = useRef(new Map<string, number>());
   const sessionDrafts = useRef(new Map<string, string>());
@@ -118,14 +126,14 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [liveNotice, setLiveNotice] = useState<TransientNotice | undefined>(undefined);
   const notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const nextNoticeId = useRef(1);
-  const notify = (severity: TransientNotice["severity"], text: string, sessionId?: string) => {
+  const notify = useCallback((severity: TransientNotice["severity"], text: string, sessionId?: string) => {
     if (notifyTimer.current) clearTimeout(notifyTimer.current);
     const id = nextNoticeId.current++;
     setLiveNotice({ id, severity, text, sessionId });
     notifyTimer.current = setTimeout(() => {
       setLiveNotice(prev => (prev?.id === id ? undefined : prev));
     }, 5000);
-  };
+  }, []);
   useEffect(() => () => { if (notifyTimer.current) clearTimeout(notifyTimer.current); }, []);
   const sessionViewports = useRef(new Map<string, TranscriptViewportState>());
   const [, setViewportRevision] = useState(0);
@@ -142,8 +150,8 @@ export function useAppState(uiMode: UiMode = "inline") {
     outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
     memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen, remoteOpen, setRemoteOpen,
-    setTranscriptRevision, showHeader, setShowHeader, selection, setSelection,
-    tick, setTick, shellMode, setShellMode, shellJobs,
+    setTranscriptRevision, lineRevision, lineChangedFrom, showHeader, setShowHeader, selection, setSelection,
+    shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
     liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpBySession, setSessionMcpBySession,
     approval, setApproval, approvalDetailsOffset, setApprovalDetailsOffset, question, setQuestion, pendingRevision,
@@ -152,7 +160,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     setConvoMenu, queueMenu, setQueueMenu, resumeChoices, setResumeChoices,
     resumeProcessIds, setResumeProcessIds, missingProjectPaths, setMissingProjectPaths, nextId,
     turnSequence, jobs, queueSaves, setQueueVersion, activeSessionId,
-    sessionLines, hydratedTranscripts, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
+    sessionLines, lineSourceIndexes, hydratedTranscripts, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
     unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
     showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,

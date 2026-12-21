@@ -4,25 +4,28 @@ import { ColorSchemeContext, supportsAnimation, useTheme } from "../shared/color
 import type { AcpConnectionState } from "../shared/acp-contracts.js";
 import { sanitizeTerminalOutput, type LiveTaskItem } from "../ui/features/live-tasks.js";
 import { menuWindow } from "./conversation-menu-utils.js";
+import { useAnimationTick } from "./animation-tick.js";
 
 const spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-export function WorkSpinner({ tick }: { tick: number }) {
+export function WorkSpinner({ tick }: { tick?: number }) {
   const theme = useTheme();
+  const animationTick = useAnimationTick();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
-  return <Text color={theme.secondary}>{supportsAnimation(stdout, process.env, scheme) ? spinner[tick % spinner.length] : "•"}</Text>;
+  return <Text color={theme.secondary}>{supportsAnimation(stdout, process.env, scheme) ? spinner[(tick ?? animationTick) % spinner.length] : "•"}</Text>;
 }
 
-export function ColorSweep({ text, tick, animated }: { text: string; tick: number; animated?: boolean }) {
+export function ColorSweep({ text, tick, animated }: { text: string; tick?: number; animated?: boolean }) {
   const theme = useTheme();
+  const animationTick = useAnimationTick();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
   const moving = animated ?? supportsAnimation(stdout, process.env, scheme);
   if (!moving) return <Text bold>{text}</Text>;
   const letters = [...text];
   const positions = letters.flatMap((letter, index) => /\s/.test(letter) ? [] : [index]);
-  const step = tick % (positions.length + 4);
+  const step = (tick ?? animationTick) % (positions.length + 4);
   const primary = positions[step];
   const secondary = positions[step - 1];
   return <Text bold>{letters.map((letter, index) => <Text key={index}
@@ -229,7 +232,7 @@ export function resolveWorkingStatusView({
   };
 }
 
-export function WorkingStatus(props: WorkingStatusViewProps & { tick: number }) {
+export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number }) {
   const { tick, status, busy, shellJobs, usage, tip, focused = false, selectedTaskKey, width } = props;
   const theme = useTheme();
   const view = resolveWorkingStatusView(props);

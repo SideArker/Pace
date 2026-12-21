@@ -27,7 +27,9 @@ export type FullscreenShellProps = {
   sessionTitle?: string;
   vexState: "connecting" | "connected" | "failed";
   lines: readonly Line[];
-  tick: number;
+  linesRevision?: number;
+  linesChangedFrom?: number;
+  tick?: number;
   outputsExpanded: boolean;
   transcriptFocused: boolean;
   transcriptInputActive: boolean;
@@ -243,6 +245,8 @@ export function FullscreenShell({
   sessionTitle,
   vexState,
   lines,
+  linesRevision = 0,
+  linesChangedFrom = 0,
   tick,
   outputsExpanded,
   transcriptFocused,
@@ -384,6 +388,8 @@ export function FullscreenShell({
             <Box flexDirection="column" flexGrow={1} minHeight={0} overflowY="hidden">
               <TranscriptViewport
                 lines={lines}
+                linesRevision={linesRevision}
+                linesChangedFrom={linesChangedFrom}
                 width={leftWidth}
                 height={viewportHeight}
                 tick={tick}

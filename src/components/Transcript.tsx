@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { terminalLink } from "../core/system/links.js";
 import { ColorSweep, WorkSpinner } from "./WorkingStatus.js";
 import { useTheme } from "../shared/colors.js";
@@ -95,7 +96,7 @@ function DiffDetail({ detail, width, livePreview }: { detail: string; width: num
   );
 }
 
-function ShellOutput({ line, width, preview, tick }: { line: Line; width: number; preview: boolean; tick: number }) {
+function ShellOutput({ line, width, preview, tick }: { line: Line; width: number; preview: boolean; tick?: number }) {
   const theme = useTheme();
   const activity = line.activity!;
   const plainText = (text: string) => sanitizeDetailText(text);
@@ -132,7 +133,7 @@ function ActivityItemRow({
   width: number;
   expanded: boolean;
   preview: boolean;
-  tick: number;
+  tick?: number;
   focused?: boolean;
 }) {
   const theme = useTheme();
@@ -203,7 +204,7 @@ function ActivityItemRow({
   );
 }
 
-function ActivityGroupView({
+const ActivityGroupView = memo(function ActivityGroupView({
   group,
   width,
   outputsExpanded,
@@ -218,7 +219,7 @@ function ActivityGroupView({
   outputsExpanded: boolean;
   detailsExpanded: boolean;
   livePreview: boolean;
-  tick: number;
+  tick?: number;
   expandedActionKeys?: ReadonlySet<string>;
   focusedTargetKey?: string;
 }) {
@@ -256,9 +257,9 @@ function ActivityGroupView({
       ) : null}
     </Box>
   );
-}
+});
 
-function EntryRow({
+const EntryRow = memo(function EntryRow({
   line,
   width,
   expanded,
@@ -448,7 +449,7 @@ function EntryRow({
       )}
     </Box>
   );
-}
+});
 
 export function TranscriptBlocksView({
   blocks,
@@ -456,7 +457,7 @@ export function TranscriptBlocksView({
   detailsExpanded,
   livePreview = false,
   width = 80,
-  tick = 0,
+  tick,
   expandedActionKeys,
   focusedTargetKey,
   highlightedBlockKeys,
@@ -513,7 +514,7 @@ export function Transcript({
   detailsExpanded,
   livePreview = false,
   width = 80,
-  tick = 0,
+  tick,
   expandedGroupKeys,
   expandedActionKeys,
 }: {

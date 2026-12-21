@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { createTranscriptActions } from "../src/components/app/transcript-action
 import type { Line } from "../src/components/Transcript.js";
 
 let directory: string;
-afterEach(async () => { if (directory) await rm(directory, { recursive: true, force: true }); });
+afterEach(async () => { vi.useRealTimers(); if (directory) await rm(directory, { recursive: true, force: true }); });
 
 const line = (id: number): Line[] => [{ id, role: "info", text: `line ${id}`, spaceBefore: false }];
 
@@ -89,6 +89,35 @@ it("renders saved system messages when rebuilding the active transcript", () => 
   expect(rendered.filter(item => item.role === "system").map(item => item.text)).toEqual([
     "Pace switched to planning mode", "Vex chose plan",
   ]);
+});
+
+it("coalesces streaming transcript refreshes while keeping session lines current", () => {
+  vi.useFakeTimers();
+  const session = newSession("/project", "manual");
+  const sessionLines = { current: new Map<string, Line[]>() };
+  const visibleUpdates: Line[][] = [];
+  const actions = createTranscriptActions({
+    store: {} as PaceStore,
+    nextId: { current: 1 },
+    activeSessionId: { current: session.id },
+    sessionLines,
+    preSessionLines: { current: [] },
+    lastReasoningTokens: { current: new Map() },
+    setLines: value => { if (Array.isArray(value)) visibleUpdates.push(value); },
+    setProcesses: () => {},
+  });
+
+  actions.addFor(session.id, "codex", "A", { sourceId: "message", streaming: true });
+  expect(visibleUpdates).toHaveLength(1);
+  expect(visibleUpdates[0]?.[0]?.text).toBe("A");
+  actions.addFor(session.id, "codex", "An updated streamed answer", { sourceId: "message", streaming: true });
+  expect(sessionLines.current.get(session.id)?.[0]?.text).toBe("An updated streamed answer");
+  expect(visibleUpdates).toHaveLength(1);
+
+  vi.advanceTimersByTime(40);
+  expect(visibleUpdates).toHaveLength(2);
+  expect(visibleUpdates[1]?.[0]?.text).toBe("An updated streamed answer");
+  actions.dispose();
 });
 
 it('initializes saved history once even when background diagnostics created cache rows first', () => {

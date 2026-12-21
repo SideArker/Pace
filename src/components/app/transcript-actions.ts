@@ -24,17 +24,60 @@ type TranscriptOptions = {
   sessionLines: RefObject<Map<string, Line[]>>;
   hydratedTranscripts?: RefObject<Set<string>>;
   systemDedupeKeys?: RefObject<Map<string, Set<string>>>;
+  lineSourceIndexes?: RefObject<Map<string, { lines: Line[]; indexes: Map<string, number> }>>;
   preSessionLines: RefObject<Line[]>;
   lastReasoningTokens: RefObject<Map<string, number>>;
-  setLines: Dispatch<SetStateAction<Line[]>>;
+  setLines: (action: SetStateAction<Line[]>, changedFrom?: number) => void;
   setProcesses: Dispatch<SetStateAction<RunningProcess[]>>;
   notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
 };
 
 export function createTranscriptActions({
-  store, nextId, activeSessionId, sessionLines, hydratedTranscripts, systemDedupeKeys, preSessionLines, lastReasoningTokens, setLines, setProcesses, notify,
+  store, nextId, activeSessionId, sessionLines, lineSourceIndexes, hydratedTranscripts, systemDedupeKeys, preSessionLines, lastReasoningTokens, setLines, setProcesses, notify,
 }: TranscriptOptions) {
   const hydrated = hydratedTranscripts?.current ?? new Set<string>();
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  let scheduledSessionId: string | undefined;
+  let scheduledChangedFrom: number | undefined;
+  const publishLines = (sessionId: string, immediate = false, changedFrom = 0) => {
+    if (immediate) {
+      const publishFrom = scheduledSessionId === sessionId ? Math.min(scheduledChangedFrom ?? changedFrom, changedFrom) : changedFrom;
+      if (flushTimer) clearTimeout(flushTimer);
+      flushTimer = undefined;
+      scheduledSessionId = undefined;
+      scheduledChangedFrom = undefined;
+      if (activeSessionId.current === sessionId) setLines([...(sessionLines.current.get(sessionId) ?? [])], publishFrom);
+      return;
+    }
+    scheduledChangedFrom = scheduledSessionId === sessionId
+      ? Math.min(scheduledChangedFrom ?? changedFrom, changedFrom)
+      : changedFrom;
+    scheduledSessionId = sessionId;
+    if (flushTimer) return;
+    flushTimer = setTimeout(() => {
+      flushTimer = undefined;
+      const currentSessionId = scheduledSessionId;
+      const currentChangedFrom = scheduledChangedFrom ?? 0;
+      scheduledSessionId = undefined;
+      scheduledChangedFrom = undefined;
+      if (currentSessionId && activeSessionId.current === currentSessionId)
+        setLines([...(sessionLines.current.get(currentSessionId) ?? [])], currentChangedFrom);
+    }, 40);
+  };
+  const indexFor = (sessionId: string, lines: Line[], sourceId: string): number => {
+    const cache = lineSourceIndexes?.current.get(sessionId);
+    if (!cache || cache.lines !== lines) {
+      const indexes = new Map<string, number>();
+      lines.forEach((line, index) => { if (line.sourceId) indexes.set(line.sourceId, index); });
+      lineSourceIndexes?.current.set(sessionId, { lines, indexes });
+      return indexes.get(sourceId) ?? -1;
+    }
+    return cache.indexes.get(sourceId) ?? -1;
+  };
+  const rememberIndex = (sessionId: string, lines: Line[], line: Line, index: number) => {
+    const cache = lineSourceIndexes?.current.get(sessionId);
+    if (cache?.lines === lines && line.sourceId) cache.indexes.set(line.sourceId, index);
+  };
   const addFor = (sessionId: string, role: Line["role"], text: string, options?: AddLineOptions) => {
     text = publicText({ id: sessionId }, text);
     if (role === "system" && options?.durability === "transient") {
@@ -51,20 +94,28 @@ export function createTranscriptActions({
       seen.add(options.dedupeKey);
     }
     const old = sessionLines.current.get(sessionId) ?? [];
-    const index = options?.sourceId ? old.findIndex(line => line.sourceId === options.sourceId) : -1;
+    const index = options?.sourceId ? indexFor(sessionId, old, options.sourceId) : -1;
     const noticeProps = options?.dedupeKey ? { noticeKey: options.dedupeKey } : {};
     const prevRole = old.at(-1)?.role;
     const spaceBefore =
       (role === "you" && old.length > 0) ||
       ((role === "codex" || role === "error") && (prevRole === "you" || prevRole === "activity" || prevRole === "system"));
-    const updated: Line[] = index >= 0 ? old.map((line, at) => at === index ? { ...line, text, ...options, ...noticeProps } : line) : [...old, {
-      id: nextId.current++, role, text,
-      spaceBefore,
-      ...options,
-      ...noticeProps,
-    }];
+    if (index >= 0) {
+      old[index] = { ...old[index]!, text, ...options, ...noticeProps };
+      rememberIndex(sessionId, old, old[index]!, index);
+    } else {
+      const line: Line = {
+        id: nextId.current++, role, text,
+        spaceBefore,
+        ...options,
+        ...noticeProps,
+      };
+      old.push(line);
+      rememberIndex(sessionId, old, line, old.length - 1);
+    }
+    const updated = old;
     sessionLines.current.set(sessionId, updated);
-    if (activeSessionId.current === sessionId) setLines(updated);
+    if (activeSessionId.current === sessionId) publishLines(sessionId, !options?.streaming || index < 0, index < 0 ? old.length - 1 : index);
   };
   const add = (role: Line["role"], text: string) => {
     if (activeSessionId.current) addFor(activeSessionId.current, role, text);
@@ -78,7 +129,8 @@ export function createTranscriptActions({
   const activityFor = (sessionId: string, event: Extract<Progress, { kind: "activity" }>) => {
     const old = sessionLines.current.get(sessionId) ?? [];
     const sourceId = event.id;
-    const previous = old.find(line => line.sourceId === sourceId);
+    const index = indexFor(sessionId, old, sourceId);
+    const previous = index >= 0 ? old[index] : undefined;
     const startedAt = previous?.activity?.startedAt ?? Date.now();
     const display = event.category === "command" && !event.toolKind && event.owner !== "pace_shell" ? formatCommandActivity(event.title, event.detail) : { title: event.title, detail: event.detail };
     if (event.category === "command") setProcesses(old => updateProcesses(old, sessionId, event, Date.now()));
@@ -88,12 +140,17 @@ export function createTranscriptActions({
       startedAt, durationMs: event.completed ? Date.now() - startedAt : undefined,
       tokens: previous?.activity?.tokens,
     } };
-    const index = old.findIndex(line => line.sourceId === sourceId);
-    const updated: Line[] = index < 0
-      ? [...old, { id: nextId.current++, role: "activity", sourceId, spaceBefore: old.at(-1)?.role === "you", ...update }]
-      : old.map((line, at) => at === index ? { ...line, ...update } : line);
+    if (index < 0) {
+      const line: Line = { id: nextId.current++, role: "activity", sourceId, spaceBefore: old.at(-1)?.role === "you", ...update };
+      old.push(line);
+      rememberIndex(sessionId, old, line, old.length - 1);
+    } else {
+      old[index] = { ...old[index]!, ...update };
+      rememberIndex(sessionId, old, old[index]!, index);
+    }
+    const updated = old;
     sessionLines.current.set(sessionId, updated);
-    if (activeSessionId.current === sessionId) setLines(updated);
+    if (activeSessionId.current === sessionId) publishLines(sessionId, event.completed || index < 0, index < 0 ? old.length - 1 : index);
   };
   const activity = (event: Extract<Progress, { kind: "activity" }>) => {
     if (activeSessionId.current) activityFor(activeSessionId.current, event);
@@ -107,18 +164,16 @@ export function createTranscriptActions({
     let index = old.length - 1;
     while (index >= 0 && !(old[index]?.activity?.category === "thinking" && old[index]?.sourceId?.startsWith(`turn-${turnId}-`))) index--;
     if (index < 0) return;
-    const updated = old.map((line, at) => at === index ? {
-      ...line, activity: { ...line.activity!, tokens: (line.activity?.tokens ?? 0) + delta },
-    } : line);
-    sessionLines.current.set(sessionId, updated);
-    if (activeSessionId.current === sessionId) setLines(updated);
+    old[index] = { ...old[index]!, activity: { ...old[index]!.activity!, tokens: (old[index]!.activity?.tokens ?? 0) + delta } };
+    sessionLines.current.set(sessionId, old);
+    if (activeSessionId.current === sessionId) publishLines(sessionId, false, index);
   };
   const finishTurnActivities = (sessionId: string, turnId: number) => {
     const old = sessionLines.current.get(sessionId) ?? [];
     const updated = settleTurnActivities(old, turnId);
     if (updated.every((line, index) => line === old[index])) return;
     sessionLines.current.set(sessionId, updated);
-    if (activeSessionId.current === sessionId) setLines(updated);
+    if (activeSessionId.current === sessionId) publishLines(sessionId, true);
   };
   const renderSessionTurns = (targetSession: Session, options?: { initialize?: boolean }) => {
     if (options?.initialize && hydrated.has(targetSession.id) && sessionLines.current.has(targetSession.id)) return;
@@ -131,7 +186,10 @@ export function createTranscriptActions({
     const updated = [...newLines, ...pending];
     sessionLines.current.set(targetSession.id, updated);
     hydrated.add(targetSession.id);
-    if (activeSessionId.current === targetSession.id) setLines(updated);
+    if (activeSessionId.current === targetSession.id) publishLines(targetSession.id, true);
   };
-  return { addFor, add, activityFor, activity, recordThoughtUsage, finishTurnActivities, renderSessionTurns };
+  return {
+    addFor, add, activityFor, activity, recordThoughtUsage, finishTurnActivities, renderSessionTurns,
+    dispose: () => { if (flushTimer) clearTimeout(flushTimer); flushTimer = undefined; scheduledSessionId = undefined; scheduledChangedFrom = undefined; },
+  };
 }

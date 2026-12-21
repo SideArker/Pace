@@ -8,6 +8,8 @@ import {
   buildViewportSlice,
   projectTranscript,
   searchTranscriptBlocks,
+  TranscriptProjectionCache,
+  TranscriptViewportCache,
   type TranscriptLine,
 } from "../src/ui/features/transcript-projection.js";
 
@@ -106,6 +108,27 @@ describe("shared transcript projection", () => {
     expect(result.history[1]).toHaveLength(7);
   });
 
+  it("scans only the uncommitted suffix during a long streamed reply", () => {
+    const history = new TranscriptHistory();
+    const settled: TranscriptLine[] = Array.from({ length: 1_000 }, (_, i) => ({
+      id: i + 1,
+      role: i % 2 ? "you" : "codex",
+      text: `Earlier message ${i + 1}`,
+      spaceBefore: false,
+    }));
+    history.update(settled);
+    const streaming: TranscriptLine = { id: 1_001, role: "codex", text: "A", spaceBefore: false, streaming: true };
+    history.update([...settled, streaming]);
+    const nextChunk = { ...streaming, text: "A longer streamed reply" };
+    const live = history.update([...settled, nextChunk]);
+    expect(live.live).toEqual([nextChunk]);
+    expect(history.processedLineCount).toBe(1_002);
+
+    const completed = { ...nextChunk, streaming: false };
+    history.update([...settled, completed]);
+    expect(history.processedLineCount).toBe(1_003);
+  });
+
   it("preserves scroll anchor across resize and supports search matching", () => {
     const lines: TranscriptLine[] = Array.from({ length: 20 }, (_, i) => ({
       id: i + 1,
@@ -123,6 +146,63 @@ describe("shared transcript projection", () => {
     });
     expect(resized.anchorBlockKey).toBe(blocks[6]!.key);
     expect(searchTranscriptBlocks(blocks, "MARKER_12")).toEqual([blocks[11]!.key]);
+  });
+
+  it("reuses full-history measurements and visits only blocks intersecting the viewport while scrolling", () => {
+    const blocks = projectTranscript(Array.from({ length: 1_000 }, (_, i) => ({
+      id: i + 1,
+      role: i % 2 === 0 ? "you" as const : "codex" as const,
+      text: `Message ${i + 1} ${"word ".repeat(12)}`,
+      spaceBefore: i > 0,
+    })));
+    const cache = new TranscriptViewportCache();
+    const options = { livePreview: true };
+    const first = buildViewportSlice(blocks, 80, 20, { autoFollow: false, anchorBlockKey: blocks[0]!.key, anchorLineOffset: 0 }, options, cache);
+    const initialMeasurements = cache.measurementCount;
+    const scrolled = buildViewportSlice(blocks, 80, 20, {
+      autoFollow: false,
+      anchorBlockKey: first.anchorBlockKey,
+      anchorLineOffset: first.anchorLineOffset,
+      scrollDelta: 100,
+    }, options, cache);
+    const uncached = buildViewportSlice(blocks, 80, 20, {
+      autoFollow: false,
+      anchorBlockKey: first.anchorBlockKey,
+      anchorLineOffset: first.anchorLineOffset,
+      scrollDelta: 100,
+    }, options);
+
+    expect(initialMeasurements).toBe(blocks.length);
+    expect(cache.measurementCount).toBe(initialMeasurements);
+    expect(scrolled).toEqual(uncached);
+    expect(scrolled.blocks.length).toBeLessThan(20);
+  });
+
+  it("reprojects and remeasures only the changed transcript tail", () => {
+    let lines: TranscriptLine[] = Array.from({ length: 1_000 }, (_, i) => ({
+      id: i + 1,
+      role: i % 2 === 0 ? "you" : "codex",
+      text: `Settled message ${i + 1}`,
+      spaceBefore: i > 0,
+    }));
+    lines.push({ id: 1_001, role: "codex", text: "Streaming", spaceBefore: false, streaming: true });
+    const projectionCache = new TranscriptProjectionCache();
+    const measurementCache = new TranscriptViewportCache();
+    const projectionOptions = { includeHeader: true };
+    const measurementOptions = { livePreview: true };
+    let projection = projectionCache.project(lines, projectionOptions);
+    buildViewportSlice(projection.blocks, 80, 20, { autoFollow: true, anchorLineOffset: 0 }, measurementOptions, measurementCache, projection.revision, projection.changedBlockIndex);
+    const initialMeasurements = measurementCache.measurementCount;
+    const initialProjectionWork = projectionCache.processedLineCount;
+
+    lines = [...lines];
+    lines[1_000] = { ...lines[1_000]!, text: "A longer streaming answer", streaming: true };
+    projection = projectionCache.project(lines, projectionOptions, 1_000);
+    buildViewportSlice(projection.blocks, 80, 20, { autoFollow: true, anchorLineOffset: 0 }, measurementOptions, measurementCache, projection.revision, projection.changedBlockIndex);
+
+    expect(projectionCache.processedLineCount - initialProjectionWork).toBe(1);
+    expect(measurementCache.measurementCount - initialMeasurements).toBe(1);
+    expect(projection.blocks).toEqual(projectTranscript(lines, projectionOptions));
   });
 
   it("explicitly represents unsupported ACP content and tool-content types without dropping them", () => {

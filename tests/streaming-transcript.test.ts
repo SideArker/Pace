@@ -101,7 +101,7 @@ for (const cancelled of [false, true]) it(`flushes partial text once after ${can
   expect(env.lines().filter(line => line.role === "codex")).toMatchObject([{ text: "Partial answer" }]);
   expect(new TranscriptHistory().update(env.lines()).live).toEqual([]);
   const loaded = (await env.store.load(env.root, env.session.id))!;
-  expect(loaded.attempts![0]!.observations.filter(item => item.kind === "answer")).toEqual([{ kind: "answer", text: "Partial answer" }]);
+  expect(loaded.attempts![0]!.observations.filter(item => item.kind === "answer")).toEqual([{ kind: "answer", eventId: "answer:partial", text: "Partial answer" }]);
 });
 
 it("keeps message updates isolated by session and attempt, including background conversations", async () => {

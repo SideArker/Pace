@@ -6,8 +6,9 @@ import { HeaderLogo } from "../../components/Header.js";
 import { TranscriptBlocksView, type Line } from "../../components/Transcript.js";
 import {
   buildViewportSlice,
-  projectTranscript,
   searchTranscriptBlocks,
+  TranscriptProjectionCache,
+  TranscriptViewportCache,
   type TranscriptBlock,
 } from "../features/transcript-projection.js";
 
@@ -57,6 +58,8 @@ function collectExpandableTargets(blocks: readonly TranscriptBlock[]): string[] 
 
 export function TranscriptViewport({
   lines,
+  linesRevision = 0,
+  linesChangedFrom = 0,
   width,
   height,
   tick,
@@ -70,9 +73,11 @@ export function TranscriptViewport({
   showLogo = true,
 }: {
   lines: readonly Line[];
+  linesRevision?: number;
+  linesChangedFrom?: number;
   width: number;
   height: number;
-  tick: number;
+  tick?: number;
   outputsExpanded: boolean;
   focused: boolean;
   inputActive: boolean;
@@ -85,24 +90,27 @@ export function TranscriptViewport({
   const theme = useTheme();
   const { internal_eventEmitter } = useStdin() as { internal_eventEmitter?: { on?: (event: string, listener: (data: unknown) => void) => void; off?: (event: string, listener: (data: unknown) => void) => void; removeListener?: (event: string, listener: (data: unknown) => void) => void } };
   const { stdout } = useStdout();
+  const projectionCache = useRef(new TranscriptProjectionCache());
+  const measurementCache = useRef(new TranscriptViewportCache());
   useEffect(() => {
     // Fullscreen owns transcript scrolling, so ask the terminal to report wheel input.
     stdout.write("\u001b[?1000h\u001b[?1006h");
     return () => { stdout.write("\u001b[?1006l\u001b[?1000l"); };
   }, [stdout]);
-  const blocks = useMemo(
-    () => projectTranscript(lines, { expandedGroupKeys: state.expandedGroupKeys, outputsExpanded, includeHeader: showLogo }),
-    [lines, state.expandedGroupKeys, outputsExpanded, showLogo],
+  const projection = useMemo(
+    () => projectionCache.current.project(lines, { expandedGroupKeys: state.expandedGroupKeys, outputsExpanded, includeHeader: showLogo }, linesChangedFrom),
+    [lines, linesRevision, linesChangedFrom, state.expandedGroupKeys, outputsExpanded, showLogo],
   );
+  const blocks = projection.blocks;
   const searchMatches = useMemo(
     () => (state.searchOpen && state.searchQuery ? searchTranscriptBlocks(blocks, state.searchQuery) : []),
-    [blocks, state.searchOpen, state.searchQuery],
+    [blocks, projection.revision, state.searchOpen, state.searchQuery],
   );
   const highlightedBlockKeys = useMemo(
     () => new Set(searchMatches),
-    [searchMatches],
+    [searchMatches, projection.revision],
   );
-  const targets = useMemo(() => collectExpandableTargets(blocks), [blocks]);
+  const targets = useMemo(() => collectExpandableTargets(blocks), [blocks, projection.revision]);
 
   const showSearchBar = state.searchOpen;
   const bodyHeight = Math.max(1, height - (showSearchBar ? 1 : 0));
@@ -118,8 +126,11 @@ export function TranscriptViewport({
         anchorLineOffset: state.anchorLineOffset,
       },
       { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: state.expandedActionKeys },
+      measurementCache.current,
+      projection.revision,
+      projection.changedBlockIndex,
     ),
-    [blocks, width, bodyHeight, state.autoFollow, state.anchorBlockKey, state.anchorLineOffset, outputsExpanded, state.expandedActionKeys],
+    [blocks, projection.revision, projection.changedBlockIndex, width, bodyHeight, state.autoFollow, state.anchorBlockKey, state.anchorLineOffset, outputsExpanded, state.expandedActionKeys],
   );
 
   const scrollBy = (delta: number) => {
@@ -134,6 +145,9 @@ export function TranscriptViewport({
         scrollDelta: delta,
       },
       { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: state.expandedActionKeys },
+      measurementCache.current,
+      projection.revision,
+      projection.changedBlockIndex,
     );
     onStateChange(prev => ({
       ...prev,

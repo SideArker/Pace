@@ -277,39 +277,166 @@ export function projectTranscript(
   },
 ): TranscriptBlock[] {
   const blocks: TranscriptBlock[] = options?.includeHeader ? [{ kind: "header", key: "__pace-header__" }] : [];
-  let pendingActivities: TranscriptLine[] = [];
-  const seenSystemKeys = new Set<string>();
-  let lastSystemText: string | undefined;
+  projectInto(blocks, lines, options, 0, {
+    lineBlockIndexes: [], blockStartIndexes: [], lastSystemTextBefore: [],
+    systemKeyIndexes: new Map(), seenSystemKeys: new Set(),
+  });
+  return blocks;
+}
 
+type ProjectionTracking = {
+  lineBlockIndexes: number[];
+  blockStartIndexes: number[];
+  lastSystemTextBefore: (string | undefined)[];
+  systemKeyIndexes: Map<string, number[]>;
+  seenSystemKeys: Set<string>;
+  lastSystemText?: string;
+  onLine?: () => void;
+};
+
+function projectInto(
+  blocks: TranscriptBlock[],
+  lines: readonly TranscriptLine[],
+  options: { expandedGroupKeys?: ReadonlySet<string>; outputsExpanded?: boolean; expandAllGroups?: boolean; includeHeader?: boolean } | undefined,
+  offset: number,
+  tracking: ProjectionTracking,
+): void {
+  let pendingActivities: TranscriptLine[] = [];
+  let pendingActivityIndexes: number[] = [];
+
+  const append = (block: TranscriptBlock, indexes: number[]) => {
+    const blockIndex = blocks.length;
+    blocks.push(block);
+    tracking.blockStartIndexes[blockIndex] = indexes[0] ?? -1;
+    for (const index of indexes) tracking.lineBlockIndexes[index] = blockIndex;
+  };
   const flushActivities = () => {
     if (!pendingActivities.length) return;
-    blocks.push(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups));
+    append(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups), pendingActivityIndexes);
     pendingActivities = [];
+    pendingActivityIndexes = [];
   };
 
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const absoluteIndex = offset + index;
+    const line = lines[index]!;
+    tracking.onLine?.();
+    tracking.lastSystemTextBefore[absoluteIndex] = tracking.lastSystemText;
+    tracking.lineBlockIndexes[absoluteIndex] = -1;
     if (line.durability === "transient") continue;
     if (line.role === "system") {
       if (line.noticeKey) {
-        if (seenSystemKeys.has(line.noticeKey)) continue;
-        seenSystemKeys.add(line.noticeKey);
-      } else if (lastSystemText === line.text) {
+        if (tracking.seenSystemKeys.has(line.noticeKey)) continue;
+        tracking.seenSystemKeys.add(line.noticeKey);
+        const indexes = tracking.systemKeyIndexes.get(line.noticeKey) ?? [];
+        indexes.push(absoluteIndex);
+        tracking.systemKeyIndexes.set(line.noticeKey, indexes);
+      } else if (tracking.lastSystemText === line.text) {
         continue;
       }
-      lastSystemText = line.text;
+      tracking.lastSystemText = line.text;
     } else if (line.role !== "activity") {
-      lastSystemText = undefined;
+      tracking.lastSystemText = undefined;
     }
 
     if (line.role === "activity" && line.activity) {
       pendingActivities.push(line);
+      pendingActivityIndexes.push(absoluteIndex);
       continue;
     }
     flushActivities();
-    blocks.push({ kind: "entry", key: lineStableKey(line), line });
+    append({ kind: "entry", key: lineStableKey(line), line }, [absoluteIndex]);
   }
   flushActivities();
-  return blocks;
+}
+
+/** Incrementally rebuilds only the block tail touched by a transcript update. */
+export class TranscriptProjectionCache {
+  private lines?: readonly TranscriptLine[];
+  private options?: { expandedGroupKeys?: ReadonlySet<string>; outputsExpanded?: boolean; expandAllGroups?: boolean; includeHeader?: boolean };
+  private lineBlockIndexes: number[] = [];
+  private blockStartIndexes: number[] = [];
+  private lastSystemTextBefore: (string | undefined)[] = [];
+  private systemKeyIndexes = new Map<string, number[]>();
+  private seenSystemKeys = new Set<string>();
+  private lastSystemText?: string;
+  private count = 0;
+  revision = 0;
+  readonly blocks: TranscriptBlock[] = [];
+
+  get processedLineCount(): number {
+    return this.count;
+  }
+
+  project(
+    lines: readonly TranscriptLine[],
+    options: { expandedGroupKeys?: ReadonlySet<string>; outputsExpanded?: boolean; expandAllGroups?: boolean; includeHeader?: boolean },
+    changedFrom = 0,
+  ): { blocks: TranscriptBlock[]; revision: number; changedBlockIndex: number } {
+    const sameOptions = this.options?.expandedGroupKeys === options.expandedGroupKeys &&
+      this.options?.outputsExpanded === options.outputsExpanded &&
+      this.options?.expandAllGroups === options.expandAllGroups &&
+      this.options?.includeHeader === options.includeHeader;
+    let startLine = 0;
+    let startBlock = 0;
+    const full = !this.lines || !sameOptions || changedFrom <= 0 || lines.length < this.lines.length || !this.lines.length;
+
+    if (!full) {
+      const oldLength = this.lines!.length;
+      let candidate = Math.min(changedFrom, oldLength - 1);
+      while (candidate >= 0 && (this.lineBlockIndexes[candidate] === undefined || this.lineBlockIndexes[candidate] < 0)) candidate -= 1;
+      if (candidate < 0) {
+        startLine = 0;
+        startBlock = 0;
+      } else {
+        startBlock = this.lineBlockIndexes[candidate]!;
+        startLine = this.blockStartIndexes[startBlock] ?? 0;
+      }
+    }
+
+    if (full || startLine === 0 && changedFrom > 0) {
+      this.blocks.length = 0;
+      this.lineBlockIndexes = [];
+      this.blockStartIndexes = [];
+      this.lastSystemTextBefore = [];
+      this.systemKeyIndexes.clear();
+      this.seenSystemKeys.clear();
+      this.lastSystemText = undefined;
+      if (options.includeHeader) {
+        this.blocks.push({ kind: "header", key: "__pace-header__" });
+        this.blockStartIndexes[0] = -1;
+      }
+      startLine = 0;
+      startBlock = 0;
+    } else {
+      for (const [key, indexes] of this.systemKeyIndexes) {
+        while (indexes.at(-1)! >= startLine) indexes.pop();
+        if (!indexes.length) this.systemKeyIndexes.delete(key);
+      }
+      this.seenSystemKeys = new Set(this.systemKeyIndexes.keys());
+      this.lastSystemText = this.lastSystemTextBefore[startLine];
+      this.lineBlockIndexes.length = startLine;
+      this.lastSystemTextBefore.length = startLine;
+      this.blockStartIndexes.length = startBlock;
+      this.blocks.length = startBlock;
+    }
+
+    const tracking: ProjectionTracking = {
+      lineBlockIndexes: this.lineBlockIndexes,
+      blockStartIndexes: this.blockStartIndexes,
+      lastSystemTextBefore: this.lastSystemTextBefore,
+      systemKeyIndexes: this.systemKeyIndexes,
+      seenSystemKeys: this.seenSystemKeys,
+      lastSystemText: this.lastSystemText,
+      onLine: () => { this.count += 1; },
+    };
+    projectInto(this.blocks, lines.slice(startLine), options, startLine, tracking);
+    this.lastSystemText = tracking.lastSystemText;
+    this.lines = lines;
+    this.options = options;
+    this.revision += 1;
+    return { blocks: this.blocks, revision: this.revision, changedBlockIndex: startBlock };
+  }
 }
 
 function handoffSummaryText(text: string): string {
@@ -443,6 +570,73 @@ export type ViewportSlice = {
   anchorLineOffset: number;
 };
 
+type TranscriptMeasureOptions = Parameters<typeof measureTranscriptBlock>[2];
+
+/** Reuses block measurements while scrolling a stable projection. */
+export class TranscriptViewportCache {
+  private blocks?: readonly TranscriptBlock[];
+  private width = 0;
+  private options?: TranscriptMeasureOptions;
+  private measured: MeasuredBlock[] = [];
+  private blockIndexes = new Map<string, number>();
+  private totalRows = 0;
+  private count = 0;
+  private revision?: number;
+
+  get measurementCount(): number {
+    return this.count;
+  }
+
+  get(blocks: readonly TranscriptBlock[], width: number, options?: TranscriptMeasureOptions, revision = 0, changedBlockIndex = 0) {
+    if (this.blocks !== blocks || this.width !== width || !this.sameOptions(options)) {
+      this.blocks = blocks;
+      this.width = width;
+      this.options = options;
+      this.measured = [];
+      this.blockIndexes.clear();
+      this.totalRows = 0;
+      this.revision = undefined;
+    }
+    if (this.revision !== revision) {
+      const start = this.revision === undefined ? 0 : Math.min(Math.max(0, changedBlockIndex), blocks.length);
+      for (let index = start; index < this.measured.length; index += 1)
+        this.blockIndexes.delete(this.measured[index]!.block.key);
+      this.measured.length = start;
+      this.totalRows = start ? this.measured[start - 1]!.startRow + this.measured[start - 1]!.rowCount : 0;
+      for (let index = start; index < blocks.length; index += 1) {
+        const block = blocks[index]!;
+        const rowCount = Math.max(1, measureTranscriptBlock(block, width, options));
+        this.blockIndexes.set(block.key, index);
+        this.measured.push({ block, index, startRow: this.totalRows, rowCount });
+        this.totalRows += rowCount;
+      }
+      this.count += blocks.length - start;
+      this.revision = revision;
+    }
+    return { measured: this.measured, blockIndexes: this.blockIndexes, totalRows: this.totalRows };
+  }
+
+  private sameOptions(next?: TranscriptMeasureOptions): boolean {
+    const previous = this.options;
+    return previous?.outputsExpanded === next?.outputsExpanded &&
+      previous?.detailsExpanded === next?.detailsExpanded &&
+      previous?.livePreview === next?.livePreview &&
+      previous?.expandedActionKeys === next?.expandedActionKeys;
+  }
+}
+
+function firstBlockEndingAfter(measured: readonly MeasuredBlock[], row: number): number {
+  let low = 0;
+  let high = measured.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const item = measured[middle]!;
+    if (item.startRow + item.rowCount > row) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
 export function buildViewportSlice(
   blocks: readonly TranscriptBlock[],
   width: number,
@@ -453,7 +647,10 @@ export function buildViewportSlice(
     anchorLineOffset: number;
     scrollDelta?: number;
   },
-  measureOptions?: Parameters<typeof measureTranscriptBlock>[2],
+  measureOptions?: TranscriptMeasureOptions,
+  cache?: TranscriptViewportCache,
+  cacheRevision?: number,
+  changedBlockIndex?: number,
 ): ViewportSlice {
   const height = Math.max(1, viewportHeight);
   if (!blocks.length) {
@@ -470,13 +667,15 @@ export function buildViewportSlice(
     };
   }
 
-  const measured: MeasuredBlock[] = [];
-  let totalRows = 0;
-  for (const [index, block] of blocks.entries()) {
+  const projection = cache?.get(blocks, width, measureOptions, cacheRevision, changedBlockIndex);
+  let fallbackTotalRows = 0;
+  const measured = projection?.measured ?? blocks.map((block, index) => {
     const rowCount = Math.max(1, measureTranscriptBlock(block, width, measureOptions));
-    measured.push({ block, index, startRow: totalRows, rowCount });
-    totalRows += rowCount;
-  }
+    const item = { block, index, startRow: fallbackTotalRows, rowCount };
+    fallbackTotalRows += rowCount;
+    return item;
+  });
+  const totalRows = projection?.totalRows ?? fallbackTotalRows;
 
   const maxScrollTop = Math.max(0, totalRows - height);
   let scrollTop: number;
@@ -485,7 +684,10 @@ export function buildViewportSlice(
   } else {
     let baseTop = maxScrollTop;
     if (scroll.anchorBlockKey) {
-      const anchor = measured.find(item => item.block.key === scroll.anchorBlockKey);
+      const anchorIndex = projection?.blockIndexes.get(scroll.anchorBlockKey);
+      const anchor = anchorIndex === undefined
+        ? measured.find(item => item.block.key === scroll.anchorBlockKey)
+        : measured[anchorIndex];
       if (anchor) {
         baseTop = anchor.startRow + Math.min(Math.max(0, scroll.anchorLineOffset), anchor.rowCount - 1);
       }
@@ -494,7 +696,12 @@ export function buildViewportSlice(
   }
 
   const endRow = Math.min(totalRows, scrollTop + height);
-  const visible = measured.filter(item => item.startRow + item.rowCount > scrollTop && item.startRow < endRow);
+  const visible: MeasuredBlock[] = [];
+  for (let index = firstBlockEndingAfter(measured, scrollTop); index < measured.length; index += 1) {
+    const item = measured[index]!;
+    if (item.startRow >= endRow) break;
+    visible.push(item);
+  }
   const first = visible[0];
   const anchorBlockKey = first?.block.key;
   const anchorLineOffset = first ? Math.max(0, scrollTop - first.startRow) : 0;

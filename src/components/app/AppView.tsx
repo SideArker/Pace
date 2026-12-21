@@ -30,7 +30,7 @@ import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWor
 import { readClipboardText, saveClipboardImage } from "../pasted-images.js";
 import { QuestionPanel } from "../QuestionPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
-import { Transcript, type Line } from "../Transcript.js";
+import { Transcript } from "../Transcript.js";
 import { TranscriptHistory } from "../transcript-history.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { WorkingStatus } from "../WorkingStatus.js";
@@ -42,11 +42,11 @@ import { store, project } from './runtime.js';
 export function AppView({ model }: { model: AppController }) {
   const theme = useTheme();
   const {
-    lines, staticHistory, session, transcriptRevision, showHeader, vexState, terminalDimensions, busy,
+    lines, lineRevision, lineChangedFrom, staticHistory, session, transcriptRevision, showHeader, vexState, terminalDimensions, busy,
     liveUsage, workingTip, diffOpen, setDiffOpen, onClear, setTranscriptRevision, setSession,
     rememberSession, mcpOpen, setMcpOpen, outputsExpanded, modelMenu, menuModels, availableModels,
     menuEfforts, modelCatalogStatus, menuModel, menuIndex, config, approvalMenu, usageMenu, manualMenu, manualWizard,
-    manualStage, manualOptions, convoMenu, queueMenu, queued, status, runningIds, shellJobs, tick,
+    manualStage, manualOptions, convoMenu, queueMenu, queued, status, runningIds, shellJobs,
     backgroundApprovals, backgroundQuestions, approval, approvalDetailsOffset, question, pickerFocused, cancelArmed,
     shellMode, draft, setDraft, setSelection, submit, history, add, historyChanging, resumeMenu,
     registeredCommands, matches, selection, commandArgsWithSkills, token, selectedAutoSkill,
@@ -69,14 +69,16 @@ export function AppView({ model }: { model: AppController }) {
   }
   staticState.sessionId = session?.id ?? staticState.sessionId;
   const staticKey = `${staticState.key}-${transcriptRevision}`;
+  const isFullscreen = model.uiMode === "fullscreen";
   const transcriptHistory = useMemo(() => new TranscriptHistory(), [staticKey]);
-  const { history: settledLines, live: liveLines } = transcriptHistory.update(lines, outputsExpanded);
-  const staticItems: ({ kind: "logo" } | { kind: "status" } | { kind: "lines"; group: Line[] })[] = [
+  const { history: settledLines, live: liveLines } = isFullscreen
+    ? { history: [], live: lines }
+    : transcriptHistory.update(lines, outputsExpanded);
+  const staticItems = useMemo(() => isFullscreen ? [] : [
     ...(showHeader && config ? [{ kind: "logo" as const }] : []),
     ...(showHeader && config && vexState !== "connecting" ? [{ kind: "status" as const }] : []),
     ...settledLines.map(group => ({ kind: "lines" as const, group })),
-  ];
-  const isFullscreen = model.uiMode === "fullscreen";
+  ], [isFullscreen, showHeader, config, vexState, settledLines]);
   const terminalColumns = terminalDimensions.columns;
   const terminalRows = terminalDimensions.rows;
   const compact = terminalRows < 16;
@@ -227,7 +229,6 @@ export function AppView({ model }: { model: AppController }) {
       runningCount={runningIds.length}
       backgroundTurns={runningIds.filter(id => id !== session?.id).length}
       shellJobs={shellJobs}
-      tick={tick}
       usage={busy && session && !model.liveStatusExpanded ? liveUsage[session.id] : undefined}
       tip={model.liveStatusExpanded ? undefined : workingTip}
       waitingSince={session ? model.questionAnsweredAt.current.get(session.id) : undefined}
@@ -353,7 +354,8 @@ export function AppView({ model }: { model: AppController }) {
         sessionTitle={resolvedSessionTitle}
         vexState={vexState}
         lines={lines}
-        tick={tick}
+        linesRevision={lineRevision}
+        linesChangedFrom={lineChangedFrom}
         outputsExpanded={outputsExpanded}
         transcriptFocused={model.transcriptFocused && !pickerFocused && !fullScreen}
         transcriptInputActive={passive && !fullScreen && !inlineMenuOpen && !inlineReviewOpen}
@@ -405,7 +407,7 @@ export function AppView({ model }: { model: AppController }) {
     // Ink clears the terminal on every update when the live frame exceeds the viewport.
     <Box flexDirection="column" paddingX={1} width={terminalColumns} maxHeight={Math.max(1, terminalRows - 1)} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
-        {showChat ? <Transcript tick={tick} lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} /> : null}
+        {showChat ? <Transcript lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} /> : null}
       </Box>
       <Box flexDirection="column" flexShrink={0} overflowY="hidden">
         {menusSlot}

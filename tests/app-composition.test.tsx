@@ -100,6 +100,7 @@ it("keeps saved histories unloaded, bounds This Pace, and reloads an evicted con
   const load = vi.spyOn(PaceStore.prototype, "load").mockImplementation(async (_project, id) => saved.find(session => session.id === id));
   vi.spyOn(PaceStore.prototype, "activate").mockResolvedValue();
   const ui = await mount(undefined, saved);
+  state.lineSourceIndexes.current.set(saved[0]!.id, { lines: [], indexes: new Map() });
   expect(state.sessionRecords.current.size).toBe(1);
   expect(state.openSessions.filter(session => session.metadataOnly)).toHaveLength(12);
   expect(load).not.toHaveBeenCalled();
@@ -119,6 +120,7 @@ it("keeps saved histories unloaded, bounds This Pace, and reloads an evicted con
   const evicted = saved[0]!;
   expect(state.thisPaceIds.current.has(evicted.id)).toBe(false);
   expect(state.sessionLines.current.has(evicted.id)).toBe(false);
+  expect(state.lineSourceIndexes.current.has(evicted.id)).toBe(false);
   expect(state.openSessions.find(session => session.id === evicted.id)?.metadataOnly).toBe(true);
   await select(evicted);
   expect(load.mock.calls.filter(([, id]) => id === evicted.id)).toHaveLength(2);

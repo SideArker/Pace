@@ -58,7 +58,11 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const workingTip = useWorkingTip(state.busy, state.session?.id);
   const memoryStatus = useMemoryStatus(state.session?.projectPath, store.baseDir, state.memoryOpen, state.busy);
   const conversations = useConversations(state);
-  const transcript = createTranscriptActions({ ...state, store });
+  const transcript = useMemo(() => createTranscriptActions({ ...state, store }), [
+    state.activeSessionId, state.hydratedTranscripts, state.lastReasoningTokens,
+    state.lineSourceIndexes, state.nextId, state.notify, state.preSessionLines,
+    state.sessionLines, state.setLines, state.setProcesses, state.systemDedupeKeys, store,
+  ]);
   const queue = usePromptQueue({ state, transcript });
   const routing = useModelRouting({
     ...state, store, rememberSession: conversations.rememberSession, add: transcript.add, notify: state.notify,

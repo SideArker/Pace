@@ -3,18 +3,29 @@ import type { Line } from "./Transcript.js";
 /** Only immutable rows enter Ink Static; pending tools remain redrawable. Consecutive completed activities group before committing. */
 export class TranscriptHistory {
   private readonly printed = new Map<number, Line>();
-  private readonly history: Line[][] = [];
+  private history: Line[][] = [];
+  private nextIndex = 0;
+  private scannedLineCount = 0;
+
+  get processedLineCount(): number {
+    return this.scannedLineCount;
+  }
 
   update(lines: Line[], _expanded = false): { history: Line[][]; live: Line[] } {
     const live: Line[] = [];
     const ready: Line[] = [];
     let blocked = false;
+    let firstPendingIndex: number | undefined;
 
-    for (const line of lines) {
+    if (lines.length < this.nextIndex) this.nextIndex = 0;
+    for (let index = this.nextIndex; index < lines.length; index += 1) {
+      const line = lines[index]!;
+      this.scannedLineCount += 1;
       if (line.durability === "transient") continue;
       const previous = this.printed.get(line.id);
       if (line.streaming) blocked = true;
       if ((line.activity && !line.activity.completed) || (blocked && !previous)) {
+        firstPendingIndex ??= index;
         live.push(line);
         continue;
       }
@@ -22,13 +33,15 @@ export class TranscriptHistory {
         ready.push(line);
       }
     }
+    this.nextIndex = firstPendingIndex ?? lines.length;
 
     // Group consecutive completed activity lines together into one Static entry,
     // while keeping non-activity lines as individual immutable Static entries.
     let pendingGroup: Line[] = [];
+    const additions: Line[][] = [];
     const flushGroup = () => {
       if (!pendingGroup.length) return;
-      this.history.push(pendingGroup);
+      additions.push(pendingGroup);
       pendingGroup = [];
     };
 
@@ -39,10 +52,11 @@ export class TranscriptHistory {
         pendingGroup.push(line);
       } else {
         flushGroup();
-        this.history.push([line]);
+        additions.push([line]);
       }
     }
     flushGroup();
+    if (additions.length) this.history = [...this.history, ...additions];
 
     return { history: this.history, live };
   }
