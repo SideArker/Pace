@@ -102,7 +102,7 @@ export function AppView({ model }: { model: AppController }) {
   const showChat = passive || foreground === "picker" || foreground === "search";
   const compactPicker = terminalLayout(terminalColumns, terminalRows).short && foreground === "picker";
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
-  const hasVisibleActivity = liveLines.some(line => line.activity && !line.activity.completed);
+  const hasVisibleActivity = model.hasVisibleActivity;
 
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);

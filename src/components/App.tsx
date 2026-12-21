@@ -13,9 +13,8 @@ function AppRoot({ onClear, mode = "inline" }: { onClear: () => void; mode?: UiM
   const model = useAppController(onClear, mode);
   const { stdout } = useStdout();
   const animate = supportsAnimation(stdout, process.env, model.config?.colorScheme);
-  const activeThinking = model.lines.some(line => line.activity?.category === "thinking" && !line.activity.completed);
-  const active = model.runningIds.length > 0 || !!model.shellJobs || model.processes.length > 0 || activeThinking;
-  const intervalMs = !active ? 0 : activeThinking ? 100 : animate && model.questionAnsweredAt.current.size === 0 ? 40 : 1000;
+  const active = model.runningIds.length > 0 || model.shellJobs > 0 || model.processes.length > 0 || model.hasActiveThinking;
+  const intervalMs = !active ? 0 : model.hasActiveThinking ? 100 : animate && model.questionAnsweredAt.current.size === 0 ? 40 : 1000;
   return <ColorSchemeContext value={model.config?.colorScheme ?? "default"}>
     <AnimationTickProvider intervalMs={intervalMs}><AppView model={model} /></AnimationTickProvider>
   </ColorSchemeContext>;

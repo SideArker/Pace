@@ -12,6 +12,7 @@ import { availableDockPanels } from "../BottomPanel.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { resolveWorkingStatusView } from "../WorkingStatus.js";
 import { artifactPath } from "../../core/system/artifacts.js";
+import { ActiveActivityIndex } from "../active-activity-index.js";
 import { useAppState } from "./useAppState.js";
 import { useTerminalDimensions } from "./useTerminalDimensions.js";
 import { useWorkingTip } from "./useWorkingTip.js";
@@ -39,6 +40,9 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const { exit } = useApp();
   const modeClear = uiMode === "inline" ? onClear : () => {};
   const state = useAppState(uiMode);
+  const activeActivityIndex = useRef<ActiveActivityIndex | undefined>(undefined);
+  activeActivityIndex.current ??= new ActiveActivityIndex();
+  const activitySummary = activeActivityIndex.current.update(state.lines, state.lineRevision, state.lineChangedFrom);
   const saveTheme = async (scheme: ColorScheme) => {
     const updated = { ...state.latestConfig.current!, colorScheme: scheme };
     await store.saveConfig(updated);
@@ -209,8 +213,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const effectiveLiveNotice = state.liveNotice && (!state.liveNotice.sessionId || state.liveNotice.sessionId === state.session?.id)
     ? state.liveNotice
     : undefined;
-  const hasVisibleActivity = state.lines.some(line => line.activity && !line.activity.completed);
-  const effectiveHasActivity = hasVisibleActivity;
+  const effectiveHasActivity = activitySummary.hasActivity;
   const hasRecoveryBanner =
     activeConnection?.state === "waiting_for_user" ||
     activeConnection?.state === "stalled" ||
@@ -423,6 +426,8 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,
     approvalMenuItems, approvalMenuMaxHeight, approvalLabel,
+    hasVisibleActivity: activitySummary.hasActivity,
+    hasActiveThinking: activitySummary.hasThinking,
   };
 }
 

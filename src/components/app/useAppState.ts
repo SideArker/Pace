@@ -36,11 +36,18 @@ export function useAppState(uiMode: UiMode = "inline") {
   const lines = lineState.lines;
   const lineRevision = lineState.revision;
   const lineChangedFrom = lineState.changedFrom;
-  const setLines = useCallback((action: SetStateAction<Line[]>, changedFrom = 0) => setLineState(previous => ({
-    lines: typeof action === "function" ? action(previous.lines) : action,
-    revision: previous.revision + 1,
-    changedFrom: Math.max(0, changedFrom),
-  })), []);
+  const committedLineRevision = useRef(lineRevision);
+  committedLineRevision.current = lineRevision;
+  const setLines = useCallback((action: SetStateAction<Line[]>, changedFrom = 0) => setLineState(previous => {
+    const changed = Math.max(0, changedFrom);
+    return {
+      lines: typeof action === "function" ? action(previous.lines) : action,
+      revision: previous.revision + 1,
+      changedFrom: previous.revision === committedLineRevision.current
+        ? changed
+        : Math.min(previous.changedFrom, changed),
+    };
+  }), []);
   const [status, setStatus] = useState("Loading…");
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
