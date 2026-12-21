@@ -9,6 +9,7 @@ import App from "../src/components/App.js";
 import * as appState from "../src/components/app/useAppState.js";
 import * as conversations from "../src/components/app/useConversations.js";
 import * as sessionActions from "../src/components/app/useSessionActions.js";
+import * as transcriptActions from "../src/components/app/transcript-actions.js";
 import { newSession, PaceStore, projectKey } from "../src/core/sessions.js";
 import { parseLegacySession } from "../src/core/legacy-conversations.js";
 import * as runtime from "../src/components/app/runtime.js";
@@ -50,7 +51,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function mount(dimensions?: { columns: number; rows: number }, saved: Session[] = []) {
+async function mount(dimensions?: { columns: number; rows: number }, saved: Session[] = [], mode: "inline" | "fullscreen" = "inline") {
   vi.spyOn(memoryConfig, 'loadMemory').mockResolvedValue({ state: 'unconfigured' });
   vi.spyOn(globalMemory, 'loadGlobalMemory').mockResolvedValue({});
   vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({ ...structuredClone(DEFAULT_CONFIG), colorScheme: "default", skillFolder: null });
@@ -69,7 +70,7 @@ async function mount(dimensions?: { columns: number; rows: number }, saved: Sess
   const stdout = Object.assign(new Terminal(), dimensions);
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const onClear = vi.fn();
-  const instance = render(<App onClear={onClear} />, {
+  const instance = render(<App onClear={onClear} mode={mode} />, {
     stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false,
     alternateScreen: false, maxFps: 1000,
   });
@@ -86,6 +87,45 @@ async function mount(dimensions?: { columns: number; rows: number }, saved: Sess
     },
   };
 }
+
+it.each(["inline", "fullscreen"] as const)("keeps published transcript snapshots stable across switching and coalesced streaming (%s)", async mode => {
+  let state!: appState.AppState;
+  let activateSession!: ReturnType<typeof sessionActions.useSessionActions>["activateSession"];
+  let transcript!: ReturnType<typeof transcriptActions.createTranscriptActions>;
+  const useAppState = appState.useAppState;
+  const useSessionActions = sessionActions.useSessionActions;
+  const createTranscriptActions = transcriptActions.createTranscriptActions;
+  vi.spyOn(appState, "useAppState").mockImplementation(uiMode => { state = useAppState(uiMode); return state; });
+  vi.spyOn(sessionActions, "useSessionActions").mockImplementation(args => {
+    const actions = useSessionActions(args); activateSession = actions.activateSession; return actions;
+  });
+  vi.spyOn(transcriptActions, "createTranscriptActions").mockImplementation(args => { transcript = createTranscriptActions(args); return transcript; });
+  const saved = [newSession("/fixture", "manual"), newSession("/fixture", "manual")];
+  vi.spyOn(PaceStore.prototype, "load").mockImplementation(async (_project, id) => saved.find(item => item.id === id));
+  const ui = await mount(undefined, saved, mode);
+  await activateSession(saved[0]!);
+  await ui.instance.waitUntilRenderFlush();
+  const initial = state.lines;
+  const initialContents = [...initial];
+  transcript.addFor(saved[0]!.id, "codex", "First chunk", { sourceId: "stream", streaming: true });
+  await vi.waitFor(() => expect(state.lines.some(line => line.text === "First chunk")).toBe(true));
+  expect(initial).toEqual(initialContents);
+  const firstChunk = state.lines;
+  transcript.addFor(saved[0]!.id, "codex", "Second chunk", { sourceId: "stream", streaming: true });
+  await activateSession(saved[1]!);
+  await ui.instance.waitUntilRenderFlush();
+  const secondSession = state.lines;
+  await new Promise(resolve => setTimeout(resolve, 60));
+  expect(firstChunk.some(line => line.text === "First chunk")).toBe(true);
+  expect(secondSession.some(line => line.sourceId === "stream")).toBe(false);
+  expect(state.lines).toBe(secondSession);
+  await activateSession(saved[0]!);
+  await vi.waitFor(() => expect(state.lines.some(line => line.text === "Second chunk")).toBe(true));
+  const restored = state.lines;
+  transcript.addFor(saved[0]!.id, "codex", "Finished", { sourceId: "stream", streaming: false });
+  await vi.waitFor(() => expect(state.lines.some(line => line.text === "Finished")).toBe(true));
+  expect(restored.some(line => line.text === "Second chunk")).toBe(true);
+});
 
 it("keeps saved histories unloaded, bounds This Pace, and reloads an evicted conversation", async () => {
   let state!: appState.AppState;

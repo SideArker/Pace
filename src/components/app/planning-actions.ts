@@ -147,7 +147,7 @@ export function createPlanningActions({
       }
     } catch (error) {
       activeSessionId.current = previousId;
-      if (previousId) setLines(sessionLines.current.get(previousId) ?? []);
+      if (previousId) setLines([...(sessionLines.current.get(previousId) ?? [])]);
       add("error", `Could not create planning conversation: ${String(error)}`);
     } finally {
       switchingSession.current = false;
@@ -176,7 +176,7 @@ export function createPlanningActions({
       void runTurnRef.current?.(execution.prompt, fresh, config, "execute_plan", "Executing saved plan in a fresh agent session.");
     } catch (error) {
       activeSessionId.current = previousId;
-      if (previousId) setLines(sessionLines.current.get(previousId) ?? []);
+      if (previousId) setLines([...(sessionLines.current.get(previousId) ?? [])]);
       add("error", `Could not dispatch plan: ${String(error)}`);
     } finally {
       switchingSession.current = false;

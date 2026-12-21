@@ -74,14 +74,14 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       setDraft(sessionDrafts.current.get(target.id) ?? "");
       setShowHeader(true);
       renderSessionTurns(target, { initialize: true });
-      setLines(sessionLines.current.get(target.id)!);
+      setLines([...sessionLines.current.get(target.id)!]);
       setApproval(pendingApprovals.current.get(target.id));
       setQuestion(pendingQuestions.current.get(target.id));
       setHistory(target.turns.map(t => t.prompt));
       setStatus(sessionStatuses.current.get(target.id) ?? (target.deferredTurn ? "Waiting for automatic retry" : "Ready"));
     } catch (error) {
       activeSessionId.current = previousId;
-      if (previousId) setLines(sessionLines.current.get(previousId) ?? []);
+      if (previousId) setLines([...(sessionLines.current.get(previousId) ?? [])]);
       add("error", `Could not activate conversation: ${String(error)}`);
     } finally {
       switchingSession.current = false;
@@ -188,7 +188,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       showFreshSession(fresh, "Ready");
     } catch (error) {
       activeSessionId.current = previousId;
-      if (previousId) setLines(sessionLines.current.get(previousId) ?? []);
+      if (previousId) setLines([...(sessionLines.current.get(previousId) ?? [])]);
       add("error", `Could not create conversation: ${String(error)}`);
     } finally {
       switchingSession.current = false;
