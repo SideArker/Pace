@@ -175,14 +175,15 @@ it("persists a new thread immediately and checkpoints progress while execution i
     expect(saved.attempts?.[0]?.status).toBe("running");
     await args[4]({ kind: "activity", id: "live-check", category: "command", title: "npm test", completed: false });
     await args[4]({ kind: "tasks", items: [{ text: "Checkpointed task", completed: false }] });
-    await new Promise(resolve => setTimeout(resolve, 2_100));
-    saved = (await env.store.load(env.root, env.session.id))!;
-    expect(saved.attempts?.[0]?.observations).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "activity", text: expect.stringContaining("npm test") }),
-      expect.objectContaining({ kind: "tasks", items: [{ text: "Checkpointed task", completed: false }] }),
-    ]));
-    expect(saved.tasks?.some(task => task.text === "Checkpointed task")).toBe(true);
-    expect(saved.attempts?.[0]?.status).toBe("running");
+    await vi.waitFor(async () => {
+      saved = (await env.store.load(env.root, env.session.id))!;
+      expect(saved.attempts?.[0]?.observations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "activity", text: expect.stringContaining("npm test") }),
+        expect.objectContaining({ kind: "tasks", items: [{ text: "Checkpointed task", completed: false }] }),
+      ]));
+      expect(saved.tasks?.some(task => task.text === "Checkpointed task")).toBe(true);
+      expect(saved.attempts?.[0]?.status).toBe("running");
+    }, { timeout: 5_000, interval: 100 });
     return { result: "Done", completed: true, threadId: "checkpoint-thread", usage };
   };
   await env.orchestrator.turn("Implement", env.session, config, () => {});
@@ -446,6 +447,38 @@ it("ignores stale routes for manual workflow stages that will not execute", asyn
   expect(env.calls.map(call => call[2])).toEqual([
     { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" },
   ]);
+  expect(env.requests).toEqual([]);
+});
+
+it("executes an explicit manual route without requiring a local enabled-model catalog", async () => {
+  const env = await setup();
+  const selected = { agent: "codex", backend: "acp", model: "runtime-only-model", effort: "high" } as const;
+  env.session.routingMode = "manual";
+  env.session.route = { ...selected };
+  env.session.manualWorkflow = { shape: "single", routes: { final: { ...selected } } };
+  await env.orchestrator.turn("Work", env.session, { ...config, routingMode: "manual", models: [] }, () => {});
+  expect(env.calls.map(call => call[2])).toEqual([{ ...selected }]);
+  expect(env.requests).toEqual([]);
+});
+
+it("keeps a concrete manual route when the local model catalog is empty", async () => {
+  const env = await setup();
+  const selected = { agent: "codex", backend: "acp", model: "runtime-only-model", effort: "high" } as const;
+  env.session.routingMode = "manual";
+  env.session.route = { ...selected };
+  await env.orchestrator.turn("Work", env.session, { ...config, routingMode: "manual", models: [] }, () => {});
+  expect(env.calls.map(call => call[2])).toEqual([{ ...selected }]);
+  expect(env.requests).toEqual([]);
+});
+
+it("executes concrete manual scout and final routes without local model entries", async () => {
+  const env = await setup();
+  const scout = { agent: "codex", backend: "acp", model: "runtime-scout", effort: "high" } as const;
+  const final = { agent: "codex", backend: "acp", model: "runtime-final", effort: "medium" } as const;
+  env.session.routingMode = "manual";
+  env.session.manualWorkflow = { shape: "scout", routes: { scout: { ...scout }, final: { ...final } } };
+  await env.orchestrator.turn("Work", env.session, { ...config, routingMode: "manual", models: [] }, () => {});
+  expect(env.calls.map(call => call[2])).toEqual([{ ...scout }, { ...final }]);
   expect(env.requests).toEqual([]);
 });
 

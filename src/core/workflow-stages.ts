@@ -36,14 +36,15 @@ export async function runPlanningStage({
   let handoff = "";
   const objective = prompts.objectives.scout;
   const stageModels = enabled.filter(model => model.enabled !== false);
+  const explicitRoute = routeOverride && routeOverride !== "vex" && routeOverride.selection !== "vex" ? routeOverride : undefined;
   const available = routeOverride && routeOverride !== "vex" && routeOverride.model && routeOverride.selection === "vex"
     ? stageModels.filter(model => model.agent === routeOverride.agent && model.backend === routeOverride.backend && model.model === routeOverride.model) : routeOverride && routeOverride !== "vex" ? stageModels : automaticModels(stageModels);
-  if (!available.length)
+  if (!explicitRoute && !available.length)
     throw new Error("No allowed route is available for the read-only scout");
   const { models: usageAvailable } = !routeOverride || routeOverride === "vex" || routeOverride.selection === "vex"
     ? filterModelsByUsage(available, usageProviders)
     : { models: available };
-  let sideRoute = routeOverride && routeOverride !== "vex" && routeOverride.selection !== "vex" ? routeOverride : chosenRoute(
+  let sideRoute = explicitRoute ?? chosenRoute(
     (
       await choose(
         stageRequest(

@@ -302,7 +302,7 @@ export class Orchestrator {
         .map(([agent, res]) => `${agent}: ${res.reason}`);
       enabled = catalogEnabled.filter(model => agentChecks.get(model.agent)?.compatible ?? true);
 
-      if (!enabled.length)
+      if (!enabled.length && (auto || delegated))
         throw new Error(
           incompatibleReasons.length
             ? `No compatible agents available (${incompatibleReasons.join("; ")}).`
@@ -313,9 +313,6 @@ export class Orchestrator {
         if (!compat.compatible) {
           throw new Error(compat.reason ?? `Agent '${route.agent}' is incompatible.`);
         }
-        if (!validRoute(session.route, enabled)) {
-          throw new Error("Saved manual route is no longer enabled. Use /models or /auto.");
-        }
       }
       if (manualWorkflow) {
         shape = manualWorkflowShape!;
@@ -325,9 +322,6 @@ export class Orchestrator {
             const compat = await checkAgentCompatibility(selected.agent);
             if (!compat.compatible) {
               throw new Error(compat.reason ?? `Manual ${stage} route for ${selected.agent} is incompatible.`);
-            }
-            if (!validRoute(selected, enabled)) {
-              throw new Error(`Manual ${stage} route ${modelLabel(selected)} is no longer enabled. Reopen /manual to update that stage.`);
             }
           }
         }

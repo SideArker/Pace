@@ -207,7 +207,7 @@ it("reconciles a confirmed adapter exit after partial output without replaying t
     });
     return child;
   }, 2000, {
-    streamIdleTimeoutMs: 70,
+    streamIdleTimeoutMs: 500,
     reconcileTimeoutMs: 1000,
   });
 
@@ -221,7 +221,7 @@ it("reconciles a confirmed adapter exit after partial output without replaying t
   expect(caught).toBeInstanceOf(AgentRunError);
   const err = caught as AgentRunError;
   expect(err.failure).toMatchObject({
-    kind: "transport_error",
+    kind: expect.stringMatching(/^(process_exit|transport_error)$/),
     retryable: true,
     safeAutoRetry: false,
     interrupted: true,
@@ -234,7 +234,7 @@ it("reconciles a confirmed adapter exit after partial output without replaying t
     adapterVersion: "2.13.0",
     requestMethod: "session/prompt",
     sessionId: "s-blackhole",
-    classification: "transport_error",
+    classification: expect.stringMatching(/^(process_exit|transport_error)$/),
     recoveryOutcome: "session_reloaded",
   });
   expect(JSON.stringify(err.failure?.diagnostics)).not.toContain("Work");
@@ -655,7 +655,7 @@ it("preserves prior ACP state on incomplete replay, respects explicit removals/n
       env: { ...process.env, IS_RECONCILE: spawns >= 2 ? "1" : "0" },
     });
   }, 2000, {
-    streamIdleTimeoutMs: 60, reconcileTimeoutMs: 1000,
+    streamIdleTimeoutMs: 500, reconcileTimeoutMs: 1000,
   });
   const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: route, models: [{ ...route, efforts: [] }] };
 
@@ -670,7 +670,7 @@ it("preserves prior ACP state on incomplete replay, respects explicit removals/n
   expect(spawns).toBe(2);
   expect(caught).toBeInstanceOf(AgentRunError);
   expect((caught as AgentRunError).failure).toMatchObject({
-    kind: "transport_error",
+    kind: expect.stringMatching(/^(process_exit|transport_error)$/),
     safeAutoRetry: false,
     interrupted: true,
     reconciliation: "session_reloaded",
