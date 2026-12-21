@@ -43,12 +43,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountFullscreen(
-  dimensions?: { columns: number; rows: number },
-  saved: Session[] = [],
-  mode: "fullscreen" | "inline" = "fullscreen",
-  installedUsage: Awaited<ReturnType<typeof usage.readInstalledUsage>> = [{ agent: "codex", limits: {} }],
-) {
+async function mountFullscreen(dimensions?: { columns: number; rows: number }, saved: Session[] = [], mode: "fullscreen" | "inline" = "fullscreen") {
   let state!: appState.AppState;
   const origUseAppState = appState.useAppState;
   vi.spyOn(appState, "useAppState").mockImplementation((mode) => {
@@ -85,7 +80,7 @@ async function mountFullscreen(
     capabilities: {},
   }));
   vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
-  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue(installedUsage);
+  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([{ agent: "codex", limits: {} }]);
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
 
