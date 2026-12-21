@@ -228,8 +228,11 @@ describe("BottomPanel dynamic multi-column dock", () => {
     const queueIndex = output.indexOf("Queued messages");
     const usageIndex = output.indexOf("◈ Codex Usage");
 
-    expect(convoIndex).toBeLessThan(queueIndex);
-    expect(queueIndex).toBeLessThan(usageIndex);
+    expect(usageIndex).toBeGreaterThan(-1);
+    expect(queueIndex).toBeGreaterThan(-1);
+    expect(convoIndex).toBeGreaterThan(-1);
+    expect(usageIndex).toBeLessThan(queueIndex);
+    expect(queueIndex).toBeLessThan(convoIndex);
   });
 
   it("uses 2-column top with full-width bottom for 3 panels when width is between 78 and 118", () => {
