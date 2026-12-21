@@ -39,6 +39,7 @@
     "start": "node dist/entrypoints/cli.js",
     "benchmark": "tsx src/entrypoints/cli.ts benchmark",
     "benchmark:check": "tsc -p benchmark/tsconfig.json",
+    "perf:stress": "tsx scripts/perf-stress.ts",
     "arch:check": "tsx scripts/arch-check.ts",
     "lint": "node tools/eslint/node_modules/eslint/bin/eslint.js .",
     "quality:knip": "knip --no-progress",

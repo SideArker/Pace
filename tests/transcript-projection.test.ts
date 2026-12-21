@@ -2,6 +2,7 @@ import React from "react";
 import { renderToString } from "ink";
 import { describe, expect, it } from "vitest";
 import { acpContentText, acpToolDetail } from "../src/integrations/acp-content.js";
+import { ActiveActivityIndex } from "../src/components/active-activity-index.js";
 import { Transcript } from "../src/components/Transcript.js";
 import { TranscriptHistory } from "../src/components/transcript-history.js";
 import {
@@ -203,6 +204,55 @@ describe("shared transcript projection", () => {
     expect(projectionCache.processedLineCount - initialProjectionWork).toBe(1);
     expect(measurementCache.measurementCount - initialMeasurements).toBe(1);
     expect(projection.blocks).toEqual(projectTranscript(lines, projectionOptions));
+  });
+
+  it("keeps two 10k-line session update paths incremental across 100 streaming events", () => {
+    const sessions = Array.from({ length: 2 }, (_, sessionIndex) => {
+      const lines: TranscriptLine[] = Array.from({ length: 10_001 }, (_, index) => ({
+        id: sessionIndex * 1_000_000 + index + 1,
+        role: index === 10_000 ? "codex" : index % 2 ? "codex" : "you",
+        sourceId: index === 10_000 ? `stream-${sessionIndex}` : undefined,
+        text: index === 10_000 ? "Streaming response 0" : `Settled message ${index}`,
+        spaceBefore: index > 0,
+        ...(index === 10_000 ? { streaming: true } : {}),
+      }));
+      const history = new TranscriptHistory();
+      history.update(lines);
+      const projection = new TranscriptProjectionCache();
+      const projected = projection.project(lines, { includeHeader: true });
+      const viewport = new TranscriptViewportCache();
+      buildViewportSlice(projected.blocks, 80, 20, { autoFollow: true, anchorLineOffset: 0 }, { livePreview: true }, viewport, projected.revision, projected.changedBlockIndex);
+      const activity = new ActiveActivityIndex();
+      activity.update(lines, 1, 0);
+      return { lines, history, projection, viewport, activity, revision: 1 };
+    });
+    const initial = sessions.map(session => ({
+      history: session.history.processedLineCount,
+      projection: session.projection.processedLineCount,
+      measurement: session.viewport.measurementCount,
+      activity: session.activity.processedLineCount,
+    }));
+
+    for (let event = 0; event < 100; event += 1) {
+      const session = sessions[event % sessions.length]!;
+      const changedFrom = session.lines.length - 1;
+      const next = [...session.lines];
+      next[changedFrom] = { ...next[changedFrom]!, text: `Streaming response ${event + 1}`, streaming: true };
+      session.lines = next;
+      session.revision += 1;
+      session.history.update(next);
+      const projected = session.projection.project(next, { includeHeader: true }, changedFrom);
+      const slice = buildViewportSlice(projected.blocks, 80, 20, { autoFollow: true, anchorLineOffset: 0 }, { livePreview: true }, session.viewport, projected.revision, projected.changedBlockIndex);
+      session.activity.update(next, session.revision, changedFrom);
+      expect(slice.blocks.length).toBeLessThanOrEqual(20);
+    }
+
+    for (const [index, session] of sessions.entries()) {
+      expect(session.history.processedLineCount - initial[index]!.history).toBe(50);
+      expect(session.projection.processedLineCount - initial[index]!.projection).toBe(50);
+      expect(session.viewport.measurementCount - initial[index]!.measurement).toBe(50);
+      expect(session.activity.processedLineCount - initial[index]!.activity).toBe(100);
+    }
   });
 
   it("explicitly represents unsupported ACP content and tool-content types without dropping them", () => {
