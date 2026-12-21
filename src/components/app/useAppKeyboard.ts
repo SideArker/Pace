@@ -164,7 +164,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     foreground, inputConsumed: state.inputConsumed,
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
     pickerSearch, setPickerSearch,
-    openSessions: sortedSessions, activateSession, approval, setApprovalDetailsOffset, question, focusPicker, pendingApprovals,
+    openSessions: sortedSessions, pickerChoices: conversations.pickerChoices, activateSession, approval, setApprovalDetailsOffset, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
     modelMenu, setModelMenu, menuModels, menuEfforts, nativeModes: routing.nativeModes, selectNativeMode: routing.selectNativeMode,
@@ -198,9 +198,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         notice = item.key === "__inherit__" ? "Model now inherits its ACP approval default." : `Model native mode saved: ${item.label}; it is applied before the next turn.`;
         parent = "model-list";
         if (session?.route.backend === "acp" && acpModelKey(session.route) === key && session.route.settings?.modeId) {
-          const settings = { ...session.route.settings };
-          delete settings.modeId;
-          await routing.saveRouting(session, { ...session.route, settings });
+          await routing.clearNativeMode();
         }
       } else return;
       try {

@@ -45,7 +45,6 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     state.setQueueMenuOpId(undefined);
     state.setDockQueueOpId(undefined);
     setCompactDockOpen(undefined);
-    activeSessionId.current = target.id;
     try {
       if (!thisPaceIds.current.has(target.id) && !jobs.current.has(target.id)) {
         const full = await store.load(target.projectPath, target.id);
@@ -60,6 +59,9 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       thisPaceIds.current.add(target.id);
       // Opening counts as activity for both live and persisted conversation order.
       await store.saveChanges(target);
+      // Keep input ownership bound to the conversation whose approval is still displayed
+      // until the replacement session and its pending request are published together.
+      activeSessionId.current = target.id;
       onClear();
       setSession(target);
       unreadCompletions.current.delete(target.id);

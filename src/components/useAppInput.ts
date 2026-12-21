@@ -11,6 +11,7 @@ import { isAltDeleteKey, isSteerShortcut } from "./Composer.js";
 import { queuedOperationBlockReason } from "./queue-steering.js";
 import type { Line } from "./Transcript.js";
 import type { PendingApproval, TurnJob } from "./turn-runner.js";
+import type { ConversationChoice } from "./conversation-menu-utils.js";
 
 const DOUBLE_ESCAPE_MS = 750;
 
@@ -29,6 +30,7 @@ export function useAppInput(options: {
   pickerIndex: number;
   setPickerIndex: Dispatch<SetStateAction<number>>;
   openSessions: Session[];
+  pickerChoices?: readonly ConversationChoice[];
   activateSession: (session: Session) => Promise<void>;
   approval: Extract<Progress, { kind: "approval" }> | undefined;
   setApprovalDetailsOffset: Dispatch<SetStateAction<number>>;
@@ -142,14 +144,32 @@ export function useAppInput(options: {
   } = options;
   const lastEscape = useRef<{ sessionId: string; at: number } | undefined>(undefined);
   const escapeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const approvalOptionDigits = useRef("");
+  const approvalOptionSessionId = useRef<string | undefined>(undefined);
+  const approvalOptionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [cancelArmed, setCancelArmed] = useState(false);
+  const clearApprovalOptionSelection = () => {
+    approvalOptionDigits.current = "";
+    approvalOptionSessionId.current = undefined;
+    if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
+    approvalOptionTimer.current = undefined;
+  };
   const clearEscape = () => {
     lastEscape.current = undefined;
     if (escapeTimer.current) clearTimeout(escapeTimer.current);
     escapeTimer.current = undefined;
     setCancelArmed(false);
   };
-  useEffect(() => () => { if (escapeTimer.current) clearTimeout(escapeTimer.current); }, []);
+  useEffect(() => () => {
+    if (escapeTimer.current) clearTimeout(escapeTimer.current);
+    if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
+  }, []);
+  useEffect(() => {
+    approvalOptionDigits.current = "";
+    approvalOptionSessionId.current = undefined;
+    if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
+    approvalOptionTimer.current = undefined;
+  }, [approval?.id, activeSessionId.current]);
   const handleCancelEscape = () => {
     const id = activeSessionId.current;
     if (id && !jobs.current.has(id) && !approval && !question && session?.deferredTurn) {
@@ -257,15 +277,15 @@ export function useAppInput(options: {
       const dockPanels = options.dockPanels?.length ? options.dockPanels : (["conversations"] as DockPanelKind[]);
       const activeDock = options.dockPanel && dockPanels.includes(options.dockPanel) ? options.dockPanel : dockPanels[0]!;
       const query = (pickerSearch ?? "").trim().toLowerCase();
-      const effectiveSessions = query
-        ? openSessions.filter(session => {
-            const title = (session.title ?? "").toLowerCase();
-            const prompt = (session.turns[0]?.prompt ?? "").toLowerCase();
-            const id = session.id.toLowerCase();
-            const path = (session.projectPath ?? "").toLowerCase();
-            return title.includes(query) || prompt.includes(query) || id.includes(query) || path.includes(query);
-          })
-        : openSessions;
+      const choices = options.pickerChoices ?? openSessions.map(session => ({
+        id: session.id, title: session.title, prompt: session.turns[0]?.prompt ?? "", projectPath: session.projectPath,
+        sectionTitle: undefined,
+      }));
+      const effectiveSessions = choices
+        .filter(choice => !query || [choice.title, choice.prompt, choice.id, choice.projectPath, choice.sectionTitle]
+          .some(value => value?.toLowerCase().includes(query)))
+        .map(choice => openSessions.find(session => session.id === choice.id))
+        .filter((session): session is Session => !!session);
 
       if (key.escape) {
         if (options.compactDockOpen) {
@@ -348,13 +368,58 @@ export function useAppInput(options: {
       if (matchesKeybinding("review.switchApproval", input, key) && focusPicker(true)) return true;
       const pending = activeSessionId.current ? pendingApprovals.current.get(activeSessionId.current) : undefined;
       if (key.upArrow || key.downArrow || key.pageUp || key.pageDown) {
+        clearApprovalOptionSelection();
         const step = key.pageUp || key.pageDown ? 5 : 1;
         setApprovalDetailsOffset(offset => Math.max(0, offset + (key.upArrow || key.pageUp ? -step : step)));
       } else if (approval.options) {
-        const index = Number(input) - 1;
-        const option = /^\d$/.test(input) ? approval.options[index] : undefined;
-        if (option) pending?.respond({ outcome: "selected", optionId: option.optionId });
-        else if (matchesKeybinding("review.decline", input, key)) pending?.respond({ outcome: "cancelled" });
+        if (/^\d+$/.test(input)) {
+          const ownerSessionId = activeSessionId.current;
+          if (approvalOptionSessionId.current !== ownerSessionId) clearApprovalOptionSelection();
+          approvalOptionSessionId.current = ownerSessionId;
+          const digits = approvalOptionDigits.current + input;
+          approvalOptionDigits.current = digits;
+          if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
+          const option = approval.options[Number(digits) - 1];
+          const hasLongerChoice = approval.options.some((_, index) => {
+            const number = String(index + 1);
+            return number.length > digits.length && number.startsWith(digits);
+          });
+          const respondTo = (number: string) => {
+            const sessionId = approvalOptionSessionId.current;
+            const requestId = approval.id;
+            const selected = approval.options?.[Number(number) - 1];
+            if (!sessionId || !selected) return;
+            const current = pendingApprovals.current.get(sessionId);
+            if (current?.id === requestId) current.respond({ outcome: "selected", optionId: selected.optionId });
+          };
+          if (option && !hasLongerChoice) {
+            respondTo(digits);
+            clearApprovalOptionSelection();
+          } else if (hasLongerChoice) {
+            const capturedDigits = digits;
+            const capturedSessionId = approvalOptionSessionId.current;
+            const capturedRequestId = approval.id;
+            approvalOptionTimer.current = setTimeout(() => {
+              if (approvalOptionDigits.current !== capturedDigits) return;
+              const selected = approval.options?.[Number(capturedDigits) - 1];
+              const current = capturedSessionId ? pendingApprovals.current.get(capturedSessionId) : undefined;
+              if (selected && activeSessionId.current === capturedSessionId && current?.id === capturedRequestId)
+                current.respond({ outcome: "selected", optionId: selected.optionId });
+              clearApprovalOptionSelection();
+            }, 600);
+          } else {
+            clearApprovalOptionSelection();
+          }
+        } else if (matchesKeybinding("review.decline", input, key)) {
+          clearApprovalOptionSelection();
+          pending?.respond({ outcome: "cancelled" });
+        } else if (key.backspace || key.delete) {
+          approvalOptionDigits.current = approvalOptionDigits.current.slice(0, -1);
+          if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
+          approvalOptionTimer.current = undefined;
+        } else if (input) {
+          clearApprovalOptionSelection();
+        }
       } else if (matchesKeybinding("review.approve", input, key)) pending?.respond("accept");
       else if (matchesKeybinding("review.decline", input, key)) pending?.respond("decline");
       else if (key.escape) handleCancelEscape();

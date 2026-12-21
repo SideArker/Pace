@@ -134,6 +134,22 @@ describe("application keyboard input", () => {
     expect(current.events.activateSession).not.toHaveBeenCalled();
   });
 
+  it("searches and selects from the same conversation projection that the picker renders", async () => {
+    const harness = fixture();
+    const { options, events, second } = harness;
+    Object.assign(options, {
+      pickerFocused: true,
+      pickerSearch: "background approval",
+      pickerChoices: [{
+        id: second.id, title: "Project conversation", prompt: "Different historical prompt", projectPath: second.projectPath,
+        sectionTitle: "Needs attention · background approval", state: "approval", updatedAt: second.updatedAt,
+      }],
+    });
+    const ui = await mount(options);
+    await ui.key("", { return: true });
+    expect(events.activateSession).toHaveBeenCalledWith(second);
+  });
+
   it("sends approval keys to the pending request for the active conversation", async () => {
     const { options, session } = fixture();
     const respond = vi.fn();
@@ -143,6 +159,24 @@ describe("application keyboard input", () => {
     await ui.key("Y");
     await ui.key("n");
     expect(respond.mock.calls.map(call => call[0])).toEqual(["accept", "decline"]);
+  });
+
+  it.each(["10", "12"])("selects native approval option %s with a multi-digit number", async number => {
+    const { options, session } = fixture();
+    const respond = vi.fn();
+    const request = {
+      kind: "approval", id: "many-options",
+      options: Array.from({ length: 12 }, (_, index) => ({
+        optionId: `option-${index + 1}`, name: `Choice ${index + 1}`, kind: `mode_${index + 1}`,
+      })),
+      respond,
+    } as Options["approval"];
+    options.approval = request;
+    options.pendingApprovals.current.set(session.id, request as never);
+    const ui = await mount(options);
+    await ui.key(number[0]!);
+    await ui.key(number[1]!);
+    expect(respond).toHaveBeenCalledWith({ outcome: "selected", optionId: `option-${number}` });
   });
 
   it("keeps arrow keys on approval details and uses Tab to focus another conversation", async () => {

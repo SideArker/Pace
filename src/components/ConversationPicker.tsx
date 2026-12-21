@@ -142,8 +142,8 @@ export function ConversationPicker({
         const current = choice.id === activeId;
         const currentColor = choice.kind === "planning" ? theme.accent : theme.primary;
         const prompt = (choice.title || choice.prompt).replace(/\s+/g, " ").trim();
-        const stateColor = choice.state === "approval" ? theme.warning : choice.state === "question" ? theme.accent : choice.state === "running" ? theme.primary : choice.state === "done" ? theme.secondary : current ? currentColor : theme.dim;
-        const stateLabel = choice.state === "approval" ? "approve" : choice.state === "question" ? "answer" : choice.state === "running" ? "running" : choice.state === "done" ? "done" : current ? "current" : "ready";
+        const stateColor = choice.state === "approval" ? theme.warning : choice.state === "question" ? theme.accent : choice.state === "running" ? theme.primary : choice.state === "failed" ? theme.error : choice.state === "done" ? theme.secondary : current ? currentColor : theme.dim;
+        const stateLabel = choice.state === "approval" ? "approve" : choice.state === "question" ? "answer" : choice.state === "running" ? "running" : choice.state === "failed" ? "failed" : choice.state === "interrupted" ? "interrupted" : choice.state === "done" ? "done" : current ? "current" : "ready";
         const isPace = choice.section !== "saved";
         const sectionTitle = isPace ? "This pace" : choice.sectionTitle || "Saved conversations";
         const previousTitle = position > 0 ? (layout.visible[position - 1]!.choice.section !== "saved" ? "This pace" : layout.visible[position - 1]!.choice.sectionTitle || "Saved conversations") : undefined;

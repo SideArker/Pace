@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { render, renderToString } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
-import { BottomPanel } from "../src/components/BottomPanel.js";
+import { availableDockPanels, BottomPanel } from "../src/components/BottomPanel.js";
 import { ComposerFrame } from "../src/components/ComposerFrame.js";
 import { ResumeMenu } from "../src/components/ResumeMenu.js";
 import { Transcript, type Line } from "../src/components/Transcript.js";
@@ -191,6 +191,13 @@ it("updates the status bar model label immediately when manual model selection c
   await ui.instance.waitUntilRenderFlush();
   ui.stdin.write("\r");
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("Codex/Sol 6.2 High"));
+});
+
+it("keeps Usage above Tasks, Queue and Conversations in the shared dock order", () => {
+  expect(availableDockPanels({
+    showConversations: true, hasConversationsData: true, tasksCount: 2, queuedCount: 1,
+    usageDisplay: { mode: "smart" },
+  })).toEqual(["usage", "tasks", "queue", "conversations"]);
 });
 
 it("dynamically fits usage bars in available dock height and preserves pinned configuration", () => {
@@ -391,6 +398,23 @@ it("keeps ACP permission arguments inspectable, redacted, and separate from comp
   expect(firstPage.optionRows.join("\n")).toContain("Allow once");
   const pages = Array.from({ length: firstPage.detailMaxOffset + 1 }, (_, offset) => layoutApprovalPanel(approval, 36, 8, offset).detailLines.join("\n")).join("\n");
   expect(pages).toContain("value-9");
+});
+
+it("keeps every native approval choice inspectable when the terminal cannot show them all", () => {
+  const approval = {
+    kind: "approval", command: "Run operation", cwd: "/tmp/project", toolCall: {},
+    options: Array.from({ length: 12 }, (_, index) => ({
+      optionId: `choice-${index + 1}`, name: `Distinct choice ${index + 1}`, kind: `policy_${index + 1}`,
+    })),
+  } as never;
+  const firstPage = layoutApprovalPanel(approval, 24, 8);
+  const pages = Array.from({ length: firstPage.detailMaxOffset + 1 }, (_, offset) =>
+    layoutApprovalPanel(approval, 24, 8, offset).detailLines.join("\n"),
+  ).join("\n");
+  expect(pages).toContain("10 Distinct choice");
+  expect(pages).toContain("policy_10");
+  expect(pages).toContain("12 Distinct choice");
+  expect(pages).toContain("policy_12");
 });
 
 it("filters only structured routine ACP routing notices and preserves informational notices", () => {

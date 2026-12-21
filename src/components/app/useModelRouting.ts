@@ -3,7 +3,7 @@ import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
 import type { Config, ManualWorkflow, Route, Session } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
-import { manualSelection, saveRoutingSelection } from "../../core/operations.js";
+import { manualSelection, saveNativeModeSelection, saveRoutingSelection } from "../../core/operations.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { EFFORTS, sameAgent, withModels } from "../../shared/config.js";
 import { currentVersionManifest, refreshVersionManifest } from "../../core/routing/pricing.js";
@@ -97,16 +97,24 @@ export function useModelRouting({
     connection: session ? connectionBySession?.[session.id] : undefined,
   });
   const nativeModes = agentSetup?.modes ?? [];
+  const updateNativeMode = async (id: string | undefined) => {
+    if (!session) return;
+    if (jobs.current.has(session.id)) throw new Error("Wait for the active turn before changing its mode.");
+    if (session.route.backend !== "acp") throw new Error("Native modes are only available for ACP agents.");
+    const updated = await saveNativeModeSelection(store, session, id);
+    setSession(updated); rememberSession(updated);
+  };
   const selectNativeMode = async (id: string) => {
     if (!session || !functionAgent || !nativeModes.some(item => item.id === id)) return;
     if (jobs.current.has(session.id)) { add("error", "Wait for the active turn before changing its mode."); return; }
     if (!sameAgent(session.route, functionAgent)) { add("info", "Choose this agent manually before changing its mode."); return; }
     try {
-      const updated = await saveRoutingSelection(store, session, { ...session.route, settings: { ...session.route.settings, modeId: id } });
-      setSession(updated); rememberSession(updated);
+      await updateNativeMode(id);
       add("info", `${functionAgent.agent} mode: ${id}.`);
     } catch (error) { add("error", `Could not save native mode: ${String(error)}`); }
   };
+  const saveNativeMode = (id: string) => updateNativeMode(id);
+  const clearNativeMode = () => updateNativeMode(undefined);
   const modelCatalogAbort = useRef<AbortController | undefined>(undefined);
   const refreshModelCatalog = (forceManifest = false) => {
     const request = ++modelCatalogRequest.current;
@@ -397,7 +405,7 @@ export function useModelRouting({
 
   return {
     availableModels, setKnownModels, modelCatalogStatus,
-    agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
+    agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, saveNativeMode, clearNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
     setWorkflowOnly, manualWizard, setManualWizard, menuModel, setMenuModel, menuIndex, setMenuIndex,
     menuModels, menuEfforts, refreshModelCatalog, toggleModel, toggleEffort, saveRouting, selectManualRoute,
     enabledModels, manualRoutes, availableWorkflows, manualStage, manualOptions, saveWorkflow, selectManualOption, pendingRoutePreview,

@@ -38,6 +38,12 @@ describe("Conversation editing and undo logic", () => {
     expect(output).toContain("answer");
     expect(output).toContain("Waiting conversation");
   });
+  it("distinguishes a new or interrupted conversation from a completed turn", () => {
+    expect(conversationState(false, false)).toBe("ready");
+    expect(conversationState(false, false, false, { failed: true })).toBe("failed");
+    expect(conversationState(false, false, false, { cancelled: true })).toBe("interrupted");
+    expect(conversationState(false, false, false, {})).toBe("done");
+  });
   it("groups saved conversations by project and marks missing paths", () => {
     const available = newSession('/available', 'auto');
     const missing = newSession('/missing', 'auto');

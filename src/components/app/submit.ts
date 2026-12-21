@@ -86,6 +86,10 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (switchingSession.current) return;
     if (!session || !config) return;
     if (commitQueueEdit(raw)) return;
+    if (!shellMode && !raw.trimStart().startsWith("/") && routing.pendingRoutePreview?.sessionId === session.id) {
+      add("info", "Model selection is still saving. Wait for it to finish before sending this prompt.");
+      return;
+    }
     const directVerifier = !shellMode && /^v\s+([\s\S]+)$/i.exec(raw.trim());
     if (directVerifier && session.verifierThreadId) {
       continueVerifier(directVerifier[1]!);
@@ -318,7 +322,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         if (parts[0]) {
           const setup = routing.agentSetups.find(item => item.agent === session.route.agent);
           if (!setup?.modes.some(item => item.id === parts[0]) || parts.length !== 1) { add("error", "Choose a native mode ID shown in /models Functions."); return; }
-          await routing.saveRouting(session, { ...session.route, settings: { ...session.route.settings, modeId: parts[0] } });
+          await routing.saveNativeMode(parts[0]);
           notify("success", `${session.route.agent} mode: ${parts[0]}.`, session.id);
         } else { setApprovalMenuStep("scope"); setApprovalMenu(true); setMenuIndex(0); }
         return;

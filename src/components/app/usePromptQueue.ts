@@ -34,6 +34,14 @@ export function usePromptQueue({ state, transcript }: {
       for (const item of changes) visible = applyQueueMutation(visible, item);
       promptQueue.current.restore(sessionId, visible);
       setQueueVersion(value => value + 1);
+    }).catch(error => {
+      const index = changes.indexOf(change);
+      if (index >= 0) changes.splice(index, 1);
+      let visible = target.queuedPrompts ?? [];
+      for (const pendingChange of changes) visible = applyQueueMutation(visible, pendingChange);
+      promptQueue.current.restore(sessionId, visible);
+      setQueueVersion(value => value + 1);
+      throw error;
     });
     queueSaves.current.set(sessionId, saving);
     void saving.catch(error => addFor(sessionId, "error", `Could not save queued prompts: ${String(error)}`)).finally(() => {

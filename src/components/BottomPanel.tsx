@@ -56,10 +56,10 @@ export function availableDockPanels({
   usageDisplay?: UsageDisplayConfig;
 }): DockPanelKind[] {
   const panels: DockPanelKind[] = [];
-  if (showConversations && hasConversationsData) panels.push("conversations");
+  if (usageDisplay?.mode !== "off") panels.push("usage");
   if (tasksCount > 0) panels.push("tasks");
   if (queuedCount > 0) panels.push("queue");
-  if (usageDisplay?.mode !== "off") panels.push("usage");
+  if (showConversations && hasConversationsData) panels.push("conversations");
   return panels;
 }
 
@@ -199,11 +199,13 @@ export function BottomPanel({
   });
 
   const renderCompactPills = (highlighted?: DockPanelKind) => {
-    const pills: { kind: DockPanelKind; text: string }[] = [];
-    if (panels.includes("conversations") && conversations) pills.push({ kind: "conversations", text: `▸ Conversations (${conversations.choices.length})` });
-    if (panels.includes("tasks") && tasksSummary) pills.push({ kind: "tasks", text: `▸ Tasks (${tasksSummary.doneCount}/${tasksSummary.totalCount})` });
-    if (panels.includes("queue")) pills.push({ kind: "queue", text: `▸ Queue (${queuedPrompts.length})` });
-    if (panels.includes("usage")) pills.push({ kind: "usage", text: "▸ Usage" });
+    const pills = panels.map(kind => ({
+      kind,
+      text: kind === "usage" ? "▸ Usage"
+        : kind === "tasks" ? `▸ Tasks (${tasksSummary!.doneCount}/${tasksSummary!.totalCount})`
+        : kind === "queue" ? `▸ Queue (${queuedPrompts.length})`
+        : `▸ Conversations (${conversations!.choices.length})`,
+    }));
     return (
       <Box justifyContent="space-between" width={width} height={1} gap={1} overflowY="hidden">
         <Box gap={2} flexShrink={1} minWidth={0}>

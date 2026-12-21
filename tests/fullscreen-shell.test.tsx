@@ -43,7 +43,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountFullscreen(dimensions?: { columns: number; rows: number }, saved: Session[] = [], mode: "fullscreen" | "inline" = "fullscreen") {
+async function mountFullscreen(
+  dimensions?: { columns: number; rows: number },
+  saved: Session[] = [],
+  mode: "fullscreen" | "inline" = "fullscreen",
+  installedUsage: Awaited<ReturnType<typeof usage.readInstalledUsage>> = [{ agent: "codex", limits: {} }],
+) {
   let state!: appState.AppState;
   const origUseAppState = appState.useAppState;
   vi.spyOn(appState, "useAppState").mockImplementation((mode) => {
@@ -80,7 +85,7 @@ async function mountFullscreen(dimensions?: { columns: number; rows: number }, s
     capabilities: {},
   }));
   vi.spyOn(usage, "readUsageLimits").mockResolvedValue({});
-  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([{ agent: "codex", limits: {} }]);
+  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue(installedUsage);
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
 
@@ -155,6 +160,9 @@ describe("fullscreen shell and bounded viewport", () => {
     await vi.waitFor(() => expect(wide.text()).toContain("pace"));
     expect(wide.text()).toContain("Vex");
     expect(wide.onClear).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(wide.text()).toContain("Codex Usage"));
+    const rendered = wide.text();
+    expect(rendered.indexOf("Codex Usage")).toBeLessThan(rendered.indexOf("Conversations"));
   });
 
   it("falls back to bottom dock on narrow widths without overflowing", async () => {
@@ -655,6 +663,8 @@ describe("fullscreen shell and bounded viewport", () => {
     await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
     ui.stdin.write("\x1b[17~"); // dock
     await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
+    ui.stdin.write("\x1b[C"); // -> Usage
+    await ui.instance.waitUntilRenderFlush();
     ui.stdin.write("\x1b[C"); // -> Tasks
     await ui.instance.waitUntilRenderFlush();
     ui.stdin.write("\x1b[C"); // -> Queue
@@ -871,6 +881,8 @@ describe("fullscreen shell and bounded viewport", () => {
     await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
     ui.stdin.write("\x1b[17~"); // dock
     await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
+    ui.stdin.write("\x1b[C"); // -> Usage
+    await ui.instance.waitUntilRenderFlush();
     ui.stdin.write("\x1b[C"); // -> Queue (no Tasks present)
     await vi.waitFor(() => expect(ui.getState().dockPanel).toBe("queue"));
     ui.stdin.write("\x1b[B"); // select index 1 ("Target middle item")
@@ -904,6 +916,38 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(ui.getState().draft).toBe("Last queued item");
 
     st.jobs.current.delete(sid);
+  });
+
+  it("rolls back a failed optimistic queue mutation and keeps later persisted changes", async () => {
+    const promptQueueMod = await import("../src/components/app/usePromptQueue.js");
+    let capturedPromptQueue!: InstanceType<typeof PromptQueue>;
+    const original = promptQueueMod.usePromptQueue;
+    vi.spyOn(promptQueueMod, "usePromptQueue").mockImplementation(args => {
+      const result = original(args);
+      capturedPromptQueue = result.promptQueue.current;
+      return result;
+    });
+    const ui = await mountFullscreen({ columns: 100, rows: 24 });
+    const state = ui.getState();
+    const sessionId = state.session!.id;
+    let persisted = structuredClone(state.session!);
+    let writes = 0;
+    vi.spyOn(PaceStore.prototype, "update").mockImplementation(async (_identity, mutate) => {
+      if (writes++ === 0) throw new Error("disk full");
+      const next = structuredClone(persisted);
+      await mutate(next);
+      persisted = next;
+      return next;
+    });
+    state.jobs.current.set(sessionId, { session: state.session!, controller: new AbortController(), prompt: "active" });
+    state.setRunningIds([sessionId]);
+
+    await ui.submit("First queued item");
+    await ui.submit("Second queued item");
+    await vi.waitFor(() => expect(capturedPromptQueue.list(sessionId)).toEqual(["Second queued item"]));
+    expect(persisted.queuedPrompts?.map(item => typeof item === "string" ? item : item.text)).toEqual(["Second queued item"]);
+    expect(ui.stdout.writes.join("")).toContain("Could not save queued prompts: Error: disk full");
+    state.jobs.current.delete(sessionId);
   });
 
   it("prevents cancellation of invisible live tasks and reconciles focus after resize or multiline draft", async () => {
@@ -1004,23 +1048,20 @@ describe("fullscreen shell and bounded viewport", () => {
     const respond = vi.fn();
 
     st.pendingApprovals.current.set(sid, {
-      request: {
-        kind: "approval",
-        id: "appr-stress",
-        command: "/usr/local/bin/deploy-production-service --cluster eu-west-1 --config /very/long/nested/config/directory/settings.json --dry-run=false",
-        cwd: "/home/developer/workspaces/extremely-long-monorepo-project-name/packages/service-runner",
-        reason: "Line 1 safety policy warning\nLine 2 explicit confirmation\nLine 3 audit log",
-        options: [
-          { optionId: "o1", name: "Allow once", kind: "allow_once" },
-          { optionId: "o2", name: "Allow always for workspace", kind: "allow_always" },
-          { optionId: "o3", name: "Deny this request", kind: "reject_once" },
-          { optionId: "o4", name: "Deny forever", kind: "reject_always" },
-        ],
-        respond: () => {},
-      },
+      kind: "approval",
+      id: "appr-stress",
+      command: "/usr/local/bin/deploy-production-service --cluster eu-west-1 --config /very/long/nested/config/directory/settings.json --dry-run=false",
+      cwd: "/home/developer/workspaces/extremely-long-monorepo-project-name/packages/service-runner",
+      reason: "Line 1 safety policy warning\nLine 2 explicit confirmation\nLine 3 audit log",
+      options: [
+        { optionId: "o1", name: "Allow once", kind: "allow_once" },
+        { optionId: "o2", name: "Allow always for workspace", kind: "allow_always" },
+        { optionId: "o3", name: "Deny this request", kind: "reject_once" },
+        { optionId: "o4", name: "Deny forever", kind: "reject_always" },
+      ],
       respond,
     });
-    st.setApproval(st.pendingApprovals.current.get(sid)!.request);
+    st.setApproval(st.pendingApprovals.current.get(sid)!);
 
     await vi.waitFor(() => {
       expect(ui.text()).toContain("Approval required");
@@ -1032,10 +1073,10 @@ describe("fullscreen shell and bounded viewport", () => {
       .at(-1) ?? "";
     expect(latestApprovalFrame.split("\n").length).toBeLessThanOrEqual(rows);
     expect(latestApprovalFrame).toContain("deploy-production");
-    expect(latestApprovalFrame).toContain("1 Allow");
-    expect(latestApprovalFrame).toContain("2 Allow");
-    expect(latestApprovalFrame).toContain("3 Deny");
-    expect(latestApprovalFrame).toContain("4 Deny");
+    expect(latestApprovalFrame).toContain("1 Allow once");
+    expect(latestApprovalFrame).toContain("2 Allow always");
+    expect(latestApprovalFrame).toContain("3 Deny this re");
+    expect(latestApprovalFrame).toContain("4 Deny forever");
 
     // Keyboard shortcut '4' triggers option 4 cleanly
     ui.stdin.write("4");

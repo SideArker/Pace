@@ -32,10 +32,10 @@ export function layoutApprovalPanel(
   const innerWidth = Math.max(8, (width ?? 80) - 4);
   const hasOptions = !!approval.options?.length;
   const fullFooter = hasOptions
-    ? "1-N choose · N deny · ↑↓ inspect · Tab dock · Esc×2 stop"
+    ? "Type option # · N deny · ↑↓ inspect · Tab dock · Esc×2 stop"
     : "Y allow · N deny · ↑↓ inspect · Tab dock · Esc×2 stop";
   const shortFooter = hasOptions
-    ? "1-N choose · N deny · ↑↓ inspect"
+    ? "Option # · N deny · ↑↓ inspect"
     : "Y allow · N deny · ↑↓ inspect";
   const useShortFooter = innerWidth < fullFooter.length && (innerWidth < 56 || (maxHeight !== undefined && maxHeight <= 14));
   const footerText = useShortFooter ? fitConcise(shortFooter, innerWidth) : fullFooter;
@@ -79,6 +79,9 @@ export function layoutApprovalPanel(
     ...wrapDisplayText(operation, innerWidth, { allowOverflow: true }),
     ...(approval.cwd?.trim() ? wrapDisplayText(`in ${approval.cwd}`, innerWidth, { allowOverflow: true }) : []),
     ...(approval.reason?.trim() ? approval.reason.split(/\r?\n/).flatMap(line => wrapDisplayText(line, innerWidth, { allowOverflow: true })) : []),
+    ...(options.length ? ["Available choices:", ...options.flatMap((option, index) =>
+      wrapDisplayText(`${index + 1} ${option.name} · ${option.kind}`, innerWidth, { allowOverflow: true }),
+    )] : []),
   ];
   const detailBudget = Math.max(1, contentBudget - optionRows.length);
   const detailMaxOffset = Math.max(0, allDetails.length - detailBudget);

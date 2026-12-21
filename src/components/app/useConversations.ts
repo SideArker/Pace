@@ -41,11 +41,15 @@ export function useConversations(state: AppState) {
     }
     setOpenSessions(old => old.map(record => metadata.get(record.id) ?? record));
   });
-  const getSessionState = (sessionId: string): "running" | "approval" | "question" | "done" => {
+  const getSessionState = (sessionId: string): "running" | "approval" | "question" | "failed" | "interrupted" | "ready" | "done" => {
+    const latest = jobs.current.get(sessionId)?.session ??
+      (activeSessionId.current === sessionId ? state.session : undefined) ??
+      sessionRecords.current.get(sessionId) ?? openSessions.find(item => item.id === sessionId);
     return conversationState(
       runningIds.includes(sessionId) || jobs.current.has(sessionId),
       pendingApprovals.current.has(sessionId) || (activeSessionId.current === sessionId && !!approval),
       pendingQuestions.current.has(sessionId) || (activeSessionId.current === sessionId && !!question),
+      latest?.turns.at(-1),
     );
   };
   const sortedSessions = useMemo(() => sectionConversations(

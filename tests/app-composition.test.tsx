@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
 import * as appState from "../src/components/app/useAppState.js";
 import * as conversations from "../src/components/app/useConversations.js";
+import * as sessionActions from "../src/components/app/useSessionActions.js";
 import { newSession, PaceStore, projectKey } from "../src/core/sessions.js";
 import { parseLegacySession } from "../src/core/legacy-conversations.js";
 import * as runtime from "../src/components/app/runtime.js";
@@ -250,6 +251,42 @@ for (const menu of [false, true]) it(`selects manual routing through ${menu ? "t
     });
     expect(turn).not.toHaveBeenCalled();
   } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }); }
+});
+
+it("does not dispatch a prompt while its displayed model selection is still saving", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pace-model-dispatch-race-"));
+  const isolated = new PaceStore(root);
+  const saveChanges = PaceStore.prototype.saveChanges;
+  const updateIdle = PaceStore.prototype.updateIdle;
+  const ui = await mount();
+  let release!: () => void;
+  let entered!: () => void;
+  const enteredSave = new Promise<void>(resolve => { entered = resolve; });
+  const saveGate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    ui.save.mockImplementation((session, activate) => saveChanges.call(isolated, session, activate));
+    vi.spyOn(PaceStore.prototype, "updateIdle").mockImplementation(async (identity, mutate, activate) => {
+      entered();
+      await saveGate;
+      return updateIdle.call(isolated, identity, mutate, activate);
+    });
+    const select = ui.submit("/manual gpt-6.2-sol high");
+    await enteredSave;
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Codex/Sol 6.2 High"));
+    const turn = vi.spyOn(Orchestrator.prototype, "turn").mockImplementation(async (_prompt, session) => ({
+      session, result: "Done", route: session.route, note: "Mock", durationMs: 1, stages: [], routing: [], artifacts: [],
+    }));
+    ui.stdin.write("Work with the selected model"); await ui.instance.waitUntilRenderFlush();
+    ui.stdin.write("\r"); await ui.instance.waitUntilRenderFlush();
+    expect(turn).not.toHaveBeenCalled();
+
+    release();
+    await select;
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Manual routing enabled"));
+    ui.stdin.write("\r"); await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
+    expect(turn.mock.calls[0]?.[1].route).toMatchObject({ model: "gpt-6.2-sol", effort: "high" });
+  } finally { release?.(); ui.instance.unmount(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }); }
 });
 
 it("saves feedback with or without an optional comment", async () => {
@@ -602,6 +639,7 @@ it.each([
     ui.save.mockImplementation(target => saveChanges.call(isolated, target, false));
     vi.spyOn(PaceStore.prototype, "update").mockImplementation((identity, mutate) => update.call(isolated, identity, mutate, false));
     await ui.submit("/manual gpt-6.2-sol high");
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Manual routing enabled:"));
     session = ui.save.mock.calls[0]![0];
     session.title = "Review conversation";
     if (lineComment) {
@@ -1020,6 +1058,68 @@ it('retains pending question drafts and confirmations across conversation switch
   ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(answers.first).toEqual({ choice: { answers: ['Selected'] }, text: { answers: ['first-draft'] } }));
   expect(answers.second).toBeUndefined();
+});
+
+it("keeps approval input bound to the displayed conversation while a switch save is pending", async () => {
+  let state!: appState.AppState;
+  const useAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation(() => { state = useAppState(); return state; });
+  let activateSession!: ReturnType<typeof sessionActions.useSessionActions>["activateSession"];
+  const useSessionActions = sessionActions.useSessionActions;
+  vi.spyOn(sessionActions, "useSessionActions").mockImplementation(args => {
+    const actions = useSessionActions(args);
+    activateSession = actions.activateSession;
+    return actions;
+  });
+  const saved = { ...newSession("/fixture/project", "manual"), title: "Second pending conversation" };
+  vi.spyOn(PaceStore.prototype, "load").mockImplementation(async (_project, id) => id === saved.id ? saved : undefined);
+  let gateSessionId: string | undefined;
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const enteredSave = new Promise<void>(resolve => { entered = resolve; });
+  const answers = new Map<string, unknown>();
+  const settle = new Map<string, () => void>();
+  vi.spyOn(Orchestrator.prototype, "turn").mockImplementation(async (prompt, session, _config, progress) =>
+    new Promise(resolve => {
+      const finish = () => resolve({ session, result: `Approved ${prompt}`, route: session.route, note: "Mock", durationMs: 1, stages: [], routing: [], artifacts: [] });
+      settle.set(prompt, finish);
+      progress({ kind: "approval", id: "same-request-id", command: `COMMAND:${prompt}`, respond: value => {
+        answers.set(prompt, value);
+        finish();
+      } });
+    }));
+  const ui = await mount(undefined, [saved]);
+  ui.save.mockImplementation(async session => {
+    if (session.id === gateSessionId) { entered(); await gate; }
+  });
+  try {
+    await ui.submit("First pending prompt");
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("COMMAND:First pending prompt"));
+    const firstSession = state.session!;
+    const firstId = firstSession.id;
+    await activateSession(saved);
+    await vi.waitFor(() => expect(state.session?.id).toBe(saved.id));
+    await ui.submit("Second pending prompt");
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("COMMAND:Second pending prompt"));
+    await activateSession(firstSession);
+    await vi.waitFor(() => expect(state.session?.id).toBe(firstId));
+    expect(ui.stdout.writes.join("")).toContain("COMMAND:First pending prompt");
+
+    gateSessionId = saved.id;
+    const switching = activateSession(saved);
+    await enteredSave;
+    expect(state.activeSessionId.current).toBe(firstId);
+    ui.stdin.write("y"); await ui.instance.waitUntilRenderFlush();
+    expect(answers.get("First pending prompt")).toBe("accept");
+    expect(answers.has("Second pending prompt")).toBe(false);
+    release();
+    await switching;
+  } finally {
+    release?.();
+    for (const finish of settle.values()) finish();
+    ui.instance.unmount();
+  }
 });
 
 it.each([{ columns: 40, rows: 10 }, { columns: 80, rows: 24 }])('prints every message to native scrollback behind a running tool at $columns × $rows', async dimensions => {

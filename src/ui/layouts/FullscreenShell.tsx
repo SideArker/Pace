@@ -455,51 +455,55 @@ export function FullscreenShell({
                 usageDisplay={sidebar.usageDisplay}
                 activeRoute={sidebar.activeRoute}
               />
-            ) : (
-              <>
-                {sidebar.showConversations ? (
+            ) : dockPanels.map(panel => {
+              switch (panel) {
+                case "usage": return rightHasUsage ? (
+                  <UsageBar
+                    key={panel}
+                    providers={sidebar.usageProviders}
+                    width={sidebarWidth}
+                    height={rightUsageHeight}
+                    display={sidebar.usageDisplay}
+                    activeRoute={sidebar.activeRoute}
+                    focused={dockFocused && activeDockPanel === panel}
+                  />
+                ) : null;
+                case "tasks": return sidebar.tasksSummary?.items.length ? (
+                  <TasksDockCard
+                    key={panel}
+                    summary={sidebar.tasksSummary}
+                    width={sidebarWidth}
+                    maxItems={rightTasksMaxItems}
+                    focused={dockFocused && activeDockPanel === panel}
+                    selectedIndex={sidebar.dockTaskIndex}
+                  />
+                ) : null;
+                case "queue": return sidebar.queuedPrompts.length ? (
+                  <QueuedMessages
+                    key={panel}
+                    prompts={sidebar.queuedPrompts}
+                    width={sidebarWidth}
+                    maxItems={rightQueuedMaxItems}
+                    focused={dockFocused && activeDockPanel === panel}
+                    selectedIndex={sidebar.dockQueueIndex}
+                  />
+                ) : null;
+                case "conversations": return sidebar.showConversations ? (
                   <ConversationPicker
+                    key={panel}
                     choices={sidebar.conversations.choices}
                     activeId={sidebar.conversations.activeId}
                     selectedIndex={sidebar.conversations.selectedIndex}
-                    focused={dockFocused && activeDockPanel === "conversations"}
+                    focused={dockFocused && activeDockPanel === panel}
                     missingProjectPaths={sidebar.conversations.missingProjectPaths}
                     searchQuery={sidebar.conversations.searchQuery}
                     width={sidebarWidth}
                     maxItems={rightConvMaxItems}
                     maxHeight={rightConvRows}
                   />
-                ) : null}
-                {sidebar.tasksSummary?.items.length ? (
-                  <TasksDockCard
-                    summary={sidebar.tasksSummary}
-                    width={sidebarWidth}
-                    maxItems={rightTasksMaxItems}
-                    focused={dockFocused && activeDockPanel === "tasks"}
-                    selectedIndex={sidebar.dockTaskIndex}
-                  />
-                ) : null}
-                {sidebar.queuedPrompts.length > 0 ? (
-                  <QueuedMessages
-                    prompts={sidebar.queuedPrompts}
-                    width={sidebarWidth}
-                    maxItems={rightQueuedMaxItems}
-                    focused={dockFocused && activeDockPanel === "queue"}
-                    selectedIndex={sidebar.dockQueueIndex}
-                  />
-                ) : null}
-                {rightHasUsage ? (
-                  <UsageBar
-                    providers={sidebar.usageProviders}
-                    width={sidebarWidth}
-                    height={rightUsageHeight}
-                    display={sidebar.usageDisplay}
-                    activeRoute={sidebar.activeRoute}
-                    focused={dockFocused && activeDockPanel === "usage"}
-                  />
-                ) : null}
-              </>
-            )}
+                ) : null;
+              }
+            })}
           </Box>
         ) : null}
       </Box>

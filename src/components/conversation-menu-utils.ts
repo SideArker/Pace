@@ -11,7 +11,7 @@ export type ConversationChoice = {
   sectionKey?: string;
   title?: string;
   prompt: string;
-  state: "ready" | "running" | "approval" | "question" | "done";
+  state: "ready" | "running" | "approval" | "question" | "failed" | "interrupted" | "done";
   updatedAt?: string;
 };
 
@@ -30,13 +30,14 @@ export function resolveRepoTitle(
   return { title: base, isRepo: isGit };
 }
 
-export function sortConversations<T extends { state: "ready" | "running" | "approval" | "question" | "done"; updatedAt?: string }>(
+export function sortConversations<T extends { state: "ready" | "running" | "approval" | "question" | "failed" | "interrupted" | "done"; updatedAt?: string }>(
   items: T[],
 ): T[] {
   const getRank = (state: string): number => {
     if (state === "running") return 1;
     if (state === "approval" || state === "question") return 2;
-    return 3; // done | ready
+    if (state === "failed") return 3;
+    return 4; // interrupted | done | ready
   };
 
   return [...items].sort((a, b) => {
@@ -50,7 +51,7 @@ export function sortConversations<T extends { state: "ready" | "running" | "appr
   });
 }
 
-export function sectionConversations<T extends { id: string; projectPath?: string; state: "ready" | "running" | "approval" | "question" | "done"; updatedAt?: string }>(
+export function sectionConversations<T extends { id: string; projectPath?: string; state: "ready" | "running" | "approval" | "question" | "failed" | "interrupted" | "done"; updatedAt?: string }>(
   items: T[],
   thisPaceIds: ReadonlySet<string>,
   currentProjectPath?: string,
