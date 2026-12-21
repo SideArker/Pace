@@ -654,7 +654,7 @@ it('runs a saved manual route when Vex is unavailable', async () => {
   expect(routes).toEqual([session.route]);
 });
 
-it('rejects disabled models and lets manual mode keep its route', async () => {
+it('keeps a manual route when discovery is stale but rejects explicitly disabled models', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
   const routes: Route[] = [];
   const runner: AgentRunner = { async run(_prompt, _project, route) { routes.push(route); return { result: 'done', completed: true }; } };
@@ -663,7 +663,12 @@ it('rejects disabled models and lets manual mode keep its route', async () => {
   const orchestrator = new Orchestrator(new PaceStore(dir), runner, { choose: async () => { throw new Error('No Vex routing in manual mode'); } });
   await orchestrator.turn('work', session, config, () => {});
   expect(routes).toEqual([session.route]);
-  await expect(orchestrator.turn('work', session, { ...config, models: [{ agent: "codex", backend: "acp", model: 'gpt-6-luna', efforts: ['low'] }] }, () => {})).rejects.toThrow('no longer enabled');
+  await expect(orchestrator.turn('work', session, { ...config, models: [{ agent: "codex", backend: "acp", model: 'gpt-6-luna', efforts: ['low'] }] }, () => {})).resolves.toMatchObject({ route: session.route });
+  expect(routes).toEqual([session.route, session.route]);
+  const explicitlyDisabled = { ...config, models: config.models.map(model =>
+    model.model === session.route.model ? { ...model, enabled: false } : model) };
+  await expect(orchestrator.turn('work', session, explicitlyDisabled, () => {})).rejects.toThrow('explicitly disabled in /models');
+  expect(routes).toHaveLength(2);
 });
 
 it('saves agent questions and redacts secret answers in the conversation', async () => {

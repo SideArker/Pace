@@ -309,6 +309,10 @@ export class Orchestrator {
             : "No models enabled. Open /models and enable one before running a turn.",
         );
       if (!auto && !manualWorkflow) {
+        if (route.model && config.models.some(model =>
+          model.agent === route.agent && model.backend === route.backend && model.model === route.model && model.enabled === false)) {
+          throw new Error(`Manual route ${modelLabel(route)} is explicitly disabled in /models. Re-enable it or choose another route.`);
+        }
         const compat = await checkAgentCompatibility(route.agent);
         if (!compat.compatible) {
           throw new Error(compat.reason ?? `Agent '${route.agent}' is incompatible.`);
@@ -319,6 +323,10 @@ export class Orchestrator {
         note = `Manual ${shape} workflow`;
         for (const { stage, route: selected } of activeManualRoutes) {
           if (selected !== "vex") {
+            if (selected.selection !== "vex" && selected.model && config.models.some(model =>
+              model.agent === selected.agent && model.backend === selected.backend && model.model === selected.model && model.enabled === false)) {
+              throw new Error(`Manual ${stage} route ${modelLabel(selected)} is explicitly disabled in /models. Re-enable it or choose another route.`);
+            }
             const compat = await checkAgentCompatibility(selected.agent);
             if (!compat.compatible) {
               throw new Error(compat.reason ?? `Manual ${stage} route for ${selected.agent} is incompatible.`);
