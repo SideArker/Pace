@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,6 +107,82 @@ it("merges observations appended concurrently by independent session writers", a
     { kind: "activity", text: "Concurrent writer progress" },
   ]);
 });
+
+it("merges progress from competing Pace processes after both loaded the same revision", async () => {
+  const { root, store, session } = await setup();
+  session.attempts = [{ ...attempt("running"), status: "running", observations: [] }];
+  await store.saveChanges(session, false);
+
+  const sourceUrl = new URL("../src/core/sessions.ts", import.meta.url).href;
+  const worker = [
+    `console.log("START " + process.pid);`,
+    `const { PaceStore } = await import(${JSON.stringify(sourceUrl)});`,
+    `const store = new PaceStore(process.env.PACE_TEST_ROOT);`,
+    `const session = await store.load(process.env.PACE_TEST_PROJECT, process.env.PACE_TEST_SESSION);`,
+    `if (!session) throw new Error("fixture session missing");`,
+    `session.attempts[0].observations.push({ kind: "activity", eventId: process.env.PACE_TEST_WRITER, text: "progress" });`,
+    `console.log("READY " + process.pid + " " + session.revision);`,
+    `await new Promise(resolve => process.stdin.once("data", resolve));`,
+    `await store.saveChanges(session, false);`,
+    `process.stdout.write("SAVED " + process.pid + "\\n", () => process.exit(0));`,
+  ].join("\n");
+  const writers = ["activity:writer-a", "activity:writer-b"].map(writer => spawn(
+    process.execPath,
+    ["--import", "tsx", "--input-type=module", "-e", worker],
+    {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        PACE_TEST_ROOT: root,
+        PACE_TEST_PROJECT: session.projectPath,
+        PACE_TEST_SESSION: session.id,
+        PACE_TEST_WRITER: writer,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  ));
+  const output = writers.map(writer => {
+    let text = "";
+    let resolveReady!: () => void;
+    let rejectReady!: (error: Error) => void;
+    const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+    writer.stdout.setEncoding("utf8");
+    writer.stdout.on("data", chunk => {
+      text += chunk;
+      if (text.includes("READY ")) resolveReady();
+    });
+    writer.stderr.setEncoding("utf8");
+    let errorText = "";
+    writer.stderr.on("data", chunk => { errorText += chunk; });
+    writer.once("error", error => rejectReady(error));
+    writer.once("exit", code => {
+      if (code !== 0 && !text.includes("READY ")) rejectReady(new Error(`writer exited before ready (${code}): ${errorText}`));
+    });
+    return { writer, ready, get text() { return text; } };
+  });
+  try {
+    await Promise.race([
+      Promise.all(output.map(item => item.ready)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`writer barrier timed out: ${output.map(item => item.text).join(" | ")}`)), 8_000)),
+    ]);
+    const readyPids = output.map(({ text }) => Number(text.match(/READY (\d+)/)?.[1]));
+    expect(readyPids.every(Number.isSafeInteger)).toBe(true);
+    expect(new Set(readyPids).size).toBe(2);
+
+    const exits = writers.map(writer => once(writer, "exit"));
+    for (const writer of writers) writer.stdin.end("go\n");
+    const results = await Promise.all(exits);
+    expect(results.map(([code]) => code)).toEqual([0, 0]);
+    const saved = (await store.load(session.projectPath, session.id))!;
+    expect(saved.attempts?.[0]?.observations.map(item => item.eventId).sort()).toEqual([
+      "activity:writer-a", "activity:writer-b",
+    ]);
+  } finally {
+    await Promise.all(writers.map(writer => writer.exitCode === null
+      ? new Promise<void>(resolve => { writer.once("exit", () => resolve()); writer.kill("SIGKILL"); })
+      : Promise.resolve()));
+  }
+}, 15_000);
 
 it("coalesces the same stable streamed event when writers checkpoint different text lengths", async () => {
   const { root, store, session } = await setup();
