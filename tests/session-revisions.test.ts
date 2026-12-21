@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, PaceStore, SessionConflictError } from "../src/core/sessions.js";
 import type { SideAnswer, StageAttempt } from "../src/shared/types.js";
-import { requiredSave } from "../src/core/task-execution.js";
+import { durableRunner, requiredSave } from "../src/core/task-execution.js";
+import type { AgentRunner } from "../src/core/agent.js";
+import { limitedAssessment } from "../src/core/task-assessment.js";
 import { reapplyChanges } from "../src/core/sessions-revisions.js";
 import { transferPublic } from "../src/core/public-transcript.js";
 
@@ -106,6 +108,88 @@ it("merges observations appended concurrently by independent session writers", a
     { kind: "activity", text: "Main writer progress" },
     { kind: "activity", text: "Concurrent writer progress" },
   ]);
+});
+
+it.each([false, true])("continues durable streamed observations after reconciliation (update=%s)", async update => {
+  const { root, store, session } = await setup();
+  const competingStore = new PaceStore(root);
+  const runner: AgentRunner = { run: async (_prompt, _cwd, _route, _thread, progress) => {
+    const competing = (await competingStore.load(session.projectPath, session.id))!;
+    await progress({ kind: "activity", id: "tool", category: "command", title: "inspect", completed: false });
+    await progress({ kind: "message", id: "message", text: "Progress" });
+    await progress({ kind: "tasks", items: [{ text: "Inspect", completed: false }] });
+    competing.attempts![0]!.observations.push({ kind: "artifacts", eventId: "competing", paths: ["evidence.md"] });
+    await competingStore.saveChanges(competing, false);
+    // Thread progress checkpoints through durableRunner, refreshing its canonical attempt.
+    await progress({ kind: "thread", text: "thread" });
+    expect(session.attempts![0]!.observations.map(item => item.eventId)).toEqual(["competing", "activity:tool", "answer:message", "tasks"]);
+    if (update) {
+      await progress({ kind: "activity", id: "tool", category: "command", title: "inspect", completed: true, outcome: "success" });
+      await progress({ kind: "message", id: "message", text: "Progress complete", completed: true });
+      await progress({ kind: "tasks", items: [{ text: "Inspect", completed: true }] });
+    }
+    return { completed: true, result: update ? "Progress complete" : "Progress", threadId: "thread" };
+  } };
+  await durableRunner(runner, store, session, "main", "final", false, async id => {
+    const record = session.attempts!.find(item => item.id === id)!;
+    record.assessment = limitedAssessment(record, session.activeTask, "partial", "decision", false);
+    await store.saveChanges(session, false);
+  }).run("Inspect", session.projectPath, session.route, undefined, () => {}, undefined, undefined, undefined, undefined, undefined, { disabled: true });
+  const saved = (await new PaceStore(root).load(session.projectPath, session.id))!.attempts![0]!;
+  expect(saved.status).toBe("completed");
+  expect(saved.observations).toEqual([
+    { kind: "artifacts", eventId: "competing", paths: ["evidence.md"] },
+    { kind: "activity", eventId: "activity:tool", text: `command: inspect${update ? "\nOutcome: success" : ""}` },
+    { kind: "answer", eventId: "answer:message", text: update ? "Progress complete" : "Progress" },
+    { kind: "tasks", eventId: "tasks", items: [{ text: "Inspect", completed: update }] },
+  ]);
+  expect(saved.assessment!.evidenceCatalog).toMatchObject([
+    { observationIndex: 0, source: "artifacts", paths: ["evidence.md"] },
+    { observationIndex: 1, source: "activity" }, { observationIndex: 2, source: "answer" },
+    { observationIndex: 3, source: "tasks" },
+  ]);
+});
+
+it.each([
+  { stableIds: false, assessedFirst: false }, { stableIds: true, assessedFirst: false },
+  { stableIds: false, assessedFirst: true }, { stableIds: true, assessedFirst: true },
+])("keeps assessment evidence bound across concurrent observations ($stableIds, $assessedFirst)", async ({ stableIds, assessedFirst }) => {
+  const { root, store, session } = await setup();
+  session.attempts = [attempt("assessed")];
+  await store.saveChanges(session, false);
+  const competingStore = new PaceStore(root);
+  const competing = (await competingStore.load(session.projectPath, session.id))!;
+  const record = session.attempts![0]!;
+  record.observations.push({ kind: "artifacts", ...(stableIds ? { eventId: "artifact" } : {}), paths: ["report.md"] });
+  record.assessment = limitedAssessment(record, session.activeTask, "partial", "decision", false);
+  // Preserve actual criterion links too, without manufacturing verified coverage.
+  record.assessment.criteria = [{ id: "goal", criterion: "Inspect", required: true, status: "unknown", evidenceIds: ["assessed:observation:0"], missing: ["Verification"], uncertainty: [] }];
+  competing.attempts![0]!.observations.push({ kind: "activity", ...(stableIds ? { eventId: "competing" } : {}), text: "Other writer" });
+  if (assessedFirst) {
+    await store.saveChanges(session, false);
+    await competingStore.saveChanges(competing, false);
+  } else {
+    await competingStore.saveChanges(competing, false);
+    await store.saveChanges(session, false);
+  }
+  const saved = (await store.load(session.projectPath, session.id))!.attempts![0]!;
+  const observationIndex = assessedFirst ? 0 : 1;
+  expect(saved.observations.map(item => item.kind)).toEqual(assessedFirst ? ["artifacts", "activity"] : ["activity", "artifacts"]);
+  expect(saved.assessment!.evidenceCatalog).toEqual([{ id: `assessed:observation:${observationIndex}`, attemptId: "assessed", observationIndex, source: "artifacts", paths: ["report.md"], verification: "reported" }]);
+  expect(saved.assessment!.criteria![0]!.evidenceIds).toEqual([`assessed:observation:${observationIndex}`]);
+});
+
+it("does not duplicate identical legacy observations when other attempt fields change", async () => {
+  const { store, session } = await setup();
+  session.attempts = [attempt("legacy")];
+  await store.saveChanges(session, false);
+  const competing = (await store.load(session.projectPath, session.id))!;
+  for (const snapshot of [session, competing]) snapshot.attempts![0]!.observations.push({ kind: "answer", text: "Same snapshot" });
+  session.attempts![0]!.result = "Complete";
+  competing.attempts![0]!.durationMs = 10;
+  await store.saveChanges(session, false);
+  await store.saveChanges(competing, false);
+  expect((await store.load(session.projectPath, session.id))!.attempts![0]).toMatchObject({ result: "Complete", durationMs: 10, observations: [{ kind: "answer", text: "Same snapshot" }] });
 });
 
 it("merges progress from competing Pace processes after both loaded the same revision", async () => {

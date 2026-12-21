@@ -48,9 +48,21 @@ function mergeObservation(base: unknown, desired: unknown, latest: unknown, fiel
 }
 
 /** Merge append-only observation events and monotonic text updates without dropping a writer's progress. */
-function mergeObservations(base: unknown[], desired: unknown[], latest: unknown[], field: string): unknown[] {
+function mergeObservations(base: unknown[], desired: unknown[], latest: unknown[], field: string,
+  indexes?: { desired: Map<number, number>; latest: Map<number, number> }): unknown[] {
   if (desired.length < base.length || latest.length < base.length) throw new SessionConflictError(field);
+  if (isDeepStrictEqual(desired, latest)) {
+    for (let index = 0; index < desired.length; index++) {
+      indexes?.desired.set(index, index);
+      indexes?.latest.set(index, index);
+    }
+    return structuredClone(desired);
+  }
   const result = base.map((item, index) => mergeObservation(item, desired[index], latest[index], `${field}.${index}`));
+  for (let index = 0; index < base.length; index++) {
+    indexes?.desired.set(index, index);
+    indexes?.latest.set(index, index);
+  }
   const eventIndexes = new Map<string, number>();
   for (let index = 0; index < result.length; index++) {
     const item = result[index];
@@ -58,20 +70,47 @@ function mergeObservations(base: unknown[], desired: unknown[], latest: unknown[
   }
   const baseByEventId = new Map<string, unknown>();
   for (const item of base) if (isRecord(item) && typeof item.eventId === "string") baseByEventId.set(item.eventId, item);
-  for (const item of [...latest.slice(base.length), ...desired.slice(base.length)]) {
-    if (!isRecord(item) || typeof item.eventId !== "string") {
-      result.push(structuredClone(item));
-      continue;
-    }
-    const existingIndex = eventIndexes.get(item.eventId);
-    if (existingIndex === undefined) {
-      eventIndexes.set(item.eventId, result.length);
-      result.push(structuredClone(item));
-    } else {
-      result[existingIndex] = mergeObservation(baseByEventId.get(item.eventId), item, result[existingIndex], `${field}.${item.eventId}`);
+  for (const [branch, positions] of [[latest, indexes?.latest], [desired, indexes?.desired]] as const) {
+    for (let index = base.length; index < branch.length; index++) {
+      const item = branch[index];
+      if (!isRecord(item) || typeof item.eventId !== "string") {
+        positions?.set(index, result.length);
+        result.push(structuredClone(item));
+        continue;
+      }
+      const existingIndex = eventIndexes.get(item.eventId);
+      positions?.set(index, existingIndex ?? result.length);
+      if (existingIndex === undefined) {
+        eventIndexes.set(item.eventId, result.length);
+        result.push(structuredClone(item));
+      } else {
+        result[existingIndex] = mergeObservation(baseByEventId.get(item.eventId), item, result[existingIndex], `${field}.${item.eventId}`);
+      }
     }
   }
   return result;
+}
+
+/** Evidence indexes and criterion links belong to the same observation snapshot. */
+function remapAssessment(value: unknown, indexes: Map<number, number>, field: string): unknown {
+  if (!isRecord(value) || !Array.isArray(value.evidenceCatalog)) return value;
+  const ids = new Map<string, string>();
+  const evidenceCatalog = value.evidenceCatalog.map(entry => {
+    if (!isRecord(entry) || entry.id !== `${entry.attemptId}:observation:${entry.observationIndex}`) throw new SessionConflictError(field);
+    const observationIndex = indexes.get(entry.observationIndex as number);
+    if (observationIndex === undefined) throw new SessionConflictError(field);
+    const id = `${entry.attemptId}:observation:${observationIndex}`;
+    ids.set(entry.id as string, id);
+    return { ...entry, id, observationIndex };
+  });
+  return { ...value, evidenceCatalog, criteria: Array.isArray(value.criteria) ? value.criteria.map(row => {
+    if (!isRecord(row) || !Array.isArray(row.evidenceIds)) throw new SessionConflictError(field);
+    return { ...row, evidenceIds: row.evidenceIds.map(id => {
+      const mapped = ids.get(id as string);
+      if (mapped === undefined) throw new SessionConflictError(field);
+      return mapped;
+    }) };
+  }) : value.criteria };
 }
 
 /** Apply only the caller's changes; concurrent edits to the same value fail closed. */
@@ -138,6 +177,11 @@ export function reapplyChanges(base: unknown, desired: unknown, latest: unknown,
   if (isRecord(base) && isRecord(desired) && isRecord(latest)) {
     const result = { ...latest };
     const keys = new Set([...Object.keys(base), ...Object.keys(desired)]);
+    const indexes = { desired: new Map<number, number>(), latest: new Map<number, number>() };
+    const observations = /^attempts\.[^.]+$/.test(field) && Array.isArray(base.observations) &&
+      Array.isArray(desired.observations) && Array.isArray(latest.observations)
+      ? mergeObservations(base.observations, desired.observations, latest.observations, `${field}.observations`, indexes)
+      : undefined;
     // Finalizing a turn moves its transcript from the attempt onto the turn.
     // A delayed progress checkpoint from an older snapshot must not conflict
     // with, or restore, the transcript that has already been transferred.
@@ -147,7 +191,11 @@ export function reapplyChanges(base: unknown, desired: unknown, latest: unknown,
       desired.publicTurnAt === base.publicTurnAt;
     for (const key of keys) {
       if (key === "publicTranscript" && transcriptTransferred) continue;
-      const value = reapplyChanges(base[key], desired[key], latest[key], field ? `${field}.${key}` : key);
+      const value = key === "observations" && observations ? observations
+        : key === "assessment" && observations
+          ? reapplyChanges(base[key], remapAssessment(desired[key], indexes.desired, `${field}.assessment`),
+            remapAssessment(latest[key], indexes.latest, `${field}.assessment`), `${field}.assessment`)
+          : reapplyChanges(base[key], desired[key], latest[key], field ? `${field}.${key}` : key);
       if (value === undefined) delete result[key];
       else result[key] = value;
     }

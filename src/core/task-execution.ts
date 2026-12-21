@@ -90,10 +90,23 @@ export function durableRunner(
     let progressSave: Promise<void> | undefined;
     let saveAgain = false;
     let autosaveTimer: ReturnType<typeof setInterval> | undefined;
-    const activityObservations = new Map<string, number>();
-    const messageObservations = new Map<string, number>();
-    let tasksObservation: number | undefined;
-    let lastMessageObservation: number | undefined;
+    const observationIndexes = new Map<string, number>();
+    let indexedObservations: StageAttempt["observations"] | undefined;
+    let lastMessageObservation: string | undefined;
+    const observationIndex = (eventId: string) => {
+      const observations = current().observations;
+      // Reconciliation can insert another writer's observations before ours.
+      if (indexedObservations !== observations) {
+        observationIndexes.clear();
+        observations.forEach((item, index) => {
+          if (item.eventId) observationIndexes.set(item.eventId, index);
+        });
+        indexedObservations = observations;
+      }
+      const index = observationIndexes.get(eventId) ?? observations.length;
+      observationIndexes.set(eventId, index);
+      return index;
+    };
     const saveProgress = () => {
       if (progressSave) { saveAgain = true; return progressSave; }
       progressSave = (async () => {
@@ -142,19 +155,16 @@ export function durableRunner(
         if (role === "verifier" && session.verifier) { session.verifier.agentSession = attempt.agentSession; session.verifier.threadId = event.text; }
       }
       if (event.kind === "activity") {
-        const index = activityObservations.get(event.id) ?? attempt.observations.length;
-        activityObservations.set(event.id, index);
+        const index = observationIndex(`activity:${event.id}`);
         attempt.observations[index] = { kind: "activity", eventId: `activity:${event.id}`, text: `${event.category}: ${event.title}${event.detail ? `\n${event.detail}` : ""}${event.outcome ? `\nOutcome: ${event.outcome}` : ""}` };
       }
       if (event.kind === "message" && event.id) {
-        const index = messageObservations.get(event.id) ?? attempt.observations.length;
-        messageObservations.set(event.id, index);
+        const index = observationIndex(`answer:${event.id}`);
         attempt.observations[index] = { kind: "answer", eventId: `answer:${event.id}`, text: event.text };
-        lastMessageObservation = index;
+        lastMessageObservation = `answer:${event.id}`;
       }
       if (event.kind === "tasks") {
-        tasksObservation ??= attempt.observations.length;
-        attempt.observations[tasksObservation] = { kind: "tasks", eventId: "tasks", items: event.items };
+        attempt.observations[observationIndex("tasks")] = { kind: "tasks", eventId: "tasks", items: event.items };
         if (role === "main") session.tasks = updateAgentTasks(session.tasks, event.items);
         if (role === "verifier") {
           session.verifier ??= { route: { ...route } };
@@ -237,7 +247,7 @@ export function durableRunner(
       attempt.stopReason = execution.stopReason;
       attempt.usage = execution.usage; attempt.knownUsage = execution.knownUsage ?? execution.usage;
       attempt.usageComplete = execution.usageComplete ?? !!execution.usage;
-      if (lastMessageObservation === undefined || attempt.observations[lastMessageObservation]?.text !== execution.result)
+      if (lastMessageObservation === undefined || attempt.observations[observationIndex(lastMessageObservation)]?.text !== execution.result)
         attempt.observations.push({ kind: "answer", eventId: "final-answer", text: execution.result });
       attempt.agentSession = rememberAgentSession(session, role, route, attempt.threadId, true);
       execution.agentSession = attempt.agentSession;
