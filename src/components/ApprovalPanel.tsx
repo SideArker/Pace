@@ -32,10 +32,10 @@ export function layoutApprovalPanel(
   const innerWidth = Math.max(8, (width ?? 80) - 4);
   const hasOptions = !!approval.options?.length;
   const fullFooter = hasOptions
-    ? "Type option # · N deny · ↑↓ inspect · Tab dock · Esc×2 stop"
+    ? "Type option #, Enter confirms · N deny · ↑↓ inspect · Tab dock · Esc×2 stop"
     : "Y allow · N deny · ↑↓ inspect · Tab dock · Esc×2 stop";
   const shortFooter = hasOptions
-    ? "Option # · N deny · ↑↓ inspect"
+    ? "Option # + Enter · N deny · ↑↓ inspect"
     : "Y allow · N deny · ↑↓ inspect";
   const useShortFooter = innerWidth < fullFooter.length && (innerWidth < 56 || (maxHeight !== undefined && maxHeight <= 14));
   const footerText = useShortFooter ? fitConcise(shortFooter, innerWidth) : fullFooter;

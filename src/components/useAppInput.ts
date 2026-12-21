@@ -146,13 +146,12 @@ export function useAppInput(options: {
   const escapeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const approvalOptionDigits = useRef("");
   const approvalOptionSessionId = useRef<string | undefined>(undefined);
-  const approvalOptionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const approvalOptionRequestId = useRef<string | undefined>(undefined);
   const [cancelArmed, setCancelArmed] = useState(false);
   const clearApprovalOptionSelection = () => {
     approvalOptionDigits.current = "";
     approvalOptionSessionId.current = undefined;
-    if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
-    approvalOptionTimer.current = undefined;
+    approvalOptionRequestId.current = undefined;
   };
   const clearEscape = () => {
     lastEscape.current = undefined;
@@ -162,13 +161,9 @@ export function useAppInput(options: {
   };
   useEffect(() => () => {
     if (escapeTimer.current) clearTimeout(escapeTimer.current);
-    if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
   }, []);
   useEffect(() => {
-    approvalOptionDigits.current = "";
-    approvalOptionSessionId.current = undefined;
-    if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
-    approvalOptionTimer.current = undefined;
+    clearApprovalOptionSelection();
   }, [approval?.id, activeSessionId.current]);
   const handleCancelEscape = () => {
     const id = activeSessionId.current;
@@ -365,63 +360,48 @@ export function useAppInput(options: {
       return true;
     }
     if (approval) {
-      if (matchesKeybinding("review.switchApproval", input, key) && focusPicker(true)) return true;
-      const pending = activeSessionId.current ? pendingApprovals.current.get(activeSessionId.current) : undefined;
+      if (matchesKeybinding("review.switchApproval", input, key) && focusPicker(true)) {
+        clearApprovalOptionSelection();
+        return true;
+      }
+      const ownerSessionId = activeSessionId.current;
+      const pending = ownerSessionId ? pendingApprovals.current.get(ownerSessionId) : undefined;
+      const respondToDisplayed = (response: Parameters<NonNullable<typeof pending>["respond"]>[0] | "accept" | "decline") => {
+        if (ownerSessionId && pending && pending.id === approval.id) pending.respond(response);
+      };
       if (key.upArrow || key.downArrow || key.pageUp || key.pageDown) {
         clearApprovalOptionSelection();
         const step = key.pageUp || key.pageDown ? 5 : 1;
         setApprovalDetailsOffset(offset => Math.max(0, offset + (key.upArrow || key.pageUp ? -step : step)));
       } else if (approval.options) {
         if (/^\d+$/.test(input)) {
-          const ownerSessionId = activeSessionId.current;
-          if (approvalOptionSessionId.current !== ownerSessionId) clearApprovalOptionSelection();
+          if (approvalOptionSessionId.current !== ownerSessionId || approvalOptionRequestId.current !== approval.id)
+            clearApprovalOptionSelection();
           approvalOptionSessionId.current = ownerSessionId;
-          const digits = approvalOptionDigits.current + input;
-          approvalOptionDigits.current = digits;
-          if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
-          const option = approval.options[Number(digits) - 1];
-          const hasLongerChoice = approval.options.some((_, index) => {
-            const number = String(index + 1);
-            return number.length > digits.length && number.startsWith(digits);
-          });
-          const respondTo = (number: string) => {
-            const sessionId = approvalOptionSessionId.current;
-            const requestId = approval.id;
-            const selected = approval.options?.[Number(number) - 1];
-            if (!sessionId || !selected) return;
-            const current = pendingApprovals.current.get(sessionId);
-            if (current?.id === requestId) current.respond({ outcome: "selected", optionId: selected.optionId });
-          };
-          if (option && !hasLongerChoice) {
-            respondTo(digits);
-            clearApprovalOptionSelection();
-          } else if (hasLongerChoice) {
-            const capturedDigits = digits;
-            const capturedSessionId = approvalOptionSessionId.current;
-            const capturedRequestId = approval.id;
-            approvalOptionTimer.current = setTimeout(() => {
-              if (approvalOptionDigits.current !== capturedDigits) return;
-              const selected = approval.options?.[Number(capturedDigits) - 1];
-              const current = capturedSessionId ? pendingApprovals.current.get(capturedSessionId) : undefined;
-              if (selected && activeSessionId.current === capturedSessionId && current?.id === capturedRequestId)
-                current.respond({ outcome: "selected", optionId: selected.optionId });
-              clearApprovalOptionSelection();
-            }, 600);
-          } else {
-            clearApprovalOptionSelection();
-          }
+          approvalOptionRequestId.current = approval.id;
+          approvalOptionDigits.current += input;
+        } else if (key.return) {
+          const sessionId = approvalOptionSessionId.current;
+          const requestId = approvalOptionRequestId.current;
+          const selected = approval.options[Number(approvalOptionDigits.current) - 1];
+          const current = sessionId ? pendingApprovals.current.get(sessionId) : undefined;
+          if (selected && sessionId === ownerSessionId && requestId === approval.id && current?.id === requestId)
+            current.respond({ outcome: "selected", optionId: selected.optionId });
+          clearApprovalOptionSelection();
         } else if (matchesKeybinding("review.decline", input, key)) {
           clearApprovalOptionSelection();
-          pending?.respond({ outcome: "cancelled" });
+          respondToDisplayed({ outcome: "cancelled" });
         } else if (key.backspace || key.delete) {
           approvalOptionDigits.current = approvalOptionDigits.current.slice(0, -1);
-          if (approvalOptionTimer.current) clearTimeout(approvalOptionTimer.current);
-          approvalOptionTimer.current = undefined;
+          if (!approvalOptionDigits.current) clearApprovalOptionSelection();
+        } else if (key.escape) {
+          clearApprovalOptionSelection();
+          handleCancelEscape();
         } else if (input) {
           clearApprovalOptionSelection();
         }
-      } else if (matchesKeybinding("review.approve", input, key)) pending?.respond("accept");
-      else if (matchesKeybinding("review.decline", input, key)) pending?.respond("decline");
+      } else if (matchesKeybinding("review.approve", input, key)) respondToDisplayed("accept");
+      else if (matchesKeybinding("review.decline", input, key)) respondToDisplayed("decline");
       else if (key.escape) handleCancelEscape();
       return true;
     }

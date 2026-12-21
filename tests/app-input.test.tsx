@@ -176,7 +176,47 @@ describe("application keyboard input", () => {
     const ui = await mount(options);
     await ui.key(number[0]!);
     await ui.key(number[1]!);
+    expect(respond).not.toHaveBeenCalled();
+    await ui.key("", { return: true });
     expect(respond).toHaveBeenCalledWith({ outcome: "selected", optionId: `option-${number}` });
+  });
+
+  it("does not confirm an ambiguous approval prefix until Enter", async () => {
+    const { options, session } = fixture();
+    const respond = vi.fn();
+    const request = {
+      kind: "approval", id: "many-options",
+      options: Array.from({ length: 12 }, (_, index) => ({
+        optionId: `option-${index + 1}`, name: `Choice ${index + 1}`, kind: `mode_${index + 1}`,
+      })),
+      respond,
+    } as Options["approval"];
+    options.approval = request;
+    options.pendingApprovals.current.set(session.id, request as never);
+    const ui = await mount(options);
+    await ui.key("1");
+    expect(respond).not.toHaveBeenCalled();
+    await ui.key("", { return: true });
+    expect(respond).toHaveBeenCalledWith({ outcome: "selected", optionId: "option-1" });
+  });
+
+  it("does not confirm a buffered approval after switching sessions", async () => {
+    const { options, session, second } = fixture();
+    const firstRespond = vi.fn();
+    const secondRespond = vi.fn();
+    const request = {
+      kind: "approval", id: "same-request-id",
+      options: [{ optionId: "choice", name: "Choice", kind: "mode" }], respond: firstRespond,
+    } as Options["approval"];
+    options.approval = request;
+    options.pendingApprovals.current.set(session.id, request as never);
+    options.pendingApprovals.current.set(second.id, { ...request, respond: secondRespond } as never);
+    const ui = await mount(options);
+    await ui.key("1");
+    options.activeSessionId.current = second.id;
+    await ui.key("", { return: true });
+    expect(firstRespond).not.toHaveBeenCalled();
+    expect(secondRespond).not.toHaveBeenCalled();
   });
 
   it("keeps arrow keys on approval details and uses Tab to focus another conversation", async () => {
