@@ -1073,8 +1073,12 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(latestApprovalFrame).toContain("3 Deny this re");
     expect(latestApprovalFrame).toContain("4 Deny forever");
 
-    // Keyboard shortcut '4' triggers option 4 cleanly
+    // A numeric choice is staged first and requires Enter to confirm it.
     ui.stdin.write("4");
+    await ui.instance.waitUntilRenderFlush();
+    expect(respond).not.toHaveBeenCalled();
+    ui.stdin.write("\r");
+    await ui.instance.waitUntilRenderFlush();
     await vi.waitFor(() => expect(respond).toHaveBeenCalledWith({ outcome: "selected", optionId: "o4" }));
   });
 
