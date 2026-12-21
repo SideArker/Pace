@@ -432,6 +432,45 @@ it("regression: explicit manual lead survives restart without consulting routing
   expect(env.requests).toEqual([]);
 });
 
+it("ignores stale routes for manual workflow stages that will not execute", async () => {
+  const env = await setup();
+  env.session.routingMode = "manual";
+  env.session.route = { agent: "codex", backend: "acp", model: "retired-model", effort: "low" };
+  env.session.manualWorkflow = {
+    shape: "single",
+    routes: {
+      final: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" },
+    },
+  };
+  await env.orchestrator.turn("Work", env.session, { ...config, routingMode: "manual" }, () => {});
+  expect(env.calls.map(call => call[2])).toEqual([
+    { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" },
+  ]);
+  expect(env.requests).toEqual([]);
+});
+
+it("keeps explicit manual workflow routes ahead of a stale persisted task route", async () => {
+  const env = await setup();
+  env.session.routingMode = "manual";
+  env.session.manualWorkflow = {
+    shape: "single",
+    routes: { final: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" } },
+  };
+  const manual = { ...config, routingMode: "manual" as const };
+  await env.orchestrator.turn("First turn", env.session, manual, () => {});
+  env.session.activeTask!.workflow!.mainRoute = {
+    agent: "codex", backend: "acp", model: "retired-model", effort: "low",
+  };
+  await env.store.saveChanges(env.session, false);
+
+  await env.orchestrator.turn("Continue", env.session, manual, () => {});
+  expect(env.calls.map(call => call[2])).toEqual([
+    { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" },
+    { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "high" },
+  ]);
+  expect(env.requests).toEqual([]);
+});
+
 it("ordinary continuation records control but does not repeat workflow choice or transcript chatter", async () => {
   const env = await setup("scout");
   await env.orchestrator.turn("Inspect and implement routing", env.session, config, () => {});

@@ -15,12 +15,13 @@ export function configValue(option: SessionConfigOption, value: string | boolean
   if (!option.options.flatMap(item => 'options' in item ? item.options : [item]).some(item => item.value === value)) throw new Error(`ACP setting is unavailable: ${option.id}=${value}`);
   return String(value);
 }
-export function effectiveRoute(route: Route, options: SessionConfigOption[] = [], modeId?: string): Route {
+export function effectiveRoute(route: Route, options: SessionConfigOption[] = []): Route {
   const model = options.find(option => option.category === 'model') ?? options.find(option => option.id === 'model');
   const effort = options.find(option => option.category === 'thought_level') ?? options.find(option => ['reasoning_effort', 'thought_level'].includes(option.id));
+  // Current native mode is observed ACP session state, not a user route selection.
   return { ...route, model: model?.type === 'select' ? model.currentValue : route.model,
     effort: effort?.type === 'select' ? effort.currentValue : route.effort,
-    settings: { ...route.settings, ...(modeId ? { modeId } : {}), options: Object.fromEntries(options.filter(option => option.id !== model?.id && option.id !== effort?.id).map(option => [option.id, option.currentValue])) } };
+    settings: { ...route.settings, options: Object.fromEntries(options.filter(option => option.id !== model?.id && option.id !== effort?.id).map(option => [option.id, option.currentValue])) } };
 }
 export const stopMessage: Record<StopReason, string> = {
   end_turn: 'Agent turn completed', cancelled: 'Agent turn cancelled', max_tokens: 'ACP prompt stopped: max_tokens (token limit reached)',

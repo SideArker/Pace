@@ -191,8 +191,8 @@ it("projects live config_option_update, current_mode_update, command collisions,
     backend: "acp",
     model: "gemini-4-neon",
     effort: "high",
-    settings: { modeId: "plan" },
   });
+  expect(projected.route.settings?.modeId).toBeUndefined();
   expect(projected.configOptions.source).toBe("session");
   expect(projected.modes).toMatchObject({ currentModeId: "plan", source: "session" });
   expect(projected.commands.usable.map(c => c.name)).toEqual(["compact-native"]);

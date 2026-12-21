@@ -70,10 +70,13 @@ it('requires native mode IDs and confirms compaction only from lifecycle events'
 it('applies the effective native permission mode before sending the prompt', async () => {
   const global = await runner('echo-mode').run('Hello', process.cwd(), route, undefined, () => {}, undefined, 'main', undefined, 'request-approval');
   expect(JSON.parse(global.result).mode).toBe('read-only');
+  expect(global.route?.settings?.modeId).toBeUndefined();
   const acpOverride = await runner('echo-mode').run('Hello', process.cwd(), route, undefined, () => {}, undefined, 'main', undefined, 'request-approval', undefined, undefined, { byAgent: { codex: 'workspace-write' } });
   expect(JSON.parse(acpOverride.result).mode).toBe('workspace-write');
+  expect(acpOverride.route?.settings?.modeId).toBeUndefined();
   const modelOverride = await runner('echo-mode').run('Hello', process.cwd(), { ...route, settings: { modeId: 'agent-full-access' } }, undefined, () => {}, undefined, 'main', undefined, 'request-approval', undefined, undefined, { byAgent: { codex: 'workspace-write' } });
   expect(JSON.parse(modelOverride.result).mode).toBe('agent-full-access');
+  expect(modelOverride.route?.settings?.modeId).toBe('agent-full-access');
 });
 it('bounds concurrent workers and releases capacity exactly once', () => {
   const releases = Array.from({ length: 4 }, () => reserveAcpWorker());

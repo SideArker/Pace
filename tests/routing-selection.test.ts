@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, PaceStore, registerActiveAttempt } from "../src/core/sessions.js";
-import { saveRoutingSelection } from "../src/core/operations.js";
+import { saveNativeModeSelection, saveRoutingSelection } from "../src/core/operations.js";
 import type { AgentRole, ManualWorkflow } from "../src/shared/types.js";
 
 const roots: string[] = [];
@@ -74,6 +74,31 @@ it("changes only the route on the latest workflow and auto mode preserves its pr
   expect(automatic.activeTask).toEqual(selected.activeTask);
   expect(automatic.controlDecisions).toEqual(selected.controlDecisions);
   for (const key of ["attempts", "sideAnswers", "turns", "queuedPrompts"] as const) expect(automatic[key]).toEqual(latest[key]);
+});
+
+it("updates the ACP native mode without changing routing or workflow selections", async () => {
+  const { store, session } = await setup();
+  session.route = { agent: "codex", backend: "acp", model: "selected-model", effort: "high", settings: { modeId: "ask" } };
+  session.routingMode = "auto";
+  session.manualWorkflow = { shape: "scout", routes: {
+    scout: { agent: "codex", backend: "acp", model: "scout-model" },
+    final: { agent: "agy", backend: "acp", model: "final-model" },
+  } };
+  session.activeTask!.workflow!.mainRoute = { agent: "codex", backend: "acp", model: "selected-model", effort: "high" };
+  await store.saveChanges(session, false);
+
+  const updated = await saveNativeModeSelection(store, session, "accept-edits", false);
+  expect(updated.routingMode).toBe("auto");
+  expect(updated.route).toEqual({ agent: "codex", backend: "acp", model: "selected-model", effort: "high", settings: { modeId: "accept-edits" } });
+  expect(updated.manualWorkflow).toEqual({ shape: "scout", routes: {
+    scout: { agent: "codex", backend: "acp", model: "scout-model", settings: { modeId: "accept-edits" } },
+    final: { agent: "agy", backend: "acp", model: "final-model" },
+  } });
+  expect(updated.activeTask!.workflow!.mainRoute).toEqual({ agent: "codex", backend: "acp", model: "selected-model", effort: "high", settings: { modeId: "accept-edits" } });
+  const cleared = await saveNativeModeSelection(store, updated, undefined, false);
+  expect(cleared.routingMode).toBe("auto");
+  expect(cleared.route).toEqual({ agent: "codex", backend: "acp", model: "selected-model", effort: "high" });
+  expect(cleared.manualWorkflow!.routes.scout).toEqual({ agent: "codex", backend: "acp", model: "scout-model" });
 });
 
 for (const [role, stage] of [["main", "final"], ["scout", "scout"], ["verifier", "verify"], ["status", "checkpoint"], ["status", "native_compaction"]] as [AgentRole, string][]) {

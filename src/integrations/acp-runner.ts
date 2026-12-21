@@ -547,7 +547,7 @@ export class AcpRunner implements AgentRunner {
             emit({ kind: "activity", id: `subagent:${item.sessionId}:${childWork.get(item.sessionId) ?? 0}`, category: "tool", title: item.title ?? `Subagent ${item.sessionId}`, detail: [item.description, item.state ? JSON.stringify(item.state) : undefined].filter(Boolean).join("\n"), data: item, completed: item.state?.state === "idle", outcome: item.state?.state === "idle" && "stopReason" in item.state && ["error", "max_tokens", "max_turn_requests", "cancelled", "refusal"].includes(String(item.state.stopReason ?? "")) ? "failure" : undefined });
           }
           if (params.sessionId === activeSessionId && (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update")) {
-            actualRoute = effectiveRoute(actualRoute, state.configOptions, state.currentModeId);
+            actualRoute = effectiveRoute(actualRoute, state.configOptions);
             if (context) context = { ...context, model: actualRoute.model };
             emit({ kind: "route", route: actualRoute });
           }
@@ -1070,7 +1070,7 @@ export class AcpRunner implements AgentRunner {
         ...await Promise.all(audio.map(async path => ({ type: "audio" as const, data: (await readFile(path)).toString("base64"), mimeType: ({ ".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".flac": "audio/flac", ".m4a": "audio/mp4" }[extname(path).toLowerCase()] ?? "application/octet-stream") }))),
         ...resources.map(uri => ({ type: "resource_link" as const, uri: new URL(uri).href, name: uri }))];
       await onProgress({ kind: "prompt", threadId: activeSessionId, input: content });
-      actualRoute = effectiveRoute(route, initialState.configOptions, initialState.currentModeId);
+      actualRoute = effectiveRoute(route, initialState.configOptions);
       phase = "live";
       emit({ kind: "thread", text: activeSessionId }); emit({ kind: "route", route: actualRoute });
       for (const text of diagnostics.splice(0)) emit({ kind: "system", intent: "diagnostic", durability: "durable", dedupeKey: `diagnostic:${text}`, text });

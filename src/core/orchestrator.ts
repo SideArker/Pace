@@ -258,7 +258,17 @@ export class Orchestrator {
     let workflowSource: "user" | "vex" | "policy" = auto ? "vex" : "user";
     const manualWorkflow: Session["manualWorkflow"] = !auto ? session.manualWorkflow ? { ...session.manualWorkflow, routes: { scout: session.route, final: session.route, ...session.manualWorkflow.routes } } : session.route.selection === "vex" ? { shape: "single" as const, routes: { final: session.route } } : undefined : undefined;
     if (!auto && (verifierTurn || intent === "revise_plan")) route = verifierTurn && session.verifier ? session.verifier.route : session.route;
-    const delegated = !!manualWorkflow && Object.values(manualWorkflow.routes).some(value => value === "vex" || (value !== undefined && value.selection === "vex"));
+    const manualWorkflowShape = manualWorkflow?.shape === "scout_plan_execute" ? "scout_plan"
+      : manualWorkflow?.shape === "plan_execute" || manualWorkflow?.shape === "plan_verify" ? "plan"
+      : manualWorkflow?.shape;
+    const manualWorkflowRoutes = manualWorkflow
+      ? [
+          ...(manualWorkflowShape === "scout" || manualWorkflowShape === "scout_plan" ? [{ stage: "scout" as const, route: manualWorkflow.routes.scout }] : []),
+          { stage: "final" as const, route: manualWorkflow.routes.final ?? (manualWorkflowShape === "plan" ? manualWorkflow.routes.plan : undefined) },
+        ]
+      : [];
+    const activeManualRoutes = manualWorkflowRoutes.filter((entry): entry is typeof entry & { route: Route | "vex" } => entry.route !== undefined);
+    const delegated = activeManualRoutes.some(({ route: selected }) => typeof selected === "string" ? selected === "vex" : selected.selection === "vex");
     if (!auto) {
       taskRelation = priorTask ? "continue" : "replace";
       relationResolved = true;
@@ -269,11 +279,7 @@ export class Orchestrator {
       if (auto) {
         for (const model of catalogEnabled) agentsToProbe.add(model.agent);
       } else if (manualWorkflow) {
-        agentsToProbe.add(route.agent);
-        if (session.activeTask?.workflow?.mainRoute?.agent) {
-          agentsToProbe.add(session.activeTask.workflow.mainRoute.agent);
-        }
-        for (const selected of Object.values(manualWorkflow.routes)) {
+        for (const { route: selected } of activeManualRoutes) {
           if (selected === "vex") {
             for (const model of automaticModels(catalogEnabled)) agentsToProbe.add(model.agent);
           } else {
@@ -312,18 +318,16 @@ export class Orchestrator {
         }
       }
       if (manualWorkflow) {
-        shape = manualWorkflow.shape === "scout_plan_execute" ? "scout_plan"
-          : manualWorkflow.shape === "plan_execute" || manualWorkflow.shape === "plan_verify" ? "plan"
-          : manualWorkflow.shape;
+        shape = manualWorkflowShape!;
         note = `Manual ${shape} workflow`;
-        for (const selected of Object.values(manualWorkflow.routes)) {
+        for (const { stage, route: selected } of activeManualRoutes) {
           if (selected !== "vex") {
             const compat = await checkAgentCompatibility(selected.agent);
             if (!compat.compatible) {
-              throw new Error(compat.reason ?? `Agent '${selected.agent}' in manual workflow is incompatible.`);
+              throw new Error(compat.reason ?? `Manual ${stage} route for ${selected.agent} is incompatible.`);
             }
             if (!validRoute(selected, enabled)) {
-              throw new Error("A manual workflow route is no longer enabled. Reopen /manual.");
+              throw new Error(`Manual ${stage} route ${modelLabel(selected)} is no longer enabled. Reopen /manual to update that stage.`);
             }
           }
         }
@@ -418,11 +422,16 @@ export class Orchestrator {
         } else ensureTask(session, shape as WorkflowShape, auto ? workflowSource : "user");
         if (!auto && session.activeTask?.workflow) {
           preserveWorkflow = taskRelation === "continue";
-          shape = session.activeTask.workflow.shape;
-          if (manualWorkflow && session.activeTask.workflow.mainRoute) {
-            if (!validRoute(session.activeTask.workflow.mainRoute, enabled)) throw new Error("The saved manual task route is unavailable. Select a new manual route.");
+          shape = manualWorkflow ? manualWorkflowShape! : session.activeTask.workflow.shape;
+          // A delegated final stage may retain its valid resolved lead on ordinary
+          // continuation. A concrete manual stage route always wins over the
+          // remembered task route, including when that remembered route is stale.
+          const selectedFinal = manualWorkflow?.routes.final ?? (manualWorkflowShape === "plan" ? manualWorkflow?.routes.plan : undefined);
+          const delegatesFinal = selectedFinal === "vex" || (typeof selectedFinal === "object" && selectedFinal.selection === "vex");
+          const savedRoute = session.activeTask.workflow.mainRoute;
+          if (manualWorkflow && delegatesFinal && savedRoute && validRoute(savedRoute, enabled)) {
             preserveRoute = true;
-            route = session.activeTask.workflow.mainRoute;
+            route = savedRoute;
           }
         }
         for (const record of session.controlDecisions ?? []) if (!record.taskId) record.taskId = session.activeTask?.id;

@@ -77,6 +77,33 @@ export async function saveRoutingSelection(
     }
   }, activate);
 }
+/** Persist an ACP's native mode without changing the user's route or workflow policy. */
+export async function saveNativeModeSelection(
+  store: PaceStore, source: Session, modeId: string | undefined,
+  activate: boolean | (() => boolean) = true,
+): Promise<Session> {
+  if (!source.revision) await store.saveChanges(source, activate);
+  return store.updateIdle(source, latest => {
+    const applyMode = (route: Route | undefined): Route | undefined => {
+      if (!route || !sameAgent(route, latest.route)) return route;
+      const settings = { ...route.settings };
+      if (modeId) settings.modeId = modeId; else delete settings.modeId;
+      return { ...route, ...(Object.keys(settings).length ? { settings } : { settings: undefined }) };
+    };
+    latest.route = applyMode(latest.route)!;
+    if (latest.verifier) latest.verifier = { ...latest.verifier, route: applyMode(latest.verifier.route)! };
+    if (latest.manualWorkflow) {
+      const routes = { ...latest.manualWorkflow.routes };
+      for (const stage of ["scout", "plan", "final"] as const) {
+        const selected = routes[stage];
+        if (selected && selected !== "vex") routes[stage] = applyMode(selected);
+      }
+      latest.manualWorkflow = { ...latest.manualWorkflow, routes };
+    }
+    if (latest.activeTask?.workflow?.mainRoute)
+      latest.activeTask.workflow.mainRoute = applyMode(latest.activeTask.workflow.mainRoute);
+  }, activate);
+}
 export async function currentPlan(store: PaceStore, source: Session): Promise<string | undefined> {
   if (source.planArtifact) return readFile(artifactPath(store, source, source.planArtifact), "utf8");
   return source.plan;

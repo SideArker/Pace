@@ -109,7 +109,6 @@ function mergeRouteFromAcpState(route: Route, acpState?: AcpSessionState): Route
     effort: effort?.type === "select" ? effort.currentValue : route.effort,
     settings: {
       ...route.settings,
-      ...(acpState.currentModeId ? { modeId: acpState.currentModeId } : {}),
       ...(extra ? { options: extra } : {}),
     },
   };

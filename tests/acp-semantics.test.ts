@@ -62,3 +62,10 @@ it('publishes boolean catalog choices and keeps dedicated model/effort fields ou
   const route = effectiveRoute(acpRoute, [{ id: 'model', name: 'Model', type: 'select', currentValue: 'new', options: [] }, { id: 'flag', name: 'Flag', type: 'boolean', currentValue: false }]);
   expect(route.settings?.options).toEqual({ flag: false });
 });
+
+it('keeps an ACP observed current mode separate from explicit route settings', async () => {
+  const { effectiveRoute } = await import('../src/integrations/acp-semantics.js');
+  expect(effectiveRoute(acpRoute, []).settings?.modeId).toBeUndefined();
+  const explicit = { ...acpRoute, settings: { modeId: 'explicit-mode' } };
+  expect(effectiveRoute(explicit, []).settings?.modeId).toBe('explicit-mode');
+});
