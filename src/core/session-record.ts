@@ -226,14 +226,12 @@ function isContextMeasurement(value: unknown): boolean {
 function isManualWorkflow(value: unknown): boolean {
   if (!isRecord(value) || !["single", "scout", "plan", "scout_plan", "plan_execute", "scout_plan_execute", "plan_verify"].includes(String(value.shape)) || !isRecord(value.routes)) return false;
   const routes = value.routes;
-  const required = value.shape === "single" || value.shape === "plan" ? ["final"]
-    : value.shape === "scout" || value.shape === "scout_plan" ? ["scout", "final"]
-    : value.shape === "scout_plan_execute" ? ["scout", "plan", "final"] : ["plan", "final"];
-  if (Object.keys(routes).length !== required.length || required.some(stage => routes[stage] === undefined)) return false;
+  const planning = ["plan", "scout_plan", "plan_execute", "scout_plan_execute", "plan_verify"].includes(String(value.shape));
+  const scouting = ["scout", "scout_plan", "scout_plan_execute"].includes(String(value.shape));
+  const allowed = ["final", ...(planning ? ["plan"] : []), ...(scouting ? ["scout"] : [])];
+  if ((routes.final ?? (planning ? routes.plan : undefined)) === undefined || scouting && routes.scout === undefined) return false;
   return Object.entries(routes).every(([stage, route]) =>
-    required.includes(stage) &&
-    (route === "vex" || (isRecord(route) && typeof route.model === "string" &&
-      (route.effort === undefined || (typeof route.effort === "string")))));
+    allowed.includes(stage) && (route === "vex" || isRoute(route)));
 }
 function isCompaction(value: unknown): boolean {
   return isRecord(value) && typeof value.at === "string" &&

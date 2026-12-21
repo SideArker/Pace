@@ -256,14 +256,30 @@ export class Orchestrator {
     };
     let auto = session.routingMode === "auto";
     let workflowSource: "user" | "vex" | "policy" = auto ? "vex" : "user";
-    const manualWorkflow: Session["manualWorkflow"] = !auto ? session.manualWorkflow ? { ...session.manualWorkflow, routes: { scout: session.route, final: session.route, ...session.manualWorkflow.routes } } : session.route.selection === "vex" ? { shape: "single" as const, routes: { final: session.route } } : undefined : undefined;
+    const manualWorkflow: Session["manualWorkflow"] = !auto && !verifierTurn && intent !== "revise_plan"
+      ? session.manualWorkflow ? { ...session.manualWorkflow, routes: {
+        ...session.manualWorkflow.routes,
+        scout: session.manualWorkflow.routes.scout ?? session.route,
+        final: session.manualWorkflow.routes.final ?? session.manualWorkflow.routes.plan ?? session.route,
+      } } : session.route.selection === "vex" ? { shape: "single" as const, routes: { final: session.route } } : undefined : undefined;
     if (!auto && (verifierTurn || intent === "revise_plan")) route = verifierTurn && session.verifier ? session.verifier.route : session.route;
     const manualWorkflowShape = manualWorkflow?.shape === "scout_plan_execute" ? "scout_plan"
       : manualWorkflow?.shape === "plan_execute" || manualWorkflow?.shape === "plan_verify" ? "plan"
       : manualWorkflow?.shape;
+    const savedScoutHandoff = () => {
+      const workflow = session.activeTask?.workflow;
+      if (!workflow) return undefined;
+      if (workflow.scoutHandoff) return { text: workflow.scoutHandoff };
+      const attempt = [...(session.attempts ?? [])].reverse().find(item => item.taskId === session.activeTask?.id && item.generation === workflow.generation && item.role === "scout" && item.status === "completed" && item.result);
+      if (attempt) {
+        try { return { text: structuredHandoff(attempt.result!), attempt }; }
+        catch { /* Invalid evidence does not establish a completed scout. */ }
+      }
+      return undefined;
+    };
     const manualWorkflowRoutes = manualWorkflow
       ? [
-          ...(manualWorkflowShape === "scout" || manualWorkflowShape === "scout_plan" ? [{ stage: "scout" as const, route: manualWorkflow.routes.scout }] : []),
+          ...((manualWorkflowShape === "scout" || manualWorkflowShape === "scout_plan") && !savedScoutHandoff() ? [{ stage: "scout" as const, route: manualWorkflow.routes.scout }] : []),
           { stage: "final" as const, route: manualWorkflow.routes.final ?? (manualWorkflowShape === "plan" ? manualWorkflow.routes.plan : undefined) },
         ]
       : [];
@@ -334,7 +350,7 @@ export class Orchestrator {
           }
         }
         if (delegated) {
-          if (Object.values(manualWorkflow.routes).includes("vex") && automaticModels(enabled).reduce((count, model) => count + Math.max(1, model.efforts.length), 0) > 64)
+          if (activeManualRoutes.some(entry => entry.route === "vex") && automaticModels(enabled).reduce((count, model) => count + Math.max(1, model.efforts.length), 0) > 64)
             throw new Error("Vex routing supports at most 64 model and effort pairs. Narrow /models.");
         }
       }
@@ -453,10 +469,13 @@ export class Orchestrator {
       const workflow = session.activeTask?.workflow;
       handoff = workflow?.scoutHandoff;
       if (!handoff && workflow && ["scout", "scout_plan"].includes(shape)) {
-        const recovered = [...(session.attempts ?? [])].reverse().find(item => item.taskId === session.activeTask?.id && item.generation === workflow.generation && item.role === "scout" && item.status === "completed" && item.result);
+        const recovered = savedScoutHandoff();
         if (recovered) {
-          try { handoff = structuredHandoff(recovered.result!); workflow.scoutHandoff = handoff; recovered.handoff = handoff; workflow.stage = shape === "scout_plan" ? "plan" : "final"; await save(); }
-          catch (error) { if (error instanceof TransitionSaveError) throw error; }
+          handoff = recovered.text;
+          workflow.scoutHandoff = handoff;
+          if (recovered.attempt) recovered.attempt.handoff = handoff;
+          workflow.stage = shape === "scout_plan" ? "plan" : "final";
+          await save();
         }
       }
       if (!verifierTurn && (auto || manualWorkflow) && ["scout", "scout_plan"].includes(shape) && !handoff) {

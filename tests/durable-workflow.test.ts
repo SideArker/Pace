@@ -482,6 +482,55 @@ it("executes concrete manual scout and final routes without local model entries"
   expect(env.requests).toEqual([]);
 });
 
+it.each(["saved", "recovered"])("does not validate a completed scout on continuation (%s handoff)", async source => {
+  const env = await setup();
+  const scout = { agent: "agy", backend: "acp", model: "old-scout" };
+  env.session.routingMode = "manual";
+  env.session.manualWorkflow = { shape: "scout", routes: { scout, final: config.defaultRoute } };
+  await env.orchestrator.turn("Work", env.session, { ...config, routingMode: "manual" }, () => {});
+  if (source === "recovered") delete env.session.activeTask!.workflow!.scoutHandoff;
+  const checks = vi.fn(async (agent: string) => ({ compatible: agent !== "agy", reason: "Scout offline" }));
+  env.runner.checkCompatibility = checks;
+  await env.orchestrator.turn("Continue", env.session, { ...config, routingMode: "manual", models: [...config.models, { ...scout, efforts: [], enabled: false }] }, () => {});
+  expect(env.calls.map(call => call[6])).toEqual(["side", "main", "main"]);
+  expect(checks.mock.calls.map(([agent]) => agent)).toEqual(["codex"]);
+});
+
+it("keeps explicit disabled policy for a scout that still needs to execute", async () => {
+  const env = await setup();
+  const scout = { agent: "agy", backend: "acp", model: "disabled-scout" };
+  env.session.routingMode = "manual";
+  env.session.manualWorkflow = { shape: "scout", routes: { scout, final: config.defaultRoute } };
+  await expect(env.orchestrator.turn("Work", env.session, { ...config, routingMode: "manual", models: [...config.models, { ...scout, efforts: [], enabled: false }] }, () => {})).rejects.toThrow("explicitly disabled");
+  expect(env.calls).toEqual([]);
+});
+
+it.each(["plan", "plan_execute", "plan_verify"] as const)("uses the saved plan route for historical %s workflows", async shape => {
+  const env = await setup();
+  const plan = { ...config.defaultRoute, model: "explicit-plan" };
+  env.session.routingMode = "manual";
+  env.session.manualWorkflow = { shape, routes: { plan } };
+  await env.orchestrator.turn("Plan", env.session, { ...config, routingMode: "manual" }, () => {});
+  expect(env.calls.map(call => call[2])).toEqual([plan]);
+  expect(env.calls[0]?.[6]).toBe("planning");
+});
+
+it("validates only the verifier route when continuing plan verification", async () => {
+  const env = await setup("plan");
+  await env.orchestrator.turn("Plan", env.session, config, () => {});
+  const unavailable = { agent: "agy", backend: "acp", model: "offline" };
+  const verifier = { ...config.defaultRoute, model: "verifier" };
+  env.session.routingMode = "manual";
+  env.session.manualWorkflow = { shape: "scout", routes: { scout: unavailable, final: unavailable } };
+  env.session.verifier = { route: verifier };
+  const checks = vi.fn(async (agent: string) => ({ compatible: agent !== "agy", reason: "Offline" }));
+  env.runner.checkCompatibility = checks;
+  await env.orchestrator.turn("Verify", env.session, { ...config, routingMode: "manual" }, () => {}, undefined, false, "verify_plan");
+  await env.orchestrator.turn("Continue verification", env.session, { ...config, routingMode: "manual" }, () => {}, undefined, false, "continue_verify");
+  expect(env.calls.slice(1).map(call => call[2])).toEqual([verifier, verifier]);
+  expect(checks.mock.calls.map(([agent]) => agent)).toEqual(["codex", "codex"]);
+});
+
 it("keeps explicit manual workflow routes ahead of a stale persisted task route", async () => {
   const env = await setup();
   env.session.routingMode = "manual";
