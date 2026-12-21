@@ -691,7 +691,7 @@ export class Orchestrator {
       ];
       transferPublic(session, (session.attempts ?? []).filter(a => !priorMemoryAttempts.has(a.id) && a.role !== 'status' && a.role !== 'aside'), session.turns.at(-1)!, [], publicSystems);
       const completedAttempt = session.attempts!.find(item => item.id === completedAttemptId)!;
-      completedAttempt.observations.push({ kind: "artifacts", paths: artifacts });
+      completedAttempt.observations.push({ kind: "artifacts", eventId: "artifacts", paths: artifacts });
       if (!verifierTurn && session.activeTask) { session.activeTask.latestOutcome = execution.result.slice(0, 2000); session.activeTask.failed = false; session.activeTask.assessment = "unknown"; }
       await save();
       session.turns.at(-1)!.promptTrace = redactTrace(trace, secretValues);

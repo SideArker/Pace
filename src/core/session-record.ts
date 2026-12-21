@@ -30,6 +30,7 @@ function isTask(value: unknown): boolean {
 }
 function isObservation(value: unknown): boolean {
   return isRecord(value) && oneOf(value.kind, ["activity", "tasks", "answer", "artifacts"]) && optionalText(value.text) &&
+    (value.eventId === undefined || text(value.eventId)) &&
     (value.items === undefined || (Array.isArray(value.items) && value.items.every(item =>
       isRecord(item) && typeof item.text === "string" && typeof item.completed === "boolean"))) &&
     (value.paths === undefined || (Array.isArray(value.paths) && value.paths.every(path => typeof path === "string")));

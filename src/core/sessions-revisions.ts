@@ -34,6 +34,46 @@ function turnBranch(base: unknown[], branch: unknown[]): { turns: Map<string, Re
   return { turns: after, additions, dropped };
 }
 
+function mergeObservation(base: unknown, desired: unknown, latest: unknown, field: string): unknown {
+  if (isDeepStrictEqual(base, desired)) return structuredClone(latest);
+  if (isDeepStrictEqual(base, latest) || isDeepStrictEqual(desired, latest)) return structuredClone(desired);
+  if (isRecord(desired) && isRecord(latest) && desired.kind === latest.kind &&
+      (base !== undefined || typeof desired.eventId === "string" && desired.eventId === latest.eventId) &&
+      (!(typeof desired.eventId === "string" && typeof latest.eventId === "string") || desired.eventId === latest.eventId) &&
+      typeof desired.text === "string" && typeof latest.text === "string") {
+    if (desired.text.startsWith(latest.text)) return structuredClone(desired);
+    if (latest.text.startsWith(desired.text)) return structuredClone(latest);
+  }
+  throw new SessionConflictError(field);
+}
+
+/** Merge append-only observation events and monotonic text updates without dropping a writer's progress. */
+function mergeObservations(base: unknown[], desired: unknown[], latest: unknown[], field: string): unknown[] {
+  if (desired.length < base.length || latest.length < base.length) throw new SessionConflictError(field);
+  const result = base.map((item, index) => mergeObservation(item, desired[index], latest[index], `${field}.${index}`));
+  const eventIndexes = new Map<string, number>();
+  for (let index = 0; index < result.length; index++) {
+    const item = result[index];
+    if (isRecord(item) && typeof item.eventId === "string") eventIndexes.set(item.eventId, index);
+  }
+  const baseByEventId = new Map<string, unknown>();
+  for (const item of base) if (isRecord(item) && typeof item.eventId === "string") baseByEventId.set(item.eventId, item);
+  for (const item of [...latest.slice(base.length), ...desired.slice(base.length)]) {
+    if (!isRecord(item) || typeof item.eventId !== "string") {
+      result.push(structuredClone(item));
+      continue;
+    }
+    const existingIndex = eventIndexes.get(item.eventId);
+    if (existingIndex === undefined) {
+      eventIndexes.set(item.eventId, result.length);
+      result.push(structuredClone(item));
+    } else {
+      result[existingIndex] = mergeObservation(baseByEventId.get(item.eventId), item, result[existingIndex], `${field}.${item.eventId}`);
+    }
+  }
+  return result;
+}
+
 /** Apply only the caller's changes; concurrent edits to the same value fail closed. */
 export function reapplyChanges(base: unknown, desired: unknown, latest: unknown, field: string): unknown {
   if (isDeepStrictEqual(base, desired)) return structuredClone(latest);
@@ -70,6 +110,8 @@ export function reapplyChanges(base: unknown, desired: unknown, latest: unknown,
         (a as { at: string }).at.localeCompare((b as { at: string }).at))];
     }
   }
+  if (/^attempts\.[^.]+\.observations$/.test(field) && Array.isArray(base) && Array.isArray(desired) && Array.isArray(latest))
+    return mergeObservations(base, desired, latest, field);
   if (keyedRecords.has(field) && (base === undefined || Array.isArray(base)) &&
       Array.isArray(desired) && Array.isArray(latest)) {
     const records = (items: unknown[]): Map<string, unknown> => {

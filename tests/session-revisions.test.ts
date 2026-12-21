@@ -86,6 +86,81 @@ it("merges independent changes to different fields of the same attempt", async (
   });
 });
 
+it("merges observations appended concurrently by independent session writers", async () => {
+  const { root, store, session } = await setup();
+  session.attempts = [{ ...attempt("running"), status: "running", observations: [{ kind: "activity", text: "Started" }] }];
+  await store.saveChanges(session);
+
+  const secondStore = new PaceStore(root);
+  const first = (await store.load(session.projectPath, session.id))!;
+  const second = (await secondStore.load(session.projectPath, session.id))!;
+  first.attempts![0]!.observations.push({ kind: "activity", text: "Main writer progress" });
+  second.attempts![0]!.observations.push({ kind: "activity", text: "Concurrent writer progress" });
+
+  await store.saveChanges(first, false);
+  await expect(secondStore.saveChanges(second, false)).resolves.toBeUndefined();
+  expect((await store.load(session.projectPath, session.id))?.attempts?.[0]?.observations).toEqual([
+    { kind: "activity", text: "Started" },
+    { kind: "activity", text: "Main writer progress" },
+    { kind: "activity", text: "Concurrent writer progress" },
+  ]);
+});
+
+it("coalesces the same stable streamed event when writers checkpoint different text lengths", async () => {
+  const { root, store, session } = await setup();
+  session.attempts = [{ ...attempt("running"), status: "running", observations: [] }];
+  await store.saveChanges(session);
+
+  const secondStore = new PaceStore(root);
+  const first = (await store.load(session.projectPath, session.id))!;
+  const second = (await secondStore.load(session.projectPath, session.id))!;
+  first.attempts![0]!.observations.push({ kind: "answer", eventId: "answer:message-1", text: "Progress" });
+  second.attempts![0]!.observations.push({ kind: "answer", eventId: "answer:message-1", text: "Progress continued" });
+
+  await store.saveChanges(first, false);
+  await secondStore.saveChanges(second, false);
+  expect((await store.load(session.projectPath, session.id))?.attempts?.[0]?.observations).toEqual([
+    { kind: "answer", eventId: "answer:message-1", text: "Progress continued" },
+  ]);
+});
+
+it("keeps the longest text when competing writers update one streamed observation", async () => {
+  const { root, store, session } = await setup();
+  session.attempts = [{ ...attempt("running"), status: "running", observations: [
+    { kind: "activity", text: "command: inspect" },
+  ] }];
+  await store.saveChanges(session);
+
+  const secondStore = new PaceStore(root);
+  const first = (await store.load(session.projectPath, session.id))!;
+  const second = (await secondStore.load(session.projectPath, session.id))!;
+  first.attempts![0]!.observations[0]!.text = "command: inspect\nOutcome: complete";
+  second.attempts![0]!.observations[0]!.text = "command: inspect\nOutcome: complete\nResult: verified";
+
+  await store.saveChanges(first, false);
+  await secondStore.saveChanges(second, false);
+  expect((await store.load(session.projectPath, session.id))?.attempts?.[0]?.observations).toEqual([
+    { kind: "activity", text: "command: inspect\nOutcome: complete\nResult: verified" },
+  ]);
+});
+
+it("fails closed when competing writers replace the same observation with divergent content", async () => {
+  const { root, store, session } = await setup();
+  session.attempts = [{ ...attempt("running"), status: "running", observations: [
+    { kind: "activity", eventId: "activity:tool-1", text: "command: inspect" },
+  ] }];
+  await store.saveChanges(session);
+
+  const secondStore = new PaceStore(root);
+  const first = (await store.load(session.projectPath, session.id))!;
+  const second = (await secondStore.load(session.projectPath, session.id))!;
+  first.attempts![0]!.observations[0]!.text = "command: inspect\nOutcome: complete";
+  second.attempts![0]!.observations[0]!.text = "command: inspect\nOutcome: failed";
+
+  await store.saveChanges(first, false);
+  await expect(secondStore.saveChanges(second, false)).rejects.toThrow("observations");
+});
+
 it("keeps finalized transcript transfers when a stale progress snapshot saves", async () => {
   const { root, store, session } = await setup();
   const entry = { id: "message", at: "2026-10-22T10:00:00.000Z", role: "main" as const, kind: "message" as const, text: "Progress" };

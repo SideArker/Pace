@@ -144,17 +144,17 @@ export function durableRunner(
       if (event.kind === "activity") {
         const index = activityObservations.get(event.id) ?? attempt.observations.length;
         activityObservations.set(event.id, index);
-        attempt.observations[index] = { kind: "activity", text: `${event.category}: ${event.title}${event.detail ? `\n${event.detail}` : ""}${event.outcome ? `\nOutcome: ${event.outcome}` : ""}` };
+        attempt.observations[index] = { kind: "activity", eventId: `activity:${event.id}`, text: `${event.category}: ${event.title}${event.detail ? `\n${event.detail}` : ""}${event.outcome ? `\nOutcome: ${event.outcome}` : ""}` };
       }
       if (event.kind === "message" && event.id) {
         const index = messageObservations.get(event.id) ?? attempt.observations.length;
         messageObservations.set(event.id, index);
-        attempt.observations[index] = { kind: "answer", text: event.text };
+        attempt.observations[index] = { kind: "answer", eventId: `answer:${event.id}`, text: event.text };
         lastMessageObservation = index;
       }
       if (event.kind === "tasks") {
         tasksObservation ??= attempt.observations.length;
-        attempt.observations[tasksObservation] = { kind: "tasks", items: event.items };
+        attempt.observations[tasksObservation] = { kind: "tasks", eventId: "tasks", items: event.items };
         if (role === "main") session.tasks = updateAgentTasks(session.tasks, event.items);
         if (role === "verifier") {
           session.verifier ??= { route: { ...route } };
@@ -238,7 +238,7 @@ export function durableRunner(
       attempt.usage = execution.usage; attempt.knownUsage = execution.knownUsage ?? execution.usage;
       attempt.usageComplete = execution.usageComplete ?? !!execution.usage;
       if (lastMessageObservation === undefined || attempt.observations[lastMessageObservation]?.text !== execution.result)
-        attempt.observations.push({ kind: "answer", text: execution.result });
+        attempt.observations.push({ kind: "answer", eventId: "final-answer", text: execution.result });
       attempt.agentSession = rememberAgentSession(session, role, route, attempt.threadId, true);
       execution.agentSession = attempt.agentSession;
       if (role === "main") { session.agentSession = attempt.agentSession; session.threadId = attempt.threadId; }

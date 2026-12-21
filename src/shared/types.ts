@@ -212,6 +212,8 @@ export type WorkflowState = {
 };
 export type AttemptObservation = {
   kind: "activity" | "tasks" | "answer" | "artifacts";
+  /** Stable ACP event identity when the observation came from a streamed event. */
+  eventId?: string;
   text?: string; items?: Pick<Task, "text" | "completed">[]; paths?: string[];
 };
 export type SteeringRecord = {
