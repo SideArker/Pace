@@ -213,6 +213,7 @@ const ActivityGroupView = memo(function ActivityGroupView({
   tick,
   expandedActionKeys,
   focusedTargetKey,
+  activitySpacingRows = 1,
 }: {
   group: ActivityGroupBlock;
   width: number;
@@ -222,6 +223,7 @@ const ActivityGroupView = memo(function ActivityGroupView({
   tick?: number;
   expandedActionKeys?: ReadonlySet<string>;
   focusedTargetKey?: string;
+  activitySpacingRows?: number;
 }) {
   const theme = useTheme();
   const spaceBefore = group.items[0]?.line.spaceBefore ?? false;
@@ -230,7 +232,7 @@ const ActivityGroupView = memo(function ActivityGroupView({
   const toggleFocused = focusedTargetKey === group.key;
 
   return (
-    <Box flexDirection="column" marginTop={spaceBefore ? 1 : 0} width={width}>
+    <Box flexDirection="column" marginTop={group.afterMessage ? Math.max(1, Math.min(2, activitySpacingRows)) : spaceBefore ? 1 : 0} width={width}>
       {group.visibleItems.map(item => {
         const itemExpanded = globalExpanded || !!expandedActionKeys?.has(item.key);
         const preview = livePreview && !itemExpanded;
@@ -461,6 +463,7 @@ export function TranscriptBlocksView({
   expandedActionKeys,
   focusedTargetKey,
   highlightedBlockKeys,
+  activitySpacingRows = 1,
 }: {
   blocks: readonly TranscriptBlock[];
   outputsExpanded: boolean;
@@ -471,6 +474,7 @@ export function TranscriptBlocksView({
   expandedActionKeys?: ReadonlySet<string>;
   focusedTargetKey?: string;
   highlightedBlockKeys?: ReadonlySet<string>;
+  activitySpacingRows?: number;
 }) {
   const expanded = outputsExpanded || detailsExpanded;
   const preview = livePreview && !expanded;
@@ -493,6 +497,7 @@ export function TranscriptBlocksView({
             tick={tick}
             expandedActionKeys={expandedActionKeys}
             focusedTargetKey={focusedTargetKey}
+            activitySpacingRows={activitySpacingRows}
           />
         ) : (
           <EntryRow
@@ -517,6 +522,7 @@ export function Transcript({
   tick,
   expandedGroupKeys,
   expandedActionKeys,
+  activitySpacingRows = 1,
 }: {
   lines: Line[];
   outputsExpanded: boolean;
@@ -526,6 +532,7 @@ export function Transcript({
   tick?: number;
   expandedGroupKeys?: ReadonlySet<string>;
   expandedActionKeys?: ReadonlySet<string>;
+  activitySpacingRows?: number;
 }) {
   const blocks = projectTranscript(lines, { expandedGroupKeys, outputsExpanded: outputsExpanded || detailsExpanded });
   return (
@@ -537,6 +544,7 @@ export function Transcript({
       width={width}
       tick={tick}
       expandedActionKeys={expandedActionKeys}
+      activitySpacingRows={activitySpacingRows}
     />
   );
 }

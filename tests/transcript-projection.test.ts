@@ -7,6 +7,7 @@ import { Transcript } from "../src/components/Transcript.js";
 import { TranscriptHistory } from "../src/components/transcript-history.js";
 import {
   buildViewportSlice,
+  measureTranscriptBlock,
   projectTranscript,
   searchTranscriptBlocks,
   TranscriptProjectionCache,
@@ -45,28 +46,35 @@ describe("shared transcript projection", () => {
     ];
 
     const blocks = projectTranscript(lines);
-    expect(blocks.map(b => b.kind)).toEqual(["entry", "activity-group", "entry", "activity-group"]);
+    expect(blocks.map(b => b.kind)).toEqual(["entry", "entry", "activity-group", "activity-group"]);
+    expect(blocks[1]?.kind === "entry" ? blocks[1].line.text : "").toBe("Inspection finished.");
 
-    const firstGroup = blocks[1]!;
+    const firstGroup = blocks[2]!;
     if (firstGroup.kind !== "activity-group") throw new Error("Expected activity group");
     expect(firstGroup.hiddenCount).toBe(2);
+    expect(firstGroup.items.map(i => i.line.text)).toEqual([
+      "src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts", "src/f.ts", "src/g.ts", "src/h.ts", "src/i.ts", "src/running.ts",
+    ]);
     expect(firstGroup.hiddenItems.map(i => i.line.text)).toEqual(["src/a.ts", "src/c.ts"]);
     expect(firstGroup.visibleItems.map(i => i.line.text)).toEqual([
-      "src/b.ts",
-      "src/d.ts",
-      "src/e.ts",
-      "src/f.ts",
-      "src/g.ts",
-      "src/h.ts",
-      "src/i.ts",
       "src/running.ts",
+      "src/i.ts",
+      "src/h.ts",
+      "src/g.ts",
+      "src/f.ts",
+      "src/e.ts",
+      "src/d.ts",
+      "src/b.ts",
     ]);
+    expect(firstGroup.afterMessage).toBe(true);
+    expect(measureTranscriptBlock(firstGroup, 100, { livePreview: true, activitySpacingRows: 2 }))
+      .toBe(measureTranscriptBlock(firstGroup, 100, { livePreview: true, activitySpacingRows: 1 }) + 1);
 
     const expandedBlocks = projectTranscript(lines, { expandedGroupKeys: new Set([firstGroup.key]) });
-    const expandedGroup = expandedBlocks[1]!;
+    const expandedGroup = expandedBlocks[2]!;
     if (expandedGroup.kind !== "activity-group") throw new Error("Expected activity group");
     expect(expandedGroup.hiddenCount).toBe(0);
-    expect(expandedGroup.visibleItems).toHaveLength(10);
+    expect(expandedGroup.visibleItems.map(i => i.line.text)).toEqual(firstGroup.items.map(i => i.line.text));
 
     const rendered = renderToString(React.createElement(Transcript, {
       lines,
@@ -79,6 +87,7 @@ describe("shared transcript projection", () => {
     expect(rendered).toContain("src/b.ts");
     expect(rendered).toContain("src/d.ts");
     expect(rendered).toContain("src/running.ts");
+    expect(rendered.indexOf("Inspection finished.")).toBeLessThan(rendered.indexOf("src/running.ts"));
   });
 
   it("excludes transient lines, deduplicates keyed system notices, and preserves legacy question rows", () => {

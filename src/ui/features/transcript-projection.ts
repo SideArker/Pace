@@ -61,6 +61,7 @@ export type ProjectedActivityItem = {
 export type ActivityGroupBlock = {
   kind: "activity-group";
   key: string;
+  afterMessage?: boolean;
   items: ProjectedActivityItem[];
   visibleItems: ProjectedActivityItem[];
   hiddenItems: ProjectedActivityItem[];
@@ -214,6 +215,7 @@ function buildActivityGroup(
   rawLines: readonly TranscriptLine[],
   expandedGroupKeys?: ReadonlySet<string>,
   expandAllGroups = false,
+  afterMessage = false,
 ): ActivityGroupBlock {
   const items = collapseConsecutiveThinking(rawLines);
   const firstKey = items[0]?.key ?? "empty";
@@ -226,6 +228,7 @@ function buildActivityGroup(
     return {
       kind: "activity-group",
       key,
+      afterMessage,
       items,
       visibleItems: items,
       hiddenItems: [],
@@ -254,9 +257,14 @@ function buildActivityGroup(
     else hiddenItems.push(item);
   });
 
+  // The collapsed preview reads like a live activity feed; canonical and expanded
+  // history keep their original event order.
+  visibleItems.reverse();
+
   return {
     kind: "activity-group",
     key,
+    afterMessage,
     items,
     visibleItems,
     hiddenItems,
@@ -310,11 +318,16 @@ function projectInto(
     tracking.blockStartIndexes[blockIndex] = indexes[0] ?? -1;
     for (const index of indexes) tracking.lineBlockIndexes[index] = blockIndex;
   };
-  const flushActivities = () => {
+  const flushActivities = (afterMessage = false) => {
     if (!pendingActivities.length) return;
-    append(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups), pendingActivityIndexes);
+    append(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups, afterMessage), pendingActivityIndexes);
     pendingActivities = [];
     pendingActivityIndexes = [];
+  };
+
+  const appendEntryAndAssociatedActivities = (line: TranscriptLine, lineIndex: number) => {
+    append({ kind: "entry", key: lineStableKey(line), line }, [lineIndex]);
+    flushActivities(true);
   };
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -344,8 +357,12 @@ function projectInto(
       pendingActivityIndexes.push(absoluteIndex);
       continue;
     }
-    flushActivities();
-    append({ kind: "entry", key: lineStableKey(line), line }, [absoluteIndex]);
+    if (line.role === "codex" || line.role === "side") {
+      appendEntryAndAssociatedActivities(line, absoluteIndex);
+    } else {
+      flushActivities();
+      append({ kind: "entry", key: lineStableKey(line), line }, [absoluteIndex]);
+    }
   }
   flushActivities();
 }
@@ -496,6 +513,7 @@ export function measureTranscriptBlock(
     detailsExpanded?: boolean;
     livePreview?: boolean;
     expandedActionKeys?: ReadonlySet<string>;
+    activitySpacingRows?: number;
   } = {},
 ): number {
   if (block.kind === "header") {
@@ -504,7 +522,9 @@ export function measureTranscriptBlock(
   const expanded = Boolean(options.outputsExpanded || options.detailsExpanded);
   const livePreview = Boolean(options.livePreview);
   if (block.kind === "activity-group") {
-    const space = block.items[0]?.line.spaceBefore ? 1 : 0;
+    const space = block.afterMessage
+      ? Math.max(1, Math.min(2, options.activitySpacingRows ?? 1))
+      : block.items[0]?.line.spaceBefore ? 1 : 0;
     const itemsRows = block.visibleItems.reduce(
       (sum, item) => sum + estimateActivityItemRows(item, width, { expanded, livePreview, expandedActionKeys: options.expandedActionKeys }),
       0,
@@ -621,7 +641,8 @@ export class TranscriptViewportCache {
     return previous?.outputsExpanded === next?.outputsExpanded &&
       previous?.detailsExpanded === next?.detailsExpanded &&
       previous?.livePreview === next?.livePreview &&
-      previous?.expandedActionKeys === next?.expandedActionKeys;
+      previous?.expandedActionKeys === next?.expandedActionKeys &&
+      previous?.activitySpacingRows === next?.activitySpacingRows;
   }
 }
 

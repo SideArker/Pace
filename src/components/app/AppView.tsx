@@ -407,7 +407,7 @@ export function AppView({ model }: { model: AppController }) {
     // Ink clears the terminal on every update when the live frame exceeds the viewport.
     <Box flexDirection="column" paddingX={1} width={terminalColumns} maxHeight={Math.max(1, terminalRows - 1)} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
-        {showChat ? <Transcript lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} /> : null}
+        {showChat ? <Transcript lines={liveLines} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} livePreview width={contentWidth} activitySpacingRows={terminalRows >= 20 && contentWidth >= 100 ? 2 : 1} /> : null}
       </Box>
       <Box flexDirection="column" flexShrink={0} overflowY="hidden">
         {menusSlot}
@@ -462,7 +462,7 @@ export function AppView({ model }: { model: AppController }) {
           ? <HeaderLogo key="logo" width={contentWidth} />
           : item.kind === "status"
             ? <HeaderStatus key="status" project={session?.projectPath ?? project} vexState={vexState} sessionKind={session?.kind} width={contentWidth} />
-            : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} />}
+            : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} activitySpacingRows={terminalRows >= 20 && contentWidth >= 100 ? 2 : 1} />}
       </Static>
     </Box> : null}
     {model.helpOpen && !tooSmall ? <ShortcutHelpModal

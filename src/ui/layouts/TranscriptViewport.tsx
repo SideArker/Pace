@@ -114,6 +114,7 @@ export function TranscriptViewport({
 
   const showSearchBar = state.searchOpen;
   const bodyHeight = Math.max(1, height - (showSearchBar ? 1 : 0));
+  const activitySpacingRows = bodyHeight >= 20 && width >= 100 ? 2 : 1;
 
   const slice = useMemo(
     () => buildViewportSlice(
@@ -125,7 +126,7 @@ export function TranscriptViewport({
         anchorBlockKey: state.anchorBlockKey,
         anchorLineOffset: state.anchorLineOffset,
       },
-      { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: state.expandedActionKeys },
+      { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: state.expandedActionKeys, activitySpacingRows },
       measurementCache.current,
       projection.revision,
       projection.changedBlockIndex,
@@ -144,7 +145,7 @@ export function TranscriptViewport({
         anchorLineOffset: state.anchorLineOffset,
         scrollDelta: delta,
       },
-      { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: state.expandedActionKeys },
+      { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: state.expandedActionKeys, activitySpacingRows },
       measurementCache.current,
       projection.revision,
       projection.changedBlockIndex,
@@ -377,6 +378,7 @@ export function TranscriptViewport({
               expandedActionKeys={state.expandedActionKeys}
               focusedTargetKey={focused ? (state.focusedTargetKey ?? targets.at(-1)) : undefined}
               highlightedBlockKeys={highlightedBlockKeys}
+              activitySpacingRows={activitySpacingRows}
             />
           </Box>
         )}
