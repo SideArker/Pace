@@ -40,6 +40,7 @@ it("discovers projects from cached metadata without reading conversation payload
   root = await mkdtemp(join(tmpdir(), "pace-metadata-"));
   const store = new PaceStore(root), session = conversation();
   await store.save(session);
+  await vi.waitFor(async () => expect((await readFile(join(store.sessionDir(session.projectPath), "metadata", `${session.id}.json`), "utf8")).length).toBeGreaterThan(0));
   vi.mocked(readFile).mockClear();
   const projects = await new PaceStore(root).listProjects({ summariesOnly: true });
   expect(projects[0]!.sessions[0]!.id).toBe(session.id);
@@ -52,6 +53,8 @@ it("builds legacy metadata once and refreshes it after an external file change",
   await store.save(session);
   await rm(join(store.sessionDir(session.projectPath), "metadata"), { recursive: true, force: true });
   expect((await store.listSummaries(session.projectPath))[0]!.id).toBe(session.id);
+  const cachePath = join(store.sessionDir(session.projectPath), "metadata", `${session.id}.json`);
+  await vi.waitFor(async () => expect(JSON.parse(await readFile(cachePath, "utf8")).version).toBe(3));
   vi.mocked(readFile).mockClear();
   await store.listSummaries(session.projectPath);
   expect(fullReads(session.id)).toHaveLength(0);
