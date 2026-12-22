@@ -117,7 +117,7 @@ it('renders consolidated session-scoped live status bar with expandable read-onl
   );
   expect(collapsed).toContain('npx vitest run · 15s');
   expect(collapsed).toContain('2 running ▸');
-  expect(collapsed).toContain('Alt+L details');
+  expect(collapsed).toContain('F6 inspect');
   expect(collapsed).not.toContain('Pace-owned · stoppable');
 
   const expanded = renderToString(

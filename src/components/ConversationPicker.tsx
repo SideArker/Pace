@@ -60,8 +60,8 @@ function conversationPickerLayout({
   };
 
   if (maxHeight === undefined) return assess(Math.max(1, maxItems), 0);
-  for (let count = Math.max(1, Math.min(maxItems, filtered.length || 1)); count >= 1; count--) {
-    for (let dense = -1; dense <= 5; dense++) {
+  for (let dense = -1; dense <= 5; dense++) {
+    for (let count = Math.max(1, Math.min(maxItems, filtered.length || 1)); count >= 1; count--) {
       const layout = assess(count, dense);
       if (layout.rows <= maxHeight) return layout;
     }
@@ -74,7 +74,7 @@ export function estimateConversationPickerRows({
   choices,
   focused = false,
   compact = false,
-  maxItems = 5,
+  maxItems,
   maxHeight,
   missingProjectPaths = [],
   searchQuery = "",
@@ -91,7 +91,7 @@ export function estimateConversationPickerRows({
   activeId?: string;
   selectedIndex?: number;
 }): number {
-  return conversationPickerLayout({ choices, focused, compact, maxItems, maxHeight, missingProjectPaths, searchQuery, activeId, selectedIndex }).rows;
+  return conversationPickerLayout({ choices, focused, compact, maxItems: maxItems ?? choices.length, maxHeight, missingProjectPaths, searchQuery, activeId, selectedIndex }).rows;
 }
 
 export function ConversationPicker({
@@ -100,7 +100,7 @@ export function ConversationPicker({
   selectedIndex,
   focused,
   width,
-  maxItems = 5,
+  maxItems,
   maxHeight,
   marginTop = 0,
   missingProjectPaths = [],
@@ -120,7 +120,7 @@ export function ConversationPicker({
   compact?: boolean;
 }) {
   const theme = useTheme();
-  const layout = conversationPickerLayout({ choices, activeId, selectedIndex, focused, compact, maxItems, maxHeight, missingProjectPaths, searchQuery });
+  const layout = conversationPickerLayout({ choices, activeId, selectedIndex, focused, compact, maxItems: maxItems ?? choices.length, maxHeight, missingProjectPaths, searchQuery });
   const filteredCount = searchQuery.trim()
     ? choices.filter(choice => [choice.title, choice.prompt, choice.id, choice.projectPath, choice.sectionTitle].some(value => value?.toLowerCase().includes(searchQuery.trim().toLowerCase()))).length
     : choices.length;

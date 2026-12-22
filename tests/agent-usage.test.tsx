@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderToString } from 'ink';
@@ -220,7 +221,10 @@ it('derives Smart bar count from available height while preserving explicit limi
   expect(selectUsageBars(readings).bars).toHaveLength(9);
   const roomy = resolveUsageLayout(readings, { width: 60, height: 16 });
   expect(roomy.selected.bars.length).toBeGreaterThan(4);
-  expect(roomy.selected.bars).toHaveLength(9);
+  expect(roomy.selected.bars).toHaveLength(6);
+  const roomyFrame = stripVTControlCharacters(renderToString(<UsageBar width={60} height={16} providers={readings} />, { columns: 60 }));
+  expect(roomyFrame.match(/\[(?:\d+h|\d+d|unknown)\]/g)).toHaveLength(6);
+  expect(roomyFrame).toContain("6/9 shown");
   const limited = resolveUsageLayout(readings, { width: 60, height: 12, display: { mode: 'smart', maxBars: 3 } });
   expect(limited.selected.bars).toHaveLength(3);
   const pinned = selectUsageBars(readings, { display: { mode: 'pinned', pinned: readings[0]!.limits.windows.map(window => `codex:default:${window.windowDurationMins}`), maxBars: 3 } });

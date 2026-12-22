@@ -102,7 +102,7 @@ export function estimateBottomPanelRows({
   if (placement === "hidden" || compact) return 1;
   const layout = terminalLayout(width, height);
   const queuedItems = layout.short ? 2 : 4;
-  const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.min(8, Math.floor((height - 12) / 3)));
+  const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.floor((height - 12) / 3));
   const panelHeight = (panel: DockPanelKind): number => {
     switch (panel) {
       case "conversations":
@@ -166,7 +166,7 @@ export function BottomPanel({
   const hasConversations = showConversations ?? !!conversations;
   const queuedItems = layout.short ? 2 : 4;
   // Reserve space for composer, status, panel borders and section headers.
-  const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.min(8, Math.floor((height - 12) / 3)));
+  const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.floor((height - 12) / 3));
 
   const panels = availableDockPanels({
     showConversations: hasConversations,
