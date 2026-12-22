@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,34 @@ it('stores a session atomically under a hashed project key and reloads it', asyn
   expect((await readdir(store.sessionDir('/example/project'))).sort()).toEqual([`${session.id}.json`, 'active.json', 'metadata'].sort());
   expect((await readFile(join(store.sessionDir('/example/project'), `${session.id}.json`), 'utf8'))).toContain('thread-123');
   expect(store.conversationDir('/example/project', session.id)).toBe(join(store.sessionDir('/example/project'), session.id));
+});
+it('does not hold a durable session write behind optional metadata caching', async () => {
+  dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
+  const store = new PaceStore(dir);
+  const session = newSession('/example/project', 'manual');
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const cacheEntered = new Promise<void>(resolve => { entered = resolve; });
+  vi.spyOn(store as any, 'cacheMetadata').mockImplementation(async () => { entered(); await gate; });
+  let writeCompleted = false;
+  const writing = store.save(session, false).then(() => { writeCompleted = true; });
+  try {
+    await cacheEntered;
+    let timeout!: ReturnType<typeof setTimeout>;
+    const completedBeforeCache = await Promise.race([
+      writing.then(() => true),
+      new Promise<boolean>(resolve => { timeout = setTimeout(() => resolve(false), 100); }),
+    ]);
+    clearTimeout(timeout);
+    expect(completedBeforeCache).toBe(true);
+    expect(writeCompleted).toBe(true);
+    await writing;
+    expect((await new PaceStore(dir).load(session.projectPath, session.id))?.id).toBe(session.id);
+  } finally {
+    release();
+    await writing.catch(() => {});
+  }
 });
 it('saves a standalone feedback snapshot and optional comment in the local inbox', async () => {
   dir = await mkdtemp(join(tmpdir(), 'pace-test-'));
