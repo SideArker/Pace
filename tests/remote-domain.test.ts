@@ -18,7 +18,7 @@ vi.mock("../src/core/routing/pricing.js", async original => {
   return { ...module, refreshVersionManifest: async () => module.currentVersionManifest() };
 });
 const roots: string[] = [], domains: RemoteDomain[] = [];
-afterEach(async () => { await Promise.all(domains.splice(0).map(domain => domain.close())); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await Promise.all(domains.splice(0).map(domain => domain.close())); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))); });
 const config: Config = { schemaVersion: 2, routingMode: "auto", defaultRoute: { agent: "codex", backend: "acp", model: "gpt-6.1-sol", effort: "medium" }, models: [{ agent: "codex", backend: "acp", model: "gpt-6.1-sol", efforts: ["medium"] }], skillFolder: null };
 async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "pace-remote-domain-"))); roots.push(root);
