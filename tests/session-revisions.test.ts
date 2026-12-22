@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { spawn } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { newSession, PaceStore, SessionConflictError } from "../src/core/sessions.js";
 import type { SideAnswer, StageAttempt } from "../src/shared/types.js";
 import { durableRunner, requiredSave } from "../src/core/task-execution.js";
@@ -112,23 +113,33 @@ it("merges observations appended concurrently by independent session writers", a
 
 it.each([false, true])("continues durable streamed observations after reconciliation (update=%s)", async update => {
   const { root, store, session } = await setup();
-  const competingStore = new PaceStore(root);
   const runner: AgentRunner = { run: async (_prompt, _cwd, _route, _thread, progress) => {
-    const competing = (await competingStore.load(session.projectPath, session.id))!;
-    await progress({ kind: "activity", id: "tool", category: "command", title: "inspect", completed: false });
-    await progress({ kind: "message", id: "message", text: "Progress" });
-    await progress({ kind: "tasks", items: [{ text: "Inspect", completed: false }] });
-    competing.attempts![0]!.observations.push({ kind: "artifacts", eventId: "competing", paths: ["evidence.md"] });
-    await competingStore.saveChanges(competing, false);
-    // Thread progress checkpoints through durableRunner, refreshing its canonical attempt.
-    await progress({ kind: "thread", text: "thread" });
-    expect(session.attempts![0]!.observations.map(item => item.eventId)).toEqual(["competing", "activity:tool", "answer:message", "tasks"]);
-    if (update) {
-      await progress({ kind: "activity", id: "tool", category: "command", title: "inspect", completed: true, outcome: "success" });
-      await progress({ kind: "message", id: "message", text: "Progress complete", completed: true });
-      await progress({ kind: "tasks", items: [{ text: "Inspect", completed: true }] });
+    const worker = fork(fileURLToPath(new URL("./fixtures/session-worker.ts", import.meta.url)),
+      [root, session.projectPath, session.id, "append-observation"],
+      { execArgv: ["--import", "tsx"], stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const workerExit = once(worker, "exit");
+    try {
+      const [ready] = await once(worker, "message");
+      expect(ready).toBe("ready");
+      await progress({ kind: "activity", id: "tool", category: "command", title: "inspect", completed: false });
+      await progress({ kind: "message", id: "message", text: "Progress" });
+      await progress({ kind: "tasks", items: [{ text: "Inspect", completed: false }] });
+      worker.send("go");
+      const [savedByWorker] = await once(worker, "message");
+      expect(savedByWorker).toBe("saved");
+      // Thread progress checkpoints through durableRunner, refreshing its canonical attempt.
+      await progress({ kind: "thread", text: "thread" });
+      expect(session.attempts![0]!.observations.map(item => item.eventId)).toEqual(["competing", "activity:tool", "answer:message", "tasks"]);
+      if (update) {
+        await progress({ kind: "activity", id: "tool", category: "command", title: "inspect", completed: true, outcome: "success" });
+        await progress({ kind: "message", id: "message", text: "Progress complete", completed: true });
+        await progress({ kind: "tasks", items: [{ text: "Inspect", completed: true }] });
+      }
+      return { completed: true, result: "Final answer", threadId: "thread" };
+    } finally {
+      if (worker.exitCode === null) worker.kill();
+      await workerExit;
     }
-    return { completed: true, result: update ? "Progress complete" : "Progress", threadId: "thread" };
   } };
   await durableRunner(runner, store, session, "main", "final", false, async id => {
     const record = session.attempts!.find(item => item.id === id)!;
@@ -142,11 +153,12 @@ it.each([false, true])("continues durable streamed observations after reconcilia
     { kind: "activity", eventId: "activity:tool", text: `command: inspect${update ? "\nOutcome: success" : ""}` },
     { kind: "answer", eventId: "answer:message", text: update ? "Progress complete" : "Progress" },
     { kind: "tasks", eventId: "tasks", items: [{ text: "Inspect", completed: update }] },
+    { kind: "answer", eventId: "final-answer", text: "Final answer" },
   ]);
   expect(saved.assessment!.evidenceCatalog).toMatchObject([
     { observationIndex: 0, source: "artifacts", paths: ["evidence.md"] },
     { observationIndex: 1, source: "activity" }, { observationIndex: 2, source: "answer" },
-    { observationIndex: 3, source: "tasks" },
+    { observationIndex: 3, source: "tasks" }, { observationIndex: 4, source: "answer" },
   ]);
 });
 

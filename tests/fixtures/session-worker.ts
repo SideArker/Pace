@@ -12,6 +12,12 @@ try {
   } else if (action === 'update') {
     process.send!('ready'); await wait('go');
     await store.update(identity, latest => { latest.title = 'child title'; });
+  } else if (action === 'append-observation') {
+    const session = (await store.load(project, id))!;
+    session.attempts![0]!.observations.push({ kind: 'artifacts', eventId: 'competing', paths: ['evidence.md'] });
+    process.send!('ready'); await wait('go');
+    await store.saveChanges(session, false);
+    process.send!('saved', () => process.disconnect!());
   } else if (action === 'hold') {
     await store.update(identity, async latest => {
       const probe = (value: unknown) => { if (value === 'probe') process.send!('holding'); };
