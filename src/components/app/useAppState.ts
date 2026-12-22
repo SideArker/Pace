@@ -59,6 +59,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [historyChanging, setHistoryChanging] = useState(false);
@@ -155,7 +156,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     setPickerIndex, pickerSearch, setPickerSearch, lines, setLines,
     status, setStatus, runningIds, setRunningIds, draft, setDraft, history, setHistory,
     outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, mcpOpen,
-    setMcpOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
+    setMcpOpen, agentsOpen, setAgentsOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
     memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen, remoteOpen, setRemoteOpen,
     setTranscriptRevision, lineRevision, lineChangedFrom, showHeader, setShowHeader, selection, setSelection,
     shellMode, setShellMode, shellJobs,

@@ -92,7 +92,9 @@ export function ComposerFrame({
   const approval = shellMode
     ? approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval"
     : approvalLabel ?? (approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval");
-  const fullAccess = approval.toLowerCase().includes("full access");
+  const fullAccess = shellMode
+    ? approvalMode === "full-access"
+    : approvalLabel ? /^Active:.*Full Access/i.test(approval) : approval.toLowerCase().includes("full access");
   const layout = terminalLayout(width);
   const metaPrefix = `${isPlanning ? "◈ PLANNING · " : ""}${mode} · ${contextLabel(session)}`;
   const rightHint = composerStatusHint({

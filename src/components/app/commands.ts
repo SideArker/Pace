@@ -70,7 +70,7 @@ export const commandDescriptions: Record<string, string> = {
   "/plan": "Start/toggle planning, view saved plan (/plan view), or load plan file",
   "/execute": "Execute a conversation artifact ID or plan file in a fresh session",
   "/verify": "Verify plan and propose changes (e.g. /verify [file] [focus prompt])",
-  "/agents": "Check installed agents, versions and native login status",
+  "/agents": "Open the interactive agent installation, readiness and authentication manager",
   "/models": "Choose model and reasoning effort",
   "/mcp": "Manage external MCP servers interactively",
   "/memory": "Set up and manage optional project memory",

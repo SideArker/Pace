@@ -41,7 +41,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   usageProviders?: AgentUsage[];
 }) {
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
-    setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setBenchmarkOpen,
+    setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen, setBenchmarkOpen,
     setApprovalMenu, setApprovalMenuStep, setConfig, latestConfig, setConvoMenu, vexState,
     setQueueMenu, activeSessionId, notify, editingQueueItem, setEditingQueueItem } = state;
   const { add, addFor } = transcript;
@@ -215,7 +215,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (infoCommands.includes(command)) {
-        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setKnownModels, openPlanReader, add });
+        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, add });
         return;
       }
       if (command === "/auto" || command === "/workflow" || command === "/manual") {
@@ -360,7 +360,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         }
         setModelMenu("models");
         setMenuIndex(0);
-        refreshModelCatalog(true);
         return;
       }
       if (command === "/skills") {

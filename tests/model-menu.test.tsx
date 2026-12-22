@@ -4,6 +4,7 @@ import { renderToString } from "ink";
 import { expect, it } from "vitest";
 import { ModelMenu } from "../src/components/ModelMenu.js";
 import { groupModels, modelKey, modelLabel } from "../src/integrations/models.js";
+import { DEFAULT_CONFIG } from "../src/shared/config.js";
 
 it("groups mixed catalogs by integration, keeping same-name models distinct and new agents visible", () => {
   const input = ["agy", "claude", "codex", "agy", "custom"].map((agent, index) => ({ agent, backend: "acp", model: index < 3 ? "same-name" : `model-${index}` }));
@@ -38,6 +39,23 @@ it("renders readable provider/model names in the catalog and settings heading", 
     expect(output).toContain("Codex/Sol 6.2");
     expect(output).not.toContain("/acp/");
   }
+});
+
+it("distinguishes per-agent stale, loading, unavailable and intentionally disabled model state", () => {
+  const key = modelKey({ agent: "codex", backend: "acp", model: "gpt-6.2-sol" });
+  const config = { ...structuredClone(DEFAULT_CONFIG), models: [{ agent: "codex" as const, backend: "acp" as const, model: "gpt-6.2-sol", efforts: ["medium"], enabled: false }] };
+  const output = renderToString(<ModelMenu
+    mode="models"
+    models={[key, modelKey({ agent: "agy", backend: "acp", model: "gemini-4-neon" })]}
+    selectedModel={key}
+    selectedIndex={0}
+    config={config}
+    agentCatalogStatus={{ codex: "stale", agy: "unavailable" }}
+  />);
+  expect(output).toContain("stale results");
+  expect(output).toContain("unavailable");
+  expect(output).toContain("intentionally disabled");
+  expect(output).toContain("not enabled");
 });
 
 it("renders the requested model and effort format in manual routes", () => {

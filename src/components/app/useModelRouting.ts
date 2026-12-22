@@ -52,9 +52,13 @@ export function useModelRouting({
 }: ModelRoutingOptions) {
   const [agentSetups, setAgentSetups] = useState<AgentSetup[]>([]);
   const [availableModels, setAvailableModels] = useState<AvailableModel[]>([]);
+  const [agentCatalogStatus, setAgentCatalogStatus] = useState<Record<"codex" | "agy", "loading" | "ready" | "stale" | "unavailable">>({ codex: "loading", agy: "loading" });
   const [knownModels, setKnownModels] = useState(() => Object.keys(currentVersionManifest().models ?? {}));
-  const [modelCatalogStatus, setModelCatalogStatus] = useState<"loading" | "ready" | "unavailable">("loading");
-  const modelCatalogRequest = useRef(0);
+  const modelCatalogStatus: "loading" | "ready" | "unavailable" = Object.values(agentCatalogStatus).some(status => status === "loading")
+    ? "loading"
+    : Object.values(agentCatalogStatus).every(status => status === "unavailable") ? "unavailable" : "ready";
+  const modelCatalogRequest = useRef<Record<"codex" | "agy", number>>({ codex: 0, agy: 0 });
+  const manifestRequest = useRef(0);
   const [modelMenu, setModelMenu] = useState<
     "models" | "efforts" | "functions" | undefined
   >();
@@ -79,7 +83,7 @@ export function useModelRouting({
     ];
     const byKey = new Map(catalog.map(model => [modelKey(model), model]));
     for (const saved of config?.models ?? []) {
-      if (!isAgentSelectable(saved.agent)) continue;
+      if (!validateCatalogEntry(saved.agent).ok) continue;
       byKey.set(modelKey(saved), { ...byKey.get(modelKey(saved)), ...saved });
     }
     return groupModels([...byKey.values()]);
@@ -123,34 +127,43 @@ export function useModelRouting({
   };
   const saveNativeMode = (id: string) => updateNativeMode(id);
   const clearNativeMode = () => updateNativeMode(undefined);
-  const modelCatalogAbort = useRef<AbortController | undefined>(undefined);
-  const refreshModelCatalog = (forceManifest = false) => {
-    const request = ++modelCatalogRequest.current;
-    modelCatalogAbort.current?.abort();
-    const controller = new AbortController();
-    modelCatalogAbort.current = controller;
-    setModelCatalogStatus("loading");
+  const modelCatalogAbort = useRef<Partial<Record<"codex" | "agy", AbortController>>>({});
+  const publishAgentSetup = (setup: AgentSetup) => {
+    setAgentSetups(previous => [...previous.filter(item => item.agent !== setup.agent), setup]);
+    setAvailableModels(previous => [
+      ...previous.filter(item => item.agent !== setup.agent),
+      ...(isAgentSetupSelectable(setup.agent, setup) ? setup.models : []),
+    ]);
+    setAgentCatalogStatus(previous => ({ ...previous, [setup.agent]: setup.status === "unavailable" ? "unavailable" : "ready" }));
+  };
+  const refreshModelCatalog = (forceManifest = false, targetAgents?: readonly ("codex" | "agy")[]) => {
+    const manifestRequestId = ++manifestRequest.current;
     void refreshVersionManifest(fetch, undefined, forceManifest).then(manifest => {
-      if (request === modelCatalogRequest.current) setKnownModels(Object.keys(manifest.models ?? {}));
+      if (manifestRequestId === manifestRequest.current) setKnownModels(Object.keys(manifest.models ?? {}));
     });
-    void Promise.allSettled([
-      inspectAcp("codex", undefined, undefined, controller.signal),
-      inspectAcp("agy", undefined, undefined, controller.signal),
-    ])
-      .then((results) => {
-        if (request !== modelCatalogRequest.current) return;
-        const [codexAcp, agyAcp] = results;
-        const models = [
-          ...(codexAcp.status === "fulfilled" && isAgentSetupSelectable("codex", codexAcp.value) ? codexAcp.value.models : []),
-          ...(agyAcp.status === "fulfilled" && isAgentSetupSelectable("agy", agyAcp.value) ? agyAcp.value.models : []),
-        ];
-        const agents = (["codex", "agy"] as const).map((agent, index): AgentSetup => {
-          const result = results[index]!;
-          if (result.status === "fulfilled") return result.value;
-          return {
+    const agents = targetAgents ?? ["codex", "agy"];
+    for (const agent of agents) {
+      const request = ++modelCatalogRequest.current[agent];
+      modelCatalogAbort.current[agent]?.abort();
+      const controller = new AbortController();
+      modelCatalogAbort.current[agent] = controller;
+      setAgentCatalogStatus(previous => ({
+        ...previous,
+        [agent]: previous[agent] === "ready" || previous[agent] === "stale" ? "stale" : "loading",
+      }));
+      void inspectAcp(agent, undefined, undefined, controller.signal).then(setup => {
+        if (request !== modelCatalogRequest.current[agent]) return;
+        publishAgentSetup(setup);
+      }).catch(error => {
+        if (request !== modelCatalogRequest.current[agent] || controller.signal.aborted) return;
+        const cached = agentSetups.find(item => item.agent === agent);
+        const hasCachedCatalog = cached && cached.status !== "unavailable";
+        setAgentCatalogStatus(previous => ({ ...previous, [agent]: hasCachedCatalog ? "stale" : "unavailable" }));
+        if (!cached) {
+          const setup: AgentSetup = {
             agent,
             status: "unavailable",
-            detail: String(result.reason),
+            detail: String(error),
             login: agent === "codex" ? "ACP authenticate" : "agy acp --login",
             installed: false,
             compatiblePlatform: validateCatalogEntry(agent).compatiblePlatform,
@@ -159,34 +172,29 @@ export function useModelRouting({
             models: [],
             modes: [],
             capabilities: {
-              resume: { status: "unknown" },
-              images: { status: "unknown" },
-              steering: { status: "unknown" },
-              compaction: { status: "unknown" },
+              resume: { status: "unknown" }, images: { status: "unknown" },
+              steering: { status: "unknown" }, compaction: { status: "unknown" },
             },
             auth: { state: "unknown", accounts: [], methods: [], canCheckStatus: false, canLogout: false },
           };
-        });
-        setAgentSetups(agents);
-        setAvailableModels(models);
-        setModelCatalogStatus(models.length ? "ready" : "unavailable");
-      })
-      .catch(() => { if (request === modelCatalogRequest.current) setModelCatalogStatus("unavailable"); });
+          setAgentSetups(previous => [...previous.filter(item => item.agent !== agent), setup]);
+        }
+      }).finally(() => {
+        if (request === modelCatalogRequest.current[agent] && modelCatalogAbort.current[agent] === controller) {
+          delete modelCatalogAbort.current[agent];
+        }
+      });
+    }
   };
   useEffect(() => {
     refreshModelCatalog();
     return () => {
-      modelCatalogRequest.current++;
-      modelCatalogAbort.current?.abort();
+      manifestRequest.current++;
+      for (const agent of ["codex", "agy"] as const) {
+        modelCatalogRequest.current[agent]++;
+        modelCatalogAbort.current[agent]?.abort();
+      }
     };
-  }, []);
-  useEffect(() => {
-    let active = true;
-    void refreshVersionManifest().then(manifest => {
-      if (!active) return;
-      setKnownModels(Object.keys(manifest.models ?? {}));
-    });
-    return () => { active = false; };
   }, []);
   const saveModels = async (models: Config["models"], confirmation: string) => {
     if (!config) return;
@@ -412,7 +420,7 @@ export function useModelRouting({
   };
 
   return {
-    availableModels, setKnownModels, modelCatalogStatus,
+    availableModels, setKnownModels, modelCatalogStatus, agentCatalogStatus, publishAgentSetup,
     agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, saveNativeMode, clearNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
     setWorkflowOnly, manualWizard, setManualWizard, menuModel, setMenuModel, menuIndex, setMenuIndex,
     menuModels, menuEfforts, refreshModelCatalog, toggleModel, toggleEffort, saveRouting, selectManualRoute,
