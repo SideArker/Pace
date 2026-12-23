@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -17,6 +17,8 @@ function percentile(samples: number[], fraction: number): number {
   return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)]!;
 }
 
+const resize = !process.argv.includes("--no-resize");
+const rawReport = process.argv.find(item => item.startsWith("--raw-report="))?.slice("--raw-report=".length);
 const records = argument("records", 10_000);
 const blockRows = argument("block-rows", 10_000);
 const durationSeconds = argument("duration-seconds", 30);
@@ -42,7 +44,7 @@ const fixture = resolve(process.cwd(), "tests/fixtures/transcript-viewport-pty.t
 const python = String.raw`
 import fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, termios, time
 
-node, fixture, home, rows, cols, records, block_rows, duration, sample_count, stream_ms, mode, shape, conversations, node_version, platform, arch = sys.argv[1:]
+node, fixture, home, rows, cols, records, block_rows, duration, sample_count, stream_ms, mode, shape, conversations, node_version, platform, arch, resize_enabled = sys.argv[1:]
 rows, cols, records, block_rows = map(int, (rows, cols, records, block_rows))
 conversations = int(conversations)
 duration, sample_count, stream_ms = float(duration), int(sample_count), int(stream_ms)
@@ -104,9 +106,9 @@ if ready_text not in visible():
 started = time.monotonic()
 latency = {"initial": [], "resized": []}
 resized = False
-resize_rows, resize_cols = max(12, rows - 6), max(60, cols - 12)
+resize_rows, resize_cols = (max(12, rows - 6), max(60, cols - 12)) if resize_enabled == "true" else (rows, cols)
 for sample in range(sample_count):
-    if not resized and sample >= sample_count // 2:
+    if resize_enabled == "true" and not resized and sample >= sample_count // 2:
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", resize_rows, resize_cols, 0, 0))
         os.kill(proc.pid, signal.SIGWINCH)
         resized = True
@@ -141,7 +143,7 @@ summary = {name: {"samples": len(values), "p50Ms": round(sorted(values)[(len(val
                   "p95Ms": round(sorted(values)[max(0, __import__('math').ceil(len(values)*0.95)-1)], 3) if values else 0,
                   "maxMs": round(max(values), 3) if values else 0} for name, values in latency.items()}
 print(json.dumps({"exitCode": proc.returncode, "runtime": {"node": node_version, "platform": platform, "arch": arch},
-                  "latency": summary, "fixtureResult": json.loads(result.group(1)) if result else None,
+                  "latency": summary, "inputLatencySamplesMs": latency, "fixtureResult": json.loads(result.group(1)) if result else None,
                   "geometry": {"initial": [rows, cols], "resized": [resize_rows, resize_cols]},
                   "workload": {"historyPairs": 0 if mode == "picker" else records,
                                "individualBlockRows": 0 if mode == "picker" else block_rows,
@@ -170,10 +172,12 @@ try {
     process.version,
     process.platform,
     process.arch,
+    String(resize),
   ], { encoding: "utf8", timeout: (durationSeconds + 180) * 1_000, maxBuffer: 8 * 1024 * 1024 });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr || result.stdout || `perf-tui exited ${result.status}`);
   const report: Record<string, unknown> = JSON.parse(result.stdout);
+  if (rawReport) await writeFile(resolve(rawReport), JSON.stringify(report, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   const fixtureSummary = report.fixtureResult as Record<string, unknown> | null;
   const diagnostics = fixtureSummary?.diagnostics;
   if (fixtureSummary && Array.isArray(diagnostics) && diagnostics.length > 120) {
