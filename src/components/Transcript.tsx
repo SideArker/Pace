@@ -5,7 +5,7 @@ import { useTheme } from "../shared/colors.js";
 import { ThemedRule } from "./ThemedRule.js";
 import { Box, Text } from "ink";
 import { stripVTControlCharacters } from "node:util";
-import { MarkdownText, trimBlankLines } from "./TranscriptMarkdown.js";
+import { MarkdownText, markdownRows, trimBlankLines } from "./TranscriptMarkdown.js";
 import { countWrappedDisplayText, wrapDisplayText, wrapDisplayTextWindow } from "./display-wrap.js";
 import { parseDiffRows } from "./diff-rows.js";
 import {
@@ -429,25 +429,18 @@ const EntryRow = memo(function EntryRow({
       ? formatAcpContentSummary(line)
       : line.text;
     const label = line.role === "you" ? "❯ You" : line.role === "codex" ? "◆ Pace"
-      : line.role === "side" ? "◇ Btw" : line.role === "error" ? "✖ Pace:" : "◆ System";
+      : line.role === "side" ? "◇ Btw " : line.role === "error" ? "✖ Pace:" : "◆ System";
     const labelWidth = line.role === "you" ? 6 : line.role === "codex" || line.role === "side" ? 7
       : line.role === "error" ? 8 : 9;
     const contentWidth = Math.max(1, width - labelWidth);
-    const rows = wrapDisplayTextWindow(
-      sanitizeDetailText(trimBlankLines(source)),
-      contentWidth,
-      contentOffset,
-      contentRows,
-      line,
-    );
     const color = line.role === "error" ? theme.error : line.role === "system" ? theme.muted
       : line.role === "you" ? theme.primary : line.role === "codex" ? theme.secondary : line.role === "side" ? theme.accent : undefined;
     const showLabel = contentOffset === 0 && ["you", "codex", "side", "error", "system"].includes(line.role);
     return (
-      <Box gap={showLabel ? 1 : 0} marginTop={leadingRows} width={width}>
+      <Box gap={showLabel ? 1 : 0} marginTop={leadingRows} paddingLeft={showLabel ? 0 : labelWidth} width={width}>
         {showLabel ? <Box flexShrink={0}><Text color={color} bold>{label}</Text></Box> : null}
         <Box flexGrow={1} flexShrink={1}>
-          <MarkdownText source={rows.join("\n") || " "} color={line.role === "side" || line.role === "error" ? color : undefined} width={contentWidth} />
+          {line.role === "system" ? <Text color={theme.muted}>{wrapDisplayTextWindow(sanitizeDetailText(trimBlankLines(source)), contentWidth, contentOffset, contentRows, line).join("\n")}</Text> : <MarkdownText owner={line} source={sanitizeDetailText(source)} rowWindow={{ offset: contentOffset, rows: contentRows }} color={line.role === "side" ? theme.muted : line.role === "error" ? color : undefined} width={contentWidth} />}
         </Box>
       </Box>
     );
@@ -467,14 +460,14 @@ const EntryRow = memo(function EntryRow({
         : line.role === "handoff" ? handoffSummary(line.text) : normalized.split("\n", 1)[0] ?? "";
       const bodyWidth = Math.max(1, width - 2);
       const safeBody = sanitizeDetailText(body);
-      const bodyTotal = countWrappedDisplayText(safeBody, bodyWidth, line);
+      const bodyTotal = line.role === "plan" ? markdownRows(safeBody, bodyWidth, line).length : countWrappedDisplayText(safeBody, bodyWidth, line);
       const fold = line.role === "plan" ? !!planLines && planLines.length > 9 : !expanded;
       const foldOffset = 1 + bodyTotal;
       const headerVisible = contentOffset === 0;
       const bodyOffset = Math.max(0, contentOffset - 1);
       const bodyRowsAvailable = Math.max(0, contentRows - (headerVisible ? 1 : 0));
       const bodyRows = Math.min(Math.max(0, bodyTotal - bodyOffset), bodyRowsAvailable);
-      const visibleBody = wrapDisplayTextWindow(safeBody, bodyWidth, bodyOffset, bodyRows, line);
+      const visibleBody = line.role === "plan" ? [] : wrapDisplayTextWindow(safeBody, bodyWidth, bodyOffset, bodyRows, line);
       const foldVisible = fold && foldOffset >= contentOffset && foldOffset < contentOffset + contentRows;
       return (
         <Box
@@ -494,7 +487,7 @@ const EntryRow = memo(function EntryRow({
               {expanded ? "▾" : "▸"} {line.role === "plan" ? "Execution plan" : line.role === "handoff" ? "Scout handoff · full report sent to completion" : "Local debug trace"} · Ctrl+O {expanded ? "collapse" : "expand"}
             </Text>
           ) : null}
-          {visibleBody.length ? <MarkdownText source={visibleBody.join("\n")} width={bodyWidth} /> : null}
+          {bodyRows > 0 ? line.role === "plan" ? <MarkdownText owner={line} source={safeBody} rowWindow={{ offset: bodyOffset, rows: bodyRows }} width={bodyWidth} /> : <Text color={theme.muted}>{visibleBody.join("\n")}</Text> : null}
           {foldVisible ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
         </Box>
       );
@@ -568,7 +561,7 @@ const EntryRow = memo(function EntryRow({
             const planLines = normalized.split("\n", 10);
             return (
               <>
-                <MarkdownText source={expanded ? normalized : planLines.slice(0, 9).join("\n")} width={Math.max(1, width - 2)} />
+                <MarkdownText owner={line} source={expanded ? normalized : planLines.slice(0, 9).join("\n")} width={Math.max(1, width - 2)} />
                 {!expanded && planLines.length > 9 ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
               </>
             );
@@ -591,7 +584,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText source={displaySource} color={undefined} width={Math.max(1, width - 6)} />
+            <MarkdownText owner={line} source={displaySource} color={undefined} width={Math.max(1, width - 6)} />
           </Box>
         </Box>
       ) : line.role === "verify-actions" ? (
@@ -608,7 +601,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText source={displaySource} width={Math.max(1, width - 7)} />
+            <MarkdownText owner={line} source={displaySource} width={Math.max(1, width - 7)} />
           </Box>
         </Box>
       ) : line.role === "side" ? (
@@ -619,7 +612,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText source={displaySource} color={theme.muted} width={Math.max(1, width - 7)} />
+            <MarkdownText owner={line} source={displaySource} color={theme.muted} width={Math.max(1, width - 7)} />
           </Box>
         </Box>
       ) : line.role === "divider" ? (
@@ -667,7 +660,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText source={line.text} color={theme.error} width={Math.max(1, width - 8)} />
+            <MarkdownText owner={line} source={line.text} color={theme.error} width={Math.max(1, width - 8)} />
           </Box>
         </Box>
       ) : line.role === "question" || (line.role === "info" && line.text.includes("\nYou:")) ? (

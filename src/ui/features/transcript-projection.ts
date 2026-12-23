@@ -3,7 +3,7 @@ import type { NoticeDurability, SystemNoticeIntent } from "../../shared/types.js
 import { acpContentText } from "../../integrations/acp-content.js";
 import { countWrappedDisplayText } from "../../components/display-wrap.js";
 import { summarizeCommand, truncateCommandPreview } from "../../components/shell-runner.js";
-import { trimBlankLines } from "../../components/TranscriptMarkdown.js";
+import { markdownRows, trimBlankLines } from "../../components/TranscriptMarkdown.js";
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
 
 export const MAX_VISIBLE_COMPLETED_ACTIONS = 5;
@@ -625,12 +625,12 @@ export function measureTranscriptBlock(
           ? handoffSummaryText(line.text)
           : trimBlankLines(line.text).split("\n", 1)[0] ?? "";
     const foldHint = line.role === "plan" ? (preview?.hasMore ? 1 : 0) : !expanded ? 1 : 0;
-    return space + 1 + wrapCount(body, Math.max(1, width - 2), line) + foldHint;
+    return space + 1 + (line.role === "plan" ? markdownRows(sanitizeForMeasure(body), Math.max(1, width - 2), line).length : wrapCount(body, Math.max(1, width - 2), line)) + foldHint;
   }
   if (line.role === "you" || line.role === "codex" || line.role === "side") {
     const labelWidth = line.role === "you" ? 6 : 7;
     const text = formatAcpContentSummary(line);
-    return space + wrapCount(text, Math.max(1, width - labelWidth), line);
+    return space + markdownRows(sanitizeForMeasure(text), Math.max(1, width - labelWidth), line).length;
   }
   if (line.role === "question" || (line.role === "info" && line.text.includes("\nYou:"))) {
     const idx = line.text.indexOf("\nYou:");
@@ -639,7 +639,7 @@ export function measureTranscriptBlock(
     return space + wrapCount(question, Math.max(1, width - 17), line) + (answer ? wrapCount(answer, Math.max(1, width - 9), line) : 0);
   }
   if (line.role === "system") return space + wrapCount(line.text, Math.max(1, width - 9), line);
-  if (line.role === "error") return space + wrapCount(line.text, Math.max(1, width - 8), line);
+  if (line.role === "error") return space + markdownRows(sanitizeForMeasure(line.text), Math.max(1, width - 8), line).length;
   if (line.role === "artifact") return space + 1;
   if (line.role === "verify-actions") return space + wrapCount(line.text, Math.max(10, width - 16), line);
   if (line.role === "meta") {
