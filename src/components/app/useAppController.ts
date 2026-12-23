@@ -11,6 +11,7 @@ import { measureApprovalDialogHeight } from "../ApprovalPanel.js";
 import { measureApprovalModeMenuRows } from "../ConversationMenus.js";
 import { availableDockPanels } from "../BottomPanel.js";
 import { measureCommandMenuLayout } from "../CommandMenu.js";
+import { composerInputWidth, visibleInputRows } from "../composer-display.js";
 import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { resolveWorkingStatusView } from "../WorkingStatus.js";
@@ -199,9 +200,6 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
       (memoryStatus.enabled ? 1 : 0) +
       (editingQueueActive ? 1 : 0);
   const extraWorkingRows = (state.busy && state.session && state.liveUsage[state.session.id] ? 1 : 0) + (state.busy && workingTip ? 1 : 0);
-  const wrappedDraftRows = Math.max(1, state.draft.split("\n").reduce((rows, line) => rows + Math.max(1, Math.ceil((line.length + 3) / Math.max(12, chatWidth - 2))), 0));
-  const maxComposerRows = Math.max(1, Math.min(6, terminalRows - composerChromeRows - extraWorkingRows - (compact ? 3 : 5)));
-  const draftExtraRows = blocksComposer ? 0 : Math.max(0, Math.min(maxComposerRows, wrappedDraftRows) - 1);
   const hasLiveStatus = !blocksComposer && !compactPicker && (
     state.busy ||
     state.runningIds.length > 0 ||
@@ -241,6 +239,18 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     (keyboard.cancelArmed ? 1 : 0) +
     (state.session?.deferredTurn && !state.busy ? 1 : 0);
   const totalNoticeRows = effectiveLiveNotice ? 1 : 0;
+  const wrappedDraftRows = Math.max(
+    1,
+    visibleInputRows(state.draft, state.draft.length, composerInputWidth(chatWidth, state.shellMode), Number.MAX_SAFE_INTEGER).length,
+  );
+  const maxComposerRows = Math.max(
+    1,
+    Math.min(
+      10,
+      terminalRows - composerChromeRows - minStatusRows - extraWorkingRows - nonApprovalBannerRows - totalNoticeRows - (compact ? 3 : 5),
+    ),
+  );
+  const draftExtraRows = blocksComposer ? 0 : Math.max(0, Math.min(maxComposerRows, wrappedDraftRows) - 1);
   const preliminaryBodyHeight = isFullscreen
     ? Math.max(4, Math.min(terminalRows, Math.max(9, terminalRows - 1)) - (terminalRows >= 14 ? 2 : 1))
     : Math.max(4, terminalRows - 1);

@@ -10,7 +10,7 @@ import {
   type PastedBlock,
 } from "./composer-editing.js";
 import {
-  commandRanges, inputColumns, markdownDraftRanges, paceGradient, visibleInputRows,
+  commandRanges, composerInputWidth, inputColumns, markdownDraftRanges, paceGradient, visibleInputRows,
 } from "./composer-display.js";
 
 export {
@@ -20,7 +20,7 @@ export {
   type PastedBlock,
 } from "./composer-editing.js";
 export {
-  commandRanges, commandToken, inputColumns, markdownDraftRanges, paceGradient, visibleInputRows,
+  commandRanges, commandToken, composerInputWidth, inputColumns, markdownDraftRanges, paceGradient, visibleInputRows,
 } from "./composer-display.js";
 
 type Props = {
@@ -233,7 +233,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
   const prefix = completionStart === undefined ? "" : value.slice(completionStart);
   const hasGhost = !!(completion && prefix && completion.startsWith(prefix) && cursor === value.length);
   const ghostText = hasGhost ? completion.slice(prefix.length) : "";
-  const inputWidth = Math.max(1, terminalWidth - (shellMode ? 10 : 3) - 1);
+  const inputWidth = composerInputWidth(terminalWidth, shellMode);
   const visibleRows = visibleInputRows(display.value, display.cursor, inputWidth, maxRows);
   const sliceStart = visibleRows[0]?.start ?? 0;
   const sliceEnd = visibleRows.at(-1)?.end ?? display.value.length;

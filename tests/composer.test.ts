@@ -3,7 +3,7 @@ import { PassThrough, Writable } from "node:stream";
 import { createRequire } from "node:module";
 import { render, renderToString, Text } from "ink";
 import { expect, it, vi } from "vitest";
-import { Composer, commandRanges, commandToken, deleteDraftRange, deleteWordBackward, deleteWordForward, displayPastedBlocks, inputColumns, insertDraftText, insertPastedBlock, isAltBackspaceKey, isAltDeleteKey, isNewlineKey, isSteerShortcut, markdownDraftRanges, paceGradient, skipPastedBlock, verticalCursor, visibleInputRows } from "../src/components/Composer.js";
+import { Composer, commandRanges, commandToken, composerInputWidth, deleteDraftRange, deleteWordBackward, deleteWordForward, displayPastedBlocks, inputColumns, insertDraftText, insertPastedBlock, isAltBackspaceKey, isAltDeleteKey, isNewlineKey, isSteerShortcut, markdownDraftRanges, paceGradient, skipPastedBlock, verticalCursor, visibleInputRows } from "../src/components/Composer.js";
 import { ComposerFrame } from "../src/components/ComposerFrame.js";
 import { newSession } from "../src/core/sessions.js";
 import { commands, isRegisteredCommand, normalizeNewCommand } from "../src/components/App.js";
@@ -584,4 +584,103 @@ it("always shows current permission mode including Full Access in compact short-
   );
   expect(compactFull).toContain("Full Access");
   expect(compactFull).toContain("Editing queued #1 in place");
+});
+
+it("computes composer input width for normal and shell modes and wraps wide chars accurately", () => {
+  expect(composerInputWidth(40, false)).toBe(36);
+  expect(composerInputWidth(40, true)).toBe(29);
+  expect(composerInputWidth(4, true)).toBe(1);
+  // 5 double-width CJK characters = 10 columns -> wraps across 2 rows at width 6.
+  expect(visibleInputRows("漢字漢字漢", 5, 6, 10)).toHaveLength(2);
+  // 10-line draft renders all 10 lines when maxRows is 10.
+  const tenLines = Array.from({ length: 10 }, (_, index) => `row-${index + 1}`).join("\n");
+  const rendered = renderToString(React.createElement(Composer, {
+    value: tenLines,
+    onChange: () => {},
+    onSubmit: () => {},
+    history: [],
+    disabled: false,
+    shellMode: false,
+    width: 60,
+    maxRows: 10,
+    placeholder: "Ask Pace",
+    onComplete: () => {},
+  }), { columns: 60 });
+  const lines = rendered.split("\n");
+  expect(lines).toHaveLength(10);
+  expect(rendered).toContain("row-1");
+  expect(rendered).toContain("row-10");
+});
+
+it("expands the App prompt bar upwards up to 10 lines before scrolling", async () => {
+  const { stripVTControlCharacters } = await import("node:util");
+  const { PaceStore } = await import("../src/core/sessions.js");
+  const { DEFAULT_CONFIG } = await import("../src/shared/config.js");
+  const { VexRouter } = await import("../src/core/vex/client.js");
+  const pricing = await import("../src/core/routing/pricing.js");
+  const models = await import("../src/integrations/models.js");
+  const usage = await import("../src/integrations/usage.js");
+  const npmVersion = await import("../src/core/npm-version.js");
+  const skills = await import("../src/core/system/skills.js");
+  const memoryConfig = await import("../src/core/memory/config.js");
+  const globalMemory = await import("../src/core/memory/global.js");
+  const { default: App } = await import("../src/components/App.js");
+
+  vi.spyOn(memoryConfig, "loadMemory").mockResolvedValue({ state: "unconfigured" });
+  vi.spyOn(globalMemory, "loadGlobalMemory").mockResolvedValue({});
+  vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({ ...structuredClone(DEFAULT_CONFIG), colorScheme: "default", skillFolder: null });
+  vi.spyOn(PaceStore.prototype, "saveConfig").mockResolvedValue();
+  vi.spyOn(PaceStore.prototype, "listProjects").mockResolvedValue([]);
+  vi.spyOn(PaceStore.prototype, "saveChanges").mockResolvedValue();
+  vi.spyOn(VexRouter.prototype, "start").mockResolvedValue();
+  vi.spyOn(VexRouter.prototype, "close").mockResolvedValue();
+  vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
+  vi.spyOn(models, "readAvailableModels").mockResolvedValue([]);
+  vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({ agent, status: "ready", detail: "", login: `${agent} login`, models: [], modes: [], capabilities: {} }));
+  vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([]);
+  vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
+  vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
+
+  class Terminal extends Writable {
+    isTTY = true;
+    columns = 100;
+    rows = 30;
+    writes: string[] = [];
+    override _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void) {
+      this.writes.push(chunk.toString());
+      done();
+    }
+  }
+  const stdout = new Terminal();
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  const instance = render(React.createElement(App, { onClear: () => {} }), {
+    stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000,
+  });
+  try {
+    await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+    for (let i = 1; i <= 10; i++) {
+      stdin.write(`draftline-${String(i).padStart(2, "0")}`);
+      if (i < 10) stdin.write("\x0a");
+      await instance.waitUntilRenderFlush();
+    }
+    await vi.waitFor(() => {
+      const plain = stripVTControlCharacters(stdout.writes.join(""));
+      expect(plain).toContain("draftline-01");
+      expect(plain).toContain("draftline-10");
+    });
+    const beforeOverflow = stdout.writes.length;
+    stdin.write("\x0a");
+    await instance.waitUntilRenderFlush();
+    stdin.write("draftline-11");
+    await instance.waitUntilRenderFlush();
+    await vi.waitFor(() => {
+      const latest = stripVTControlCharacters(stdout.writes.slice(beforeOverflow).join(""));
+      expect(latest).toContain("draftline-11");
+      expect(latest).toContain("draftline-02");
+      expect(latest).not.toContain("draftline-01");
+    });
+  } finally {
+    instance.unmount();
+    vi.restoreAllMocks();
+  }
 });
