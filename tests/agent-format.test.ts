@@ -98,6 +98,7 @@ it("round-trips every role, settings and explicit delegation through stale warm 
   session.planArtifact = "/external/plan.pace-plan.md";
   await store.save(session);
   const cachePath = join(store.sessionDir(root), "metadata", `${session.id}.json`);
+  await vi.waitFor(async () => expect(JSON.parse(await readFile(cachePath, "utf8")).version).toBe(3));
   const cache = JSON.parse(await readFile(cachePath, "utf8"));
   // Source fingerprint is still valid, but v1 cache has lost identities.
   cache.version = 1; cache.record.route = { model: "wrong" };
@@ -105,7 +106,7 @@ it("round-trips every role, settings and explicit delegation through stale warm 
   const metadata = (await new PaceStore(root).listSummaries(root))[0]!;
   for (const key of ["route", "planRoute", "manualWorkflow", "agentSessions"] as const) expect(metadata[key]).toEqual(session[key]);
   expect(metadata.verifier?.route).toEqual(b);
-  expect(JSON.parse(await readFile(cachePath, "utf8")).version).toBe(3);
+  await vi.waitFor(async () => expect(JSON.parse(await readFile(cachePath, "utf8")).version).toBe(3));
   store.releaseSession(session);
   expect(await new PaceStore(root).load(root, session.id)).toEqual(session);
   await expect(store.update(session, latest => Object.assign(latest, metadata))).rejects.toThrow("metadata");

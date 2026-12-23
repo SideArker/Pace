@@ -57,10 +57,16 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       );
       sessionRecords.current.set(target.id, target);
       thisPaceIds.current.add(target.id);
-      // Opening counts as activity for both live and persisted conversation order.
-      await store.saveChanges(target);
       // Keep input ownership bound to the conversation whose approval is still displayed
       // until the replacement session and its pending request are published together.
+      void store.update(target, () => {}, false).then(saved => {
+        if (saved.updatedAt > target.updatedAt) {
+          target.updatedAt = saved.updatedAt;
+          rememberSession(target);
+        }
+      }).catch(() => {});
+      // Let pending-request handlers settle before publishing the replacement session.
+      await Promise.resolve();
       activeSessionId.current = target.id;
       onClear();
       setSession(target);

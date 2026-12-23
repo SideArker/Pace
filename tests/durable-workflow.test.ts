@@ -531,6 +531,28 @@ it("validates only the verifier route when continuing plan verification", async 
   expect(checks.mock.calls.map(([agent]) => agent)).toEqual(["codex", "codex"]);
 });
 
+it("recovers a legacy scout_plan_execute handoff without validating its stale scout route", async () => {
+  const env = await setup();
+  const scout = { agent: "agy", backend: "acp", model: "old-scout" };
+  env.session.routingMode = "manual";
+  env.session.manualWorkflow = { shape: "scout_plan_execute", routes: {
+    scout, plan: config.defaultRoute, final: config.defaultRoute,
+  } };
+  const manual = { ...config, routingMode: "manual" as const };
+  await env.orchestrator.turn("Work", env.session, manual, () => {});
+  const restarted = (await new PaceStore(env.store.baseDir).load(env.root, env.session.id))!;
+  delete restarted.activeTask!.workflow!.scoutHandoff;
+  await env.store.saveChanges(restarted, false);
+
+  const checks = vi.fn(async (agent: string) => ({ compatible: agent !== "agy", reason: "Scout offline" }));
+  env.runner.checkCompatibility = checks;
+  await env.orchestrator.turn("Continue", restarted,
+    { ...manual, models: [...manual.models, { ...scout, efforts: [], enabled: false }] }, () => {});
+
+  expect(env.calls.map(call => call[6])).toEqual(["side", "planning", "planning"]);
+  expect(checks.mock.calls.map(([agent]) => agent)).toEqual(["codex"]);
+});
+
 it("keeps explicit manual workflow routes ahead of a stale persisted task route", async () => {
   const env = await setup();
   env.session.routingMode = "manual";

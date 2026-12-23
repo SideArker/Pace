@@ -143,7 +143,7 @@ export class PaceStore {
         const persisted = parseSession(publicSnapshot(candidate, JSON.parse(JSON.stringify(candidate))), normalizeProject(candidate.projectPath));
         if (!persisted) throw new Error("Cannot import invalid Pace conversation history");
         await atomicJson(this.key(persisted), persisted);
-        await this.cacheMetadata(persisted).catch(() => {});
+        void this.cacheMetadata(persisted).catch(() => {});
         this.track(persisted);
         return true;
       } catch (error) {
@@ -254,7 +254,7 @@ export class PaceStore {
     const raw = JSON.parse(await readFile(path, "utf8"));
     const full = isRecord(raw) && typeof raw.projectPath === "string" ? parseSession(raw, normalizeProject(raw.projectPath)) : undefined;
     const metadata = full ? parse(full) : undefined;
-    if (metadata) await atomicJson(cache, { version: 3, source, record: metadata }).catch(() => {});
+    if (metadata) void atomicJson(cache, { version: 3, source, record: metadata }).catch(() => {});
     return metadata;
   }
   private async cacheMetadata(session: Session): Promise<void> {
@@ -535,7 +535,7 @@ export class PaceStore {
     if (!persisted) throw new Error("Cannot save invalid Pace session");
     await atomicJson(this.key(persisted), persisted);
     // This derived cache may fail without invalidating the durable conversation.
-    await this.cacheMetadata(persisted).catch(() => {});
+    void this.cacheMetadata(persisted).catch(() => {});
     this.track(persisted);
     if (typeof activate === "function" ? activate() : activate) await this.activate(persisted);
     return persisted;

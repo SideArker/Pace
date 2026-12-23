@@ -185,11 +185,11 @@ it("reorders conversations when opened and persists that recency for saved lists
   const useAppState = appState.useAppState, useConversations = conversations.useConversations;
   vi.spyOn(appState, "useAppState").mockImplementation(() => { state = useAppState(); return state; });
   vi.spyOn(conversations, "useConversations").mockImplementation(state => { model = useConversations(state); return model; });
-  const load = PaceStore.prototype.load, saveChanges = PaceStore.prototype.saveChanges, activate = PaceStore.prototype.activate;
+  const load = PaceStore.prototype.load, update = PaceStore.prototype.update, activate = PaceStore.prototype.activate;
   const ui = await mount(undefined, saved);
   vi.spyOn(PaceStore.prototype, "load").mockImplementation((path, id) => load.call(isolated, path, id));
+  vi.spyOn(PaceStore.prototype, "update").mockImplementation((identity, mutate, shouldActivate) => update.call(isolated, identity, mutate, shouldActivate));
   vi.spyOn(PaceStore.prototype, "activate").mockImplementation(session => activate.call(isolated, session));
-  ui.save.mockImplementation((session, active) => saveChanges.call(isolated, session, active));
   try {
     expect(model.pickerChoices.filter(choice => choice.section === "saved").map(choice => choice.id))
       .toEqual([saved[1]!.id, saved[0]!.id]);
@@ -200,14 +200,40 @@ it("reorders conversations when opened and persists that recency for saved lists
       await ui.instance.waitUntilRenderFlush();
       ui.stdin.write("\r"); await ui.instance.waitUntilRenderFlush();
       await vi.waitFor(() => { expect(state.session?.id).toBe(target.id); expect(state.switchingSession.current).toBe(false); });
-      expect(model.pickerChoices[0]!.id).toBe(target.id);
-      expect(state.session!.updatedAt >= openedAfter).toBe(true);
+      await vi.waitFor(() => {
+        expect(model.pickerChoices[0]!.id).toBe(target.id);
+        expect(state.session!.updatedAt >= openedAfter).toBe(true);
+      });
+      await vi.waitFor(async () => {
+        const summaries = await new PaceStore(root).listSummaries(runtime.project);
+        expect(summaries[0]!.id).toBe(target.id);
+      });
       const summaries = await new PaceStore(root).listSummaries(runtime.project);
-      expect(summaries[0]!.id).toBe(target.id);
-      expect(summaries[0]!.updatedAt).toBe(state.session!.updatedAt);
+      expect(summaries[0]!.updatedAt).toBe((await load.call(isolated, runtime.project, target.id))!.updatedAt);
       expect((await load.call(isolated, runtime.project, target.id))!.turns).toEqual(target.turns);
     }
   } finally { ui.instance.unmount(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }); }
+});
+
+it("keeps conversation navigation available when its optional recency write fails", async () => {
+  let state!: appState.AppState;
+  let activateSession!: ReturnType<typeof sessionActions.useSessionActions>["activateSession"];
+  const useAppState = appState.useAppState, useSessionActions = sessionActions.useSessionActions;
+  vi.spyOn(appState, "useAppState").mockImplementation(() => { state = useAppState(); return state; });
+  vi.spyOn(sessionActions, "useSessionActions").mockImplementation(args => {
+    const actions = useSessionActions(args);
+    activateSession = actions.activateSession;
+    return actions;
+  });
+  const saved = { ...newSession("/fixture/project", "manual"), title: "Saved conversation" };
+  vi.spyOn(PaceStore.prototype, "load").mockImplementation(async (_project, id) => id === saved.id ? saved : undefined);
+  const update = vi.spyOn(PaceStore.prototype, "update").mockRejectedValue(new Error("recency write unavailable"));
+  const ui = await mount(undefined, [saved]);
+  try {
+    await activateSession(saved);
+    await vi.waitFor(() => expect(state.session?.id).toBe(saved.id));
+    await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
+  } finally { ui.instance.unmount(); }
 });
 
 it("opens an older saved conversation and sends new work through the normal composer", async () => {
@@ -1102,7 +1128,7 @@ it('retains pending question drafts and confirmations across conversation switch
   expect(answers.second).toBeUndefined();
 });
 
-it("keeps approval input bound to the displayed conversation while a switch save is pending", async () => {
+it("rebinds approval input to the displayed conversation while optional recency is pending", async () => {
   let state!: appState.AppState;
   const useAppState = appState.useAppState;
   vi.spyOn(appState, "useAppState").mockImplementation(() => { state = useAppState(); return state; });
@@ -1122,6 +1148,10 @@ it("keeps approval input bound to the displayed conversation while a switch save
   const enteredSave = new Promise<void>(resolve => { entered = resolve; });
   const answers = new Map<string, unknown>();
   const settle = new Map<string, () => void>();
+  vi.spyOn(PaceStore.prototype, "update").mockImplementation(async identity => {
+    if (identity.id === gateSessionId) { entered(); await gate; }
+    throw new Error("recency write unavailable");
+  });
   vi.spyOn(Orchestrator.prototype, "turn").mockImplementation(async (prompt, session, _config, progress) =>
     new Promise(resolve => {
       const finish = () => resolve({ session, result: `Approved ${prompt}`, route: session.route, note: "Mock", durationMs: 1, stages: [], routing: [], artifacts: [] });
@@ -1132,9 +1162,6 @@ it("keeps approval input bound to the displayed conversation while a switch save
       } });
     }));
   const ui = await mount(undefined, [saved]);
-  ui.save.mockImplementation(async session => {
-    if (session.id === gateSessionId) { entered(); await gate; }
-  });
   try {
     await ui.submit("First pending prompt");
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("COMMAND:First pending prompt"));
@@ -1151,12 +1178,13 @@ it("keeps approval input bound to the displayed conversation while a switch save
     gateSessionId = saved.id;
     const switching = activateSession(saved);
     await enteredSave;
-    expect(state.activeSessionId.current).toBe(firstId);
-    ui.stdin.write("y"); await ui.instance.waitUntilRenderFlush();
-    expect(answers.get("First pending prompt")).toBe("accept");
-    expect(answers.has("Second pending prompt")).toBe(false);
-    release();
     await switching;
+    expect(state.activeSessionId.current).toBe(saved.id);
+    expect(ui.stdout.writes.join(" ")).toContain("COMMAND:Second pending prompt");
+    ui.stdin.write("y"); await ui.instance.waitUntilRenderFlush();
+    expect(answers.get("Second pending prompt")).toBe("accept");
+    expect(answers.has("First pending prompt")).toBe(false);
+    release();
   } finally {
     release?.();
     for (const finish of settle.values()) finish();
