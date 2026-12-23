@@ -337,7 +337,7 @@ export function AppView({ model }: { model: AppController }) {
     ) : foreground === "resume" || (foreground === "picker" && dockPanel === "conversations" && !dockShowsConversationPicker) ? <Box flexDirection="column">
       <ConversationPicker choices={foreground === "resume" ? model.resumeChoices.map(item => ({ state: "done" as const, id: item.id, projectPath: item.projectPath, title: item.title, prompt: item.turns[0]?.prompt ?? "", updatedAt: item.updatedAt })) : pickerChoices}
         activeId={activeSessionId.current} selectedIndex={foreground === "resume" ? menuIndex : pickerIndex} focused width={chatWidth}
-        compact={compactPicker} maxItems={compactPicker ? 1 : Math.max(1, Math.min(8, foreground === "resume" ? terminalRows - 8 : Math.floor((terminalRows - 12) / 3)))} missingProjectPaths={missingProjectPaths} searchQuery={foreground === "picker" ? pickerSearch : undefined} />
+        compact={compactPicker} maxItems={compactPicker ? 1 : Math.max(1, foreground === "resume" ? terminalRows - 8 : Math.floor((terminalRows - 12) / 3))} missingProjectPaths={missingProjectPaths} searchQuery={foreground === "picker" ? pickerSearch : undefined} />
       {compact || compactPicker ? <Text dimColor>Enter switch · Esc back</Text> : null}
     </Box> : null}
   </>;

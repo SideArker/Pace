@@ -97,7 +97,6 @@ export function useAppInput(options: {
   liveStatusExpanded?: boolean;
   liveStatusFocused?: boolean;
   isLiveStatusVisible?: () => boolean;
-  onToggleLiveStatus?: () => void;
   onCloseLiveStatus?: () => void;
   onBlurLiveStatus?: () => void;
   onNavigateLiveStatus?: (delta: -1 | 1) => void;
@@ -228,11 +227,6 @@ export function useAppInput(options: {
     if (matchesKeybinding("transcript.inlineDetails", input, key)) {
       consumePanelInput(options.inputConsumed);
       options.onOpenInlineDetails?.();
-      return true;
-    }
-    if (matchesKeybinding("status.toggleDetails", input, key)) {
-      consumePanelInput(options.inputConsumed);
-      options.onToggleLiveStatus?.();
       return true;
     }
     if (matchesKeybinding("status.stopShell", input, key)) {

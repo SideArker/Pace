@@ -111,7 +111,20 @@ it("keeps Conversations visible by default with 1 conversation and preserves cha
   ui.stdin.write("/");
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("◈ Commands"));
   const withMenu = stripVTControlCharacters(ui.stdout.writes.join(""));
-  expect(withMenu).toContain("/plan");
+  expect(withMenu).toContain("/agents");
+  expect(withMenu).toContain("1–8 of 34");
+  ui.stdin.write("\x1b[B".repeat(19));
+  await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("▶ /models"));
+  ui.stdin.write("\t"); // Tab completes the same selected match.
+  await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("❯ /models"));
+  ui.stdin.write("\x03"); // clear the composer and verify Enter's completion path too
+  await ui.instance.waitUntilRenderFlush();
+  ui.stdin.write("/");
+  await ui.instance.waitUntilRenderFlush();
+  ui.stdin.write("\x1b[B".repeat(19));
+  await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("▶ /models"));
+  ui.stdin.write("\r");
+  await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("❯ /models"));
 
   // Full frame verification: FullscreenShell renders both chat history and / command menu together.
   const shellOutput = stripVTControlCharacters(renderToString(
@@ -198,6 +211,29 @@ it("keeps Usage above Tasks, Queue and Conversations in the shared dock order", 
     showConversations: true, hasConversationsData: true, tasksCount: 2, queuedCount: 1,
     usageDisplay: { mode: "smart" },
   })).toEqual(["usage", "tasks", "queue", "conversations"]);
+
+  const frame = stripVTControlCharacters(renderToString(
+    <FullscreenShell
+      width={120} height={30} project="/project" vexState="connected" lines={[]}
+      outputsExpanded={false} transcriptFocused={false} transcriptInputActive={false}
+      viewportState={{ scrollOffset: 0, follow: true, selectedIndex: 0 }}
+      onViewportStateChange={() => {}} onReturnToComposer={() => {}}
+      showChat={false} workingStatusSlot={null} bannerSlot={null} composerSlot={null}
+      bottomChromeRows={0}
+      sidebar={{
+        dockMode: "right", showConversations: true, passive: true,
+        conversations: { choices: [{ id: "current", prompt: "Conversation last", state: "ready" }], activeId: "current", selectedIndex: 0, focused: false },
+        tasksSummary: { title: "Plan Tasks", items: [{ id: "task-1", text: "Implement task", status: "in_progress", completed: false }], doneCount: 0, totalCount: 1 },
+        queuedPrompts: ["Queue item"],
+        usageProviders: [{ agent: "codex", limits: { primary: { usedPercent: 20, windowDurationMins: 300 } } }],
+        usageDisplay: { mode: "smart" },
+      }}
+    />,
+    { columns: 120 },
+  ));
+  const order = ["Codex Usage", "Plan Tasks", "Queued messages", "Conversations"].map(label => frame.indexOf(label));
+  expect(order.every(position => position >= 0)).toBe(true);
+  expect(order).toEqual([...order].sort((a, b) => a - b));
 });
 
 it("dynamically fits usage bars in available dock height and preserves pinned configuration", () => {
@@ -235,7 +271,7 @@ it("dynamically fits usage bars in available dock height and preserves pinned co
 
   const manyWindows = [{ agent: "codex" as const, limits: { windows: Array.from({ length: 7 }, (_, index) => ({ usedPercent: 10 + index, windowDurationMins: 60 * (index + 1) })) } }];
   const manyRoomy = resolveUsageLayout(manyWindows, { width: 50, height: 12 });
-  expect(manyRoomy.selected.bars.length).toBeGreaterThan(4);
+  expect(manyRoomy.selected.bars.length).toBe(4);
   expect(manyRoomy.selected.bars.length).toBeLessThanOrEqual(7);
   expect(resolveUsageLayout(manyWindows, { width: 50, height: 12, display: { mode: "smart", maxBars: 3 } }).selected.bars).toHaveLength(3);
 
@@ -252,6 +288,40 @@ it("dynamically fits usage bars in available dock height and preserves pinned co
   ));
   expect(renderedTight.trimEnd().split("\n").length).toBeLessThanOrEqual(6);
   expect(renderedTight).toContain("╰");
+});
+
+it("accounts for spacing between usage windows and provider groups, and names persisted maxBars limits", () => {
+  const readings = [
+    { agent: "codex" as const, limits: { windows: [
+      { usedPercent: 10, windowDurationMins: 300 }, { usedPercent: 20, windowDurationMins: 10080 },
+    ] } },
+    { agent: "agy" as const, limits: { windows: [
+      { usedPercent: 30, windowDurationMins: 300 }, { usedPercent: 40, windowDurationMins: 10080 },
+    ] } },
+  ];
+  const rendered = renderToString(<UsageBar providers={readings} width={80} height={14} />, { columns: 80 });
+  expect(rendered.split("\n").length).toBeLessThanOrEqual(14);
+  expect(rendered.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
+
+  const limited = renderToString(<UsageBar providers={readings} width={80} height={20} display={{ mode: "smart", maxBars: 2 }} />, { columns: 80 });
+  expect(limited).toContain("max 2");
+  expect(limited).toContain("2/4 shown");
+
+  const pinnedMissing = stripVTControlCharacters(renderToString(
+    <UsageBar
+      providers={[{ agent: "codex", limits: { windows: [
+        { usedPercent: 10, windowDurationMins: 300 }, { usedPercent: 20, windowDurationMins: 10080 },
+      ] } }]}
+      width={80}
+      display={{ mode: "pinned", pinned: ["codex:default:300", "codex:default:999"] }}
+    />,
+    { columns: 80 },
+  ));
+  expect(pinnedMissing).toContain("1 pinned window unavailable");
+
+  const loading = stripVTControlCharacters(renderToString(<UsageBar width={60} />, { columns: 60 }));
+  expect(loading).toContain("Loading usage");
+  expect(loading).not.toContain("Codex Usage");
 });
 
 it("never exceeds maxHeight on constrained BottomPanel and prioritizes readable titles over IDs", () => {

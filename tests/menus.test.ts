@@ -4,7 +4,9 @@ import { expect, it } from "vitest";
 import { ApprovalModeMenu, CommandMenu, ConvoMenu, menuWindow, truncateWithEllipsis } from "../src/components/ConversationMenus.js";
 import { ResumeMenu } from "../src/components/ResumeMenu.js";
 import { ModelMenu } from "../src/components/ModelMenu.js";
+import { ConversationPicker } from "../src/components/ConversationPicker.js";
 import { newSession } from "../src/core/sessions.js";
+import { orderCommandMatches } from "../src/components/app/command-completion.js";
 
 it("truncates text with ellipsis only when exceeding maxLength", () => {
   expect(truncateWithEllipsis("short", 10)).toBe("short");
@@ -31,18 +33,48 @@ it("shows current approval mode and keyboard choices", () => {
   expect(output).toContain("Enter choose");
 });
 
-it("keeps an explicit conversation window while showing all command matches when height is unknown", () => {
+it("keeps command suggestions compact and keeps a deep selection visible when height is unknown", () => {
   const matches = Array.from({ length: 12 }, (_, index) => `/command${index}`);
   const commands = renderToString(React.createElement(CommandMenu, { matches, selectedIndex: 8 }));
   expect(commands).toContain("/command8");
-  expect(commands).toContain("/command0");
-  expect(commands).toContain("/command11");
+  expect(commands).not.toContain("/command0");
+  expect(commands).toContain("of 12");
+  expect(commands.match(/\/command\d+/g)).toHaveLength(8);
 
   const turns = matches.map(prompt => ({ prompt, result: "", at: "2026-09-29T12:00:00Z" }));
   const conversation = renderToString(React.createElement(ConvoMenu, { turns, selectedIndex: 8 }));
   expect(conversation).toContain("/command8");
   expect(conversation).not.toContain("/command0");
   expect(conversation).not.toContain("/command11");
+});
+
+it("does not impose a default conversation limit when no height budget is supplied", () => {
+  const choices = Array.from({ length: 20 }, (_, index) => ({
+    id: `session-${index + 1}`,
+    prompt: `Conversation ${index + 1}`,
+    state: "ready" as const,
+  }));
+  const output = renderToString(React.createElement(ConversationPicker, {
+    choices, activeId: choices[0]!.id, selectedIndex: 19, focused: true, width: 80,
+  }), { columns: 80 });
+  expect(output).toContain("Conversation 20");
+  expect(output).toContain("Search repo/convo:");
+});
+
+it("orders built-in and native commands before alphabetized skills and deduplicates results", () => {
+  const matches = orderCommandMatches(
+    ["/z-native", "/z-skill", "/a-native", "/z-native", "@a-skill"],
+    new Set(["/z-skill", "@a-skill"]),
+  );
+  expect(matches).toEqual(["/a-native", "/z-native", "@a-skill", "/z-skill"]);
+
+  const rendered = renderToString(React.createElement(CommandMenu, {
+    matches: orderCommandMatches(["/z-command", "/@zebra", "/a-command", "/@alpha"], new Set(["/@zebra", "/@alpha"])),
+    skillNames: new Set(["/@zebra", "/@alpha"]), selectedIndex: 0,
+  }));
+  const sections = ["/a-command", "/z-command", "◈ Skills", "/@alpha", "/@zebra"].map(value => rendered.indexOf(value));
+  expect(sections.every(position => position >= 0)).toBe(true);
+  expect(sections).toEqual([...sections].sort((a, b) => a - b));
 });
 
 it("renders command arguments and inline descriptions without a redundant detail panel", () => {

@@ -123,13 +123,21 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen
     ) return false;
     if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
-    if (liveStatusExpanded && !liveStatusFocused && !transcriptFocused && !pickerFocused) {
+    if (!liveStatusExpanded && !transcriptFocused && !pickerFocused && statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand) {
+      setLiveStatusExpanded(true);
+      setLiveStatusFocused(true);
+      setLiveStatusTaskKey(sessionLiveTasks[0]?.key);
+      return true;
+    }
+    if (liveStatusExpanded && !liveStatusFocused && !transcriptFocused && !pickerFocused && statusLayoutRef.current.canExpand) {
       setLiveStatusFocused(true);
       if (!liveStatusTaskKey && sessionLiveTasks.length) setLiveStatusTaskKey(sessionLiveTasks[0]!.key);
       return true;
     }
     if (liveStatusFocused) {
       setLiveStatusFocused(false);
+      setLiveStatusExpanded(false);
+      setLiveStatusTaskKey(undefined);
     }
     if (uiMode === "fullscreen") {
       if (!transcriptFocused && !pickerFocused) {
@@ -261,26 +269,6 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     liveStatusExpanded,
     liveStatusFocused,
     isLiveStatusVisible: () => statusLayoutRef.current.expandedVisible,
-    onToggleLiveStatus: () => {
-      if (state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
-      if (liveStatusExpanded) {
-        setLiveStatusExpanded(false);
-        setLiveStatusFocused(false);
-        setLiveStatusTaskKey(undefined);
-        return;
-      }
-      if (statusLayoutRef.current.hasLiveStatus && !statusLayoutRef.current.canExpand) {
-        setLiveStatusExpanded(false);
-        setLiveStatusFocused(false);
-        notify("info", "Not enough vertical space to expand live task details.", activeSessionId.current);
-        return;
-      }
-      setPickerFocused(false);
-      setTranscriptFocused(false);
-      setLiveStatusExpanded(true);
-      setLiveStatusFocused(statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand && sessionLiveTasks.length > 0);
-      setLiveStatusTaskKey(sessionLiveTasks[0]?.key);
-    },
     onCloseLiveStatus: () => {
       setLiveStatusExpanded(false);
       setLiveStatusFocused(false);

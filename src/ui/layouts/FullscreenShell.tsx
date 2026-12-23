@@ -333,35 +333,39 @@ export function FullscreenShell({
     + (rightHasUsage ? 1 : 0);
   const rightTight = rightCardCount * 5 > bodyHeight;
   const rightGapRows = rightTight ? 0 : Math.max(0, rightCardCount - 1);
-  const rightAvailableForCards = Math.max(0, bodyHeight - rightGapRows);
-  const rightCardBudget = rightCardCount > 0 ? Math.max(4, Math.floor(rightAvailableForCards / rightCardCount)) : bodyHeight;
-  const rightConvMaxItems = rightTight ? Math.max(1, rightCardBudget - 4) : Math.max(2, Math.min(5, Math.floor((bodyHeight - 10) / 2)));
-  const rightConvRows = sidebar.showConversations
-    ? estimateConversationPickerRows({
-        choices: sidebar.conversations.choices,
-        activeId: sidebar.conversations.activeId,
-        focused: dockFocused && activeDockPanel === "conversations",
-        maxItems: rightConvMaxItems,
-        maxHeight: rightTight ? rightCardBudget : Math.max(5, bodyHeight - (rightCardCount - 1) * 4 - rightGapRows),
-        missingProjectPaths: sidebar.conversations.missingProjectPaths,
-        searchQuery: sidebar.conversations.searchQuery,
-      })
-    : 0;
-  const rightTasksMaxItems = rightTight ? Math.max(1, rightCardBudget - 3) : 4;
+  const rightTasksMaxItems = rightTight ? 1 : 4;
   const rightTasksRows = rightTasksCount ? 3 + Math.min(rightTasksMaxItems, rightTasksCount) + (rightTasksCount > rightTasksMaxItems ? 1 : 0) : 0;
-  const rightQueuedMaxItems = rightTight ? Math.max(1, rightCardBudget - 3) : 3;
+  const rightQueuedMaxItems = rightTight ? 1 : 3;
   const rightQueuedRows = rightQueuedCount > 0 ? 3 + Math.min(rightQueuedMaxItems, rightQueuedCount) + (rightQueuedCount > rightQueuedMaxItems ? 1 : 0) : 0;
-  const rightUsedAboveUsage = rightConvRows + rightTasksRows + rightQueuedRows + rightGapRows;
-  const rightUsageHeight = rightHasUsage ? Math.max(4, bodyHeight - rightUsedAboveUsage) : 0;
+  const rightConversationReserve = sidebar.showConversations ? 5 : 0;
+  const rightUsageHeight = rightHasUsage
+    ? Math.max(0, bodyHeight - rightTasksRows - rightQueuedRows - rightConversationReserve - rightGapRows)
+    : 0;
   const rightUsageLayout = rightHasUsage
-    ? resolveUsageLayout(sidebar.usageProviders ?? [{ agent: "codex" }], {
+    ? resolveUsageLayout(sidebar.usageProviders ?? [], {
         width: sidebarWidth,
         height: rightUsageHeight,
         display: sidebar.usageDisplay,
         activeRoute: sidebar.activeRoute,
       })
     : undefined;
-  const rightOverflow = rightUsedAboveUsage + (rightUsageLayout?.estimatedRows ?? 0) > bodyHeight;
+  const rightConvMaxHeight = Math.max(0, bodyHeight - rightTasksRows - rightQueuedRows - rightGapRows - (rightUsageLayout?.estimatedRows ?? 0));
+  const rightConvMaxItems = sidebar.conversations.choices.length;
+  const rightConvRows = sidebar.showConversations && rightConvMaxHeight > 0
+    ? estimateConversationPickerRows({
+        choices: sidebar.conversations.choices,
+        activeId: sidebar.conversations.activeId,
+        focused: dockFocused && activeDockPanel === "conversations",
+        maxItems: rightConvMaxItems,
+        maxHeight: rightConvMaxHeight,
+        missingProjectPaths: sidebar.conversations.missingProjectPaths,
+        searchQuery: sidebar.conversations.searchQuery,
+        selectedIndex: sidebar.conversations.selectedIndex,
+      })
+    : 0;
+  const rightOverflow = (rightHasUsage && rightUsageHeight < 4) ||
+    (sidebar.showConversations && rightConvMaxHeight < 4) ||
+    rightTasksRows + rightQueuedRows + rightGapRows + (rightUsageLayout?.estimatedRows ?? 0) + rightConvRows > bodyHeight;
 
   const vexTone = vexState === "connected" ? "success" : vexState === "failed" ? "error" : "warning";
   const vexLabel = vexState === "connected" ? "● Vex" : vexState === "failed" ? "⨯ Vex" : "◌ Vex";

@@ -360,13 +360,14 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
           conversationSelectedIndex: state.pickerIndex,
         })
     : undefined;
-  const canExpandStatus = !!hasLiveStatus && !!expandCheckBudget && resolveWorkingStatusView({
+  const expandedStatusView = hasLiveStatus && expandCheckBudget ? resolveWorkingStatusView({
     ...statusBaseProps,
     expanded: true,
     focused: true,
     selectedTaskKey: state.liveStatusTaskKey ?? sessionLiveTasks[0]?.key,
     maxHeight: expandCheckBudget.statusMaxHeight,
-  }).expandedVisible;
+  }) : undefined;
+  const canExpandStatus = !!expandedStatusView?.showDetailsToggle && !!expandedStatusView.expandedVisible;
   statusLayoutRef.current = {
     hasLiveStatus,
     expandedVisible: !!statusView?.expandedVisible,

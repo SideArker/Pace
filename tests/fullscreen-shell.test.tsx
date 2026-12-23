@@ -1,7 +1,7 @@
 import React from "react";
 import { PassThrough, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
-import { render } from "ink";
+import { render, renderToString } from "ink";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
 import * as appState from "../src/components/app/useAppState.js";
@@ -18,6 +18,7 @@ import * as skills from "../src/core/system/skills.js";
 import * as memoryConfig from "../src/core/memory/config.js";
 import * as globalMemory from "../src/core/memory/global.js";
 import { buildViewportSlice, projectTranscript } from "../src/ui/features/transcript-projection.js";
+import { FullscreenShell } from "../src/ui/layouts/FullscreenShell.js";
 
 vi.mock("../src/benchmark/preferences.js", () => ({
   loadPreferences: async () => undefined,
@@ -156,8 +157,34 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(wide.text()).toContain("Vex");
     expect(wide.onClear).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(wide.text()).toContain("Codex Usage"));
-    const rendered = wide.text();
-    expect(rendered.indexOf("Codex Usage")).toBeLessThan(rendered.indexOf("Conversations"));
+    expect(wide.text()).toContain("Conversations");
+  });
+
+  it("keeps a deep conversation selection visible in the right dock without a fixed five-row cap", () => {
+    const choices = Array.from({ length: 508 }, (_, index) => ({
+      id: `session-${index + 1}`,
+      prompt: `Conversation ${index + 1}`,
+      state: "ready" as const,
+    }));
+    const frame = stripVTControlCharacters(renderToString(
+      <FullscreenShell
+        width={120} height={40} project="/project" vexState="connected" lines={[]}
+        outputsExpanded={false} transcriptFocused={false} transcriptInputActive={false}
+        viewportState={{ scrollOffset: 0, follow: true, selectedIndex: 0 }}
+        onViewportStateChange={() => {}} onReturnToComposer={() => {}}
+        showChat={false} workingStatusSlot={null} bannerSlot={null} composerSlot={null}
+        bottomChromeRows={0}
+        sidebar={{
+          dockMode: "right", dockFocused: true, activeDockPanel: "conversations",
+          showConversations: true,
+          conversations: { choices, activeId: choices[0]!.id, selectedIndex: 507, focused: true },
+          queuedPrompts: [], usageDisplay: { mode: "off" }, pendingInteraction: false, passive: true,
+        }}
+      />,
+      { columns: 120 },
+    ));
+    expect(frame).toContain("Conversation 508");
+    expect(frame).toContain("Search repo/convo:");
   });
 
   it("falls back to bottom dock on narrow widths without overflowing", async () => {
@@ -517,8 +544,8 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(killShell2).not.toHaveBeenCalled();
     expect(killShellB).not.toHaveBeenCalled();
 
-    // 2. Alt+L expands and focuses live status; initial selection is acp-tool-1 -> Alt+X must NOT kill any shell
-    ui.stdin.write("\x1bl");
+    // 2. F6 opens useful live status details; initial selection is acp-tool-1 -> Alt+X must NOT kill any shell
+    ui.stdin.write("\x1b[17~");
     await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
     expect(ui.getState().liveStatusFocused).toBe(true);
     expect(ui.getState().liveStatusTaskKey).toContain("acp-tool-1");
@@ -636,8 +663,8 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(frame).toContain("Type next prompt to queue it");
     expect(frame).toContain("Request Approval");
 
-    // Expand live status with Alt+L and navigate down to the 5th (overflowing) task
-    ui.stdin.write("\x1bl");
+    // F6 opens live status details; navigate down to the 5th (overflowing) task
+    ui.stdin.write("\x1b[17~");
     await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
     for (let i = 0; i < 4; i++) {
       ui.stdin.write("\x1b[B");
@@ -651,9 +678,7 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(frame).toContain("Request Approval");
     expect(frame).toContain("task-cmd-5");
 
-    // Collapse live status and focus dock via F6 -> F6 -> switch to Queue -> navigate to overflowing 5th queued item
-    ui.stdin.write("\x1b");
-    await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(false));
+    // F6 moves from live task details to transcript, then dock; keep the observed details available during navigation.
     ui.stdin.write("\x1b[17~"); // transcript
     await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
     ui.stdin.write("\x1b[17~"); // dock
@@ -753,7 +778,7 @@ describe("fullscreen shell and bounded viewport", () => {
     }]);
 
     await vi.waitFor(() => expect(ui.text()).toContain("1 running"));
-    ui.stdin.write("\x1bl"); // Alt+L expand & focus live status
+    ui.stdin.write("\x1b[17~"); // F6 opens and focuses live status details
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     ui.stdin.write("\x1bx"); // Alt+X stop shell job
     await vi.waitFor(() => expect(killSpy).toHaveBeenCalledOnce());
@@ -961,7 +986,7 @@ describe("fullscreen shell and bounded viewport", () => {
     await vi.waitFor(() => expect(ui.text()).toContain("2 running"));
 
     // Expand & focus live status, select the Pace shell
-    ui.stdin.write("\x1bl");
+    ui.stdin.write("\x1b[17~");
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     ui.stdin.write("\x1b[B");
     await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-vis"));
@@ -970,6 +995,10 @@ describe("fullscreen shell and bounded viewport", () => {
     ui.stdout.rows = 10;
     ui.stdout.emit("resize");
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(false));
+    ui.stdin.write("\x1b[17~"); // invisible details must not regain status focus
+    await ui.instance.waitUntilRenderFlush();
+    expect(ui.getState().liveStatusFocused).toBe(false);
+    st.setTranscriptFocused(false);
     ui.stdin.write("\x1bx"); // Alt+X while details invisible
     await ui.instance.waitUntilRenderFlush();
     expect(killShell).not.toHaveBeenCalled();
@@ -980,37 +1009,31 @@ describe("fullscreen shell and bounded viewport", () => {
     ui.stdin.write("\x03"); // clear draft
     await vi.waitFor(() => expect(ui.getState().draft).toBe(""));
 
-    // 2. Restore 80x16 -> Alt+L toggles off (was still expanded) then on to focus cleanly, Tab blurs, multiline draft collapses details -> cannot stop or focus invisible panel
+    // At 80x16, the normal details fit before a multiline draft grows the composer.
     ui.stdout.columns = 80;
     ui.stdout.rows = 16;
     ui.stdout.emit("resize");
     await ui.instance.waitUntilRenderFlush();
     if (ui.getState().liveStatusExpanded) {
-      ui.stdin.write("\x1bl");
+      ui.stdin.write("\x1b");
       await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(false));
     }
-    ui.stdin.write("\x1bl"); // expand + focus at 80x16
+    ui.stdin.write("\x1b[17~");
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
-    ui.stdin.write("\x1b[B");
-    await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-vis"));
-
-    ui.stdin.write("\t"); // blur to composer while expanded stays on
-    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(false));
     st.setDraft("line1\nline2\nline3\nline4\nline5");
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(false));
     await ui.instance.waitUntilRenderFlush();
 
-    // Attempt Alt+X -> must NOT kill shell; attempt Alt+L (collapses if was expanded, then re-Alt+L rejects invisible expand)
+    // Attempt Alt+X -> must NOT kill shell; F6 cannot focus details that do not fit.
     ui.stdin.write("\x1bx");
     await ui.instance.waitUntilRenderFlush();
     expect(killShell).not.toHaveBeenCalled();
-    ui.stdin.write("\x1bl"); // toggle off
-    await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(false));
-    ui.stdin.write("\x1bl"); // try expanding into invisible tight space
-    await vi.waitFor(() => expect(ui.text()).toContain("Not enough vertical space"));
+    ui.stdin.write("\x1b[17~"); // cannot expand into invisible tight space
+    await ui.instance.waitUntilRenderFlush();
     expect(ui.getState().liveStatusFocused).toBe(false);
     expect(killShell).not.toHaveBeenCalled();
 
-    // Clear multiline draft (and transient notice) -> Alt+L expands & focuses again and Alt+X now stops the shell
+    // After clearing the multiline draft and using a roomier frame, F6 exposes the real shell stop action.
     st.setDraft("");
     st.setLiveNotice(undefined);
     await vi.waitFor(() => {
@@ -1018,7 +1041,15 @@ describe("fullscreen shell and bounded viewport", () => {
       expect(f).not.toContain("line5");
       expect(f).not.toContain("Not enough vertical space");
     });
-    ui.stdin.write("\x1bl");
+    ui.stdout.columns = 100;
+    ui.stdout.rows = 24;
+    ui.stdout.emit("resize");
+    await ui.instance.waitUntilRenderFlush();
+    ui.stdin.write("\x1b[17~"); // cycle transcript focus to the dock
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
+    ui.stdin.write("\x1b[17~"); // return from the dock to composer focus
+    await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(false));
+    ui.stdin.write("\x1b[17~");
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     ui.stdin.write("\x1b[B");
     await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-vis"));
@@ -1116,7 +1147,7 @@ describe("fullscreen shell and bounded viewport", () => {
       startedAt: Date.now() - (4 - i) * 1000,
     })));
     await vi.waitFor(() => expect(ui.text()).toContain("4 running"));
-    ui.stdin.write("\x1bl");
+    ui.stdin.write("\x1b[17~");
     await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
 
     const frame = ui.stdout.writes

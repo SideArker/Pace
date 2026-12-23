@@ -122,7 +122,10 @@ export function resolveWorkingStatusView({
   const elapsedSeconds = startMs === undefined ? undefined : Math.floor(Math.max(0, currentTime - startMs) / 1000);
   const elapsedLabel = elapsedSeconds === undefined ? "" : formatElapsedSeconds(elapsedSeconds);
   const visibleAction = elapsedLabel ? `${action} · ${elapsedLabel}` : action;
-  const showDetailsToggle = liveTasks !== undefined && (tasks.length > 0 || busy || expanded || shellJobs > 0 || bgTurns > 0);
+  const showStatusSummary = liveTasks !== undefined && (tasks.length > 0 || busy || shellJobs > 0 || bgTurns > 0);
+  const showDetailsToggle = liveTasks !== undefined && tasks.some(task =>
+    tasks.length > 1 || task.detailLines.length > 0 || task.capabilities.canStopTask,
+  );
   const runningTaskCount = tasks.filter(t => t.status === "running").length;
   const nonRunningConnection =
     connectionState === "waiting_for_user" ||
@@ -149,7 +152,7 @@ export function resolveWorkingStatusView({
                   ? `${bgTurns} bg`
                   : "idle";
   const bgSuffix = bgTurns > 0 && statusSummaryLabel !== `${bgTurns} bg` ? ` · ${bgTurns} bg` : "";
-  const rightSummary = `${statusSummaryLabel}${bgSuffix} ${expanded ? "▾" : "▸"} · ${(width ?? 80) < 64 ? "Alt+L" : expanded ? "Alt+L hide" : "Alt+L details"}`;
+  const rightSummary = `${statusSummaryLabel}${bgSuffix}${showDetailsToggle ? ` ${expanded ? "▾ · F6 close" : "▸ · F6 inspect"}` : ""}`;
   const resolvedSelectedIndex = selectedTaskKey !== undefined
     ? tasks.findIndex(item => item.key === selectedTaskKey)
     : (tasks.length ? Math.min(Math.max(0, selectedTaskIndex), tasks.length - 1) : -1);
@@ -212,6 +215,7 @@ export function resolveWorkingStatusView({
     elapsedLabel,
     visibleAction,
     showDetailsToggle,
+    showStatusSummary,
     rightSummary,
     resolvedSelectedIndex,
     summaryRows,
@@ -246,6 +250,7 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
     elapsedLabel,
     visibleAction,
     showDetailsToggle,
+    showStatusSummary,
     rightSummary,
     resolvedSelectedIndex,
     renderExpandedBox,
@@ -265,8 +270,8 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
 
   return (
     <Box flexDirection="column" flexShrink={0} width={width}>
-      {showAction || shellJobs || showDetailsToggle ? (
-        <Box justifyContent={showDetailsToggle ? "space-between" : "flex-start"} gap={1} width="100%">
+      {showAction || shellJobs || showStatusSummary ? (
+        <Box justifyContent={showStatusSummary ? "space-between" : "flex-start"} gap={1} width="100%">
           <Box gap={1} flexShrink={1} minWidth={0}>
             {showAction ? (
               <>
@@ -286,7 +291,7 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
               </Box>
             ) : null}
           </Box>
-          {showDetailsToggle ? (
+          {showStatusSummary ? (
             <Box flexShrink={0}>
               <Text color={theme.muted}>{rightSummary}</Text>
             </Box>
@@ -354,7 +359,7 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
           {showOverflowRow ? <Text color={theme.dim} wrap="truncate">{`${start + 1}–${end} of ${tasks.length} (+${hiddenTasks} hidden)`}</Text> : null}
           {renderExpandedBox && showExpandedFooter ? (
             <Text color={theme.dim} wrap="truncate">
-              {canStopSelected ? "Alt+X stop selected shell · " : ""}{focused ? "↑↓ navigate · Tab composer · " : ""}Esc collapse · Alt+L toggle · Esc×2 cancel turn
+              {canStopSelected ? "Alt+X stop selected shell · " : ""}{focused ? "↑↓ navigate · Tab composer · " : ""}F6 close · Esc×2 cancel turn
             </Text>
           ) : null}
         </Box>

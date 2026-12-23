@@ -13,6 +13,14 @@ import { store } from "./runtime.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { AppState } from "./useAppState.js";
 
+export function orderCommandMatches(matches: readonly string[], skillCommands: ReadonlySet<string> = new Set()): string[] {
+  const isSkill = (command: string) => skillCommands.has(command) || command.startsWith("/@") || command.startsWith("@") || command.startsWith("/skills auto ");
+  return [...new Set(matches)].sort((a, b) => {
+    const group = Number(isSkill(a)) - Number(isSkill(b));
+    return group || a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }) || a.localeCompare(b);
+  });
+}
+
 type CommandCompletionOptions = {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
@@ -67,9 +75,10 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
   };
   const autoSkillInput = !shellMode && /^\/skills auto(?:\s+([a-z0-9_-]*))?$/i.exec(draft);
   const token = autoSkillInput ? { start: 0, prefix: draft } : shellMode ? undefined : commandToken(draft);
+  const skillCommandSet = new Set(skillCommands);
   const matches = autoSkillInput
-    ? [...selectableAutoSkills.map(skill => `/skills auto ${skill.name}`), "/skills auto off"].filter(command => command.startsWith(draft.endsWith(" ") ? draft : `${draft} `) || command === draft)
-    : token ? [...commands, ...skillCommands, ...nativeCommands].filter(command => command.startsWith(token.prefix)) : [];
+    ? orderCommandMatches([...selectableAutoSkills.map(skill => `/skills auto ${skill.name}`), "/skills auto off"].filter(command => command.startsWith(draft.endsWith(" ") ? draft : `${draft} `) || command === draft), new Set([...skillCommandSet, ...selectableAutoSkills.map(skill => `/skills auto ${skill.name}`)]))
+    : token ? orderCommandMatches([...commands, ...skillCommands, ...nativeCommands].filter(command => command.startsWith(token.prefix)), skillCommandSet) : [];
   const selectedAutoSkill = () => {
     const match = matches[selection];
     if (!match || (!skillCommands.includes(match) && !match.startsWith("/skills auto "))) return undefined;

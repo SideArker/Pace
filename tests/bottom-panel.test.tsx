@@ -203,6 +203,23 @@ describe("BottomPanel dynamic multi-column dock", () => {
     expect(output).toContain("85% left");
   });
 
+  it("uses available bottom-dock height for deep conversation selections", () => {
+    const choices = Array.from({ length: 20 }, (_, index) => ({
+      id: `session-${index + 1}`,
+      prompt: `Conversation ${index + 1}`,
+      state: "ready" as const,
+    }));
+    const output = renderToString(React.createElement(BottomPanel, {
+      width: 120,
+      height: 60,
+      maxHeight: 40,
+      usageDisplay: { mode: "off" },
+      conversations: { choices, activeId: choices[0]!.id, selectedIndex: 19, focused: true },
+    }), { columns: 120 });
+    expect(output).toContain("Conversation 20");
+    expect(output).toContain("Search repo/convo:");
+  });
+
   it("stacks all 3 panels vertically when width is below TWO_COLUMN_MIN_WIDTH", () => {
     const output = renderToString(
       React.createElement(BottomPanel, {

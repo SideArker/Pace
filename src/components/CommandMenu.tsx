@@ -40,9 +40,9 @@ export function CommandMenu({
   const maxDescWidth = Math.max(15, termWidth - commandColWidth - 8);
 
   const maxVisible = (() => {
-    if (maxHeight === undefined) return matches.length;
-    const capacity = Math.max(1, maxHeight - 5);
-    for (let count = Math.min(matches.length, capacity); count >= 1; count--) {
+    if (maxHeight === undefined) return Math.min(8, matches.length);
+    const capacity = Math.min(8, matches.length);
+    for (let count = capacity; count >= 1; count--) {
       const { start: windowStart, end: windowEnd } = menuWindow(matches.length, selectedIndex, count);
       const window = matches.slice(windowStart, windowEnd);
       const hasSkills = window.some(isSkill);
