@@ -1,5 +1,6 @@
 import type { Progress } from "../../core/agent.js";
 import { sanitizeTerminalOutput } from "../../core/prompt-trace.js";
+import { publicText } from "../../core/public-transcript.js";
 import type { AcpConnectionState } from "../../shared/acp-contracts.js";
 import type { Session, Task } from "../../shared/types.js";
 
@@ -54,9 +55,9 @@ type LineSourceIndex = { lines: readonly ObservedLine[]; indexes: ReadonlyMap<st
 
 export { sanitizeTerminalOutput };
 
-function boundedOutput(detail: string | null | undefined, maxLines = 4, maxLineLength = 180): string[] {
+function boundedOutput(session: Pick<Session, "id">, detail: string | null | undefined, maxLines = 4, maxLineLength = 180): string[] {
   if (!detail) return [];
-  return sanitizeTerminalOutput(detail)
+  return sanitizeTerminalOutput(publicText(session, detail))
     .split("\n")
     .map(line => line.trimEnd())
     .filter(line => line.length > 0)
@@ -143,14 +144,14 @@ export function buildSessionLiveTasks({
       sessionId: session.id,
       ...(process.attemptId ? { attemptId: process.attemptId } : {}),
       entityKind: isPaceShell ? "pace_shell" : "acp_tool",
-      title: sanitizeTerminalOutput(process.command),
+      title: sanitizeTerminalOutput(publicText(session, process.command)),
       startedAt: process.startedAt,
       status: isPaceShell ? "running" : acpStatus,
       capabilities: {
         canStopTask: isPaceShell,
         canSendInput: false,
       },
-      detailLines: boundedOutput(detail),
+      detailLines: boundedOutput(session, detail),
     });
   }
 

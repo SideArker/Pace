@@ -431,7 +431,9 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     state.setViewportRevision(v => v + 1);
   };
 
-  const resolvedPickerIndex = resolveConversationSelectionIndex(conversations.pickerChoices, state.pickerSelectedId, state.pickerIndex);
+  const resolvedPickerIndex = state.pickerSearch.trim()
+    ? state.pickerIndex
+    : resolveConversationSelectionIndex(conversations.pickerChoices, state.pickerSelectedId, state.pickerIndex);
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
     ...remote, pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,

@@ -117,7 +117,11 @@ export function resolveWorkingStatusView({
           : recoveryText ?? "Ready";
   const actionable = /^(?:waiting\b|answer submitted\b|approval\b|question\b|failed\b|error\b|blocked\b)/i.test(action) || !!recoveryText;
   const moving = (busy || tasks.some(t => t.status === "running")) && !actionable;
-  const showAction = !busy || !hasActivity || actionable || tasks.length > 0 || expanded;
+  const showAction = liveTasks !== undefined
+    ? (busy || tasks.length > 0 || bgTurns > 0 || !!recoveryText)
+    : (!busy || !hasActivity || actionable || tasks.length > 0 || expanded);
+  const onlyShellTasks = tasks.length > 0 && tasks.every(task => task.entityKind === "pace_shell");
+  const showShellJobsSuffix = shellJobs > 0 && !(!busy && !expanded && onlyShellTasks);
   const startMs = primary?.startedAt ?? waitingSince;
   const elapsedSeconds = startMs === undefined ? undefined : Math.floor(Math.max(0, currentTime - startMs) / 1000);
   const elapsedLabel = elapsedSeconds === undefined ? "" : formatElapsedSeconds(elapsedSeconds);
@@ -212,6 +216,7 @@ export function resolveWorkingStatusView({
     actionable,
     moving,
     showAction,
+    showShellJobsSuffix,
     elapsedLabel,
     visibleAction,
     showDetailsToggle,
@@ -247,6 +252,7 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
     currentTime,
     moving,
     showAction,
+    showShellJobsSuffix,
     elapsedLabel,
     visibleAction,
     showDetailsToggle,
@@ -285,7 +291,7 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
                 </Box>
               </>
             ) : null}
-            {shellJobs > 0 ? (
+            {showShellJobsSuffix ? (
               <Box flexShrink={1} minWidth={0}>
                 <Text color={theme.warning} wrap="truncate-end">{`· ⚡ ${shellJobs} Bash command${shellJobs === 1 ? "" : "s"} running`}</Text>
               </Box>

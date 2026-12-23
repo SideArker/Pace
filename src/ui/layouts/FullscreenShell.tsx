@@ -103,6 +103,7 @@ export type FullscreenLayoutBudget = {
   bodyHeight: number;
   questionHeight: number;
   statusMaxHeight: number;
+  liveStatusGapRows: number;
   dockMaxHeight: number;
   viewportHeight: number;
 };
@@ -223,8 +224,16 @@ export function computeFullscreenLayoutBudget({
     : placement === "hidden" || compact || dockRemaining < 5
       ? 1
       : Math.min(dockRemaining, fullDockRows);
+  const remainingBeforeGap = Math.max(0, bodyHeight - priorityRows - statusMaxHeight - dockMaxHeight);
+  const liveStatusGapRows = hasLiveStatus && showChat
+    ? (height >= 24 && leftWidth >= 100 && remainingBeforeGap >= 10
+        ? 2
+        : !compact && height >= 16 && remainingBeforeGap >= 6
+          ? 1
+          : 0)
+    : 0;
   const viewportHeight = showChat
-    ? Math.max(0, bodyHeight - priorityRows - statusMaxHeight - dockMaxHeight)
+    ? Math.max(0, bodyHeight - priorityRows - statusMaxHeight - dockMaxHeight - liveStatusGapRows)
     : 0;
   return {
     frameHeight,
@@ -232,6 +241,7 @@ export function computeFullscreenLayoutBudget({
     bodyHeight,
     questionHeight,
     statusMaxHeight,
+    liveStatusGapRows,
     dockMaxHeight,
     viewportHeight,
   };

@@ -1039,7 +1039,8 @@ it('shows one command activity and advances its spinner and text color on the sa
     await ui.instance.waitUntilRenderFlush();
     const next = frame();
     expect(next).toContain('⠙');
-    expect(next).toMatch(/\x1b\[38;2;56;189;248mu/);
+    expect(next).toMatch(/\x1b\[38;2;56;189;248mp/);
+    expect(stripVTControlCharacters(next)).toContain('◌ Running(npm test)');
     expect(stripVTControlCharacters(next)).not.toContain('Working');
     finish();
     await vi.waitFor(() => expect(stripVTControlCharacters(frame())).toContain('Command fixture finished'));
@@ -1230,6 +1231,7 @@ it.each([false, true])('restores every saved entry when switching to and from a 
   }));
   if (background) saved.queuedPrompts = [operation('Background work', saved.id)];
   vi.spyOn(PaceStore.prototype, 'load').mockImplementation(async (_project, id) => id === saved.id ? saved : undefined);
+  vi.spyOn(PaceStore.prototype, 'update').mockImplementation(async (_identity, mutate) => { await mutate(saved); return saved; });
   vi.spyOn(PaceStore.prototype, 'activate').mockResolvedValue();
   let finish!: () => void;
   const turn = vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, output) => {

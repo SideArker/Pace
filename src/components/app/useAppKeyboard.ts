@@ -175,7 +175,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   };
   const cancelArmed = useAppInput({
     foreground, inputConsumed: state.inputConsumed,
-    interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex: resolveConversationSelectionIndex(conversations.pickerChoices, pickerSelectedId, pickerIndex), setPickerIndex, setPickerSelectedId: state.setPickerSelectedId,
+    interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex: pickerSearch.trim() ? pickerIndex : resolveConversationSelectionIndex(conversations.pickerChoices, pickerSelectedId, pickerIndex), setPickerIndex, setPickerSelectedId: state.setPickerSelectedId,
     pickerSearch, setPickerSearch,
     openSessions: sortedSessions, pickerChoices: conversations.pickerChoices, activateSession, approval, setApprovalDetailsOffset, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, outputsExpanded, setOutputsExpanded,

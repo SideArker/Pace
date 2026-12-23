@@ -357,8 +357,15 @@ export function AppView({ model }: { model: AppController }) {
     </Box> : null}
   </>;
 
+  const workingStatusWithGap = hasLiveStatus ? (
+    <>
+      {layoutBudget.liveStatusGapRows > 0 ? <Box height={layoutBudget.liveStatusGapRows} flexShrink={0} /> : null}
+      {workingStatusSlot}
+    </>
+  ) : null;
+
   if (isFullscreen) {
-    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + layoutBudget.statusMaxHeight + extraBannerRows + layoutBudget.questionHeight + menuOverlayRows;
+    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + layoutBudget.statusMaxHeight + layoutBudget.liveStatusGapRows + extraBannerRows + layoutBudget.questionHeight + menuOverlayRows;
 
     return (
       <FullscreenShell
@@ -383,7 +390,7 @@ export function AppView({ model }: { model: AppController }) {
           <Text color={theme.muted}>Ask Pace anything, or type / for commands.</Text>
         }
         menusSlot={menusSlot}
-        workingStatusSlot={workingStatusSlot}
+        workingStatusSlot={workingStatusWithGap}
         bannerSlot={bannerSlot}
         composerSlot={composerSlot}
         bottomOverlaySlot={bottomOverlaySlot}
@@ -426,7 +433,7 @@ export function AppView({ model }: { model: AppController }) {
       </Box>
       <Box flexDirection="column" flexShrink={0} overflowY="hidden">
         {menusSlot}
-        {workingStatusSlot}
+        {workingStatusWithGap}
         <TransientNoticeBar notice={effectiveLiveNotice} width={contentWidth} />
         {bannerSlot}
       </Box>
