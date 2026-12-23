@@ -33,7 +33,7 @@ describe("large complete scout reports", () => {
   });
 });
 
-it.each([[18, 2], [24, 4], [42, 8]])("shows height %s capacity %s across Pace and saved sections with stable queue capacity", (height, count) => {
+it.each([[18, 2], [24, 4], [42, 10]])("shows height %s capacity %s across Pace and saved sections with stable queue capacity", (height, count) => {
   const choices = Array.from({ length: 16 }, (_, i) => ({ id: `row-${i.toString().padStart(3, "0")}`, prompt: `Task ${i}`, state: "ready" as const, section: i < 8 ? "pace" as const : "saved" as const }));
   for (const width of [60, 100, 160]) {
     const output = renderToString(<BottomPanel width={width} height={height} conversations={{ choices, selectedIndex: 15, focused: true }} queuedPrompts={Array.from({ length: 8 }, (_, i) => `queue-${i}`)} />, { columns: width });

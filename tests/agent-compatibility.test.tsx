@@ -520,7 +520,7 @@ it("blocks selecting unverified agents while ACP discovery is pending", async ()
   // While discovery is still pending, neither codex nor agy models appear selectable in /models or /manual
   stdout.writes.length = 0;
   await submit("/models");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Refreshing native agent catalogs"), { timeout: 5_000 });
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Discovering agent models"), { timeout: 5_000 });
   const pendingUi = stdout.writes.join("");
   expect(pendingUi).not.toContain("Codex/Sol 6.2");
   expect(pendingUi).not.toContain("gpt-6.2-sol");

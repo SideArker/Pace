@@ -83,7 +83,7 @@ export function useModelRouting({
     ];
     const byKey = new Map(catalog.map(model => [modelKey(model), model]));
     for (const saved of config?.models ?? []) {
-      if (!validateCatalogEntry(saved.agent).ok) continue;
+      if (!isAgentSelectable(saved.agent)) continue;
       byKey.set(modelKey(saved), { ...byKey.get(modelKey(saved)), ...saved });
     }
     return groupModels([...byKey.values()]);
