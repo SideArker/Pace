@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Box, Text } from "ink";
 import { menuWindow } from "../../components/conversation-menu-utils.js";
 import { useTheme } from "../theme/tokens.js";
@@ -7,7 +8,7 @@ import type { PlanTaskSummary } from "./live-tasks.js";
  * Contextual ACP plan progress card matching the P06 Tasks mockup.
  * Hidden automatically when no meaningful plan items exist.
  */
-export function TasksDockCard({
+export const TasksDockCard = memo(function TasksDockCard({
   summary,
   width,
   maxItems = 5,
@@ -71,4 +72,4 @@ export function TasksDockCard({
       ) : null}
     </Box>
   );
-}
+});

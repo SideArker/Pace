@@ -67,6 +67,22 @@ export function acpUsage(value: unknown): Usage | undefined {
   return { input_tokens: input! + read! + write!, cached_input_tokens: read!, cache_write_input_tokens: write!, output_tokens: output!, reasoning_output_tokens: thought! };
 }
 
+function appendContentBlock(existing: ContentBlock[] | undefined, next: ContentBlock): ContentBlock[] {
+  const list = existing ?? [];
+  const last = list.at(-1);
+  if (
+    last?.type === "text" &&
+    next.type === "text" &&
+    Object.keys(last).every(k => k === "type" || k === "text") &&
+    Object.keys(next).every(k => k === "type" || k === "text")
+  ) {
+    const copy = list.slice();
+    copy[copy.length - 1] = { type: "text", text: last.text + next.text };
+    return copy;
+  }
+  return [...list, next];
+}
+
 export class AcpRunner implements AgentRunner {
   readonly identity: AgentIdentity;
   readonly capabilities: AgentRunner["capabilities"];
@@ -654,7 +670,7 @@ export class AcpRunner implements AgentRunner {
           if (started) settleMessage();
           openMessageId = id;
           lastMessageId = id;
-          messageContent.set(id, [...messageContent.get(id) ?? [], update.content]);
+          messageContent.set(id, appendContentBlock(messageContent.get(id), update.content));
           messages.set(id, (messages.get(id) ?? "") + acpContentText(update.content));
           if (started) emit({ kind: "status", text: "Responding…" });
           emit({ kind: "message", id, text: messages.get(id)!, content: messageContent.get(id), completed: false });
@@ -665,7 +681,7 @@ export class AcpRunner implements AgentRunner {
           }
           const id = update.messageId ? `thought:${update.messageId}` : thought?.id ?? `thought:${thoughtIndex++}`;
           if (thought?.id !== id) { settleThought(); settleMessage(); }
-          thought = { id, text: (thought?.text ?? "") + acpContentText(update.content), content: [...thought?.content ?? [], update.content] };
+          thought = { id, text: (thought?.text ?? "") + acpContentText(update.content), content: appendContentBlock(thought?.content, update.content) };
           emit({ kind: "activity", id, category: "thinking", title: "Thinking", detail: thought.text, data: { content: thought.content }, completed: false });
         } else if (update.sessionUpdate === "notice") emit({
           kind: "system",
@@ -691,13 +707,13 @@ export class AcpRunner implements AgentRunner {
       })
       .onNotification(methods.client.auth.statusUpdate, ({ params }) => {
         const known = ["authenticated", "unauthenticated", "not_required"].includes(params.state) ? params.state : "unknown";
-        emitConnection({ kind: "auth", state: known, accounts: params.accounts ?? [], agent });
+        emitConnection({ kind: "auth", state: known, accounts: params.accounts ?? [], agent: this.identity.agent });
         if (known === "unauthenticated") {
           emitConnection({
             kind: "system",
             intent: "auth",
             durability: "durable",
-            dedupeKey: `auth:${agent}:unauthenticated`,
+            dedupeKey: `auth:${this.identity.agent}:unauthenticated`,
             text: "Agent authentication: unauthenticated. Open /agents to sign in.",
           });
         }
@@ -986,7 +1002,7 @@ export class AcpRunner implements AgentRunner {
       supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
       if (init.agentCapabilities?.auth?.status) {
         const auth = await request(methods.agent.auth.status, agent.request(methods.agent.auth.status, {}));
-        emitConnection({ kind: "auth", state: ["authenticated", "unauthenticated", "not_required"].includes(auth.state) ? auth.state : "unknown", accounts: auth.accounts ?? [], agent });
+        emitConnection({ kind: "auth", state: ["authenticated", "unauthenticated", "not_required"].includes(auth.state) ? auth.state : "unknown", accounts: auth.accounts ?? [], agent: this.identity.agent });
         if (auth.state === "unauthenticated") {
           authRequired = true;
           throw new Error("Agent authentication required. Open /agents to sign in.");

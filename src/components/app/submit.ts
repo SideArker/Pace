@@ -70,7 +70,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       ? queuedOperationBlockReason(targetOp, session, jobs.current.get(session.id))
       : "Original queued operation already started or was removed.";
     setEditingQueueItem(undefined);
-    if (blockedReason || idx < 0) {
+    if (blockedReason || !targetOp || idx < 0) {
       setDraft(raw);
       notify("info", `${blockedReason} Your edited text was kept in the composer; press Enter to send as a new prompt.`, session.id);
       return true;

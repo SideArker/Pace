@@ -1,7 +1,12 @@
 import { BatchedStatic } from "../../src/components/BatchedStatic.js";
+import { resolveInteractiveMaxFps } from "../../src/entrypoints/terminal-options.js";
 import React, { useEffect, useRef, useState } from "react";
 import { monitorEventLoopDelay, PerformanceObserver, performance } from "node:perf_hooks";
 import { Box, Text, render, useInput, useStdout } from "ink";
+import App from "../../src/components/App.js";
+import { PaceStore, newSession } from "../../src/core/sessions.js";
+import { VexRouter } from "../../src/core/vex/client.js";
+import { DEFAULT_CONFIG } from "../../src/shared/config.js";
 import { Transcript } from "../../src/components/Transcript.js";
 import { ConversationPicker } from "../../src/components/ConversationPicker.js";
 import type { ConversationChoice } from "../../src/components/conversation-menu-utils.js";
@@ -12,11 +17,26 @@ import type { Line } from "../../src/components/Transcript.js";
 const profileRecords = Math.max(10, Math.min(50_000, Number(process.env.PACE_PROFILE_RECORDS) || 10));
 const profileBlockRows = Math.max(48, Math.min(100_000, Number(process.env.PACE_PROFILE_BLOCK_ROWS) || 48));
 const profileStreamMs = Math.max(10, Math.min(5_000, Number(process.env.PACE_PROFILE_STREAM_MS) || 140));
-const profileMode = process.env.PACE_PROFILE_MODE === "inline" || process.env.PACE_PROFILE_MODE === "picker"
-  ? process.env.PACE_PROFILE_MODE
+const profileMode = ["inline", "picker", "full-app-fullscreen", "full-app-inline"].includes(process.env.PACE_PROFILE_MODE ?? "")
+  ? (process.env.PACE_PROFILE_MODE as "inline" | "picker" | "full-app-fullscreen" | "full-app-inline")
   : "fullscreen";
+const isFullApp = profileMode === "full-app-fullscreen" || profileMode === "full-app-inline";
+const profileMaxFps = resolveInteractiveMaxFps(process.env);
+const profileIdleSeconds = Math.max(0, Math.min(60, Number(process.env.PACE_PROFILE_IDLE_SECONDS) || 0));
 const profileShape = process.env.PACE_PROFILE_SHAPE === "fixed" ? "fixed" : "growing";
-const profileConversationCount = Math.max(1, Math.min(10_000, Number(process.env.PACE_PROFILE_CONVERSATIONS) || 508));
+const profileConversationCount = Math.max(1, Math.min(10_000, Number(process.env.PACE_PROFILE_CONVERSATIONS) || 527));
+let ptyFrames = 0;
+let ptyBytes = 0;
+let idleFrames = 0;
+let inIdleWindow = false;
+const originalStdoutWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = ((chunk: string | Uint8Array, ...args: unknown[]) => {
+  const bytes = typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
+  ptyFrames += 1;
+  ptyBytes += bytes;
+  if (inIdleWindow) idleFrames += 1;
+  return (originalStdoutWrite as (...params: unknown[]) => boolean)(chunk, ...args);
+}) as typeof process.stdout.write;
 const profileMemoryStart = process.memoryUsage();
 const profileCpuStart = process.cpuUsage();
 const loopDelay = monitorEventLoopDelay({ resolution: 10 });
@@ -173,6 +193,10 @@ function Probe() {
       resumed: resumed.current,
       streamed: streamed.current,
       inputAcks: inputAckRef.current,
+      maxFps: profileMaxFps,
+      ptyFrames,
+      ptyBytes,
+      idleFrames,
       diagnostics,
       gcTotals: { count: gcCount, durationMs: gcDurationMs },
       memoryBytes: {
@@ -239,9 +263,92 @@ function Probe() {
   );
 }
 
-instance = render(<FocusProvider><Probe /></FocusProvider>, {
-  alternateScreen: true,
-  exitOnCtrlC: false,
-  patchConsole: false,
-  maxFps: 25,
-});
+if (isFullApp) {
+  const savedSessions = Array.from({ length: profileConversationCount }, (_, index) => {
+    const s = newSession("/fixture/project", "manual");
+    s.title = `Saved conversation ${index}`;
+    s.updatedAt = new Date(1_700_000_000_000 - index * 1000).toISOString();
+    if (index === 0) {
+      s.turns = Array.from({ length: profileRecords }, (_, turnIndex) => ({
+        prompt: `fixture-prompt-${turnIndex}`,
+        result: `fixture-reply-${turnIndex}`,
+        at: new Date(1_700_000_000_000 + turnIndex * 1000).toISOString(),
+      }));
+    } else {
+      s.turns = [{ prompt: `Seed ${index}`, result: `Reply ${index}`, at: s.updatedAt }];
+    }
+    return s;
+  });
+  globalThis.fetch = (async () => new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+  PaceStore.prototype.loadConfig = async () => ({ ...structuredClone(DEFAULT_CONFIG), uiMode: profileMode === "full-app-inline" ? "inline" : "fullscreen", colorScheme: "default", skillFolder: null });
+  PaceStore.prototype.listProjects = async () => [{ projectPath: "/fixture/project", exists: true, sessions: savedSessions }];
+  PaceStore.prototype.saveChanges = async () => {};
+  PaceStore.prototype.activate = async () => {};
+  PaceStore.prototype.load = async (_project, id) => savedSessions.find(s => s.id === id);
+  VexRouter.prototype.start = async () => {};
+  VexRouter.prototype.close = async () => {};
+
+  let finished = false;
+  if (profileIdleSeconds > 0) {
+    setTimeout(() => {
+      ptyFrames = 0;
+      ptyBytes = 0;
+      idleFrames = 0;
+      inIdleWindow = true;
+      setTimeout(() => {
+        inIdleWindow = false;
+      }, profileIdleSeconds * 1000);
+    }, 1500);
+  }
+  const emitAndExit = () => {
+    if (finished) return;
+    finished = true;
+    clearInterval(diagnosticTimer);
+    sampleDiagnostics();
+    loopDelay.disable();
+    gcObserver.disconnect();
+    const result = {
+      autoFollow: true,
+      detachedWhileStreaming: false,
+      resumed: false,
+      streamed: 0,
+      inputAcks: 0,
+      maxFps: profileMaxFps,
+      ptyFrames,
+      ptyBytes,
+      idleFrames,
+      diagnostics,
+      gcTotals: { count: gcCount, durationMs: gcDurationMs },
+      memoryBytes: {
+        rssStart: profileMemoryStart.rss,
+        rssEnd: process.memoryUsage().rss,
+        heapStart: profileMemoryStart.heapUsed,
+        heapEnd: process.memoryUsage().heapUsed,
+      },
+    };
+    instance?.unmount();
+    setTimeout(() => {
+      originalStdoutWrite(`WHEEL_FIXTURE_RESULT=${JSON.stringify(result)}\n`);
+      process.exit(0);
+    }, 80);
+  };
+  process.on("SIGTERM", emitAndExit);
+  process.stdin.on("data", chunk => {
+    if (chunk.includes(3)) {
+      setTimeout(emitAndExit, 120);
+    }
+  });
+  instance = render(<App onClear={() => {}} mode={profileMode === "full-app-inline" ? "inline" : "fullscreen"} />, {
+    alternateScreen: profileMode === "full-app-fullscreen",
+    exitOnCtrlC: false,
+    patchConsole: false,
+    maxFps: profileMaxFps,
+  });
+} else {
+  instance = render(<FocusProvider><Probe /></FocusProvider>, {
+    alternateScreen: true,
+    exitOnCtrlC: false,
+    patchConsole: false,
+    maxFps: profileMaxFps,
+  });
+}

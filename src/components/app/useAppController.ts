@@ -115,7 +115,10 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one, or /artifacts view <id>.");
   };
   const foreground = foregroundPanel({ ...state, ...routing, token: completion.token });
-  const approvalMenuItems = buildApprovalMenuItems(state.approvalMenuStep, state.config, routing.agentSetups, routing.availableModels, state.session?.route);
+  const approvalMenuItems = useMemo(
+    () => buildApprovalMenuItems(state.approvalMenuStep, state.config, routing.agentSetups, routing.availableModels, state.session?.route),
+    [state.approvalMenuStep, state.config, routing.agentSetups, routing.availableModels, state.session?.route],
+  );
   const approvalStatus = (() => {
     const route = state.session?.route;
     if (!route || route.backend !== "acp") return undefined;

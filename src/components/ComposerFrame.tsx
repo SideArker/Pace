@@ -54,7 +54,7 @@ export function composerStatusHint({
   return helpHint;
 }
 
-export function ComposerFrame({
+export const ComposerFrame = React.memo(function ComposerFrame({
   children,
   width,
   session,
@@ -154,4 +154,4 @@ export function ComposerFrame({
       )}
     </Box>
   );
-}
+});

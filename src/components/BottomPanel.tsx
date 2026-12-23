@@ -5,6 +5,7 @@ import { QueuedMessages } from "./QueuedMessages.js";
 import { resolveUsageLayout, UsageBar } from "./UsageBar.js";
 import type { AgentUsage, UsageLimits } from "../integrations/usage.js";
 import type { Route, UsageDisplayConfig } from "../shared/types.js";
+import { memo } from "react";
 import { useTheme } from "../shared/colors.js";
 import { TasksDockCard } from "../ui/features/TasksDockCard.js";
 import type { PlanTaskSummary } from "../ui/features/live-tasks.js";
@@ -141,7 +142,7 @@ export function estimateBottomPanelRows({
   return heights.reduce((sum, h) => sum + h, 0);
 }
 
-export function BottomPanel({
+export const BottomPanel = memo(function BottomPanel({
   width,
   height,
   maxHeight,
@@ -388,4 +389,4 @@ export function BottomPanel({
       {panels.map(panel => renderPanel(panel, width, singleCardOverrides(perPanelBudget)))}
     </Box>
   );
-}
+});

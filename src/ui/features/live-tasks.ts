@@ -167,11 +167,11 @@ export function buildSessionLiveTasks({
         id: subId,
         sessionId: session.id,
         entityKind: "acp_subagent",
-        title: sanitizeTerminalOutput(subagent.title ?? `Subagent ${subId}`),
+        title: sanitizeTerminalOutput(publicText(session, subagent.title ?? `Subagent ${subId}`)),
         ...(subagent.startedAt !== undefined ? { startedAt: subagent.startedAt } : {}),
         status: acpStatus,
         capabilities: { canStopTask: false, canSendInput: false },
-        detailLines: boundedOutput(subagent.description),
+        detailLines: boundedOutput(session, subagent.description),
       });
     }
   }

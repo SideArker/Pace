@@ -230,13 +230,21 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
     return false;
   }, { isActive: !disabled, scope: "composer" });
   const display = displayPastedBlocks(value, cursor, pastedBlocks);
-  const ranges = shellMode ? [] : commandRanges(display.value, registeredCommands);
-  const markdownRanges = shellMode ? [] : markdownDraftRanges(display.value);
+  const prefix = completionStart === undefined ? "" : value.slice(completionStart);
+  const hasGhost = !!(completion && prefix && completion.startsWith(prefix) && cursor === value.length);
+  const ghostText = hasGhost ? completion.slice(prefix.length) : "";
+  const inputWidth = Math.max(1, terminalWidth - (shellMode ? 10 : 3) - 1);
+  const visibleRows = visibleInputRows(display.value, display.cursor, inputWidth, maxRows);
+  const sliceStart = visibleRows[0]?.start ?? 0;
+  const sliceEnd = visibleRows.at(-1)?.end ?? display.value.length;
+  const visibleText = display.value.slice(sliceStart, sliceEnd);
+  const ranges = shellMode ? [] : commandRanges(visibleText, registeredCommands).map(range => ({ start: range.start + sliceStart, end: range.end + sliceStart }));
+  const markdownRanges = shellMode ? [] : markdownDraftRanges(visibleText).map(range => ({ ...range, start: range.start + sliceStart, end: range.end + sliceStart }));
   const styleAt = (index: number) => markdownRanges.find(range => index >= range.start && index < range.end)?.style;
   const isMarker = (index: number) => display.markers.some(marker => index >= marker.start && index < marker.end);
   const isCommand = (index: number) => shellMode || display.value.startsWith("!") || ranges.some(range => index >= range.start && index < range.end);
-  const colorAt = (index: number) => isMarker(index) ? theme.accent : isCommand(index) ? theme.primary : theme.primary && theme.secondary && theme.accent ? paceGradient(columns[index]!, terminalWidth, scheme === "default" ? undefined : [theme.secondary, theme.accent, theme.primary]) : undefined;
-  const columns = inputColumns(display.value, terminalWidth, shellMode);
+  const columns = inputColumns(visibleText, terminalWidth, shellMode);
+  const colorAt = (index: number) => isMarker(index) ? theme.accent : isCommand(index) ? theme.primary : theme.primary && theme.secondary && theme.accent ? paceGradient(columns[Math.max(0, Math.min(columns.length - 1, index - sliceStart))]!, terminalWidth, scheme === "default" ? undefined : [theme.secondary, theme.accent, theme.primary]) : undefined;
   const renderText = (text: string, start: number) => {
     let position = start;
     // Keep styled spans grouped within each visible row.
@@ -253,11 +261,6 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
         });
       });
   };
-  const prefix = completionStart === undefined ? "" : value.slice(completionStart);
-  const hasGhost = !!(completion && prefix && completion.startsWith(prefix) && cursor === value.length);
-  const ghostText = hasGhost ? completion.slice(prefix.length) : "";
-  const inputWidth = Math.max(1, terminalWidth - (shellMode ? 10 : 3) - 1);
-  const visibleRows = visibleInputRows(display.value, display.cursor, inputWidth, maxRows);
 
   return (
     <Box flexDirection="column" width="100%">
