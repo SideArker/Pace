@@ -50,6 +50,10 @@ versions appear in the same picker and remain usable for ongoing work. Opening o
 saves a compatible copy, including its artifacts and file history, while preserving
 the original data. The storage schema version is separate from the npm package version.
 
+The legacy `bin/pace-overhaul` launcher uses the same storage as `pace`: `~/.pace`
+by default, or an explicit `PACE_HOME`. It does not import history on startup or
+create a separate overhaul history. `PACE_OVERHAUL_HOME` is no longer used.
+
 
 For more on planning and workflow behavior, see [task workflows](docs/task-workflows.md).
 
