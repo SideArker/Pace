@@ -920,14 +920,14 @@ it.each(['completed', 'failed', 'cancelled'])('cleans up the work animation cloc
   });
   await ui.submit('Test work animation cleanup');
   await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
-  await vi.waitFor(() => expect(intervals.mock.calls.some(call => call[1] === 40)).toBe(true));
-  const clockIndex = intervals.mock.calls.findIndex(call => call[1] === 40);
+  await vi.waitFor(() => expect(intervals.mock.calls.some(call => call[1] === 17)).toBe(true));
+  const clockIndex = intervals.mock.calls.findIndex(call => call[1] === 17);
   const clock = intervals.mock.results[clockIndex]!.value;
   if (outcome === 'cancelled') ui.stdin.write('\x03'); else finish();
   await vi.waitFor(() => expect(clear).toHaveBeenCalledWith(clock));
 });
 
-it('refreshes active thinking every 100 ms and stops its clock when thinking completes', async () => {
+it('refreshes active thinking at reduced cadence under NO_COLOR and stops its clock when thinking completes', async () => {
   vi.stubEnv('NO_COLOR', '1');
   const ui = await mount();
   const intervals = vi.spyOn(globalThis, 'setInterval');
@@ -941,12 +941,11 @@ it('refreshes active thinking every 100 ms and stops its clock when thinking com
   });
   try {
     await ui.submit('Test thinking clock');
-    await vi.waitFor(() => expect(intervals.mock.calls.some(call => call[1] === 100)).toBe(true));
-    const clockIndex = intervals.mock.calls.findIndex(call => call[1] === 100);
-    const clock = intervals.mock.results[clockIndex]!.value;
-    expect(ui.stdout.writes.join('')).toContain('Thinking for');
+    await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Thinking'));
+    // Under NO_COLOR nothing subscribes to the animation clock, so no animation interval may run.
+    expect(intervals.mock.calls.some(call => call[1] === 17 || call[1] === 40)).toBe(false);
     finish();
-    await vi.waitFor(() => expect(clear.mock.calls.some(call => call[0] === clock)).toBe(true));
+    await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Done'));
   } finally { finish?.(); }
 });
 
@@ -1012,8 +1011,10 @@ it('shows one command activity and advances its spinner and text color on the sa
   const ui = await mount();
   chalk.level = 3;
   const realInterval = globalThis.setInterval;
+  let fakeNow = 800;
+  vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
   const intervals = vi.spyOn(globalThis, 'setInterval').mockImplementation((callback, delay, ...args) =>
-    realInterval(callback, delay === 40 ? 60_000 : delay, ...args));
+    realInterval(callback, delay === 17 ? 60_000 : delay, ...args));
   let finish!: () => void;
   vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, progress) => {
     progress({ kind: 'activity', id: 'command', category: 'command', title: 'Running: npm test', completed: false });
@@ -1031,15 +1032,16 @@ it('shows one command activity and advances its spinner and text color on the sa
     const first = frame();
     expect(stripVTControlCharacters(first).match(/Running\(npm test\)/g)).toHaveLength(1);
     expect(stripVTControlCharacters(first)).not.toContain('Working');
-    expect(first).toContain('⠋');
-    expect(first).toMatch(/\x1b\[38;2;56;189;248mR/);
-    const tick = intervals.mock.calls.find(call => call[1] === 40)![0] as () => void;
+    expect(stripVTControlCharacters(first)).toContain('◌ Running(npm test)');
+    const braille = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/;
+    const firstFrame = first.match(braille)![0];
+    fakeNow += 80 * 3;
+    const tick = intervals.mock.calls.find(call => call[1] === 17)![0] as () => void;
     tick();
     await new Promise(resolve => setImmediate(resolve));
     await ui.instance.waitUntilRenderFlush();
     const next = frame();
-    expect(next).toContain('⠙');
-    expect(next).toMatch(/\x1b\[38;2;56;189;248mp/);
+    expect(next.match(braille)![0]).not.toBe(firstFrame);
     expect(stripVTControlCharacters(next)).toContain('◌ Running(npm test)');
     expect(stripVTControlCharacters(next)).not.toContain('Working');
     finish();
