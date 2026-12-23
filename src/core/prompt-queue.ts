@@ -30,26 +30,49 @@ export class PromptQueue {
   }
   private changed(sessionId: string, change: QueueMutation) { this.onChange?.(sessionId, [...this.operations(sessionId)], change); }
   operations(sessionId: string): readonly QueuedOperation[] { return this.prompts.get(sessionId) ?? []; }
+  getOperationById(sessionId: string, id: string): QueuedOperation | undefined { return this.prompts.get(sessionId)?.find(item => item.id === id); }
   peekOperation(sessionId: string): QueuedOperation | undefined { return this.operations(sessionId)[0]; }
   acknowledge(sessionId: string, operationId: string): void {
-    const index = this.operations(sessionId).findIndex(item => item.id === operationId);
-    if (index >= 0) this.remove(sessionId, index);
+    this.removeById(sessionId, operationId);
   }
   list(sessionId: string): readonly string[] { return this.operations(sessionId).map(item => item.text); }
   add(sessionId: string, prompt: string | QueuedOperation): number {
     const pending = this.prompts.get(sessionId) ?? [];
-    const item = operation(prompt, sessionId); pending.push(item); this.prompts.set(sessionId, pending); this.changed(sessionId, { kind: "add", item }); return pending.length;
+    const item = operation(prompt, sessionId);
+    const existing = pending.findIndex(entry => entry.id === item.id);
+    if (existing >= 0) return pending.length;
+    pending.push(item); this.prompts.set(sessionId, pending); this.changed(sessionId, { kind: "add", item }); return pending.length;
   }
-  takeOperation(sessionId: string): QueuedOperation | undefined {
+  requeueHead(sessionId: string, item: QueuedOperation, emit = true): void {
+    const pending = this.prompts.get(sessionId) ?? [];
+    if (pending.some(entry => entry.id === item.id)) return;
+    const copy = { ...item };
+    pending.unshift(copy);
+    this.prompts.set(sessionId, pending);
+    if (emit) this.changed(sessionId, { kind: "reorder", ids: pending.map(entry => entry.id) });
+  }
+  takeOperation(sessionId: string, emit = true): QueuedOperation | undefined {
     const pending = this.prompts.get(sessionId); const item = pending?.shift();
     if (!pending?.length) this.prompts.delete(sessionId);
-    if (item) this.changed(sessionId, { kind: "remove", ids: [item.id] }); return item;
+    if (item && emit) this.changed(sessionId, { kind: "remove", ids: [item.id] }); return item;
   }
   take(sessionId: string): string | undefined { return this.takeOperation(sessionId)?.text; }
   get(sessionId: string, index: number) { return this.prompts.get(sessionId)?.[index]?.text; }
+  editById(sessionId: string, id: string, text: string): boolean {
+    const item = this.prompts.get(sessionId)?.find(entry => entry.id === id);
+    if (!item) return false;
+    item.text = text; this.changed(sessionId, { kind: "edit", id: item.id, text }); return true;
+  }
   set(sessionId: string, index: number, text: string): boolean {
     const item = this.prompts.get(sessionId)?.[index]; if (!item) return false;
-    item.text = text; this.changed(sessionId, { kind: "edit", id: item.id, text }); return true;
+    return this.editById(sessionId, item.id, text);
+  }
+  moveById(sessionId: string, id: string, delta: -1 | 1): boolean {
+    const pending = this.prompts.get(sessionId);
+    if (!pending) return false;
+    const fromIndex = pending.findIndex(entry => entry.id === id);
+    if (fromIndex < 0) return false;
+    return this.move(sessionId, fromIndex, fromIndex + delta);
   }
   move(sessionId: string, fromIndex: number, toIndex: number): boolean {
     const pending = this.prompts.get(sessionId);
@@ -60,10 +83,20 @@ export class PromptQueue {
     this.changed(sessionId, { kind: "reorder", ids: pending.map(item => item.id) });
     return true;
   }
+  removeById(sessionId: string, id: string, emit = true): QueuedOperation | undefined {
+    const pending = this.prompts.get(sessionId);
+    if (!pending) return undefined;
+    const index = pending.findIndex(entry => entry.id === id);
+    if (index < 0) return undefined;
+    const [item] = pending.splice(index, 1);
+    if (!pending.length) this.prompts.delete(sessionId);
+    if (item && emit) this.changed(sessionId, { kind: "remove", ids: [item.id] });
+    return item;
+  }
   remove(sessionId: string, index: number): string | undefined {
-    const pending = this.prompts.get(sessionId); if (!pending || index < 0 || index >= pending.length) return undefined;
-    const [item] = pending.splice(index, 1); if (!pending.length) this.prompts.delete(sessionId);
-    this.changed(sessionId, { kind: "remove", ids: item ? [item.id] : [] }); return item?.text;
+    const item = this.prompts.get(sessionId)?.[index];
+    if (!item) return undefined;
+    return this.removeById(sessionId, item.id)?.text;
   }
   pop(sessionId: string): string | undefined { return this.remove(sessionId, this.operations(sessionId).length - 1); }
   clear(sessionId: string): number { const ids = this.operations(sessionId).map(item => item.id); this.prompts.delete(sessionId); if (ids.length) this.changed(sessionId, { kind: "remove", ids }); return ids.length; }

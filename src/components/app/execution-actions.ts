@@ -1,4 +1,4 @@
-import { retiredOperation } from "../../core/operations.js";
+import { nonExecutableQueuedOperationReason } from "../queue-steering.js";
 import { createTurnRunner } from "../turn-runner.js";
 import { createShellRunner } from "../shell-runner.js";
 import { compactSession } from "../../core/task-execution.js";
@@ -23,13 +23,13 @@ export function createExecutionActions({ state, transcript, queue, interactions,
     pendingQuestions, unreadCompletions, sessionLines, thisPaceIds, lastReasoningTokens, setRunningIds,
     setSession, setVexState, setQueueVersion, setProcesses, setLiveUsage, setLiveAuthBySession, setConnectionBySession, setSessionMcpBySession,
     latestConfig, runTurnRef, nextId, shells, shellDirectories, setShellJobs, completionNotifier } = state;
-  const { promptQueue } = queue;
+  const { promptQueue, claimNextQueuedOperation } = queue;
   const { addFor, activityFor, recordThoughtUsage, finishTurnActivities } = transcript;
   const { setStatusFor, showApproval, showQuestion, dismissQuestion } = interactions;
   const runTurn = createTurnRunner({
     turnSequence, activeSessionId, jobs, promptQueue, titleAborts, pendingApprovals, pendingQuestions, unreadCompletions, sessionLines,
     runner, orchestrator, store, rememberSession, onTurnStart: sessionId => thisPaceIds.current.add(sessionId), setRunningIds, addFor, activityFor,
-    recordThoughtUsage, finishTurnActivities, restoreTranscript: transcript.renderSessionTurns, resetThoughtUsage: (sessionId: string) => lastReasoningTokens.current.delete(sessionId),
+    recordThoughtUsage, finishTurnActivities, restoreTranscript: transcript.renderSessionTurns, claimNextQueuedOperation, resetThoughtUsage: (sessionId: string) => lastReasoningTokens.current.delete(sessionId),
     getTurnActivities: (sessionId: string, turnId: number) => (sessionLines.current.get(sessionId) ?? [])
       .filter(line => line.sourceId?.startsWith(`turn-${turnId}-`) && line.activity?.completed)
       .slice(-200)
@@ -109,10 +109,10 @@ export function createExecutionActions({ state, transcript, queue, interactions,
         jobs.current.delete(sessionId);
         if (activeSessionId.current !== sessionId) unreadCompletions.current.add(sessionId);
         setRunningIds([...jobs.current.keys()]);
-        const next = completed ? promptQueue.current.peekOperation(sessionId) : undefined;
-        if (next !== undefined && !retiredOperation(next)) {
-          setQueueVersion(value => value + 1);
-          void runTurn(next.text, target, config, next.intent, undefined, false, next);
+        if (completed) {
+          void claimNextQueuedOperation(sessionId, target).then(next => {
+            if (next) void runTurn(next.text, target, config, next.intent, undefined, false, next, true);
+          }).catch(error => addFor(sessionId, "error", `Could not dispatch next queued operation: ${String(error)}`));
         }
       }
     })();

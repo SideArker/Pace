@@ -25,7 +25,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     setOpenSessions, setShowConversationsTab, completionNotifier, editingQueueItem, setEditingQueueItem, setCompactDockOpen,
     setLiveStatusExpanded, setLiveStatusFocused, setLiveStatusTaskKey } = state;
   const { add, addFor, renderSessionTurns } = transcript;
-  const { promptQueue } = queue;
+  const { promptQueue, syncSessionQueue } = queue;
   const { sortedSessions, rememberSession } = conversations;
   const activateSession = async (chosen: Session) => {
     if (switchingSession.current) return;
@@ -51,7 +51,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
         if (!full) throw new Error("Saved conversation no longer exists");
         target = full;
       }
-      promptQueue.current.restore(target.id, target.queuedPrompts ?? []);
+      syncSessionQueue(target.id, target);
       completionNotifier.current.seedKeys(
         historicalCompletionKeys(target, { activeJobSession: jobs.current.has(target.id) }),
       );

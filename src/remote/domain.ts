@@ -458,6 +458,30 @@ export class RemoteDomain {
     this.sessions.set(source.id, source);
     const work = (async () => {
       let completed = false;
+      let dispatched = false;
+      let outcome: "succeeded" | "failed" | "uncertain" = "failed";
+      const recordDispatched = async (state: "dispatched" | "completed" | "interrupted", nextOutcome?: "succeeded" | "failed" | "uncertain", error?: string) => {
+        if (!queued) return;
+        const now = new Date().toISOString();
+        const saved = await this.store.update(source, latest => {
+          latest.queuedPrompts = (latest.queuedPrompts ?? []).filter(value => typeof value === "string" || value.id !== item.id);
+          const existing = latest.dispatchedOperations?.find(entry => entry.id === item.id);
+          const next = {
+            id: item.id,
+            operation: existing?.operation ?? { ...item },
+            state,
+            claimedAt: existing?.claimedAt ?? now,
+            dispatchedAt: existing?.dispatchedAt ?? now,
+            ...(state === "completed" || state === "interrupted" ? { completedAt: now } : {}),
+            ...(nextOutcome ? { outcome: nextOutcome } : {}),
+            ...(error ? { error } : {}),
+          };
+          latest.dispatchedOperations = [...(latest.dispatchedOperations ?? []).filter(entry => entry.id !== item.id), next];
+        }, false);
+        source.queuedPrompts = saved.queuedPrompts;
+        source.dispatchedOperations = saved.dispatchedOperations;
+        this.emit(source);
+      };
       try {
         if (item.sessionId !== source.id || (item.taskId && item.taskId !== source.activeTask?.id)) throw new Error("Queued operation target changed; select its original task before running it.");
         const config = await this.store.loadConfig();
@@ -478,15 +502,23 @@ export class RemoteDomain {
           prompt = verifyPlanPrompt(plan, source.turns[0]?.prompt, file ? parts.slice(1).join(" ") : argument || undefined);
         }
         if (this.disposed) throw new Error("Remote host is stopping.");
+        if (queued) {
+          await recordDispatched("dispatched");
+          dispatched = true;
+        }
         if (!alreadyCompleted) {
           if (this.bridge) await this.bridge.submit(prompt, session, item.intent, item);
           else await this.orchestrator.turn(prompt, session, config, () => {}, undefined, true, item.intent, undefined, item);
         }
-        if (queued) await this.store.update(source, latest => {
-          latest.queuedPrompts = latest.queuedPrompts?.filter(value => typeof value === "string" || value.id !== item.id);
-        }, false);
         completed = true;
-      } catch (error) { this.log(`[${source.id}] Operation failed: ${String(error)}`); this.launchErrors.set(source.id, String(error)); this.emit(source); this.notify(source, 'failed'); }
+        outcome = "succeeded";
+        if (queued) await recordDispatched("completed", "succeeded");
+      } catch (error) {
+        if (queued && dispatched) {
+          await recordDispatched("completed", outcome, String(error)).catch(() => {});
+        }
+        this.log(`[${source.id}] Operation failed: ${String(error)}`); this.launchErrors.set(source.id, String(error)); this.emit(source); this.notify(source, 'failed');
+      }
       finally { this.pendingLaunch.delete(source.id); if (completed && !this.disposed) await this.drain(source); }
     })();
     this.launches.add(work);
@@ -507,8 +539,14 @@ export class RemoteDomain {
       const latest = await this.store.load(session.projectPath, session.id);
       if (!latest || latest.deferredTurn || latest.turns.at(-1)?.failed || latest.attempts?.some(item => ["running", "awaiting_user"].includes(item.status))) return;
       Object.assign(session, latest); this.emit(session);
-      const value = latest.queuedPrompts?.[0];
-      if (value !== undefined && !retiredOperation(value)) this.launch(session, operation(value, session.id, session.activeTask?.id), true);
+      const value = (latest.queuedPrompts ?? []).find(entry => {
+        if (retiredOperation(entry)) return false;
+        const op = operation(entry, session.id, session.activeTask?.id);
+        if (latest.steeringRecords?.some(record => record.id === op.id)) return false;
+        if (latest.dispatchedOperations?.some(record => record.id === op.id && record.state !== "waiting")) return false;
+        return true;
+      });
+      if (value !== undefined) this.launch(session, operation(value, session.id, session.activeTask?.id), true);
     });
   }
   private async once(device: string, key: string, payload: unknown) {

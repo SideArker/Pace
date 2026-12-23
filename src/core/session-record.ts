@@ -68,6 +68,16 @@ function isCompletionAssessment(value: unknown, attempt: Record<string, unknown>
     !rows.some((row: Record<string, unknown>) => row.id === criterion.id && row.criterion === criterion.text && row.required === criterion.required)))) return false;
   return value.value !== "closed" || (value.criteria.some(row => row.required) && value.criteria.every(row => !row.required || row.status === "satisfied"));
 }
+function isDispatchedOperation(value: unknown): boolean {
+  return isRecord(value) &&
+    text(value.id) &&
+    validOperation(value.operation) &&
+    value.id === value.operation.id &&
+    oneOf(value.state, ["waiting", "dispatched", "delivered", "completed", "interrupted"]) &&
+    text(value.claimedAt) &&
+    ["dispatchedAt", "deliveredAt", "completedAt", "attemptId", "error"].every(key => optionalText(value[key])) &&
+    (value.outcome === undefined || oneOf(value.outcome, ["succeeded", "failed", "cancelled", "deferred", "uncertain"]));
+}
 function isSteering(value: unknown): boolean {
   return isRecord(value) && value.version === 1 && text(value.id) && text(value.sessionId) && optionalText(value.taskId) &&
     (value.inactive === undefined || typeof value.inactive === "boolean") && text(value.turnKey) && optionalText(value.attemptId) && optionalText(value.threadId) && role(value.role) && text(value.text) &&
@@ -177,6 +187,7 @@ function validNewFields(value: Record<string, unknown>): boolean {
     (value.accountingIncomplete === undefined || typeof value.accountingIncomplete === "boolean") &&
     (value.deferredTurn === undefined || isDeferred(value.deferredTurn)) && records("attempts", isAttempt) &&
     records("controlDecisions", isControl) && records("sideAnswers", isSide) && records("steeringRecords", isSteering) &&
+    records("dispatchedOperations", isDispatchedOperation) &&
     (value.steeringRecords === undefined || (value.steeringRecords as Record<string, unknown>[]).every(record => record.sessionId === value.id)) &&
     (value.activeTask === undefined || (isRecord(value.activeTask) && optionalText(value.activeTask.id) &&
       (value.activeTask.criteria === undefined || (Array.isArray(value.activeTask.criteria) && value.activeTask.criteria.every(isCriterion) && new Set(value.activeTask.criteria.map(item => item.id)).size === value.activeTask.criteria.length)) &&
@@ -193,14 +204,45 @@ function validNewFields(value: Record<string, unknown>): boolean {
       value.queuedPrompts.every(item => typeof item === "string" || validOperation(item))));
 }
 /** Legacy text entries acquire deterministic IDs, preserving identity across repeated reads. */
-function queuedOperations(value: unknown, sessionId: string, steering: unknown = []): QueuedOperation[] {
-  const delivered = new Set((steering as Record<string, unknown>[]).filter(record => record.state === "delivered" && record.sessionId === sessionId).map(record => record.id));
+function queuedOperations(
+  value: unknown,
+  sessionId: string,
+  steering: unknown = [],
+  dispatched: unknown = [],
+  deferredTurn: unknown = undefined,
+  turns: unknown = [],
+): QueuedOperation[] {
+  const excluded = new Set<string>();
+  if (Array.isArray(steering)) {
+    for (const record of steering) {
+      if (isRecord(record) && record.state === "delivered" && record.sessionId === sessionId && typeof record.id === "string") {
+        excluded.add(record.id);
+      }
+    }
+  }
+  if (Array.isArray(dispatched)) {
+    for (const record of dispatched) {
+      if (isRecord(record) && record.state !== "waiting" && typeof record.id === "string") {
+        excluded.add(record.id);
+      }
+    }
+  }
+  if (isRecord(deferredTurn) && isRecord(deferredTurn.operation) && typeof deferredTurn.operation.id === "string") {
+    excluded.add(deferredTurn.operation.id);
+  }
+  if (Array.isArray(turns)) {
+    for (const turn of turns) {
+      if (isRecord(turn) && !turn.failed && isRecord(turn.operation) && typeof turn.operation.id === "string") {
+        excluded.add(turn.operation.id);
+      }
+    }
+  }
   return Array.isArray(value) ? value.map((item, index) => {
     if (typeof item !== "string") return structuredClone(item as QueuedOperation);
     const digest = createHash("sha256").update(JSON.stringify([sessionId, index, item])).digest("hex");
     const id = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
     return { id, text: item, sessionId, role: "main" as const };
-  }).filter(item => !delivered.has(item.id)) : [];
+  }).filter(item => !excluded.has(item.id)) : [];
 }
 
 function isStage(value: unknown): boolean {
@@ -405,7 +447,7 @@ export function parseSession(value: unknown, project: string): Session | undefin
     || (value.manualWorkflow !== undefined && !isManualWorkflow(value.manualWorkflow))
   )
     return undefined;
-  const session = { ...value, ...(value.accountingIncomplete === undefined && value.attempts === undefined && value.turns.length ? { accountingIncomplete: true } : {}), ...(value.queuedPrompts === undefined ? {} : { queuedPrompts: queuedOperations(value.queuedPrompts, value.id, value.steeringRecords) }) } as Session;
+  const session = { ...value, ...(value.accountingIncomplete === undefined && value.attempts === undefined && value.turns.length ? { accountingIncomplete: true } : {}), ...(value.queuedPrompts === undefined ? {} : { queuedPrompts: queuedOperations(value.queuedPrompts, value.id, value.steeringRecords, value.dispatchedOperations, value.deferredTurn, value.turns) }) } as Session;
   session.route = migrateCodexRoute(session.route);
   if (session.planRoute) session.planRoute = migrateCodexRoute(session.planRoute);
   if (session.verifier) session.verifier = { ...session.verifier, route: migrateCodexRoute(session.verifier.route) };
@@ -498,7 +540,7 @@ export function conversationMetadata(value: Session): Session {
     ...(value.activeTask ? { activeTask: structuredClone(value.activeTask) } : {}),
     ...(typeof value.verifierThreadId === "string" ? { verifierThreadId: value.verifierThreadId } : {}),
     deferredTurn,
-    queuedPrompts: queuedOperations(value.queuedPrompts, value.id, value.steeringRecords),
+    queuedPrompts: queuedOperations(value.queuedPrompts, value.id, value.steeringRecords, value.dispatchedOperations, value.deferredTurn, value.turns),
     ...(value.revision === undefined ? {} : { revision: value.revision }),
     ...(value.accountingIncomplete === undefined ? {} : { accountingIncomplete: value.accountingIncomplete }),
     ...((value.attempts ?? []).some(attempt => ["running", "awaiting_user"].includes(attempt.status)) ? {

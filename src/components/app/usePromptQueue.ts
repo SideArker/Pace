@@ -1,10 +1,34 @@
 import { retiredOperation } from "../../core/operations.js";
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 import { PromptQueue, applyQueueMutation, type QueueMutation } from "../../core/prompt-queue.js";
-import { queuedOperationBlockReason } from "../queue-steering.js";
+import type { DispatchedOperationRecord, QueuedOperation, Session } from "../../shared/types.js";
+import { nonExecutableQueuedOperationReason, queuedOperationDeleteBlockReason } from "../queue-steering.js";
 import { store } from "./runtime.js";
 import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
+
+function filterVisibleQueued(
+  sessionId: string,
+  prompts: readonly (string | QueuedOperation)[],
+  saved: Pick<Session, "steeringRecords" | "dispatchedOperations" | "deferredTurn" | "turns"> | undefined,
+  claimed: ReadonlySet<string> | undefined,
+  pendingChanges: readonly QueueMutation[],
+): (string | QueuedOperation)[] {
+  const excluded = new Set<string>(claimed ?? []);
+  for (const record of saved?.steeringRecords ?? []) {
+    if (record.state === "delivered" && record.sessionId === sessionId) excluded.add(record.id);
+  }
+  for (const record of saved?.dispatchedOperations ?? []) {
+    if (record.state !== "waiting") excluded.add(record.id);
+  }
+  if (saved?.deferredTurn?.operation?.id) excluded.add(saved.deferredTurn.operation.id);
+  for (const turn of saved?.turns ?? []) {
+    if (!turn.failed && turn.operation?.id) excluded.add(turn.operation.id);
+  }
+  let visible: (string | QueuedOperation)[] = [...prompts];
+  for (const change of pendingChanges) visible = applyQueueMutation(visible, change);
+  return visible.filter(item => typeof item === "string" || !excluded.has(item.id));
+}
 
 export function usePromptQueue({ state, transcript }: {
   state: AppState;
@@ -13,7 +37,20 @@ export function usePromptQueue({ state, transcript }: {
   const { jobs, sessionRef, sessionRecords, queueSaves, activeSessionId, session, setQueueVersion } = state;
   const { addFor, add } = transcript;
   const pending = useRef(new Map<string, QueueMutation[]>());
+  const claimedInFlight = useRef(new Map<string, Set<string>>());
+  const syncSessionQueue = useCallback((sessionId: string, savedSession: Session | undefined) => {
+    const visible = filterVisibleQueued(
+      sessionId,
+      savedSession?.queuedPrompts ?? [],
+      savedSession,
+      claimedInFlight.current.get(sessionId),
+      pending.current.get(sessionId) ?? [],
+    );
+    promptQueue.current.restore(sessionId, visible);
+    setQueueVersion(value => value + 1);
+  }, [setQueueVersion]);
   const promptQueue = useRef(new PromptQueue((sessionId, _prompts, change) => {
+    setQueueVersion(value => value + 1);
     const running = jobs.current.get(sessionId)?.session;
     const active = sessionRef.current?.id === sessionId ? sessionRef.current : undefined;
     const remembered = sessionRecords.current.get(sessionId);
@@ -26,19 +63,18 @@ export function usePromptQueue({ state, transcript }: {
       const saved = await store.update(target, latest => {
         latest.queuedPrompts = applyQueueMutation(latest.queuedPrompts ?? [], change);
       }, () => activeSessionId.current === sessionId);
-      changes.splice(changes.indexOf(change), 1);
+      const changeIdx = changes.indexOf(change);
+      if (changeIdx >= 0) changes.splice(changeIdx, 1);
       for (const record of [jobs.current.get(sessionId)?.session, sessionRef.current?.id === sessionId ? sessionRef.current : undefined, sessionRecords.current.get(sessionId)]) {
-        if (record) store.refreshQueue(record, saved.queuedPrompts);
+        if (record) store.refreshQueue(record, saved.queuedPrompts, saved.dispatchedOperations, true);
       }
-      let visible = saved.queuedPrompts ?? [];
-      for (const item of changes) visible = applyQueueMutation(visible, item);
+      const visible = filterVisibleQueued(sessionId, saved.queuedPrompts ?? [], saved, claimedInFlight.current.get(sessionId), changes);
       promptQueue.current.restore(sessionId, visible);
       setQueueVersion(value => value + 1);
     }).catch(error => {
       const index = changes.indexOf(change);
       if (index >= 0) changes.splice(index, 1);
-      let visible = target.queuedPrompts ?? [];
-      for (const pendingChange of changes) visible = applyQueueMutation(visible, pendingChange);
+      const visible = filterVisibleQueued(sessionId, target.queuedPrompts ?? [], target, claimedInFlight.current.get(sessionId), changes);
       promptQueue.current.restore(sessionId, visible);
       setQueueVersion(value => value + 1);
       throw error;
@@ -48,22 +84,82 @@ export function usePromptQueue({ state, transcript }: {
       if (queueSaves.current.get(sessionId) === saving) queueSaves.current.delete(sessionId);
     });
   }));
-  const queued = session ? promptQueue.current.operations(session.id).map(item => retiredOperation(item) ? `[retired · blocked] ${item.text}` : item.text) : [];
+  const claimNextQueuedOperation = useCallback(async (
+    sessionId: string,
+    turnSession: Session,
+    options?: { targetId?: string },
+  ): Promise<QueuedOperation | undefined> => {
+    const ops = promptQueue.current.operations(sessionId);
+    const candidate = options?.targetId
+      ? ops.find(item => item.id === options.targetId)
+      : ops.find(item => !nonExecutableQueuedOperationReason(item, turnSession));
+    if (!candidate || nonExecutableQueuedOperationReason(candidate, turnSession)) return undefined;
+    const removed = promptQueue.current.removeById(sessionId, candidate.id, false);
+    if (!removed) return undefined;
+    let claimedSet = claimedInFlight.current.get(sessionId);
+    if (!claimedSet) {
+      claimedSet = new Set();
+      claimedInFlight.current.set(sessionId, claimedSet);
+    }
+    claimedSet.add(removed.id);
+    setQueueVersion(value => value + 1);
+    const previous = queueSaves.current.get(sessionId) ?? Promise.resolve();
+    const record: DispatchedOperationRecord = {
+      id: removed.id,
+      operation: { ...removed },
+      state: "dispatched",
+      claimedAt: new Date().toISOString(),
+    };
+    const saving = previous.catch(() => {}).then(async () => {
+      const saved = await store.update(turnSession, latest => {
+        latest.queuedPrompts = (latest.queuedPrompts ?? []).filter(item => typeof item === "string" || item.id !== removed.id);
+        const existing = (latest.dispatchedOperations ?? []).filter(entry => entry.id !== removed.id);
+        latest.dispatchedOperations = [...existing, record];
+      }, () => activeSessionId.current === sessionId);
+      for (const target of [turnSession, jobs.current.get(sessionId)?.session, sessionRef.current?.id === sessionId ? sessionRef.current : undefined, sessionRecords.current.get(sessionId)]) {
+        if (target) store.refreshQueue(target, saved.queuedPrompts, saved.dispatchedOperations, true);
+      }
+      claimedSet.delete(removed.id);
+      if (!claimedSet.size) claimedInFlight.current.delete(sessionId);
+      const visible = filterVisibleQueued(sessionId, saved.queuedPrompts ?? [], saved, claimedInFlight.current.get(sessionId), pending.current.get(sessionId) ?? []);
+      promptQueue.current.restore(sessionId, visible);
+      setQueueVersion(value => value + 1);
+    }).catch(error => {
+      claimedSet.delete(removed.id);
+      if (!claimedSet.size) claimedInFlight.current.delete(sessionId);
+      promptQueue.current.requeueHead(sessionId, removed, false);
+      setQueueVersion(value => value + 1);
+      throw error;
+    });
+    queueSaves.current.set(sessionId, saving);
+    try {
+      await saving;
+      return removed;
+    } finally {
+      if (queueSaves.current.get(sessionId) === saving) queueSaves.current.delete(sessionId);
+    }
+  }, [activeSessionId, jobs, queueSaves, sessionRecords, sessionRef, setQueueVersion]);
+  const queued = session ? promptQueue.current.operations(session.id).map(item => {
+    if (retiredOperation(item)) return `[retired · blocked] ${item.text}`;
+    const steering = session.steeringRecords?.find(record => record.id === item.id);
+    if (steering?.state === "unknown") return `[uncertain steering · remove to clear] ${item.text}`;
+    return item.text;
+  }) : [];
   const handleQueueDelete = () => {
     if (!session) return false;
     const lastOp = promptQueue.current.operations(session.id).at(-1);
     if (!lastOp) return false;
-    const blocked = queuedOperationBlockReason(lastOp, session, jobs.current.get(session.id));
+    const blocked = queuedOperationDeleteBlockReason(lastOp, session, jobs.current.get(session.id));
     if (blocked) {
       add("info", blocked);
       return true;
     }
-    const popped = promptQueue.current.pop(session.id);
-    if (!popped) return false;
+    const removed = promptQueue.current.removeById(session.id, lastOp.id);
+    if (!removed) return false;
     setQueueVersion(v => v + 1);
-    add("info", `Removed queued message: ${popped.replace(/\s+/g, " ").slice(0, 80)}`);
+    add("info", `Removed queued message: ${removed.text.replace(/\s+/g, " ").slice(0, 80)}`);
     return true;
   };
 
-  return { promptQueue, queued, handleQueueDelete };
+  return { promptQueue, queued, handleQueueDelete, syncSessionQueue, claimNextQueuedOperation };
 }

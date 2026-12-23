@@ -75,7 +75,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       notify("info", `${blockedReason} Your edited text was kept in the composer; press Enter to send as a new prompt.`, session.id);
       return true;
     }
-    promptQueue.current.set(session.id, idx, text);
+    promptQueue.current.editById(session.id, targetOp.id, text);
     setQueueVersion(value => value + 1);
     setDraft(editingQueueItem.originalDraft);
     notify("success", `Updated queued prompt #${idx + 1} in place.`, session.id);
@@ -157,7 +157,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setQueueVersion(value => value + 1);
       setDraft("");
       if (options?.steer) {
-        void steerQueuedPrompt(session.id, position - 1, jobs.current, promptQueue.current).then(prompt => {
+        void steerQueuedPrompt(session.id, commandOperation.id, jobs.current, promptQueue.current).then(prompt => {
           addFor(session.id, "you", `Steering: ${prompt}`);
           setQueueVersion(value => value + 1);
           if (activeSessionId.current === session.id) setQueueMenu(false);

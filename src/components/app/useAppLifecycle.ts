@@ -21,7 +21,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
     sessionRecords, thisPaceIds, activeSessionId, sessionLines, hydratedTranscripts, preSessionLines, setSession,
     setOpenSessions, setMissingProjectPaths, setStatus } = state;
   const { add } = transcript;
-  const { promptQueue } = queue;
+  const { syncSessionQueue } = queue;
   useEffect(() => {
     let active = true;
     void latestNpmVersion(fetch, installedVersion.includes("-") ? "dev" : "latest").then(latest => {
@@ -100,7 +100,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
       const loadedChoices = await loadResumeChoices(localStore, [fresh], []);
       const historyKeys: string[] = [];
       for (const saved of loadedChoices.sessions) {
-        promptQueue.current.restore(saved.id, saved.queuedPrompts ?? []);
+        syncSessionQueue(saved.id, saved);
         historyKeys.push(...historicalCompletionKeys(saved));
       }
       state.completionNotifier.current.seedKeys(historyKeys);

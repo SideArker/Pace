@@ -395,7 +395,27 @@ export class PaceStore {
         interrupted.push(attempt.id);
       } catch { /* An unknown owner is protected until it can be inspected. */ }
     }
-    if (!interrupted.length) return false;
+    const dispatchedCandidates = (session.dispatchedOperations ?? []).filter(record =>
+      record.state === "dispatched" || record.state === "delivered");
+    const executionOwner = dispatchedCandidates.length
+      ? await readOwner(`${this.key(session)}.execution`).catch(() => undefined)
+      : undefined;
+    const executionLive = executionOwner ? await ownerIsLive(executionOwner).catch(() => true) : false;
+    const interruptedDispatched: string[] = [];
+    for (const record of dispatchedCandidates) {
+      if (record.attemptId) {
+        if (isActiveAttempt(session, record.attemptId)) continue;
+        if (!interrupted.includes(record.attemptId)) {
+          const attempt = (session.attempts ?? []).find(item => item.id === record.attemptId);
+          if (attempt && ["running", "awaiting_user"].includes(attempt.status)) continue;
+          if (!attempt && executionLive) continue;
+        }
+        interruptedDispatched.push(record.id);
+      } else if (!executionLive) {
+        interruptedDispatched.push(record.id);
+      }
+    }
+    if (!interrupted.length && !interruptedDispatched.length) return false;
     const recovered = await this.update(session, async latest => {
       for (const attempt of latest.attempts ?? []) {
         if (!interrupted.includes(attempt.id) || !["running", "awaiting_user"].includes(attempt.status) || isActiveAttempt(latest, attempt.id)) continue;
@@ -408,6 +428,15 @@ export class PaceStore {
           latest.activeTask.assessment = "unknown";
           if (latest.activeTask.workflow) { latest.activeTask.workflow.status = "pending"; latest.activeTask.workflow.needsAssessment = true; }
         }
+      }
+      for (const record of latest.dispatchedOperations ?? []) {
+        if (!interruptedDispatched.includes(record.id)) continue;
+        if (record.state !== "dispatched" && record.state !== "delivered") continue;
+        if (record.attemptId && isActiveAttempt(latest, record.attemptId)) continue;
+        record.state = "interrupted";
+        record.outcome = "uncertain";
+        record.completedAt ??= new Date().toISOString();
+        record.error ??= "Pace stopped before this dispatched operation completed; it was not returned to the queue to avoid duplicate execution.";
       }
     }, activate);
     Object.assign(session, recovered);
@@ -577,10 +606,22 @@ export class PaceStore {
     }
     attachBaseline(caller, baseline as unknown as Session);
   }
-  refreshQueue(session: Session, prompts: Session["queuedPrompts"]): void {
+  refreshQueue(
+    session: Session,
+    prompts: Session["queuedPrompts"],
+    dispatchedOperations?: Session["dispatchedOperations"],
+    hasDispatchedUpdate = false,
+  ): void {
     session.queuedPrompts = structuredClone(prompts);
+    if (hasDispatchedUpdate) session.dispatchedOperations = structuredClone(dispatchedOperations);
     const baseline = (session as SnapshotSession)[snapshotBaseline];
-    if (baseline) attachBaseline(session, { ...baseline, queuedPrompts: structuredClone(prompts) });
+    if (baseline) {
+      attachBaseline(session, {
+        ...baseline,
+        queuedPrompts: structuredClone(prompts),
+        ...(hasDispatchedUpdate ? { dispatchedOperations: structuredClone(dispatchedOperations) } : {}),
+      });
+    }
   }
   /** Strict whole-snapshot write. Stale snapshots are never merged implicitly. */
   async save(session: Session, activate: Activation = true): Promise<void> {

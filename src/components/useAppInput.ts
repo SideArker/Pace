@@ -8,7 +8,7 @@ import { PaceStore, rewindConversation, deleteConversationTurn } from "../core/s
 import type { PromptQueue } from "../core/prompt-queue.js";
 import type { DockPanelKind } from "./BottomPanel.js";
 import { isAltDeleteKey, isSteerShortcut } from "./Composer.js";
-import { queuedOperationBlockReason } from "./queue-steering.js";
+import { queuedOperationBlockReason, queuedOperationDeleteBlockReason } from "./queue-steering.js";
 import type { Line } from "./Transcript.js";
 import type { PendingApproval, TurnJob } from "./turn-runner.js";
 import type { ConversationChoice } from "./conversation-menu-utils.js";
@@ -87,7 +87,7 @@ export function useAppInput(options: {
   setQueueMenu?: Dispatch<SetStateAction<boolean>>;
   promptQueue?: MutableRefObject<PromptQueue>;
   setQueueVersion?: Dispatch<SetStateAction<number>>;
-  onQueueSteer?: (sessionId: string, index: number) => void;
+  onQueueSteer?: (sessionId: string, targetIdOrIndex: string | number) => void;
   onTogglePlan?: () => void;
   onExecutePlan?: () => void;
   onOpenPlanReader?: () => void;
@@ -584,16 +584,18 @@ export function useAppInput(options: {
       if (matchesKeybinding("queue.moveUp", input, key)) {
         if (currentQueueIndex > 0) {
           const activeJob = jobs.current.get(sessionId);
-          const blocked = (ops[currentQueueIndex] && queuedOperationBlockReason(ops[currentQueueIndex]!, session, activeJob)) ??
-            (ops[currentQueueIndex - 1] && queuedOperationBlockReason(ops[currentQueueIndex - 1]!, session, activeJob));
+          const currentOp = ops[currentQueueIndex];
+          const prevOp = ops[currentQueueIndex - 1];
+          const blocked = (currentOp && queuedOperationBlockReason(currentOp, session, activeJob)) ??
+            (prevOp && queuedOperationBlockReason(prevOp, session, activeJob));
           if (blocked) {
             add("info", blocked);
             return true;
           }
-          if (promptQueue.current.move(sessionId, currentQueueIndex, currentQueueIndex - 1)) {
+          if (currentOp && promptQueue.current.moveById(sessionId, currentOp.id, -1)) {
             setQueueVersion((v) => v + 1);
             setMenuIndex(currentQueueIndex - 1);
-            options.setQueueMenuOpId?.(ops[currentQueueIndex]!.id);
+            options.setQueueMenuOpId?.(currentOp.id);
           }
         }
         return true;
@@ -601,16 +603,18 @@ export function useAppInput(options: {
       if (matchesKeybinding("queue.moveDown", input, key)) {
         if (currentQueueIndex + 1 < ops.length) {
           const activeJob = jobs.current.get(sessionId);
-          const blocked = (ops[currentQueueIndex] && queuedOperationBlockReason(ops[currentQueueIndex]!, session, activeJob)) ??
-            (ops[currentQueueIndex + 1] && queuedOperationBlockReason(ops[currentQueueIndex + 1]!, session, activeJob));
+          const currentOp = ops[currentQueueIndex];
+          const nextOp = ops[currentQueueIndex + 1];
+          const blocked = (currentOp && queuedOperationBlockReason(currentOp, session, activeJob)) ??
+            (nextOp && queuedOperationBlockReason(nextOp, session, activeJob));
           if (blocked) {
             add("info", blocked);
             return true;
           }
-          if (promptQueue.current.move(sessionId, currentQueueIndex, currentQueueIndex + 1)) {
+          if (currentOp && promptQueue.current.moveById(sessionId, currentOp.id, 1)) {
             setQueueVersion((v) => v + 1);
             setMenuIndex(currentQueueIndex + 1);
-            options.setQueueMenuOpId?.(ops[currentQueueIndex]!.id);
+            options.setQueueMenuOpId?.(currentOp.id);
           }
         }
         return true;
@@ -622,7 +626,8 @@ export function useAppInput(options: {
         return true;
       }
       if (matchesKeybinding("queue.steer", input, key) || matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
-        options.onQueueSteer?.(sessionId, currentQueueIndex);
+        const targetOp = ops[currentQueueIndex];
+        if (targetOp) options.onQueueSteer?.(sessionId, targetOp.id);
         return true;
       }
       if (matchesKeybinding("queue.edit", input, key) || key.return) {
@@ -644,12 +649,16 @@ export function useAppInput(options: {
       }
       if (matchesKeybinding("queue.delete", input, key) || isAltDeleteKey(input, key)) {
         const targetOp = ops[currentQueueIndex];
-        const blocked = targetOp ? queuedOperationBlockReason(targetOp, session, jobs.current.get(sessionId)) : undefined;
+        if (!targetOp) {
+          setQueueMenu(false);
+          return true;
+        }
+        const blocked = queuedOperationDeleteBlockReason(targetOp, session, jobs.current.get(sessionId));
         if (blocked) {
           add("info", blocked);
           return true;
         }
-        const removed = promptQueue.current.remove(sessionId, currentQueueIndex);
+        const removed = promptQueue.current.removeById(sessionId, targetOp.id);
         setQueueVersion((v) => v + 1);
         const remaining = promptQueue.current.operations(sessionId);
         if (!remaining.length) {
@@ -670,9 +679,9 @@ export function useAppInput(options: {
     if (matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
       if (!draft?.trim()) {
         const sessionId = session?.id ?? activeSessionId.current ?? "";
-        const queuedPrompts = promptQueue?.current.list(sessionId) ?? [];
-        if (queuedPrompts.length > 0) {
-          options.onQueueSteer?.(sessionId, 0);
+        const firstOp = promptQueue?.current.operations(sessionId)[0];
+        if (firstOp) {
+          options.onQueueSteer?.(sessionId, firstOp.id);
           return true;
         }
         add("info", "No queued message to steer.");
