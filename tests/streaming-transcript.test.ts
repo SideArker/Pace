@@ -225,11 +225,13 @@ it('preserves ACP commentary before commands in both the current and reloaded ch
 it('keeps streaming rows redrawable and commits their final text once in transcript order', () => {
   const history = new TranscriptHistory();
   const draft: Line = { id: 1, role: 'codex', text: 'Partial', spaceBefore: false, streaming: true };
-  expect(history.update([draft])).toEqual({ history: [], live: [draft] });
+  expect(history.update([draft])).toEqual({ history: [], live: [draft], liveChangedFrom: 0 });
   const next = { ...draft, text: 'Partial answer' };
   expect(history.update([next]).live).toEqual([next]);
   const tool: Line = { id: 2, role: 'activity', text: 'Tool', spaceBefore: false, activity: { category: 'tool', completed: true } };
-  expect(history.update([next, tool]).history).toEqual([]);
+  const withTool = history.update([next, tool], false, 1);
+  expect(withTool.history).toEqual([]);
+  expect(withTool.liveChangedFrom).toBe(1);
   const settled = { ...next, streaming: false };
   const state = history.update([settled, tool]);
   expect(state.history.flat().map(line => line.text)).toEqual(['Partial answer', 'Tool']);

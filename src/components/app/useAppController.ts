@@ -141,6 +141,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
       session: state.session,
       processes: sessionProcesses,
       lines: state.lines,
+      lineSourceIndex: state.session ? state.lineSourceIndexes.current.get(state.session.id) : undefined,
       connectionState: activeConnection?.state,
       turnActive: state.busy,
     }),

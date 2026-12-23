@@ -26,6 +26,20 @@ function sessionFixture(overrides: Partial<Session> = {}): Session {
 }
 
 describe("A10-verified live task projection", () => {
+  it("uses the transcript source index for current process details instead of rescanning published history", () => {
+    const process: RunningProcess = { id: "tool-1", sessionId: "sess-a", owner: "pace_shell", command: "sleep 1", startedAt: 1 };
+    const currentLine = { sourceId: "tool-1", activity: { detail: "latest output" } };
+    const lines = [] as { sourceId?: string; activity?: { detail?: string } }[];
+    Object.defineProperty(lines, "find", { value: () => { throw new Error("published history scan"); } });
+    const tasks = buildSessionLiveTasks({
+      session: sessionFixture(),
+      processes: [process],
+      lines,
+      lineSourceIndex: { lines: [currentLine], indexes: new Map([["tool-1", 0]]) },
+    });
+    expect(tasks[0]?.detailLines).toEqual(["latest output"]);
+  });
+
   it("scopes processes per session/attempt/owner without string-prefix heuristics and maps interrupted/disconnected honestly", () => {
     const sessionA = sessionFixture({ id: "sess-a" });
     const processes: RunningProcess[] = [

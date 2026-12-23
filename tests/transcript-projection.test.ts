@@ -3,13 +3,19 @@ import { renderToString } from "ink";
 import { describe, expect, it } from "vitest";
 import { acpContentText, acpToolDetail } from "../src/integrations/acp-content.js";
 import { ActiveActivityIndex } from "../src/components/active-activity-index.js";
-import { Transcript } from "../src/components/Transcript.js";
+import { Transcript, TranscriptBlocksView } from "../src/components/Transcript.js";
 import { TranscriptHistory } from "../src/components/transcript-history.js";
+import { countWrappedDisplayText, wrapDisplayText, wrapDisplayTextWindow } from "../src/components/display-wrap.js";
 import {
   buildViewportSlice,
+  activityGroupTargetRowOffset,
+  measureTranscriptBlock,
+  measureProjectedActivityItem,
   projectTranscript,
   searchTranscriptBlocks,
+  TranscriptExpandableTargetCache,
   TranscriptProjectionCache,
+  TranscriptSearchIndex,
   TranscriptViewportCache,
   type TranscriptLine,
 } from "../src/ui/features/transcript-projection.js";
@@ -27,6 +33,284 @@ function activity(id: number, label: string, overrides: Partial<NonNullable<Tran
 }
 
 describe("shared transcript projection", () => {
+  it("counts and windows wrapped Unicode rows without materializing the full display", () => {
+    const samples = [
+      "",
+      "a\nb\n",
+      "wide 👩🏽‍💻 and 漢字",
+      "e\u0301 decomposed accents",
+      "one   two\tthree",
+      "ordinary ASCII words and repeated spacing",
+      "a".repeat(513),
+    ];
+    for (const sample of samples) {
+      for (const width of [1, 2, 5, 17]) {
+        const rows = wrapDisplayText(sample, width, { allowOverflow: true });
+        expect(countWrappedDisplayText(sample, width)).toBe(rows.length);
+        for (let offset = 0; offset < rows.length + 2; offset += 1) {
+          expect(wrapDisplayTextWindow(sample, width, offset, 3)).toEqual(rows.slice(offset, offset + 3));
+        }
+        const owner = {};
+        expect(countWrappedDisplayText(sample, width, owner)).toBe(rows.length);
+        for (let offset = 0; offset < rows.length + 2; offset += 1) {
+          expect(wrapDisplayTextWindow(sample, width, offset, 3, owner)).toEqual(rows.slice(offset, offset + 3));
+        }
+      }
+    }
+  });
+
+  it("uses sparse wrap checkpoints inside one very long physical line", () => {
+    const source = `${"a".repeat(2_000)} 👩🏽‍💻 ${"漢字".repeat(2_000)}`;
+    const owner = {};
+    const fullRows = wrapDisplayText(source, 20, { allowOverflow: true });
+    expect(countWrappedDisplayText(source, 20, owner)).toBe(fullRows.length);
+    for (const offset of [0, 62, 63, 64, 127, 128, fullRows.length - 4]) {
+      expect(wrapDisplayTextWindow(source, 20, offset, 3, owner)).toEqual(fullRows.slice(offset, offset + 3));
+    }
+  });
+
+  it("renders only the visible rows of a long transcript message", () => {
+    const text = Array.from({ length: 500 }, (_, index) => `row-${String(index).padStart(3, "0")} 東京 👩🏽‍💻`).join("\n");
+    const blocks = projectTranscript([{ id: 1, role: "codex", text, spaceBefore: false }]);
+    const slice = buildViewportSlice(blocks, 40, 12, { autoFollow: false, anchorBlockKey: blocks[0]!.key, anchorLineOffset: 200 });
+    const rowWindows = new Map(slice.blocks.map(item => [item.block.key, {
+      offset: item.rowOffset ?? 0,
+      rows: item.visibleRows ?? item.rowCount,
+      totalRows: item.rowCount,
+      activityItems: item.visibleActivityItems,
+      activityToggleVisible: item.activityToggleVisible,
+    }]));
+    const rendered = renderToString(React.createElement(TranscriptBlocksView, {
+      blocks: slice.blocks.map(item => item.block),
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 40,
+      rowWindows,
+    }), { columns: 40 });
+    expect(rendered).toContain("row-200");
+    expect(rendered).toContain("row-211");
+    expect(rendered).not.toContain("row-199");
+    expect(rendered).not.toContain("row-212");
+  });
+
+  it("keeps the inline renderer to the newest physical rows of a huge message", () => {
+    const text = Array.from({ length: 500 }, (_, index) => `inline-${String(index).padStart(3, "0")}`).join("\n");
+    const rendered = renderToString(React.createElement(Transcript, {
+      lines: [{ id: 1, role: "codex", text, spaceBefore: false }],
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 40,
+      maxRows: 12,
+    }), { columns: 40 });
+    expect(rendered).toContain("inline-488");
+    expect(rendered).toContain("inline-499");
+    expect(rendered).not.toContain("inline-487");
+  });
+
+  it("renders bounded windows for huge plan and info entries", () => {
+    const planText = Array.from({ length: 500 }, (_, index) => `plan-${String(index).padStart(3, "0")}`).join("\n");
+    const infoText = Array.from({ length: 500 }, (_, index) => `info-${String(index).padStart(3, "0")}`).join("\n");
+    const cases = [
+      { id: 1, role: "plan" as const, text: planText, spaceBefore: false },
+      { id: 2, role: "info" as const, text: infoText, spaceBefore: false },
+    ];
+    for (const line of cases) {
+      const blocks = projectTranscript([line]);
+      const slice = buildViewportSlice(blocks, 40, 12, {
+        autoFollow: false,
+        anchorBlockKey: blocks[0]!.key,
+        anchorLineOffset: 200,
+      }, { outputsExpanded: line.role === "plan" });
+      const rowWindows = new Map(slice.blocks.map(item => [item.block.key, {
+        offset: item.rowOffset ?? 0,
+        rows: item.visibleRows ?? item.rowCount,
+        totalRows: item.rowCount,
+      }]));
+      const rendered = renderToString(React.createElement(TranscriptBlocksView, {
+        blocks: slice.blocks.map(item => item.block),
+        outputsExpanded: line.role === "plan",
+        detailsExpanded: false,
+        width: 40,
+        rowWindows,
+      }), { columns: 40 });
+      const prefix = line.role === "plan" ? "plan" : "info";
+      const firstVisible = line.role === "plan" ? 199 : 200;
+      expect(rendered).toContain(`${prefix}-${String(firstVisible).padStart(3, "0")}`);
+      expect(rendered).toContain(`${prefix}-${String(firstVisible + 11).padStart(3, "0")}`);
+      expect(rendered).not.toContain(`${prefix}-${String(firstVisible - 1).padStart(3, "0")}`);
+      expect(rendered).not.toContain(`${prefix}-${String(firstVisible + 12).padStart(3, "0")}`);
+    }
+  });
+
+  it("renders only the visible rows of an expanded activity detail", () => {
+    const detail = Array.from({ length: 500 }, (_, index) => `detail-${String(index).padStart(3, "0")}`).join("\n");
+    const lines = [
+      { id: 1, role: "you" as const, text: "Inspect", spaceBefore: false },
+      activity(2, "large output", { detail }),
+      { id: 3, role: "codex" as const, text: "Done", spaceBefore: false },
+    ];
+    const blocks = projectTranscript(lines);
+    const group = blocks.find(block => block.kind === "activity-group")!;
+    expect(group.kind === "activity-group" ? group.visibleItems.map(item => [item.key, !!item.line.activity?.detail]) : []).toEqual([["src:tool-2", true]]);
+    const slice = buildViewportSlice(blocks, 40, 12, {
+      autoFollow: false,
+      anchorBlockKey: group.key,
+      anchorLineOffset: 50,
+    }, { expandedActionKeys: new Set(["src:tool-2"]) });
+    expect(slice.blocks.map(item => [item.block.kind, item.rowOffset, item.visibleRows, item.rowCount])).toEqual([["activity-group", 50, 12, 502]]);
+    const rowWindows = new Map(slice.blocks.map(item => [item.block.key, {
+      offset: item.rowOffset ?? 0,
+      rows: item.visibleRows ?? item.rowCount,
+      totalRows: item.rowCount,
+      activityItems: item.visibleActivityItems,
+      activityToggleVisible: item.activityToggleVisible,
+    }]));
+    const rendered = renderToString(React.createElement(TranscriptBlocksView, {
+      blocks: slice.blocks.map(item => item.block),
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 40,
+      expandedActionKeys: new Set(["src:tool-2"]),
+      rowWindows,
+    }), { columns: 40 });
+    expect(rendered).toContain("detail-048");
+    expect(rendered).toContain("detail-059");
+    expect(rendered).not.toContain("detail-047");
+    expect(rendered).not.toContain("detail-060");
+  });
+
+  it("keeps expanded Bash output row-bounded when scrolling a large activity item", () => {
+    const output = Array.from({ length: 500 }, (_, index) => `bash-output-${String(index).padStart(3, "0")}`).join("\n");
+    const lines = [
+      { id: 1, role: "codex" as const, text: "Running Bash", spaceBefore: false },
+      activity(2, "Bash: echo output", { category: "command", detail: output }, { sourceId: "shell-2" }),
+    ];
+    const blocks = projectTranscript(lines);
+    const group = blocks.find(block => block.kind === "activity-group");
+    if (!group || group.kind !== "activity-group") throw new Error("Expected activity group");
+    const expandedKeys = new Set([group.visibleItems[0]!.key]);
+    const slice = buildViewportSlice(blocks, 40, 12, {
+      autoFollow: false,
+      anchorBlockKey: group.key,
+      anchorLineOffset: 100,
+    }, { livePreview: true, expandedActionKeys: expandedKeys });
+    const itemWindow = slice.blocks[0]?.visibleActivityItems?.[0];
+    expect(itemWindow).toBeDefined();
+    const firstOutputRow = Math.max(0, itemWindow!.offset - 1);
+    const rowWindows = new Map(slice.blocks.map(item => [item.block.key, {
+      offset: item.rowOffset ?? 0,
+      rows: item.visibleRows ?? item.rowCount,
+      totalRows: item.rowCount,
+      activityItems: item.visibleActivityItems,
+      activityToggleVisible: item.activityToggleVisible,
+    }]));
+    const rendered = renderToString(React.createElement(TranscriptBlocksView, {
+      blocks: slice.blocks.map(item => item.block),
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 40,
+      expandedActionKeys: expandedKeys,
+      livePreview: true,
+      rowWindows,
+    }), { columns: 40 });
+
+    expect(rendered).toContain(`bash-output-${String(firstOutputRow).padStart(3, "0")}`);
+    expect(rendered).toContain(`bash-output-${String(firstOutputRow + 11).padStart(3, "0")}`);
+    expect(rendered).not.toContain(`bash-output-${String(firstOutputRow - 1).padStart(3, "0")}`);
+    expect(rendered).not.toContain(`bash-output-${String(firstOutputRow + 12).padStart(3, "0")}`);
+  });
+
+  it("selects and renders a viewport window from a huge expanded activity group without walking its items again", () => {
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "codex", text: "Inspecting", spaceBefore: false },
+      ...Array.from({ length: 2_000 }, (_, index) => activity(index + 2, `tool-${index}`, {
+        detail: Array.from({ length: 5 }, (_, row) => `detail-${index}-${row}`).join("\n"),
+      })),
+    ];
+    const group = projectTranscript(lines, { expandAllGroups: true }).find(block => block.kind === "activity-group");
+    if (!group || group.kind !== "activity-group") throw new Error("Expected expanded activity group");
+    const blocks = [group];
+    const expandedActionKeys = new Set([group.visibleItems.at(-1)!.key]);
+    const cache = new TranscriptViewportCache();
+    const first = buildViewportSlice(blocks, 40, 12, {
+      autoFollow: false,
+      anchorBlockKey: group.key,
+      anchorLineOffset: 1_990,
+    }, { livePreview: true, expandedActionKeys }, cache, 1, 0);
+    expect(cache.measurementCount).toBe(1);
+    expect(first.blocks[0]?.visibleActivityItems?.length).toBeLessThanOrEqual(12);
+    expect(first.blocks[0]?.visibleActivityItems?.length).toBeGreaterThan(0);
+
+    const second = buildViewportSlice(blocks, 40, 12, {
+      autoFollow: false,
+      anchorBlockKey: group.key,
+      anchorLineOffset: 2_000,
+    }, { livePreview: true, expandedActionKeys }, cache, 1, 0);
+    expect(cache.measurementCount).toBe(1);
+    const windowedGroup = {
+      ...group,
+      visibleItems: new Proxy(group.visibleItems, {
+        get(target, key, receiver) {
+          if (key === Symbol.iterator || key === "map" || key === "flatMap") throw new Error("render walked the whole activity group");
+          return Reflect.get(target, key, receiver);
+        },
+      }),
+    };
+    const visible = second.blocks[0]!;
+    const rendered = renderToString(React.createElement(TranscriptBlocksView, {
+      blocks: [windowedGroup],
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 40,
+      expandedActionKeys,
+      rowWindows: new Map([[group.key, {
+        offset: visible.rowOffset ?? 0,
+        rows: visible.visibleRows ?? visible.rowCount,
+        totalRows: visible.rowCount,
+        activityItems: visible.visibleActivityItems,
+        activityToggleVisible: visible.activityToggleVisible,
+      }]]),
+    }), { columns: 40 });
+    expect(rendered).toContain("detail-1999-0");
+    expect(rendered).not.toContain("detail-0-0");
+  });
+
+  it("updates expandable keyboard targets from the changed projection tail", () => {
+    const blocks = Array.from({ length: 10_000 }, (_, index) => ({
+      kind: "entry" as const,
+      key: `line-${index}`,
+      line: { id: index, role: index === 5_000 ? "plan" as const : "info" as const, text: "row", spaceBefore: false },
+    }));
+    const cache = new TranscriptExpandableTargetCache();
+    expect(cache.get(blocks, 1, 0)).toEqual(["line-5000"]);
+    const initialVisits = cache.processedBlockCount;
+    blocks[9_999] = { kind: "entry", key: "line-9999", line: { id: 9_999, role: "plan", text: "row", spaceBefore: false } };
+    expect(cache.get(blocks, 2, 9_999)).toEqual(["line-5000", "line-9999"]);
+    expect(cache.indexOf("line-9999")).toBe(1);
+    expect(cache.blockFor("line-9999")).toBe(blocks[9_999]);
+    expect(cache.processedBlockCount - initialVisits).toBe(1);
+  });
+
+  it("indexes transcript search text once, narrows typed prefixes and refreshes the changed tail", () => {
+    const projected = Array.from({ length: 10_000 }, (_, index) => ({
+      kind: "entry" as const,
+      key: `line-${index}`,
+      line: { id: index, role: "info" as const, text: index === 9_999 ? "needle appears here" : `ordinary row ${index}`, spaceBefore: false },
+    }));
+    const index = new TranscriptSearchIndex();
+    expect(index.search(projected, "needle", 1, 0)).toEqual(["line-9999"]);
+    expect(index.lastQueryVisitCount).toBe(10_000);
+    expect(index.search(projected, "needle appears", 1, 0)).toEqual(["line-9999"]);
+    expect(index.lastQueryVisitCount).toBe(1);
+    projected[9_999] = {
+      kind: "entry",
+      key: "line-9999",
+      line: { id: 9_999, role: "info", text: "replacement marker", spaceBefore: false },
+    };
+    expect(index.search(projected, "replacement", 2, 9_999)).toEqual(["line-9999"]);
+    expect(index.processedBlockCount).toBe(10_001);
+  });
+
   it("shows 5 latest completed actions plus active, failed, and pending-approval actions and collapses older ones behind +N Actions", () => {
     const lines: TranscriptLine[] = [
       { id: 1, role: "you", text: "Inspect repo", spaceBefore: false },
@@ -44,29 +328,41 @@ describe("shared transcript projection", () => {
       activity(13, "src/after.ts"),
     ];
 
+    const canonicalOrder = lines.map(line => line.text);
     const blocks = projectTranscript(lines);
-    expect(blocks.map(b => b.kind)).toEqual(["entry", "activity-group", "entry", "activity-group"]);
+    expect(blocks.map(b => b.kind)).toEqual(["entry", "entry", "activity-group", "activity-group"]);
+    expect(blocks[1]?.kind === "entry" ? blocks[1].line.text : "").toBe("Inspection finished.");
 
-    const firstGroup = blocks[1]!;
+    const firstGroup = blocks[2]!;
     if (firstGroup.kind !== "activity-group") throw new Error("Expected activity group");
     expect(firstGroup.hiddenCount).toBe(2);
+    expect(firstGroup.items.map(i => i.line.text)).toEqual([
+      "src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts", "src/f.ts", "src/g.ts", "src/h.ts", "src/i.ts", "src/running.ts",
+    ]);
     expect(firstGroup.hiddenItems.map(i => i.line.text)).toEqual(["src/a.ts", "src/c.ts"]);
     expect(firstGroup.visibleItems.map(i => i.line.text)).toEqual([
-      "src/b.ts",
-      "src/d.ts",
-      "src/e.ts",
-      "src/f.ts",
-      "src/g.ts",
-      "src/h.ts",
-      "src/i.ts",
       "src/running.ts",
+      "src/i.ts",
+      "src/h.ts",
+      "src/g.ts",
+      "src/f.ts",
+      "src/e.ts",
+      "src/d.ts",
+      "src/b.ts",
     ]);
+    expect(firstGroup.afterMessage).toBe(true);
+    expect(activityGroupTargetRowOffset(firstGroup, firstGroup.visibleItems[0]!.key, 100, { expanded: false, livePreview: true }, 2)).toBe(2);
+    expect(activityGroupTargetRowOffset(firstGroup, firstGroup.key, 100, { expanded: false, livePreview: true }, 2))
+      .toBe(2 + firstGroup.visibleItems.reduce((rows, item) => rows + measureProjectedActivityItem(item, 100, { expanded: false, livePreview: true }), 0));
+    expect(measureTranscriptBlock(firstGroup, 100, { livePreview: true, activitySpacingRows: 2 }))
+      .toBe(measureTranscriptBlock(firstGroup, 100, { livePreview: true, activitySpacingRows: 1 }) + 1);
 
     const expandedBlocks = projectTranscript(lines, { expandedGroupKeys: new Set([firstGroup.key]) });
-    const expandedGroup = expandedBlocks[1]!;
+    const expandedGroup = expandedBlocks[2]!;
     if (expandedGroup.kind !== "activity-group") throw new Error("Expected activity group");
     expect(expandedGroup.hiddenCount).toBe(0);
-    expect(expandedGroup.visibleItems).toHaveLength(10);
+    expect(expandedGroup.visibleItems.map(i => i.line.text)).toEqual(firstGroup.items.map(i => i.line.text));
+    expect(lines.map(line => line.text)).toEqual(canonicalOrder);
 
     const rendered = renderToString(React.createElement(Transcript, {
       lines,
@@ -79,6 +375,25 @@ describe("shared transcript projection", () => {
     expect(rendered).toContain("src/b.ts");
     expect(rendered).toContain("src/d.ts");
     expect(rendered).toContain("src/running.ts");
+    expect(rendered.indexOf("Inspection finished.")).toBeLessThan(rendered.indexOf("src/running.ts"));
+  });
+
+  it("keeps an updated action at the same display target and never reverses source event order", () => {
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "codex", text: "Working", spaceBefore: false },
+      activity(2, "first", { completed: false }, { sourceId: "tool-running" }),
+      activity(3, "second", {}, { sourceId: "tool-complete" }),
+    ];
+    const canonical = lines.map(line => line.sourceId ?? String(line.id));
+    const before = projectTranscript(lines).find(block => block.kind === "activity-group");
+    if (!before || before.kind !== "activity-group") throw new Error("Expected activity group");
+    lines[1] = { ...lines[1]!, text: "first updated", activity: { ...lines[1]!.activity!, completed: true } };
+    const after = projectTranscript(lines).find(block => block.kind === "activity-group");
+    if (!after || after.kind !== "activity-group") throw new Error("Expected activity group");
+
+    expect(after.visibleItems.map(item => [item.key, item.line.text])).toContainEqual(["src:tool-running", "first updated"]);
+    expect(lines.map(line => line.sourceId ?? String(line.id))).toEqual(canonical);
+    expect(after.items.map(item => item.line.text)).toEqual(["first updated", "second"]);
   });
 
   it("excludes transient lines, deduplicates keyed system notices, and preserves legacy question rows", () => {
@@ -179,6 +494,40 @@ describe("shared transcript projection", () => {
     expect(scrolled.blocks.length).toBeLessThan(20);
   });
 
+  it("remeasures only the affected activity group when one action detail expands", () => {
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "you", text: "Run tools", spaceBefore: false },
+      ...Array.from({ length: 1_000 }, (_, index) => activity(index + 2, `tool-${index}`, {
+        detail: `output-${index}`,
+      })),
+      { id: 1_002, role: "codex", text: "Finished", spaceBefore: false },
+    ];
+    const blocks = projectTranscript(lines);
+    const group = blocks.find(block => block.kind === "activity-group");
+    if (!group || group.kind !== "activity-group") throw new Error("Expected activity group");
+    const cache = new TranscriptViewportCache();
+    const collapsed = new Set<string>();
+    buildViewportSlice(blocks, 80, 20, { autoFollow: false, anchorBlockKey: blocks[0]!.key, anchorLineOffset: 0 }, {
+      livePreview: true,
+      expandedActionKeys: collapsed,
+    }, cache, 1, 0);
+    const before = cache.measurementCount;
+    const targetKey = group.visibleItems[0]!.key;
+    const expanded = new Set([targetKey]);
+    const actual = buildViewportSlice(blocks, 80, 20, { autoFollow: false, anchorBlockKey: blocks[0]!.key, anchorLineOffset: 0 }, {
+      livePreview: true,
+      expandedActionKeys: expanded,
+    }, cache, 1, 0);
+    const expected = buildViewportSlice(blocks, 80, 20, { autoFollow: false, anchorBlockKey: blocks[0]!.key, anchorLineOffset: 0 }, {
+      livePreview: true,
+      expandedActionKeys: expanded,
+    });
+
+    expect(cache.measurementCount - before).toBe(1);
+    expect(actual).toEqual(expected);
+    expect(cache.activityTarget(targetKey)?.rowCount).toBeGreaterThan(1);
+  });
+
   it("reprojects and remeasures only the changed transcript tail", () => {
     let lines: TranscriptLine[] = Array.from({ length: 1_000 }, (_, i) => ({
       id: i + 1,
@@ -204,6 +553,51 @@ describe("shared transcript projection", () => {
     expect(projectionCache.processedLineCount - initialProjectionWork).toBe(1);
     expect(measurementCache.measurementCount - initialMeasurements).toBe(1);
     expect(projection.blocks).toEqual(projectTranscript(lines, projectionOptions));
+  });
+
+  it("appends streamed transcript records after a huge settled block without reprojecting or remeasuring it", () => {
+    let lines: TranscriptLine[] = [{
+      id: 1,
+      role: "codex",
+      text: Array.from({ length: 10_000 }, (_, index) => `settled-${index}`).join("\n"),
+      spaceBefore: false,
+    }];
+    const projectionCache = new TranscriptProjectionCache();
+    const measurementCache = new TranscriptViewportCache();
+    let projection = projectionCache.project(lines, {});
+    buildViewportSlice(projection.blocks, 80, 20, { autoFollow: true, anchorLineOffset: 0 }, {}, measurementCache, projection.revision, projection.changedBlockIndex);
+    const projectedCount = projectionCache.processedLineCount;
+    const measuredCount = measurementCache.measurementCount;
+
+    lines = [...lines, { id: 2, role: "codex", text: "New stream", spaceBefore: false, streaming: true }];
+    projection = projectionCache.project(lines, {}, 1);
+    buildViewportSlice(projection.blocks, 80, 20, { autoFollow: true, anchorLineOffset: 0 }, {}, measurementCache, projection.revision, projection.changedBlockIndex);
+
+    expect(projectionCache.processedLineCount - projectedCount).toBe(1);
+    expect(measurementCache.measurementCount - measuredCount).toBe(1);
+    expect(projection.changedBlockIndex).toBe(1);
+    expect(projection.blocks).toEqual(projectTranscript(lines));
+  });
+
+  it("keeps keyed notice deduplication correct when an incremental tail replaces a key", () => {
+    let lines: TranscriptLine[] = [
+      { id: 1, role: "system", text: "first", spaceBefore: false, noticeKey: "first" },
+      { id: 2, role: "info", text: "middle", spaceBefore: false },
+      { id: 3, role: "system", text: "tail", spaceBefore: false, noticeKey: "tail" },
+      { id: 4, role: "info", text: "end", spaceBefore: false },
+    ];
+    const cache = new TranscriptProjectionCache();
+    const options = {};
+    let projection = cache.project(lines, options);
+    lines = [...lines];
+    lines[2] = { ...lines[2]!, text: "replacement", noticeKey: "replacement" };
+    projection = cache.project(lines, options, 2);
+    expect(projection.blocks.filter(block => block.kind === "entry").map(block => block.kind === "entry" ? block.line.text : "")).toEqual([
+      "first", "middle", "replacement", "end",
+    ]);
+    lines = [...lines, { id: 5, role: "system", text: "tail returns", spaceBefore: false, noticeKey: "tail" }];
+    projection = cache.project(lines, options, 4);
+    expect(projection.blocks.filter(block => block.kind === "entry").map(block => block.kind === "entry" ? block.line.text : "")).toContain("tail returns");
   });
 
   it("keeps two 10k-line session update paths incremental across 100 streaming events", () => {

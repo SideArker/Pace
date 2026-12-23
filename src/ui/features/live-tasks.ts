@@ -50,6 +50,7 @@ export type PlanTaskSummary = {
 };
 
 type ObservedLine = { sourceId?: string; activity?: { detail?: string } };
+type LineSourceIndex = { lines: readonly ObservedLine[]; indexes: ReadonlyMap<string, number> };
 
 export { sanitizeTerminalOutput };
 
@@ -113,12 +114,14 @@ export function buildSessionLiveTasks({
   session,
   processes,
   lines,
+  lineSourceIndex,
   connectionState,
   turnActive = false,
 }: {
   session?: Pick<Session, "id" | "threadId" | "acpSessions">;
   processes: readonly RunningProcess[];
   lines: readonly ObservedLine[];
+  lineSourceIndex?: LineSourceIndex;
   connectionState?: AcpConnectionState;
   turnActive?: boolean;
 }): LiveTaskItem[] {
@@ -130,7 +133,10 @@ export function buildSessionLiveTasks({
     if (process.sessionId !== session.id) continue;
     const isPaceShell = process.owner === "pace_shell";
     if (!isPaceShell && !turnActive) continue;
-    const detail = lines.find(line => line.sourceId === process.id)?.activity?.detail;
+    const indexedLine = lineSourceIndex?.indexes.get(process.id);
+    const detail = lineSourceIndex
+      ? indexedLine === undefined ? undefined : lineSourceIndex.lines[indexedLine]?.activity?.detail
+      : lines.find(line => line.sourceId === process.id)?.activity?.detail;
     items.push({
       key: `${session.id}:${process.attemptId ?? "main"}:${process.owner}:${process.id}`,
       id: process.id,

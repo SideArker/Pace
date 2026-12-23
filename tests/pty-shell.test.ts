@@ -67,6 +67,9 @@ env = os.environ.copy()
 env["HOME"] = home_dir
 env["PACE_HOME"] = os.path.join(home_dir, ".pace")
 env["TERM"] = "xterm-256color"
+for k in list(env):
+    if any(secret in k.upper() for secret in ("TOKEN", "SECRET", "PASSWORD", "API_KEY", "ACCESS_KEY", "CREDENTIAL")):
+        env.pop(k, None)
 for k in ("CI", "GITHUB_ACTIONS", "CONTINUOUS_INTEGRATION"):
     env.pop(k, None)
 
@@ -321,7 +324,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
       rows: 22,
       cols: 90,
       waitText: "",
-      waitAfterKeys: "fixture-stream-chunk-02",
+      waitAfterKeys: "fixture-stream-update-000002",
       sendKeysAfterWait: [
         ...Array.from({ length: 28 }, () => "\u001b[<64;1;1M"),
         "\u001b[F",

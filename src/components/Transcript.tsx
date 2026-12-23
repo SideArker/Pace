@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useRef } from "react";
 import { terminalLink } from "../core/system/links.js";
 import { ColorSweep, WorkSpinner } from "./WorkingStatus.js";
 import { useTheme } from "../shared/colors.js";
@@ -6,13 +6,17 @@ import { ThemedRule } from "./ThemedRule.js";
 import { Box, Text } from "ink";
 import { stripVTControlCharacters } from "node:util";
 import { MarkdownText, trimBlankLines } from "./TranscriptMarkdown.js";
-import { wrapDisplayText } from "./display-wrap.js";
+import { countWrappedDisplayText, wrapDisplayText, wrapDisplayTextWindow } from "./display-wrap.js";
 import { parseDiffRows } from "./diff-rows.js";
 import {
   formatAcpContentSummary,
   formatActivityTitle,
+  buildViewportSlice,
   MAX_VISIBLE_COMPLETED_ACTIONS,
   projectTranscript,
+  TranscriptProjectionCache,
+  TranscriptViewportCache,
+  type ActivityItemRowWindow,
   type ActivityGroupBlock,
   type ProjectedActivityItem,
   type TranscriptBlock,
@@ -121,6 +125,83 @@ function ShellOutput({ line, width, preview, tick }: { line: Line; width: number
   );
 }
 
+function tailLogicalLines(text: string, limit: number): string[] {
+  let start = text.length;
+  let before = text.length - 1;
+  for (let index = 0; index < limit; index += 1) {
+    const newline = text.lastIndexOf("\n", before);
+    if (newline < 0) {
+      start = 0;
+      break;
+    }
+    start = newline + 1;
+    before = newline - 1;
+  }
+  return text.slice(start).split("\n").slice(-limit);
+}
+
+function logicalLineCount(text: string): number {
+  let count = 1;
+  for (let index = 0; index < text.length; index += 1) if (text.charCodeAt(index) === 10) count += 1;
+  return count;
+}
+
+function ShellOutputWindow({
+  line,
+  width,
+  preview,
+  tick,
+  rowWindow,
+}: {
+  line: Line;
+  width: number;
+  preview: boolean;
+  tick?: number;
+  rowWindow: { offset: number; rows: number };
+}) {
+  const theme = useTheme();
+  const activity = line.activity!;
+  const title = sanitizeDetailText(line.text.replace(": Bash: ", ": $ "));
+  const output = sanitizeDetailText(activity.detail ?? "Waiting for output…");
+  const titleRows = preview ? 1 : countWrappedDisplayText(title, width, line);
+  const logicalOutputRows = logicalLineCount(output);
+  const hiddenRows = preview && logicalOutputRows > 6 ? 1 : 0;
+  const outputRows = preview
+    ? Math.min(logicalOutputRows, 6)
+    : countWrappedDisplayText(output, Math.max(10, width - 2), line);
+  const outputStart = titleRows + hiddenRows;
+  const activeStart = outputStart + outputRows;
+  const end = rowWindow.offset + rowWindow.rows;
+  const titleOffset = Math.min(rowWindow.offset, titleRows);
+  const visibleTitleRows = Math.min(Math.max(0, titleRows - titleOffset), Math.max(0, end - Math.max(rowWindow.offset, 0)));
+  const visibleOutputStart = Math.max(rowWindow.offset, outputStart);
+  const visibleOutputRows = Math.max(0, Math.min(outputRows - Math.max(0, visibleOutputStart - outputStart), end - visibleOutputStart));
+  const outputOffset = Math.max(0, visibleOutputStart - outputStart);
+  const hiddenVisible = hiddenRows > 0 && outputStart - 1 >= rowWindow.offset && outputStart - 1 < end;
+  const activeVisible = !activity.completed && activeStart >= rowWindow.offset && activeStart < end;
+  const outputText = preview
+    ? tailLogicalLines(output, 6).slice(outputOffset, outputOffset + visibleOutputRows).join("\n")
+    : wrapDisplayTextWindow(output, Math.max(10, width - 2), outputOffset, visibleOutputRows, line).join("\n");
+
+  return (
+    <Box flexDirection="column" width={width}>
+      {visibleTitleRows ? (
+        <Text color={activity.outcome === "failure" ? theme.error : theme.primary} bold wrap={preview ? "truncate" : "wrap"}>
+          {rowWindow.offset === 0 ? <>{activity.completed ? (activity.outcome === "failure" ? "✖" : "✓") : <WorkSpinner tick={tick} />} </> : null}
+          {wrapDisplayTextWindow(title, width, titleOffset, visibleTitleRows, line).join("\n")}
+        </Text>
+      ) : null}
+      {hiddenVisible ? <Text color={theme.muted}>[{Math.max(1, logicalOutputRows - 6)} earlier lines · Ctrl+O shows retained output]</Text> : null}
+      {visibleOutputRows ? (
+        <Box paddingLeft={2}>
+          <Text wrap={preview ? "truncate" : undefined}>{outputText || " "}</Text>
+        </Box>
+      ) : null}
+      {activeVisible ? <Text color={theme.muted}>Ctrl+C stops Bash</Text> : null}
+    </Box>
+  );
+}
+
 function ActivityItemRow({
   item,
   width,
@@ -128,6 +209,7 @@ function ActivityItemRow({
   preview,
   tick,
   focused = false,
+  rowWindow,
 }: {
   item: ProjectedActivityItem;
   width: number;
@@ -135,13 +217,11 @@ function ActivityItemRow({
   preview: boolean;
   tick?: number;
   focused?: boolean;
+  rowWindow?: { offset: number; rows: number; totalRows: number };
 }) {
   const theme = useTheme();
   const line = item.line;
   const activity = line.activity!;
-  if (activity.category === "command" && line.sourceId?.startsWith("shell-")) {
-    return <ShellOutput line={line} width={width} preview={preview} tick={tick} />;
-  }
   const completedGlyph = activity.outcome === "failure" ? "✖" : "✓";
   const glyphColor = !activity.completed
     ? theme.dim
@@ -153,6 +233,23 @@ function ActivityItemRow({
     : focused
       ? theme.focus
       : theme[activityColors[activity.category]];
+  if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows)) {
+    if (activity.category === "command" && line.sourceId?.startsWith("shell-")) {
+      return <ShellOutputWindow line={line} width={width} preview={preview} tick={tick} rowWindow={rowWindow} />;
+    }
+    const bodyWidth = Math.max(1, width - 4);
+    const content = [formatActivityTitle(line, width, expanded), ...(expanded && activity.detail ? [activity.detail] : [])].join("\n");
+    const rows = wrapDisplayTextWindow(sanitizeDetailText(content), bodyWidth, rowWindow.offset, rowWindow.rows, line);
+    return (
+      <Text color={titleColor} bold={focused || activity.category === "command"}>
+        {rowWindow.offset === 0 ? <>{activity.completed ? completedGlyph : <WorkSpinner tick={tick} />} </> : null}
+        {rows.join("\n")}
+      </Text>
+    );
+  }
+  if (activity.category === "command" && line.sourceId?.startsWith("shell-")) {
+    return <ShellOutput line={line} width={width} preview={preview} tick={tick} />;
+  }
   return (
     <Box flexDirection="column" width={width}>
       <Box gap={1} width={width}>
@@ -204,6 +301,36 @@ function ActivityItemRow({
   );
 }
 
+function sameActivityWindows(left?: readonly ActivityItemRowWindow[], right?: readonly ActivityItemRowWindow[]): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.item !== b.item || a.offset !== b.offset || a.rows !== b.rows || a.totalRows !== b.totalRows) return false;
+  }
+  return true;
+}
+
+type ActivityGroupViewProps = {
+  group: ActivityGroupBlock;
+  width: number;
+  outputsExpanded: boolean;
+  detailsExpanded: boolean;
+  livePreview: boolean;
+  tick?: number;
+  expandedActionKeys?: ReadonlySet<string>;
+  focusedTargetKey?: string;
+  activitySpacingRows?: number;
+  rowWindow?: {
+    offset: number;
+    rows: number;
+    totalRows: number;
+    activityItems?: readonly ActivityItemRowWindow[];
+    activityToggleVisible?: boolean;
+  };
+};
+
 const ActivityGroupView = memo(function ActivityGroupView({
   group,
   width,
@@ -213,25 +340,28 @@ const ActivityGroupView = memo(function ActivityGroupView({
   tick,
   expandedActionKeys,
   focusedTargetKey,
-}: {
-  group: ActivityGroupBlock;
-  width: number;
-  outputsExpanded: boolean;
-  detailsExpanded: boolean;
-  livePreview: boolean;
-  tick?: number;
-  expandedActionKeys?: ReadonlySet<string>;
-  focusedTargetKey?: string;
-}) {
+  activitySpacingRows = 1,
+  rowWindow,
+}: ActivityGroupViewProps) {
   const theme = useTheme();
   const spaceBefore = group.items[0]?.line.spaceBefore ?? false;
   const globalExpanded = outputsExpanded || detailsExpanded;
   const showToggle = group.hiddenCount > 0 || (group.expanded && group.items.length > MAX_VISIBLE_COMPLETED_ACTIONS);
   const toggleFocused = focusedTargetKey === group.key;
+  const gapRows = group.afterMessage ? Math.max(1, Math.min(2, activitySpacingRows)) : spaceBefore ? 1 : 0;
+  const rowOffset = rowWindow?.offset ?? 0;
+  const leadingGapRows = Math.max(0, gapRows - rowOffset);
+  const visibleItems = rowWindow
+    ? (rowWindow.activityItems ?? []).map(itemWindow => ({
+        item: itemWindow.item,
+        rowWindow: { offset: itemWindow.offset, rows: itemWindow.rows, totalRows: itemWindow.totalRows },
+      }))
+    : group.visibleItems.map(item => ({ item, rowWindow: undefined }));
+  const toggleVisible = showToggle && (!rowWindow || rowWindow.activityToggleVisible);
 
   return (
-    <Box flexDirection="column" marginTop={spaceBefore ? 1 : 0} width={width}>
-      {group.visibleItems.map(item => {
+    <Box flexDirection="column" marginTop={leadingGapRows} width={width}>
+      {visibleItems.map(({ item, rowWindow: itemRowWindow }) => {
         const itemExpanded = globalExpanded || !!expandedActionKeys?.has(item.key);
         const preview = livePreview && !itemExpanded;
         return (
@@ -243,10 +373,11 @@ const ActivityGroupView = memo(function ActivityGroupView({
             preview={preview}
             tick={tick}
             focused={focusedTargetKey === item.key}
+            rowWindow={itemRowWindow}
           />
         );
       })}
-      {showToggle ? (
+      {toggleVisible ? (
         <Box paddingLeft={2} width={width}>
           <Text color={toggleFocused ? theme.focus : theme.muted} bold={toggleFocused}>
             {group.expanded
@@ -257,20 +388,156 @@ const ActivityGroupView = memo(function ActivityGroupView({
       ) : null}
     </Box>
   );
-});
+}, (previous, next) => previous.group === next.group &&
+  previous.width === next.width &&
+  previous.outputsExpanded === next.outputsExpanded &&
+  previous.detailsExpanded === next.detailsExpanded &&
+  previous.livePreview === next.livePreview &&
+  previous.tick === next.tick &&
+  previous.expandedActionKeys === next.expandedActionKeys &&
+  previous.focusedTargetKey === next.focusedTargetKey &&
+  previous.activitySpacingRows === next.activitySpacingRows &&
+  previous.rowWindow?.offset === next.rowWindow?.offset &&
+  previous.rowWindow?.rows === next.rowWindow?.rows &&
+  previous.rowWindow?.totalRows === next.rowWindow?.totalRows &&
+  previous.rowWindow?.activityToggleVisible === next.rowWindow?.activityToggleVisible &&
+  sameActivityWindows(previous.rowWindow?.activityItems, next.rowWindow?.activityItems));
 
 const EntryRow = memo(function EntryRow({
   line,
   width,
   expanded,
   highlighted = false,
+  rowWindow,
 }: {
   line: Line;
   width: number;
   expanded: boolean;
   highlighted?: boolean;
+  rowWindow?: { offset: number; rows: number; totalRows: number };
 }) {
   const theme = useTheme();
+  if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows) &&
+    ["you", "codex", "side", "error", "system"].includes(line.role)) {
+    const marginRows = line.spaceBefore ? 1 : 0;
+    const leadingRows = Math.max(0, marginRows - rowWindow.offset);
+    const contentOffset = Math.max(0, rowWindow.offset - marginRows);
+    const contentRows = Math.max(0, rowWindow.rows - leadingRows);
+    if (!contentRows) return <Box marginTop={leadingRows} width={width} />;
+
+    const source = line.role === "you" || line.role === "codex" || line.role === "side"
+      ? formatAcpContentSummary(line)
+      : line.text;
+    const label = line.role === "you" ? "❯ You" : line.role === "codex" ? "◆ Pace"
+      : line.role === "side" ? "◇ Btw" : line.role === "error" ? "✖ Pace:" : "◆ System";
+    const labelWidth = line.role === "you" ? 6 : line.role === "codex" || line.role === "side" ? 7
+      : line.role === "error" ? 8 : 9;
+    const contentWidth = Math.max(1, width - labelWidth);
+    const rows = wrapDisplayTextWindow(
+      sanitizeDetailText(trimBlankLines(source)),
+      contentWidth,
+      contentOffset,
+      contentRows,
+      line,
+    );
+    const color = line.role === "error" ? theme.error : line.role === "system" ? theme.muted
+      : line.role === "you" ? theme.primary : line.role === "codex" ? theme.secondary : line.role === "side" ? theme.accent : undefined;
+    const showLabel = contentOffset === 0 && ["you", "codex", "side", "error", "system"].includes(line.role);
+    return (
+      <Box gap={showLabel ? 1 : 0} marginTop={leadingRows} width={width}>
+        {showLabel ? <Box flexShrink={0}><Text color={color} bold>{label}</Text></Box> : null}
+        <Box flexGrow={1} flexShrink={1}>
+          <MarkdownText source={rows.join("\n") || " "} color={line.role === "side" || line.role === "error" ? color : undefined} width={contentWidth} />
+        </Box>
+      </Box>
+    );
+  }
+  if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows)) {
+    const marginRows = line.spaceBefore ? 1 : 0;
+    const leadingRows = Math.max(0, marginRows - rowWindow.offset);
+    const contentOffset = Math.max(0, rowWindow.offset - marginRows);
+    const contentRows = Math.max(0, rowWindow.rows - leadingRows);
+    if (!contentRows) return <Box marginTop={leadingRows} width={width} />;
+
+    if (line.role === "plan" || line.role === "handoff" || line.role === "debug") {
+      const normalized = trimBlankLines(line.text);
+      const planLines = line.role === "plan" && !expanded ? normalized.split("\n", 10) : undefined;
+      const body = expanded ? normalized : line.role === "plan"
+        ? planLines!.slice(0, 9).join("\n")
+        : line.role === "handoff" ? handoffSummary(line.text) : normalized.split("\n", 1)[0] ?? "";
+      const bodyWidth = Math.max(1, width - 2);
+      const safeBody = sanitizeDetailText(body);
+      const bodyTotal = countWrappedDisplayText(safeBody, bodyWidth, line);
+      const fold = line.role === "plan" ? !!planLines && planLines.length > 9 : !expanded;
+      const foldOffset = 1 + bodyTotal;
+      const headerVisible = contentOffset === 0;
+      const bodyOffset = Math.max(0, contentOffset - 1);
+      const bodyRowsAvailable = Math.max(0, contentRows - (headerVisible ? 1 : 0));
+      const bodyRows = Math.min(Math.max(0, bodyTotal - bodyOffset), bodyRowsAvailable);
+      const visibleBody = wrapDisplayTextWindow(safeBody, bodyWidth, bodyOffset, bodyRows, line);
+      const foldVisible = fold && foldOffset >= contentOffset && foldOffset < contentOffset + contentRows;
+      return (
+        <Box
+          flexDirection="column"
+          marginTop={leadingRows}
+          borderLeft
+          borderStyle="single"
+          borderTop={false}
+          borderRight={false}
+          borderBottom={false}
+          borderColor={highlighted ? theme.focus : theme.accent}
+          paddingLeft={1}
+          width={width}
+        >
+          {headerVisible ? (
+            <Text color={highlighted ? theme.focus : theme.accent} bold>
+              {expanded ? "▾" : "▸"} {line.role === "plan" ? "Execution plan" : line.role === "handoff" ? "Scout handoff · full report sent to completion" : "Local debug trace"} · Ctrl+O {expanded ? "collapse" : "expand"}
+            </Text>
+          ) : null}
+          {visibleBody.length ? <MarkdownText source={visibleBody.join("\n")} width={bodyWidth} /> : null}
+          {foldVisible ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
+        </Box>
+      );
+    }
+
+    if (line.role === "meta") {
+      const base = sanitizeDetailText(trimBlankLines(line.text) + (line.detail ? (expanded ? " ▾" : " ▸") : ""));
+      const baseWidth = Math.max(1, width - 1);
+      const baseTotal = countWrappedDisplayText(base, baseWidth, line);
+      const detail = expanded && line.detail ? sanitizeDetailText(line.detail) : "";
+      const detailWidth = Math.max(10, width - 5);
+      const detailTotal = detail ? countWrappedDisplayText(detail, detailWidth, line) : 0;
+      const baseOffset = Math.min(contentOffset, baseTotal);
+      const baseRows = Math.min(Math.max(0, baseTotal - baseOffset), contentRows);
+      const detailOffset = Math.max(0, contentOffset - baseTotal);
+      const detailRows = Math.min(Math.max(0, detailTotal - detailOffset), Math.max(0, contentRows - baseRows));
+      return (
+        <Box flexDirection="column" marginTop={leadingRows} marginLeft={1} width={Math.max(1, width - 1)}>
+          {baseRows ? <Text color={theme.dim}>{wrapDisplayTextWindow(base, baseWidth, baseOffset, baseRows, line).join("\n")}</Text> : null}
+          {detailRows ? (
+            <Box marginLeft={1} paddingLeft={1} borderLeft borderStyle="single" borderTop={false} borderRight={false} borderBottom={false} borderColor={theme.border} width={Math.max(10, width - 3)}>
+              <Text color={theme.dim}>{wrapDisplayTextWindow(detail, detailWidth, detailOffset, detailRows, line).join("\n")}</Text>
+            </Box>
+          ) : null}
+        </Box>
+      );
+    }
+
+    const safeSource = sanitizeDetailText(trimBlankLines(line.text));
+    const prefix = line.role === "question" ? "? Clarification: " : line.role === "verify-actions" ? "◇ Weryfikacja " : "";
+    const contentWidth = Math.max(1, width - (line.role === "question" ? 17 : line.role === "verify-actions" ? 16 : 0));
+    const totalRows = countWrappedDisplayText(safeSource, contentWidth, line);
+    const sourceOffset = Math.min(contentOffset, totalRows);
+    const rows = wrapDisplayTextWindow(safeSource, contentWidth, sourceOffset, contentRows, line);
+    return (
+      <Box gap={prefix && sourceOffset === 0 ? 1 : 0} marginTop={leadingRows} width={width}>
+        {prefix && sourceOffset === 0 ? <Text color={theme.muted} bold>{prefix.trimEnd()}</Text> : null}
+        <Text color={line.role === "verify-actions" || line.role === "question" ? theme.muted : theme.dim}>
+          {rows.join("\n") || " "}
+        </Text>
+      </Box>
+    );
+  }
   const dividerLength = Math.max(20, Math.min(width - 4, 72));
   const displaySource = formatAcpContentSummary(line);
 
@@ -298,7 +565,7 @@ const EntryRow = memo(function EntryRow({
           </Text>
           {line.role === "plan" ? (() => {
             const normalized = trimBlankLines(line.text);
-            const planLines = normalized.split("\n");
+            const planLines = normalized.split("\n", 10);
             return (
               <>
                 <MarkdownText source={expanded ? normalized : planLines.slice(0, 9).join("\n")} width={Math.max(1, width - 2)} />
@@ -449,7 +716,13 @@ const EntryRow = memo(function EntryRow({
       )}
     </Box>
   );
-});
+}, (previous, next) => previous.line === next.line &&
+  previous.width === next.width &&
+  previous.expanded === next.expanded &&
+  previous.highlighted === next.highlighted &&
+  previous.rowWindow?.offset === next.rowWindow?.offset &&
+  previous.rowWindow?.rows === next.rowWindow?.rows &&
+  previous.rowWindow?.totalRows === next.rowWindow?.totalRows);
 
 export function TranscriptBlocksView({
   blocks,
@@ -461,6 +734,8 @@ export function TranscriptBlocksView({
   expandedActionKeys,
   focusedTargetKey,
   highlightedBlockKeys,
+  activitySpacingRows = 1,
+  rowWindows,
 }: {
   blocks: readonly TranscriptBlock[];
   outputsExpanded: boolean;
@@ -471,14 +746,23 @@ export function TranscriptBlocksView({
   expandedActionKeys?: ReadonlySet<string>;
   focusedTargetKey?: string;
   highlightedBlockKeys?: ReadonlySet<string>;
+  activitySpacingRows?: number;
+  rowWindows?: ReadonlyMap<string, {
+    offset: number;
+    rows: number;
+    totalRows: number;
+    activityItems?: readonly ActivityItemRowWindow[];
+    activityToggleVisible?: boolean;
+  }>;
 }) {
   const expanded = outputsExpanded || detailsExpanded;
   const preview = livePreview && !expanded;
 
   return (
     <Box flexDirection="column" width={width}>
-      {blocks.map(block =>
-        block.kind === "header" ? (
+      {blocks.map((block, index) => {
+        const rowWindow = rowWindows?.get(block.key);
+        const child = block.kind === "header" ? (
           <Box key={block.key} flexDirection="column" marginBottom={1}>
             <HeaderLogo width={width} />
           </Box>
@@ -493,6 +777,8 @@ export function TranscriptBlocksView({
             tick={tick}
             expandedActionKeys={expandedActionKeys}
             focusedTargetKey={focusedTargetKey}
+            activitySpacingRows={activitySpacingRows}
+            rowWindow={rowWindow}
           />
         ) : (
           <EntryRow
@@ -501,9 +787,13 @@ export function TranscriptBlocksView({
             width={width}
             expanded={expanded || !!expandedActionKeys?.has(block.key)}
             highlighted={focusedTargetKey === block.key || !!highlightedBlockKeys?.has(block.key)}
+            rowWindow={rowWindow}
           />
-        ),
-      )}
+        );
+        return index === 0 && rowWindow && rowWindow.offset > 0 && block.kind === "header"
+          ? <Box key={`window-${block.key}`} marginTop={-rowWindow.offset} width={width}>{child}</Box>
+          : child;
+      })}
     </Box>
   );
 }
@@ -517,6 +807,10 @@ export function Transcript({
   tick,
   expandedGroupKeys,
   expandedActionKeys,
+  activitySpacingRows = 1,
+  maxRows,
+  linesRevision,
+  linesChangedFrom = 0,
 }: {
   lines: Line[];
   outputsExpanded: boolean;
@@ -526,17 +820,79 @@ export function Transcript({
   tick?: number;
   expandedGroupKeys?: ReadonlySet<string>;
   expandedActionKeys?: ReadonlySet<string>;
+  activitySpacingRows?: number;
+  maxRows?: number;
+  linesRevision?: number;
+  linesChangedFrom?: number;
 }) {
-  const blocks = projectTranscript(lines, { expandedGroupKeys, outputsExpanded: outputsExpanded || detailsExpanded });
+  const projectionCache = useRef(new TranscriptProjectionCache());
+  const viewportCache = useRef(new TranscriptViewportCache());
+  const lastProjection = useRef<{
+    linesRevision: number;
+    expandedGroupKeys?: ReadonlySet<string>;
+    outputsExpanded: boolean;
+    blocks: readonly TranscriptBlock[];
+    revision: number;
+    changedBlockIndex: number;
+  } | undefined>(undefined);
+  const projectionOptions = { expandedGroupKeys, outputsExpanded: outputsExpanded || detailsExpanded };
+  let blocks: readonly TranscriptBlock[];
+  let projectionRevision = 0;
+  let changedBlockIndex = 0;
+  if (maxRows !== undefined && linesRevision !== undefined) {
+    const previous = lastProjection.current;
+    if (previous?.linesRevision === linesRevision &&
+      previous.expandedGroupKeys === expandedGroupKeys &&
+      previous.outputsExpanded === projectionOptions.outputsExpanded) {
+      blocks = previous.blocks;
+      projectionRevision = previous.revision;
+      changedBlockIndex = previous.changedBlockIndex;
+    } else {
+      const projection = projectionCache.current.project(lines, projectionOptions, linesChangedFrom);
+      blocks = projection.blocks;
+      projectionRevision = projection.revision;
+      changedBlockIndex = projection.changedBlockIndex;
+      lastProjection.current = {
+        linesRevision,
+        expandedGroupKeys,
+        outputsExpanded: projectionOptions.outputsExpanded,
+        blocks,
+        revision: projection.revision,
+        changedBlockIndex: projection.changedBlockIndex,
+      };
+    }
+  } else {
+    blocks = projectTranscript(lines, projectionOptions);
+  }
+  const slice = maxRows === undefined ? undefined : buildViewportSlice(blocks, width, maxRows, {
+    autoFollow: true,
+    anchorLineOffset: 0,
+  }, {
+    outputsExpanded,
+    detailsExpanded,
+    livePreview,
+    expandedActionKeys,
+    activitySpacingRows,
+  }, linesRevision === undefined ? undefined : viewportCache.current, linesRevision === undefined ? undefined : projectionRevision, changedBlockIndex);
+  const visibleBlocks = slice?.blocks.map(item => item.block) ?? blocks;
+  const rowWindows = slice ? new Map(slice.blocks.map(item => [item.block.key, {
+    offset: item.rowOffset ?? 0,
+    rows: item.visibleRows ?? item.rowCount,
+    totalRows: item.rowCount,
+    activityItems: item.visibleActivityItems,
+    activityToggleVisible: item.activityToggleVisible,
+  }])) : undefined;
   return (
     <TranscriptBlocksView
-      blocks={blocks}
+      blocks={visibleBlocks}
       outputsExpanded={outputsExpanded}
       detailsExpanded={detailsExpanded}
       livePreview={livePreview}
       width={width}
       tick={tick}
       expandedActionKeys={expandedActionKeys}
+      activitySpacingRows={activitySpacingRows}
+      rowWindows={rowWindows}
     />
   );
 }

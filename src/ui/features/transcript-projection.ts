@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import type { NoticeDurability, SystemNoticeIntent } from "../../shared/types.js";
 import { acpContentText } from "../../integrations/acp-content.js";
-import { wrapDisplayText } from "../../components/display-wrap.js";
+import { countWrappedDisplayText } from "../../components/display-wrap.js";
 import { summarizeCommand, truncateCommandPreview } from "../../components/shell-runner.js";
 import { trimBlankLines } from "../../components/TranscriptMarkdown.js";
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
@@ -61,6 +61,7 @@ export type ProjectedActivityItem = {
 export type ActivityGroupBlock = {
   kind: "activity-group";
   key: string;
+  afterMessage?: boolean;
   items: ProjectedActivityItem[];
   visibleItems: ProjectedActivityItem[];
   hiddenItems: ProjectedActivityItem[];
@@ -214,6 +215,7 @@ function buildActivityGroup(
   rawLines: readonly TranscriptLine[],
   expandedGroupKeys?: ReadonlySet<string>,
   expandAllGroups = false,
+  afterMessage = false,
 ): ActivityGroupBlock {
   const items = collapseConsecutiveThinking(rawLines);
   const firstKey = items[0]?.key ?? "empty";
@@ -226,6 +228,7 @@ function buildActivityGroup(
     return {
       kind: "activity-group",
       key,
+      afterMessage,
       items,
       visibleItems: items,
       hiddenItems: [],
@@ -254,9 +257,14 @@ function buildActivityGroup(
     else hiddenItems.push(item);
   });
 
+  // The collapsed preview reads like a live activity feed; canonical and expanded
+  // history keep their original event order.
+  visibleItems.reverse();
+
   return {
     kind: "activity-group",
     key,
+    afterMessage,
     items,
     visibleItems,
     hiddenItems,
@@ -278,8 +286,8 @@ export function projectTranscript(
 ): TranscriptBlock[] {
   const blocks: TranscriptBlock[] = options?.includeHeader ? [{ kind: "header", key: "__pace-header__" }] : [];
   projectInto(blocks, lines, options, 0, {
-    lineBlockIndexes: [], blockStartIndexes: [], lastSystemTextBefore: [],
-    systemKeyIndexes: new Map(), seenSystemKeys: new Set(),
+    lineBlockIndexes: [], blockStartIndexes: [], lastSystemTextBefore: [], lastSystemTextAfter: [],
+    lineSystemKeys: [], systemKeyIndexes: new Map(), seenSystemKeys: new Set(),
   });
   return blocks;
 }
@@ -287,7 +295,9 @@ export function projectTranscript(
 type ProjectionTracking = {
   lineBlockIndexes: number[];
   blockStartIndexes: number[];
+  lineSystemKeys: (string | undefined)[];
   lastSystemTextBefore: (string | undefined)[];
+  lastSystemTextAfter: (string | undefined)[];
   systemKeyIndexes: Map<string, number[]>;
   seenSystemKeys: Set<string>;
   lastSystemText?: string;
@@ -310,11 +320,16 @@ function projectInto(
     tracking.blockStartIndexes[blockIndex] = indexes[0] ?? -1;
     for (const index of indexes) tracking.lineBlockIndexes[index] = blockIndex;
   };
-  const flushActivities = () => {
+  const flushActivities = (afterMessage = false) => {
     if (!pendingActivities.length) return;
-    append(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups), pendingActivityIndexes);
+    append(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups, afterMessage), pendingActivityIndexes);
     pendingActivities = [];
     pendingActivityIndexes = [];
+  };
+
+  const appendEntryAndAssociatedActivities = (line: TranscriptLine, lineIndex: number) => {
+    append({ kind: "entry", key: lineStableKey(line), line }, [lineIndex]);
+    flushActivities(true);
   };
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -323,15 +338,24 @@ function projectInto(
     tracking.onLine?.();
     tracking.lastSystemTextBefore[absoluteIndex] = tracking.lastSystemText;
     tracking.lineBlockIndexes[absoluteIndex] = -1;
-    if (line.durability === "transient") continue;
+    tracking.lineSystemKeys[absoluteIndex] = undefined;
+    if (line.durability === "transient") {
+      tracking.lastSystemTextAfter[absoluteIndex] = tracking.lastSystemText;
+      continue;
+    }
     if (line.role === "system") {
       if (line.noticeKey) {
-        if (tracking.seenSystemKeys.has(line.noticeKey)) continue;
+        if (tracking.seenSystemKeys.has(line.noticeKey)) {
+          tracking.lastSystemTextAfter[absoluteIndex] = tracking.lastSystemText;
+          continue;
+        }
         tracking.seenSystemKeys.add(line.noticeKey);
         const indexes = tracking.systemKeyIndexes.get(line.noticeKey) ?? [];
         indexes.push(absoluteIndex);
         tracking.systemKeyIndexes.set(line.noticeKey, indexes);
+        tracking.lineSystemKeys[absoluteIndex] = line.noticeKey;
       } else if (tracking.lastSystemText === line.text) {
+        tracking.lastSystemTextAfter[absoluteIndex] = tracking.lastSystemText;
         continue;
       }
       tracking.lastSystemText = line.text;
@@ -342,10 +366,16 @@ function projectInto(
     if (line.role === "activity" && line.activity) {
       pendingActivities.push(line);
       pendingActivityIndexes.push(absoluteIndex);
+      tracking.lastSystemTextAfter[absoluteIndex] = tracking.lastSystemText;
       continue;
     }
-    flushActivities();
-    append({ kind: "entry", key: lineStableKey(line), line }, [absoluteIndex]);
+    if (line.role === "codex" || line.role === "side") {
+      appendEntryAndAssociatedActivities(line, absoluteIndex);
+    } else {
+      flushActivities();
+      append({ kind: "entry", key: lineStableKey(line), line }, [absoluteIndex]);
+    }
+    tracking.lastSystemTextAfter[absoluteIndex] = tracking.lastSystemText;
   }
   flushActivities();
 }
@@ -356,7 +386,9 @@ export class TranscriptProjectionCache {
   private options?: { expandedGroupKeys?: ReadonlySet<string>; outputsExpanded?: boolean; expandAllGroups?: boolean; includeHeader?: boolean };
   private lineBlockIndexes: number[] = [];
   private blockStartIndexes: number[] = [];
+  private lineSystemKeys: (string | undefined)[] = [];
   private lastSystemTextBefore: (string | undefined)[] = [];
+  private lastSystemTextAfter: (string | undefined)[] = [];
   private systemKeyIndexes = new Map<string, number[]>();
   private seenSystemKeys = new Set<string>();
   private lastSystemText?: string;
@@ -379,18 +411,31 @@ export class TranscriptProjectionCache {
       this.options?.includeHeader === options.includeHeader;
     let startLine = 0;
     let startBlock = 0;
+    let appendAfterStableBlock = false;
     const full = !this.lines || !sameOptions || changedFrom <= 0 || lines.length < this.lines.length || !this.lines.length;
 
     if (!full) {
       const oldLength = this.lines!.length;
-      let candidate = Math.min(changedFrom, oldLength - 1);
-      while (candidate >= 0 && (this.lineBlockIndexes[candidate] === undefined || this.lineBlockIndexes[candidate] < 0)) candidate -= 1;
-      if (candidate < 0) {
-        startLine = 0;
-        startBlock = 0;
+      if (changedFrom === oldLength && lines.length > oldLength) {
+        const previous = this.lines![oldLength - 1];
+        if (previous && previous.durability !== "transient" && previous.role !== "activity") {
+          startLine = oldLength;
+          startBlock = this.blocks.length;
+          appendAfterStableBlock = true;
+        }
+      }
+      if (startLine === oldLength && oldLength > 0) {
+        this.lastSystemText = this.lastSystemTextAfter[oldLength - 1];
       } else {
-        startBlock = this.lineBlockIndexes[candidate]!;
-        startLine = this.blockStartIndexes[startBlock] ?? 0;
+        let candidate = Math.min(changedFrom, oldLength - 1);
+        while (candidate >= 0 && (this.lineBlockIndexes[candidate] === undefined || this.lineBlockIndexes[candidate] < 0)) candidate -= 1;
+        if (candidate < 0) {
+          startLine = 0;
+          startBlock = 0;
+        } else {
+          startBlock = this.lineBlockIndexes[candidate]!;
+          startLine = this.blockStartIndexes[startBlock] ?? 0;
+        }
       }
     }
 
@@ -398,7 +443,9 @@ export class TranscriptProjectionCache {
       this.blocks.length = 0;
       this.lineBlockIndexes = [];
       this.blockStartIndexes = [];
+      this.lineSystemKeys = [];
       this.lastSystemTextBefore = [];
+      this.lastSystemTextAfter = [];
       this.systemKeyIndexes.clear();
       this.seenSystemKeys.clear();
       this.lastSystemText = undefined;
@@ -408,15 +455,24 @@ export class TranscriptProjectionCache {
       }
       startLine = 0;
       startBlock = 0;
+    } else if (appendAfterStableBlock) {
+      this.lastSystemText = this.lastSystemTextAfter[startLine - 1];
     } else {
-      for (const [key, indexes] of this.systemKeyIndexes) {
-        while (indexes.at(-1)! >= startLine) indexes.pop();
-        if (!indexes.length) this.systemKeyIndexes.delete(key);
+      for (let index = this.lineSystemKeys.length - 1; index >= startLine; index -= 1) {
+        const key = this.lineSystemKeys[index];
+        if (key === undefined) continue;
+        const indexes = this.systemKeyIndexes.get(key);
+        indexes?.pop();
+        if (!indexes?.length) {
+          this.systemKeyIndexes.delete(key);
+          this.seenSystemKeys.delete(key);
+        }
       }
-      this.seenSystemKeys = new Set(this.systemKeyIndexes.keys());
       this.lastSystemText = this.lastSystemTextBefore[startLine];
       this.lineBlockIndexes.length = startLine;
+      this.lineSystemKeys.length = startLine;
       this.lastSystemTextBefore.length = startLine;
+      this.lastSystemTextAfter.length = startLine;
       this.blockStartIndexes.length = startBlock;
       this.blocks.length = startBlock;
     }
@@ -424,7 +480,9 @@ export class TranscriptProjectionCache {
     const tracking: ProjectionTracking = {
       lineBlockIndexes: this.lineBlockIndexes,
       blockStartIndexes: this.blockStartIndexes,
+      lineSystemKeys: this.lineSystemKeys,
       lastSystemTextBefore: this.lastSystemTextBefore,
+      lastSystemTextAfter: this.lastSystemTextAfter,
       systemKeyIndexes: this.systemKeyIndexes,
       seenSystemKeys: this.seenSystemKeys,
       lastSystemText: this.lastSystemText,
@@ -454,9 +512,28 @@ function sanitizeForMeasure(text: string): string {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
-function wrapCount(text: string, width: number): number {
+function wrapCount(text: string, width: number, cacheKey?: object): number {
   if (!text) return 1;
-  return wrapDisplayText(sanitizeForMeasure(trimBlankLines(text)), Math.max(1, width), { allowOverflow: true }).length || 1;
+  return countWrappedDisplayText(sanitizeForMeasure(trimBlankLines(text)), Math.max(1, width), cacheKey) || 1;
+}
+
+function logicalLineCountUpTo(text: string, limit: number): number {
+  let count = 1;
+  for (let index = 0; index < text.length && count < limit; index += 1) {
+    if (text.charCodeAt(index) === 10) count += 1;
+  }
+  return count;
+}
+
+function logicalLineCount(text: string): number {
+  let count = 1;
+  for (let index = 0; index < text.length; index += 1) if (text.charCodeAt(index) === 10) count += 1;
+  return count;
+}
+
+function planPreview(text: string): { text: string; hasMore: boolean } {
+  const lines = trimBlankLines(text).split("\n", 10);
+  return { text: lines.slice(0, 9).join("\n"), hasMore: lines.length > 9 };
 }
 
 function estimateActivityItemRows(
@@ -473,19 +550,46 @@ function estimateActivityItemRows(
     const plain = stripVTControlCharacters(act.detail ?? "Waiting for output…")
       .replace(/\r\n?/g, "\n")
       .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-    const outLines = plain.split("\n");
-    const hidden = preview ? Math.max(0, outLines.length - 6) : 0;
-    const shownCount = preview ? Math.min(outLines.length, 6) : outLines.reduce((acc, row) => acc + wrapCount(row, Math.max(1, width - 2)), 0);
+    const lineCount = logicalLineCount(plain);
+    const hidden = preview ? Math.max(0, lineCount - 6) : 0;
+    const shownCount = preview ? Math.min(lineCount, 6) : wrapCount(plain, Math.max(1, width - 2), line);
     return 1 + (hidden > 0 ? 1 : 0) + Math.max(1, shownCount) + (!act.completed ? 1 : 0);
   }
-  let rows = preview ? 1 : wrapCount(formatActivityTitle(line, width, itemExpanded), Math.max(1, width - 4));
+  let rows = preview ? 1 : wrapCount(formatActivityTitle(line, width, itemExpanded), Math.max(1, width - 4), line);
   if (act.detail && itemExpanded) {
     const detailWidth = Math.max(10, width - 4);
-    const detailLines = act.detail.split("\n");
-    if (preview) rows += Math.min(2, detailLines.length);
-    else rows += detailLines.reduce((acc, row) => acc + wrapCount(row, detailWidth), 0);
+    if (preview) rows += Math.min(2, logicalLineCountUpTo(act.detail, 3));
+    else rows += wrapCount(act.detail, detailWidth, line);
   }
   return rows;
+}
+
+export function measureProjectedActivityItem(
+  item: ProjectedActivityItem,
+  width: number,
+  options: { expanded: boolean; livePreview: boolean; expandedActionKeys?: ReadonlySet<string> },
+): number {
+  return estimateActivityItemRows(item, width, options);
+}
+
+export function activityGroupTargetRowOffset(
+  block: ActivityGroupBlock,
+  targetKey: string,
+  width: number,
+  options: { expanded: boolean; livePreview: boolean; expandedActionKeys?: ReadonlySet<string> },
+  activitySpacingRows = 1,
+): number | undefined {
+  let offset = block.afterMessage
+    ? Math.max(1, Math.min(2, activitySpacingRows))
+    : block.items[0]?.line.spaceBefore ? 1 : 0;
+  if (targetKey === block.key) {
+    return offset + block.visibleItems.reduce((rows, item) => rows + estimateActivityItemRows(item, width, options), 0);
+  }
+  for (const item of block.visibleItems) {
+    if (item.key === targetKey) return offset;
+    offset += estimateActivityItemRows(item, width, options);
+  }
+  return undefined;
 }
 
 export function measureTranscriptBlock(
@@ -496,6 +600,7 @@ export function measureTranscriptBlock(
     detailsExpanded?: boolean;
     livePreview?: boolean;
     expandedActionKeys?: ReadonlySet<string>;
+    activitySpacingRows?: number;
   } = {},
 ): number {
   if (block.kind === "header") {
@@ -504,51 +609,87 @@ export function measureTranscriptBlock(
   const expanded = Boolean(options.outputsExpanded || options.detailsExpanded);
   const livePreview = Boolean(options.livePreview);
   if (block.kind === "activity-group") {
-    const space = block.items[0]?.line.spaceBefore ? 1 : 0;
-    const itemsRows = block.visibleItems.reduce(
-      (sum, item) => sum + estimateActivityItemRows(item, width, { expanded, livePreview, expandedActionKeys: options.expandedActionKeys }),
-      0,
-    );
-    const toggleRow = block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS) ? 1 : 0;
-    return space + Math.max(1, itemsRows + toggleRow);
+    return measureActivityGroup(block, width, options).rowCount;
   }
 
   const line = block.line;
   const space = line.spaceBefore ? 1 : 0;
   if (line.role === "divider") return space + 1;
   if (line.role === "plan" || line.role === "handoff" || line.role === "debug") {
+    const preview = !expanded && line.role === "plan" ? planPreview(line.text) : undefined;
     const body = expanded
       ? line.text
       : line.role === "plan"
-        ? trimBlankLines(line.text).split("\n").slice(0, 9).join("\n")
+        ? preview!.text
         : line.role === "handoff"
           ? handoffSummaryText(line.text)
-          : trimBlankLines(line.text).split("\n")[0] ?? "";
-    const foldHint = line.role === "plan" ? (!expanded && trimBlankLines(line.text).split("\n").length > 9 ? 1 : 0) : !expanded ? 1 : 0;
-    return space + 1 + wrapCount(body, Math.max(1, width - 2)) + foldHint;
+          : trimBlankLines(line.text).split("\n", 1)[0] ?? "";
+    const foldHint = line.role === "plan" ? (preview?.hasMore ? 1 : 0) : !expanded ? 1 : 0;
+    return space + 1 + wrapCount(body, Math.max(1, width - 2), line) + foldHint;
   }
   if (line.role === "you" || line.role === "codex" || line.role === "side") {
     const labelWidth = line.role === "you" ? 6 : 7;
     const text = formatAcpContentSummary(line);
-    return space + wrapCount(text, Math.max(1, width - labelWidth));
+    return space + wrapCount(text, Math.max(1, width - labelWidth), line);
   }
   if (line.role === "question" || (line.role === "info" && line.text.includes("\nYou:"))) {
     const idx = line.text.indexOf("\nYou:");
     const question = idx >= 0 ? line.text.slice(0, idx).trim() : line.text;
     const answer = idx >= 0 ? line.text.slice(idx + 5).trim() : undefined;
-    return space + wrapCount(question, Math.max(1, width - 17)) + (answer ? wrapCount(answer, Math.max(1, width - 9)) : 0);
+    return space + wrapCount(question, Math.max(1, width - 17), line) + (answer ? wrapCount(answer, Math.max(1, width - 9), line) : 0);
   }
-  if (line.role === "system") return space + wrapCount(line.text, Math.max(1, width - 9));
-  if (line.role === "error") return space + wrapCount(line.text, Math.max(1, width - 8));
+  if (line.role === "system") return space + wrapCount(line.text, Math.max(1, width - 9), line);
+  if (line.role === "error") return space + wrapCount(line.text, Math.max(1, width - 8), line);
   if (line.role === "artifact") return space + 1;
-  if (line.role === "verify-actions") return space + wrapCount(line.text, Math.max(10, width - 16));
+  if (line.role === "verify-actions") return space + wrapCount(line.text, Math.max(10, width - 16), line);
   if (line.role === "meta") {
     const itemExpanded = expanded || !!options.expandedActionKeys?.has(block.key);
-    const baseRows = wrapCount(line.text, Math.max(1, width - 1));
-    const detailRows = itemExpanded && line.detail ? wrapCount(line.detail, Math.max(10, width - 4)) : 0;
+    const baseRows = wrapCount(line.text, Math.max(1, width - 1), line);
+    const detailRows = itemExpanded && line.detail ? wrapCount(line.detail, Math.max(10, width - 4), line) : 0;
     return space + baseRows + detailRows;
   }
-  return space + wrapCount(line.text, Math.max(1, width));
+  return space + wrapCount(line.text, Math.max(1, width), line);
+}
+
+type ActivityItemMeasurement = {
+  item: ProjectedActivityItem;
+  startRow: number;
+  rowCount: number;
+};
+
+export type ActivityItemRowWindow = {
+  item: ProjectedActivityItem;
+  offset: number;
+  rows: number;
+  totalRows: number;
+};
+
+function measureActivityGroup(
+  block: ActivityGroupBlock,
+  width: number,
+  options: NonNullable<Parameters<typeof measureTranscriptBlock>[2]>,
+): { rowCount: number; activityItems: ActivityItemMeasurement[]; activityToggleOffset?: number } {
+  const space = block.afterMessage
+    ? Math.max(1, Math.min(2, options.activitySpacingRows ?? 1))
+    : block.items[0]?.line.spaceBefore ? 1 : 0;
+  const expanded = Boolean(options.outputsExpanded || options.detailsExpanded);
+  const activityItems: ActivityItemMeasurement[] = [];
+  let nextRow = space;
+  for (const item of block.visibleItems) {
+    const rowCount = estimateActivityItemRows(item, width, {
+      expanded,
+      livePreview: Boolean(options.livePreview),
+      expandedActionKeys: options.expandedActionKeys,
+    });
+    activityItems.push({ item, startRow: nextRow, rowCount });
+    nextRow += rowCount;
+  }
+  const hasToggle = block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS);
+  return {
+    rowCount: space + Math.max(1, nextRow - space + (hasToggle ? 1 : 0)),
+    activityItems,
+    ...(hasToggle ? { activityToggleOffset: nextRow } : {}),
+  };
 }
 
 export type MeasuredBlock = {
@@ -556,6 +697,12 @@ export type MeasuredBlock = {
   index: number;
   startRow: number;
   rowCount: number;
+  rowOffset?: number;
+  visibleRows?: number;
+  activityItems?: readonly ActivityItemMeasurement[];
+  activityToggleOffset?: number;
+  visibleActivityItems?: readonly ActivityItemRowWindow[];
+  activityToggleVisible?: boolean;
 };
 
 export type ViewportSlice = {
@@ -579,6 +726,7 @@ export class TranscriptViewportCache {
   private options?: TranscriptMeasureOptions;
   private measured: MeasuredBlock[] = [];
   private blockIndexes = new Map<string, number>();
+  private readonly activityTargetRows = new Map<string, { blockKey: string; rowOffset: number; rowCount: number }>();
   private totalRows = 0;
   private count = 0;
   private revision?: number;
@@ -588,32 +736,67 @@ export class TranscriptViewportCache {
   }
 
   get(blocks: readonly TranscriptBlock[], width: number, options?: TranscriptMeasureOptions, revision = 0, changedBlockIndex = 0) {
-    if (this.blocks !== blocks || this.width !== width || !this.sameOptions(options)) {
+    const previousOptions = this.options;
+    const reset = this.blocks !== blocks || this.width !== width || !this.sameOptions(options);
+    const changedActionKeys = reset ? [] : changedSetKeys(previousOptions?.expandedActionKeys, options?.expandedActionKeys);
+    if (reset) {
       this.blocks = blocks;
       this.width = width;
       this.options = options;
       this.measured = [];
       this.blockIndexes.clear();
+      this.activityTargetRows.clear();
       this.totalRows = 0;
       this.revision = undefined;
+    } else {
+      this.options = options;
     }
     if (this.revision !== revision) {
       const start = this.revision === undefined ? 0 : Math.min(Math.max(0, changedBlockIndex), blocks.length);
-      for (let index = start; index < this.measured.length; index += 1)
-        this.blockIndexes.delete(this.measured[index]!.block.key);
+      if (start && changedActionKeys.length) this.remeasureActionBlocks(changedActionKeys, blocks, start, width, options);
+      for (let index = start; index < this.measured.length; index += 1) {
+        const previous = this.measured[index]!;
+        this.blockIndexes.delete(previous.block.key);
+        if (previous.activityItems) {
+          for (const activity of previous.activityItems) this.activityTargetRows.delete(activity.item.key);
+          this.activityTargetRows.delete(previous.block.key);
+        }
+      }
       this.measured.length = start;
       this.totalRows = start ? this.measured[start - 1]!.startRow + this.measured[start - 1]!.rowCount : 0;
       for (let index = start; index < blocks.length; index += 1) {
         const block = blocks[index]!;
-        const rowCount = Math.max(1, measureTranscriptBlock(block, width, options));
+        const activity = block.kind === "activity-group" ? measureActivityGroup(block, width, options ?? {}) : undefined;
+        const rowCount = Math.max(1, activity?.rowCount ?? measureTranscriptBlock(block, width, options));
         this.blockIndexes.set(block.key, index);
-        this.measured.push({ block, index, startRow: this.totalRows, rowCount });
+        const measured: MeasuredBlock = {
+          block,
+          index,
+          startRow: this.totalRows,
+          rowCount,
+          ...(activity ? { activityItems: activity.activityItems, activityToggleOffset: activity.activityToggleOffset } : {}),
+        };
+        this.measured.push(measured);
+        if (activity) {
+          for (const item of activity.activityItems) {
+            this.activityTargetRows.set(item.item.key, { blockKey: block.key, rowOffset: item.startRow, rowCount: item.rowCount });
+          }
+          if (activity.activityToggleOffset !== undefined) {
+            this.activityTargetRows.set(block.key, { blockKey: block.key, rowOffset: activity.activityToggleOffset, rowCount: 1 });
+          }
+        }
         this.totalRows += rowCount;
       }
       this.count += blocks.length - start;
       this.revision = revision;
+    } else if (changedActionKeys.length) {
+      this.remeasureActionBlocks(changedActionKeys, blocks, blocks.length, width, options);
     }
     return { measured: this.measured, blockIndexes: this.blockIndexes, totalRows: this.totalRows };
+  }
+
+  activityTarget(key: string): { blockKey: string; rowOffset: number; rowCount: number } | undefined {
+    return this.activityTargetRows.get(key);
   }
 
   private sameOptions(next?: TranscriptMeasureOptions): boolean {
@@ -621,7 +804,133 @@ export class TranscriptViewportCache {
     return previous?.outputsExpanded === next?.outputsExpanded &&
       previous?.detailsExpanded === next?.detailsExpanded &&
       previous?.livePreview === next?.livePreview &&
-      previous?.expandedActionKeys === next?.expandedActionKeys;
+      previous?.activitySpacingRows === next?.activitySpacingRows;
+  }
+
+  private remeasureActionBlocks(
+    keys: readonly string[],
+    blocks: readonly TranscriptBlock[],
+    changedTailStart: number,
+    width: number,
+    options?: TranscriptMeasureOptions,
+  ): void {
+    const affected = new Set<number>();
+    for (const key of keys) {
+      const blockKey = this.activityTargetRows.get(key)?.blockKey ?? key;
+      const index = this.blockIndexes.get(blockKey);
+      if (index !== undefined && index < changedTailStart) affected.add(index);
+    }
+    for (const index of [...affected].sort((a, b) => a - b)) {
+      const previous = this.measured[index];
+      const block = blocks[index];
+      if (!previous || !block) continue;
+      if (previous.activityItems) {
+        for (const activity of previous.activityItems) this.activityTargetRows.delete(activity.item.key);
+        this.activityTargetRows.delete(previous.block.key);
+      }
+      const activity = block.kind === "activity-group" ? measureActivityGroup(block, width, options ?? {}) : undefined;
+      const rowCount = Math.max(1, activity?.rowCount ?? measureTranscriptBlock(block, width, options));
+      const delta = rowCount - previous.rowCount;
+      this.measured[index] = {
+        block,
+        index,
+        startRow: previous.startRow,
+        rowCount,
+        ...(activity ? { activityItems: activity.activityItems, activityToggleOffset: activity.activityToggleOffset } : {}),
+      };
+      if (activity) {
+        for (const item of activity.activityItems) {
+          this.activityTargetRows.set(item.item.key, { blockKey: block.key, rowOffset: item.startRow, rowCount: item.rowCount });
+        }
+        if (activity.activityToggleOffset !== undefined) {
+          this.activityTargetRows.set(block.key, { blockKey: block.key, rowOffset: activity.activityToggleOffset, rowCount: 1 });
+        }
+      }
+      if (delta) {
+        for (let later = index + 1; later < this.measured.length; later += 1) {
+          this.measured[later]!.startRow += delta;
+        }
+        this.totalRows += delta;
+      }
+      this.count += 1;
+    }
+  }
+}
+
+function changedSetKeys(previous?: ReadonlySet<string>, next?: ReadonlySet<string>): string[] {
+  if (previous === next) return [];
+  const changed: string[] = [];
+  for (const key of previous ?? []) if (!next?.has(key)) changed.push(key);
+  for (const key of next ?? []) if (!previous?.has(key)) changed.push(key);
+  return changed;
+}
+
+function expandableTargetsForBlock(block: TranscriptBlock): string[] {
+  if (block.kind === "header") return [];
+  if (block.kind === "activity-group") {
+    const targets = block.visibleItems.flatMap(item => item.line.activity?.detail ? [item.key] : []);
+    if (block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS)) targets.push(block.key);
+    return targets;
+  }
+  return block.line.role === "plan" || block.line.role === "handoff" || block.line.role === "debug" ||
+    (block.line.role === "meta" && !!block.line.detail) ? [block.key] : [];
+}
+
+/** Rebuilds keyboard targets only from the changed projection tail. */
+export class TranscriptExpandableTargetCache {
+  private blocks?: readonly TranscriptBlock[];
+  private revision?: number;
+  private blockTargetEnds: number[] = [];
+  private readonly targetIndexes = new Map<string, number>();
+  private readonly targetBlocks = new Map<string, TranscriptBlock>();
+  private readonly targets: string[] = [];
+  private visitedBlocks = 0;
+
+  get processedBlockCount(): number {
+    return this.visitedBlocks;
+  }
+
+  get(blocks: readonly TranscriptBlock[], revision: number, changedBlockIndex: number): readonly string[] {
+    if (this.blocks !== blocks) {
+      this.blocks = blocks;
+      this.revision = undefined;
+      this.blockTargetEnds = [];
+      this.targets.length = 0;
+      this.targetIndexes.clear();
+      this.targetBlocks.clear();
+    }
+    if (this.revision === revision) return this.targets;
+
+    const start = this.revision === undefined ? 0 : Math.min(Math.max(0, changedBlockIndex), blocks.length);
+    const prefixTargetCount = start ? this.blockTargetEnds[start - 1] ?? 0 : 0;
+    for (let index = prefixTargetCount; index < this.targets.length; index += 1) {
+      this.targetIndexes.delete(this.targets[index]!);
+      this.targetBlocks.delete(this.targets[index]!);
+    }
+    this.targets.length = prefixTargetCount;
+    this.blockTargetEnds.length = start;
+
+    for (let index = start; index < blocks.length; index += 1) {
+      const block = blocks[index]!;
+      const blockTargets = expandableTargetsForBlock(block);
+      for (const key of blockTargets) {
+        this.targetIndexes.set(key, this.targets.length);
+        this.targetBlocks.set(key, block);
+        this.targets.push(key);
+      }
+      this.blockTargetEnds.push((this.blockTargetEnds[index - 1] ?? 0) + blockTargets.length);
+      this.visitedBlocks += 1;
+    }
+    this.revision = revision;
+    return this.targets;
+  }
+
+  indexOf(key: string): number {
+    return this.targetIndexes.get(key) ?? -1;
+  }
+
+  blockFor(key: string): TranscriptBlock | undefined {
+    return this.targetBlocks.get(key);
   }
 }
 
@@ -670,8 +979,15 @@ export function buildViewportSlice(
   const projection = cache?.get(blocks, width, measureOptions, cacheRevision, changedBlockIndex);
   let fallbackTotalRows = 0;
   const measured = projection?.measured ?? blocks.map((block, index) => {
-    const rowCount = Math.max(1, measureTranscriptBlock(block, width, measureOptions));
-    const item = { block, index, startRow: fallbackTotalRows, rowCount };
+    const activity = block.kind === "activity-group" ? measureActivityGroup(block, width, measureOptions ?? {}) : undefined;
+    const rowCount = Math.max(1, activity?.rowCount ?? measureTranscriptBlock(block, width, measureOptions));
+    const item: MeasuredBlock = {
+      block,
+      index,
+      startRow: fallbackTotalRows,
+      rowCount,
+      ...(activity ? { activityItems: activity.activityItems, activityToggleOffset: activity.activityToggleOffset } : {}),
+    };
     fallbackTotalRows += rowCount;
     return item;
   });
@@ -700,7 +1016,31 @@ export function buildViewportSlice(
   for (let index = firstBlockEndingAfter(measured, scrollTop); index < measured.length; index += 1) {
     const item = measured[index]!;
     if (item.startRow >= endRow) break;
-    visible.push(item);
+    const rowOffset = Math.max(0, scrollTop - item.startRow);
+    const visibleRows = Math.max(0, Math.min(item.rowCount - rowOffset, endRow - item.startRow - rowOffset));
+    const visibleEnd = rowOffset + visibleRows;
+    let visibleActivityItems: ActivityItemRowWindow[] | undefined;
+    if (item.activityItems?.length) {
+      let low = 0;
+      let high = item.activityItems.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        const activity = item.activityItems[middle]!;
+        if (activity.startRow + activity.rowCount > rowOffset) high = middle;
+        else low = middle + 1;
+      }
+      visibleActivityItems = [];
+      for (let activityIndex = low; activityIndex < item.activityItems.length; activityIndex += 1) {
+        const activity = item.activityItems[activityIndex]!;
+        if (activity.startRow >= visibleEnd) break;
+        const offset = Math.max(0, rowOffset - activity.startRow);
+        const rows = Math.max(0, Math.min(activity.rowCount - offset, visibleEnd - activity.startRow - offset));
+        visibleActivityItems.push({ item: activity.item, offset, rows, totalRows: activity.rowCount });
+      }
+    }
+    const activityToggleVisible = item.activityToggleOffset !== undefined &&
+      item.activityToggleOffset >= rowOffset && item.activityToggleOffset < visibleEnd;
+    visible.push({ ...item, rowOffset, visibleRows, visibleActivityItems, activityToggleVisible });
   }
   const first = visible[0];
   const anchorBlockKey = first?.block.key;
@@ -735,4 +1075,72 @@ export function searchTranscriptBlocks(blocks: readonly TranscriptBlock[], query
     }
   }
   return matches;
+}
+
+/** Caches lower-cased block text and narrows matches as the user extends a query. */
+export class TranscriptSearchIndex {
+  private blocks?: readonly TranscriptBlock[];
+  private revision?: number;
+  private readonly indexed: Array<{ key: string; text: string }> = [];
+  private lastQuery = "";
+  private lastMatches: Array<{ key: string; index: number }> = [];
+  private visited = 0;
+  private totalIndexed = 0;
+
+  get processedBlockCount(): number {
+    return this.totalIndexed;
+  }
+
+  get lastQueryVisitCount(): number {
+    return this.visited;
+  }
+
+  search(blocks: readonly TranscriptBlock[], query: string, revision: number, changedBlockIndex: number): string[] {
+    const sameBlocks = this.blocks === blocks;
+    if (!sameBlocks) {
+      this.blocks = blocks;
+      this.revision = undefined;
+      this.indexed.length = 0;
+      this.lastQuery = "";
+      this.lastMatches = [];
+    }
+    const dataChanged = this.revision !== revision;
+    if (dataChanged) {
+      const start = this.revision === undefined ? 0 : Math.min(Math.max(0, changedBlockIndex), blocks.length);
+      this.indexed.length = start;
+      for (let index = start; index < blocks.length; index += 1) {
+        const block = blocks[index]!;
+        const text = block.kind === "entry"
+          ? formatAcpContentSummary(block.line).toLowerCase()
+          : block.kind === "activity-group"
+            ? block.items.map(item => `${item.line.text}\n${item.line.activity?.detail ?? ""}`).join("\n").toLowerCase()
+            : "";
+        this.indexed.push({ key: block.key, text });
+        this.totalIndexed += 1;
+      }
+      this.revision = revision;
+      this.lastQuery = "";
+      this.lastMatches = [];
+    }
+
+    const needle = query.trim().toLowerCase();
+    this.visited = 0;
+    if (!dataChanged && needle === this.lastQuery) return this.lastMatches.map(match => match.key);
+    if (!needle) {
+      this.lastQuery = "";
+      this.lastMatches = [];
+      return [];
+    }
+    const candidates = this.lastQuery && needle.startsWith(this.lastQuery)
+      ? this.lastMatches
+      : this.indexed.map((item, index) => ({ key: item.key, index }));
+    const matches: Array<{ key: string; index: number }> = [];
+    for (const candidate of candidates) {
+      this.visited += 1;
+      if (this.indexed[candidate.index]?.text.includes(needle)) matches.push(candidate);
+    }
+    this.lastQuery = needle;
+    this.lastMatches = matches;
+    return matches.map(match => match.key);
+  }
 }
