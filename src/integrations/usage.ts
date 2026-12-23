@@ -142,16 +142,15 @@ export function selectUsageBars(
     return { mode, bars: [], allBars, hiddenCount: allBars.length, errors, target };
   }
 
-  // Without an explicit user limit, selection includes every real window. The
-  // renderer applies the terminal-height budget after prioritizing the bars.
-  const configuredLimit = display?.maxBars ?? allBars.length;
-  const limit = Math.max(1, options?.maxBars !== undefined ? Math.min(configuredLimit, options.maxBars) : configuredLimit);
+  // Usage bar count is derived from available dock space unless a caller
+  // (such as resolveUsageLayout) passes an explicit height-derived limit.
+  const limit = Math.max(1, options?.maxBars ?? allBars.length);
 
   if (mode === "pinned" && display?.pinned?.length) {
     const byKey = new Map(allBars.map(bar => [bar.key, bar]));
     const pinnedBars = display.pinned.map(key => byKey.get(key)).filter((bar): bar is UsageBarEntry => !!bar);
     if (pinnedBars.length) {
-      const bars = pinnedBars.slice(0, Math.min(pinnedBars.length, options?.maxBars ?? display?.maxBars ?? pinnedBars.length));
+      const bars = pinnedBars.slice(0, Math.min(pinnedBars.length, options?.maxBars ?? pinnedBars.length));
       return { mode, bars, allBars, hiddenCount: Math.max(0, allBars.length - bars.length), errors, target };
     }
   }

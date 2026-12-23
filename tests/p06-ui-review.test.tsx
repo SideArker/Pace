@@ -274,7 +274,7 @@ it("dynamically fits usage bars in available dock height and preserves pinned co
   expect(manyRoomy.selected.bars.length).toBe(7);
   expect(manyRoomy.estimatedRows).toBe(10);
   expect(resolveUsageLayout(manyWindows, { width: 50, height: 8 }).selected.bars.length).toBe(4);
-  expect(resolveUsageLayout(manyWindows, { width: 50, height: 12, display: { mode: "smart", maxBars: 3 } }).selected.bars).toHaveLength(3);
+  expect(resolveUsageLayout(manyWindows, { width: 50, height: 12, display: { mode: "smart", maxBars: 3 } }).selected.bars).toHaveLength(7);
 
   const pinned = resolveUsageLayout(readings, {
     width: 50,
@@ -291,7 +291,7 @@ it("dynamically fits usage bars in available dock height and preserves pinned co
   expect(renderedTight).toContain("╰");
 });
 
-it("accounts for spacing between usage windows and provider groups, and names persisted maxBars limits", () => {
+it("accounts for spacing between usage windows and provider groups, and ignores legacy maxBars limits", () => {
   const readings = [
     { agent: "codex" as const, limits: { windows: [
       { usedPercent: 10, windowDurationMins: 300 }, { usedPercent: 20, windowDurationMins: 10080 },
@@ -304,9 +304,9 @@ it("accounts for spacing between usage windows and provider groups, and names pe
   expect(rendered.split("\n").length).toBeLessThanOrEqual(14);
   expect(rendered.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
 
-  const limited = renderToString(<UsageBar providers={readings} width={80} height={20} display={{ mode: "smart", maxBars: 2 }} />, { columns: 80 });
-  expect(limited).toContain("max 2");
-  expect(limited).toContain("2/4 shown");
+  const ignoredLegacyCap = stripVTControlCharacters(renderToString(<UsageBar providers={readings} width={80} height={20} display={{ mode: "smart", maxBars: 2 }} />, { columns: 80 }));
+  expect(ignoredLegacyCap).not.toContain("max 2");
+  expect(ignoredLegacyCap.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
 
   const pinnedMissing = stripVTControlCharacters(renderToString(
     <UsageBar
@@ -319,6 +319,12 @@ it("accounts for spacing between usage windows and provider groups, and names pe
     { columns: 80 },
   ));
   expect(pinnedMissing).toContain("1 pinned window unavailable");
+
+  const pinnedAllPresentWithMissing = resolveUsageLayout(
+    [{ agent: "codex", limits: { windows: [{ usedPercent: 10, windowDurationMins: 300 }] } }],
+    { width: 80, height: 6, display: { mode: "pinned", pinned: ["codex:default:300", "codex:default:999"] } },
+  );
+  expect(pinnedAllPresentWithMissing.estimatedRows).toBe(5);
 
   const loading = stripVTControlCharacters(renderToString(<UsageBar width={60} />, { columns: 60 }));
   expect(loading).toContain("Loading usage");

@@ -48,10 +48,14 @@ export function resolveUsageLayout(
   const activeRoute = options?.activeRoute;
   const height = options?.height;
   const isPinned = display?.mode === "pinned" && !!display.pinned?.length;
-  const allBarCount = flattenUsageBars(readings).length;
+  const allBars = flattenUsageBars(readings);
+  const allBarCount = allBars.length;
+  const missingPinned = isPinned
+    ? display!.pinned!.filter(key => !allBars.some(bar => bar.key === key)).length
+    : 0;
   const configuredMax = isPinned
-    ? Math.max(1, Math.min(display!.pinned!.length, display!.maxBars ?? display!.pinned!.length))
-    : (display?.maxBars ?? Math.max(1, allBarCount));
+    ? Math.max(1, display!.pinned!.length)
+    : Math.max(1, allBarCount);
 
   const probe = selectUsageBars(readings, { display, activeRoute, maxBars: configuredMax });
   const maxCandidate = Math.max(1, Math.min(configuredMax, probe.bars.length || configuredMax));
@@ -66,7 +70,7 @@ export function resolveUsageLayout(
       groupGap,
       shownBars,
       hiddenByHeight: false,
-      estimatedRows: estimateUsageBlocksRows(blocks, groupGap, probe.hiddenCount > 0) + (readings.length === 0 ? 1 : 0),
+      estimatedRows: estimateUsageBlocksRows(blocks, groupGap, probe.hiddenCount > 0 || missingPinned > 0) + (readings.length === 0 ? 1 : 0),
     };
   }
 
@@ -75,7 +79,7 @@ export function resolveUsageLayout(
   for (let k = maxCandidate; k >= 1; k--) {
     const candidate = k === maxCandidate ? probe : selectUsageBars(readings, { display, activeRoute, maxBars: k });
     const candidateBlocks = buildGroupBlocks(readings, candidate.bars);
-    const includeFooter = candidate.hiddenCount > 0 && innerBudget >= 3;
+    const includeFooter = (candidate.hiddenCount > 0 || missingPinned > 0) && innerBudget >= 3;
     for (const gap of [1, 0] as const) {
       const totalRows = estimateUsageBlocksRows(candidateBlocks, gap, includeFooter, innerBudget) + (readings.length === 0 ? 1 : 0);
       if (totalRows <= height) {
@@ -101,7 +105,7 @@ export function resolveUsageLayout(
     groupGap: 0,
     shownBars,
     hiddenByHeight: fallback.bars.length < probe.bars.length,
-    estimatedRows: Math.min(height, estimateUsageBlocksRows(fallbackBlocks, 0, fallback.hiddenCount > 0, innerBudget) + (readings.length === 0 ? 1 : 0)),
+    estimatedRows: Math.min(height, estimateUsageBlocksRows(fallbackBlocks, 0, fallback.hiddenCount > 0 || missingPinned > 0, innerBudget) + (readings.length === 0 ? 1 : 0)),
   };
 }
 
@@ -282,16 +286,13 @@ export const UsageBar = memo(function UsageBar({
     ? (display.pinned ?? []).filter(key => !selected.allBars.some(bar => bar.key === key)).length
     : 0;
 
-  const displayLimit = display?.maxBars !== undefined && selected.allBars.length > selected.bars.length
-    ? ` · max ${display.maxBars}`
-    : "";
   const pinnedNote = display?.mode === "pinned"
     ? missingPinned > 0 ? ` · ${missingPinned} pinned ${missingPinned === 1 ? "window" : "windows"} unavailable` : ""
     : "";
   const footerText = selected.hiddenCount > 0 || hiddenByHeight || missingPinned > 0
     ? innerWidth < 38
-      ? `${shownBars}/${selected.allBars.length}${displayLimit}${pinnedNote} · /usage`
-      : `${selected.mode === "pinned" ? "Pinned" : "Smart"} · ${shownBars}/${selected.allBars.length} shown${displayLimit}${pinnedNote} · /usage`
+      ? `${shownBars}/${selected.allBars.length}${pinnedNote} · /usage`
+      : `${selected.mode === "pinned" ? "Pinned" : "Smart"} · ${shownBars}/${selected.allBars.length} shown${pinnedNote} · /usage`
     : undefined;
   const showFooter = !!footerText && (maxContentRows === undefined || maxContentRows >= 3);
 

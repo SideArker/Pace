@@ -215,7 +215,7 @@ it.each([30, 80])('standardizes native quota names and shows all Smart bars when
   expect(claudeText.match(/\[(?:5h|7d)\]/g)).toHaveLength(7);
 });
 
-it('derives Smart bar count from available height while preserving explicit limits', () => {
+it('derives Smart and pinned bar counts from available height and ignores legacy maxBars', () => {
   const readings = [{ agent: 'codex' as const, limits: { windows: Array.from({ length: 9 }, (_, index) => ({ usedPercent: index * 10, windowDurationMins: 60 * (index + 1) })) } }];
   expect(selectUsageBars(readings).bars).toHaveLength(9);
   const roomy = resolveUsageLayout(readings, { width: 60, height: 16 });
@@ -228,10 +228,16 @@ it('derives Smart bar count from available height while preserving explicit limi
   expect(constrainedFrame.match(/\[(?:\d+h|\d+d|unknown)\]/g)).toHaveLength(6);
   expect(constrainedFrame).toContain("6/9 shown");
   expect(constrainedFrame.trimEnd().split("\n")).toHaveLength(10);
-  const limited = resolveUsageLayout(readings, { width: 60, height: 12, display: { mode: 'smart', maxBars: 3 } });
-  expect(limited.selected.bars).toHaveLength(3);
-  const pinned = selectUsageBars(readings, { display: { mode: 'pinned', pinned: readings[0]!.limits.windows.map(window => `codex:default:${window.windowDurationMins}`), maxBars: 3 } });
-  expect(pinned.bars).toHaveLength(3);
+  const smartWithLegacyCap = resolveUsageLayout(readings, { width: 60, height: 12, display: { mode: 'smart', maxBars: 3 } });
+  expect(smartWithLegacyCap.selected.bars).toHaveLength(9);
+  const sixPins = readings[0]!.limits.windows.slice(0, 6).map(window => `codex:default:${window.windowDurationMins}`);
+  const pinnedSelection = selectUsageBars(readings, { display: { mode: 'pinned', pinned: sixPins, maxBars: 4 } });
+  expect(pinnedSelection.bars).toHaveLength(6);
+  const pinnedRoomy = resolveUsageLayout(readings, { width: 60, height: 12, display: { mode: 'pinned', pinned: sixPins, maxBars: 4 } });
+  expect(pinnedRoomy.selected.bars).toHaveLength(6);
+  const pinnedConstrained = resolveUsageLayout(readings, { width: 60, height: 8, display: { mode: 'pinned', pinned: sixPins, maxBars: 4 } });
+  expect(pinnedConstrained.selected.bars).toHaveLength(4);
+  expect(pinnedConstrained.estimatedRows).toBe(8);
 });
 
 it('parses AGY ACP /usage quota sections strictly without inferring limits from session token totals or calling native CLI', async () => {

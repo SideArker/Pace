@@ -295,19 +295,17 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           return;
         }
         const current = config.usageDisplay;
-        const maxBars = current?.maxBars;
         const pinned = current?.pinned?.length
           ? current.pinned
           : arg === "pinned"
             ? selectUsageBars(usageProviders, {
-                display: { mode: "smart", ...(maxBars !== undefined ? { maxBars } : {}) },
+                display: { mode: "smart" },
                 activeRoute: sessionUsageRoute(session),
               }).bars.map(bar => bar.key)
             : undefined;
         const next: UsageDisplayConfig = {
           mode: arg as UsageDisplayConfig["mode"],
           ...(pinned?.length ? { pinned } : {}),
-          ...(maxBars !== undefined ? { maxBars } : {}),
         };
         try {
           await saveUsageDisplay(next);

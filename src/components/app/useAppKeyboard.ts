@@ -84,13 +84,11 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     const item = usageItems[selectedIndex];
     const current = latestConfig.current?.usageDisplay;
     if (!item || !latestConfig.current) return;
-    const maxBars = current?.maxBars;
     try {
       if (item.kind === "mode") {
         await saveUsageDisplay({
           mode: item.mode,
           ...(current?.pinned?.length ? { pinned: current.pinned } : {}),
-          ...(maxBars !== undefined ? { maxBars } : {}),
         });
         setUsageMenu(false);
         notify(
@@ -105,7 +103,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       const base = current?.mode === "pinned"
         ? (current.pinned ?? [])
         : selectUsageBars(usageProviders, {
-            display: { mode: "smart", ...(maxBars !== undefined ? { maxBars } : {}) },
+            display: { mode: "smart" },
             activeRoute: sessionUsageRoute(session),
           }).bars.map(bar => bar.key);
       const nextPinned = base.includes(item.bar.key)
@@ -114,7 +112,6 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       await saveUsageDisplay({
         mode: "pinned",
         ...(nextPinned.length ? { pinned: nextPinned } : {}),
-        ...(maxBars !== undefined ? { maxBars } : {}),
       });
     } catch (error) {
       add("error", `Could not save usage display: ${String(error)}`);

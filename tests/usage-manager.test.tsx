@@ -82,6 +82,7 @@ it.each([40, 60, 80, 120])("renders inline UsageMenu dialog cleanly at width %i 
   expect(output).toContain("Smart");
   expect(output).toContain("Off");
   expect(output).toContain("Esc close");
+  expect(output).not.toContain("up to 4 bars");
   expect(output).not.toContain("Reset time unavailable");
   for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(width);
   const barWidths = [...output.matchAll(/[█░]+/g)].map(match => match[0].length);
@@ -91,7 +92,12 @@ it.each([40, 60, 80, 120])("renders inline UsageMenu dialog cleanly at width %i 
 it("opens inline /usage dialog without clearing the screen, toggles pins with Enter, switches modes with Enter, and closes with Esc", async () => {
   vi.spyOn(memoryConfig, "loadMemory").mockResolvedValue({ state: "unconfigured" });
   vi.spyOn(globalMemory, "loadGlobalMemory").mockResolvedValue({});
-  vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({ ...structuredClone(DEFAULT_CONFIG), colorScheme: "default", skillFolder: null });
+  vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({
+    ...structuredClone(DEFAULT_CONFIG),
+    colorScheme: "default",
+    skillFolder: null,
+    usageDisplay: { mode: "smart", maxBars: 4 },
+  });
   const saveConfig = vi.spyOn(PaceStore.prototype, "saveConfig").mockResolvedValue();
   vi.spyOn(PaceStore.prototype, "listProjects").mockResolvedValue([]);
   vi.spyOn(PaceStore.prototype, "saveChanges").mockResolvedValue();
@@ -141,6 +147,7 @@ it("opens inline /usage dialog without clearing the screen, toggles pins with En
     }),
   })));
   expect(saveConfig.mock.calls.at(-1)?.[0].usageDisplay?.pinned).not.toContain("agy:Claude:300");
+  expect(saveConfig.mock.calls.at(-1)?.[0].usageDisplay).not.toHaveProperty("maxBars");
 
   // Press Esc to close dialog and wait for Ink's escape-sequence timeout to return focus to composer
   const beforeClose = stdout.writes.length;
