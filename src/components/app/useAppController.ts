@@ -9,6 +9,8 @@ import { computeFullscreenLayoutBudget, rightSidebarLayout } from "../../ui/layo
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import { measureApprovalDialogHeight } from "../ApprovalPanel.js";
 import { availableDockPanels } from "../BottomPanel.js";
+import { measureCommandMenuLayout } from "../CommandMenu.js";
+import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { resolveWorkingStatusView } from "../WorkingStatus.js";
 import { artifactPath } from "../../core/system/artifacts.js";
@@ -243,7 +245,12 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     : undefined;
   const menuOverlayRows = foreground === "search"
     ? (completion.matches.length > 0
-        ? Math.min(commandMenuMaxHeight ?? 5, completion.matches.length + 5)
+        ? measureCommandMenuLayout({
+            matches: completion.matches,
+            selectedIndex: state.selection,
+            maxHeight: commandMenuMaxHeight,
+            skillNames: completion.skillCommands,
+          }).rows
         : 1)
     : foreground === "approvalMode"
       ? Math.min(approvalMenuMaxHeight ?? 5, approvalMenuItems.length + 5)
@@ -420,9 +427,10 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     state.setViewportRevision(v => v + 1);
   };
 
+  const resolvedPickerIndex = resolveConversationSelectionIndex(conversations.pickerChoices, state.pickerSelectedId, state.pickerIndex);
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
-    ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
+    ...remote, pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
     openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,

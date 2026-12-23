@@ -8,7 +8,7 @@ import type { DockMode, Route, Session, UsageDisplayConfig } from "../../shared/
 import type { Line } from "../../components/Transcript.js";
 import { availableDockPanels, BottomPanel, estimateBottomPanelRows, type DockPanelKind } from "../../components/BottomPanel.js";
 import { type ConversationChoice } from "../../components/conversation-menu-utils.js";
-import { ConversationPicker, estimateConversationPickerRows } from "../../components/ConversationPicker.js";
+import { ConversationPicker, estimateConversationPickerRows, MAX_DOCK_CONVERSATIONS } from "../../components/ConversationPicker.js";
 import { QueuedMessages } from "../../components/QueuedMessages.js";
 import { ThemedRule } from "../../components/ThemedRule.js";
 import { resolveUsageLayout, UsageBar } from "../../components/UsageBar.js";
@@ -332,7 +332,7 @@ export function FullscreenShell({
     + (rightQueuedCount > 0 ? 1 : 0)
     + (rightHasUsage ? 1 : 0);
   const rightTight = rightCardCount * 5 > bodyHeight;
-  const rightGapRows = rightTight ? 0 : Math.max(0, rightCardCount - 1);
+  const rightGapRows = 0;
   const rightTasksMaxItems = rightTight ? 1 : 4;
   const rightTasksRows = rightTasksCount ? 3 + Math.min(rightTasksMaxItems, rightTasksCount) + (rightTasksCount > rightTasksMaxItems ? 1 : 0) : 0;
   const rightQueuedMaxItems = rightTight ? 1 : 3;
@@ -350,7 +350,7 @@ export function FullscreenShell({
       })
     : undefined;
   const rightConvMaxHeight = Math.max(0, bodyHeight - rightTasksRows - rightQueuedRows - rightGapRows - (rightUsageLayout?.estimatedRows ?? 0));
-  const rightConvMaxItems = sidebar.conversations.choices.length;
+  const rightConvMaxItems = Math.min(MAX_DOCK_CONVERSATIONS, sidebar.conversations.choices.length);
   const rightConvRows = sidebar.showConversations && rightConvMaxHeight > 0
     ? estimateConversationPickerRows({
         choices: sidebar.conversations.choices,
@@ -445,7 +445,7 @@ export function FullscreenShell({
         </Box>
 
         {useRightSidebar ? (
-          <Box flexDirection="column" width={sidebarWidth} height={bodyHeight} gap={rightTight ? 0 : 1} flexShrink={0} overflowY="hidden">
+          <Box flexDirection="column" width={sidebarWidth} height={bodyHeight} gap={0} flexShrink={0} overflowY="hidden">
             {rightOverflow ? (
               <BottomPanel
                 width={sidebarWidth}

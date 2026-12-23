@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import { type ConversationChoice } from "./conversation-menu-utils.js";
-import { ConversationPicker, estimateConversationPickerRows } from "./ConversationPicker.js";
+import { ConversationPicker, estimateConversationPickerRows, MAX_DOCK_CONVERSATIONS } from "./ConversationPicker.js";
 import { QueuedMessages } from "./QueuedMessages.js";
 import { resolveUsageLayout, UsageBar } from "./UsageBar.js";
 import type { AgentUsage, UsageLimits } from "../integrations/usage.js";
@@ -102,7 +102,7 @@ export function estimateBottomPanelRows({
   if (placement === "hidden" || compact) return 1;
   const layout = terminalLayout(width, height);
   const queuedItems = layout.short ? 2 : 4;
-  const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.floor((height - 12) / 3));
+  const conversationItems = Math.min(MAX_DOCK_CONVERSATIONS, pendingInteraction ? 2 : Math.max(2, Math.floor((height - 12) / 3)));
   const panelHeight = (panel: DockPanelKind): number => {
     switch (panel) {
       case "conversations":
@@ -126,19 +126,19 @@ export function estimateBottomPanelRows({
     }
   };
   const heights = panels.map(panelHeight);
-  if (panels.length === 1) return 1 + heights[0]!;
+  if (panels.length === 1) return heights[0]!;
   if (panels.length === 2) {
-    return 1 + (layout.columns >= 2 ? Math.max(heights[0]!, heights[1]!) : heights[0]! + heights[1]!);
+    return layout.columns >= 2 ? Math.max(heights[0]!, heights[1]!) : heights[0]! + heights[1]!;
   }
   if (layout.columns >= 3 && panels.length === 3) {
-    return 1 + Math.max(...heights);
+    return Math.max(...heights);
   }
   if (layout.columns >= 2) {
     const row1 = Math.max(heights[0]!, heights[1]!);
     const row2 = panels.length === 4 ? Math.max(heights[2]!, heights[3]!) : heights[2]!;
-    return 1 + row1 + row2;
+    return row1 + row2;
   }
-  return 1 + heights.reduce((sum, h) => sum + h, 0);
+  return heights.reduce((sum, h) => sum + h, 0);
 }
 
 export function BottomPanel({
@@ -166,7 +166,7 @@ export function BottomPanel({
   const hasConversations = showConversations ?? !!conversations;
   const queuedItems = layout.short ? 2 : 4;
   // Reserve space for composer, status, panel borders and section headers.
-  const conversationItems = pendingInteraction ? 2 : Math.max(2, Math.floor((height - 12) / 3));
+  const conversationItems = Math.min(MAX_DOCK_CONVERSATIONS, pendingInteraction ? 2 : Math.max(2, Math.floor((height - 12) / 3)));
 
   const panels = availableDockPanels({
     showConversations: hasConversations,
@@ -309,7 +309,7 @@ export function BottomPanel({
     );
   }
 
-  const availBody = Math.max(4, effectiveMaxHeight - 1);
+  const availBody = Math.max(4, effectiveMaxHeight);
   const singleRowOverrides = singleCardOverrides(availBody);
 
   const boxMaxHeight = maxHeight !== undefined ? effectiveMaxHeight : undefined;
@@ -317,7 +317,7 @@ export function BottomPanel({
 
   if (panels.length === 1) {
     return (
-      <Box flexDirection="column" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow} marginTop={1}>
+      <Box flexDirection="column" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow}>
         {renderPanel(panels[0]!, width, singleRowOverrides)}
       </Box>
     );
@@ -329,7 +329,7 @@ export function BottomPanel({
       const col1Width = Math.floor((width - gap) / 2);
       const col2Width = width - col1Width - gap;
       return (
-        <Box flexDirection="row" alignItems="flex-start" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow} gap={gap} marginTop={1}>
+        <Box flexDirection="row" alignItems="flex-start" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow} gap={gap}>
           {renderPanel(panels[0]!, col1Width, singleRowOverrides)}
           {renderPanel(panels[1]!, col2Width, singleRowOverrides)}
         </Box>
@@ -338,7 +338,7 @@ export function BottomPanel({
     const row1Budget = Math.max(4, Math.floor(availBody / 2));
     const row2Budget = Math.max(4, availBody - row1Budget);
     return (
-      <Box flexDirection="column" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow} marginTop={1}>
+      <Box flexDirection="column" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow}>
         {renderPanel(panels[0]!, width, singleCardOverrides(row1Budget))}
         {renderPanel(panels[1]!, width, singleCardOverrides(row2Budget))}
       </Box>
@@ -350,7 +350,7 @@ export function BottomPanel({
     const colWidth = Math.floor((width - gap * 2) / 3);
     const lastWidth = width - colWidth * 2 - gap * 2;
     return (
-      <Box flexDirection="row" alignItems="flex-start" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow} gap={gap} marginTop={1}>
+      <Box flexDirection="row" alignItems="flex-start" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow} gap={gap}>
         {renderPanel(panels[0]!, colWidth, singleRowOverrides)}
         {renderPanel(panels[1]!, colWidth, singleRowOverrides)}
         {renderPanel(panels[2]!, lastWidth, singleRowOverrides)}
@@ -365,7 +365,7 @@ export function BottomPanel({
     const row1Budget = Math.max(4, Math.floor(availBody / 2));
     const row2Budget = Math.max(4, availBody - row1Budget);
     return (
-      <Box flexDirection="column" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow} marginTop={1}>
+      <Box flexDirection="column" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow}>
         <Box flexDirection="row" alignItems="flex-start" width={width} gap={gap}>
           {renderPanel(panels[0]!, col1Width, singleCardOverrides(row1Budget))}
           {renderPanel(panels[1]!, col2Width, singleCardOverrides(row1Budget))}
@@ -384,7 +384,7 @@ export function BottomPanel({
 
   const perPanelBudget = Math.max(4, Math.floor(availBody / panels.length));
   return (
-    <Box flexDirection="column" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow} marginTop={1}>
+    <Box flexDirection="column" width={width} maxHeight={boxMaxHeight} overflowY={boxOverflow}>
       {panels.map(panel => renderPanel(panel, width, singleCardOverrides(perPanelBudget)))}
     </Box>
   );

@@ -29,6 +29,7 @@ export function useAppInput(options: {
   setPickerFocused: Dispatch<SetStateAction<boolean>>;
   pickerIndex: number;
   setPickerIndex: Dispatch<SetStateAction<number>>;
+  setPickerSelectedId?: Dispatch<SetStateAction<string | undefined>>;
   openSessions: Session[];
   pickerChoices?: readonly ConversationChoice[];
   activateSession: (session: Session) => Promise<void>;
@@ -332,10 +333,16 @@ export function useAppInput(options: {
         }
       } else if (matchesKeybinding("dock.prev", input, key)) {
         if (pickerIndex === 0) setPickerFocused(false);
-        else setPickerIndex(value => value - 1);
+        else {
+          const nextIdx = pickerIndex - 1;
+          setPickerIndex(nextIdx);
+          options.setPickerSelectedId?.(effectiveSessions[nextIdx]?.id);
+        }
       } else if (matchesKeybinding("dock.next", input, key)) {
         const maxLen = effectiveSessions.length || 1;
-        setPickerIndex(value => (value + 1) % maxLen);
+        const nextIdx = (pickerIndex + 1) % maxLen;
+        setPickerIndex(nextIdx);
+        options.setPickerSelectedId?.(effectiveSessions[nextIdx]?.id);
       } else if (matchesKeybinding("dock.select", input, key)) {
         const chosen = effectiveSessions[pickerIndex];
         options.setCompactDockOpen?.(undefined);
@@ -347,9 +354,11 @@ export function useAppInput(options: {
       } else if (key.backspace || key.delete) {
         setPickerSearch?.(s => s.slice(0, -1));
         setPickerIndex(0);
+        options.setPickerSelectedId?.(undefined);
       } else if (input && !key.ctrl && !key.meta && !key.pageUp && !key.pageDown && !key.f1 && !key.f6 && !key.fn) {
         setPickerSearch?.(s => s + input);
         setPickerIndex(0);
+        options.setPickerSelectedId?.(undefined);
       }
       return true;
     }

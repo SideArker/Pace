@@ -1,11 +1,40 @@
 import { useTheme } from "../shared/colors.js";
-import React from "react";
+import React, { memo } from "react";
 import { Box, Text } from "ink";
 import { menuWindow, type ConversationChoice } from "./conversation-menu-utils.js";
+
+export const MAX_DOCK_CONVERSATIONS = 10;
+
+type ChoicesCache = {
+  sectionCounts: Map<string, number>;
+  haystacks: string[];
+};
+
+const choicesCache = new WeakMap<readonly ConversationChoice[], ChoicesCache>();
+
+function getChoicesCache(choices: readonly ConversationChoice[]): ChoicesCache {
+  const existing = choicesCache.get(choices);
+  if (existing) return existing;
+  const sectionCounts = new Map<string, number>();
+  const haystacks: string[] = new Array(choices.length);
+  for (let i = 0; i < choices.length; i++) {
+    const choice = choices[i]!;
+    const title = choice.section !== "saved" ? "This pace" : choice.sectionTitle || "Saved conversations";
+    sectionCounts.set(title, (sectionCounts.get(title) ?? 0) + 1);
+    haystacks[i] = [choice.title, choice.prompt, choice.id, choice.projectPath, choice.sectionTitle]
+      .filter((value): value is string => !!value)
+      .join("\n")
+      .toLowerCase();
+  }
+  const built = { sectionCounts, haystacks };
+  choicesCache.set(choices, built);
+  return built;
+}
 
 type PickerItem = { choice: ConversationChoice; index: number };
 type PickerLayout = {
   visible: PickerItem[];
+  filteredCount: number;
   rows: number;
   border: boolean;
   title: boolean;
@@ -30,13 +59,22 @@ function conversationPickerLayout({
   searchQuery: string;
 }): PickerLayout {
   const query = searchQuery.trim().toLowerCase();
-  const filtered = choices.filter(choice => !query || [choice.title, choice.prompt, choice.id, choice.projectPath, choice.sectionTitle]
-    .some(value => value?.toLowerCase().includes(query)));
+  const cache = getChoicesCache(choices);
+  const filtered: ConversationChoice[] = [];
+  if (!query) {
+    for (let i = 0; i < choices.length; i++) filtered.push(choices[i]!);
+  } else {
+    for (let i = 0; i < choices.length; i++) {
+      if (cache.haystacks[i]!.includes(query)) filtered.push(choices[i]!);
+    }
+  }
+  const firstPaceId = filtered.find(choice => choice.section !== "saved")?.id;
   const indexFor = (id?: string) => id ? filtered.findIndex(choice => choice.id === id) : -1;
   const waitingIndex = !focused ? filtered.findIndex(choice => choice.id !== activeId && (choice.state === "approval" || choice.state === "question")) : -1;
   const anchor = focused
     ? Math.max(0, Math.min(selectedIndex, filtered.length - 1))
     : Math.max(0, waitingIndex >= 0 ? waitingIndex : indexFor(activeId));
+  const cappedMaxItems = Math.max(1, Math.min(maxItems, MAX_DOCK_CONVERSATIONS));
 
   const assess = (count: number, dense: number): PickerLayout => {
     const window = menuWindow(filtered.length, anchor, count);
@@ -48,20 +86,41 @@ function conversationPickerLayout({
     const missingLabels = !compact && dense < 0;
     const summary = !compact && dense < 2 && filtered.length > visible.length;
     const chrome = (border ? 2 : 0) + (title ? 1 : 0) + (search ? 1 : 0);
-    const firstPaceId = filtered.find(choice => choice.section !== "saved")?.id;
-    const groups = new Set(visible.flatMap(({ choice }) => {
-      const pace = choice.section !== "saved";
-      return pace && choice.id !== firstPaceId ? [] : [pace ? "pace" : choice.sectionTitle || "Saved conversations"];
-    }));
-    const sectionRows = sectionHeaders ? groups.size : 0;
-    const missingRows = missingLabels ? visible.filter(({ choice }, index) => index === 0 || (visible[index - 1]?.choice.sectionTitle !== choice.sectionTitle)).filter(({ choice }) => choice.projectPath && missingProjectPaths.includes(choice.projectPath)).length : 0;
+    let sectionRows = 0;
+    let missingRows = 0;
+    let prevTitle: string | undefined;
+    for (let index = 0; index < visible.length; index++) {
+      const choice = visible[index]!.choice;
+      const isPace = choice.section !== "saved";
+      const title = isPace ? "This pace" : choice.sectionTitle || "Saved conversations";
+      const newSection = index === 0 || prevTitle !== title;
+      prevTitle = title;
+      if (sectionHeaders && newSection && (!isPace || choice.id === firstPaceId)) sectionRows += 1;
+      if (missingLabels && newSection && choice.projectPath && missingProjectPaths.includes(choice.projectPath)) missingRows += 1;
+    }
     const summaryRows = summary ? 1 : 0;
-    return { visible, rows: chrome + sectionRows + missingRows + visible.length + summaryRows, border, title, search, sectionHeaders, missingLabels, summary, firstPaceId };
+    return {
+      visible,
+      filteredCount: filtered.length,
+      rows: chrome + sectionRows + missingRows + visible.length + summaryRows,
+      border,
+      title,
+      search,
+      sectionHeaders,
+      missingLabels,
+      summary,
+      firstPaceId,
+    };
   };
 
-  if (maxHeight === undefined) return assess(Math.max(1, maxItems), 0);
+  if (maxHeight === undefined) return assess(cappedMaxItems, 0);
   for (let dense = -1; dense <= 5; dense++) {
-    for (let count = Math.max(1, Math.min(maxItems, filtered.length || 1)); count >= 1; count--) {
+    const border = !compact && dense < 4;
+    const title = dense < 5;
+    const search = focused && dense < 3;
+    const chrome = (border ? 2 : 0) + (title ? 1 : 0) + (search ? 1 : 0);
+    const upper = Math.max(1, Math.min(cappedMaxItems, filtered.length || 1, Math.max(1, maxHeight - chrome)));
+    for (let count = upper; count >= 1; count--) {
       const layout = assess(count, dense);
       if (layout.rows <= maxHeight) return layout;
     }
@@ -91,10 +150,20 @@ export function estimateConversationPickerRows({
   activeId?: string;
   selectedIndex?: number;
 }): number {
-  return conversationPickerLayout({ choices, focused, compact, maxItems: maxItems ?? choices.length, maxHeight, missingProjectPaths, searchQuery, activeId, selectedIndex }).rows;
+  return conversationPickerLayout({
+    choices,
+    focused,
+    compact,
+    maxItems: Math.min(maxItems ?? MAX_DOCK_CONVERSATIONS, MAX_DOCK_CONVERSATIONS),
+    maxHeight,
+    missingProjectPaths,
+    searchQuery,
+    activeId,
+    selectedIndex,
+  }).rows;
 }
 
-export function ConversationPicker({
+export const ConversationPicker = memo(function ConversationPicker({
   choices,
   activeId,
   selectedIndex,
@@ -107,7 +176,7 @@ export function ConversationPicker({
   searchQuery = "",
   compact = false,
 }: {
-  choices: ConversationChoice[];
+  choices: readonly ConversationChoice[];
   activeId?: string;
   selectedIndex: number;
   focused: boolean;
@@ -115,20 +184,25 @@ export function ConversationPicker({
   maxItems?: number;
   maxHeight?: number;
   marginTop?: number;
-  missingProjectPaths?: string[];
+  missingProjectPaths?: readonly string[];
   searchQuery?: string;
   compact?: boolean;
 }) {
   const theme = useTheme();
-  const layout = conversationPickerLayout({ choices, activeId, selectedIndex, focused, compact, maxItems: maxItems ?? choices.length, maxHeight, missingProjectPaths, searchQuery });
-  const filteredCount = searchQuery.trim()
-    ? choices.filter(choice => [choice.title, choice.prompt, choice.id, choice.projectPath, choice.sectionTitle].some(value => value?.toLowerCase().includes(searchQuery.trim().toLowerCase()))).length
-    : choices.length;
-  const sectionCounts = new Map<string, number>();
-  for (const choice of choices) {
-    const title = choice.section !== "saved" ? "This pace" : choice.sectionTitle || "Saved conversations";
-    sectionCounts.set(title, (sectionCounts.get(title) ?? 0) + 1);
-  }
+  const cache = getChoicesCache(choices);
+  const layout = conversationPickerLayout({
+    choices,
+    activeId,
+    selectedIndex,
+    focused,
+    compact,
+    maxItems: Math.min(maxItems ?? MAX_DOCK_CONVERSATIONS, MAX_DOCK_CONVERSATIONS),
+    maxHeight,
+    missingProjectPaths,
+    searchQuery,
+  });
+  const filteredCount = layout.filteredCount;
+  const sectionCounts = cache.sectionCounts;
   const showHints = width === undefined || width >= 50;
   const dense = maxHeight !== undefined && layout.rows <= maxHeight && !layout.border;
   return (
@@ -162,4 +236,4 @@ export function ConversationPicker({
       {layout.summary ? <Text color={theme.dim} wrap="truncate">Showing {layout.visible.length} of {filteredCount}</Text> : null}
     </Box>
   );
-}
+});

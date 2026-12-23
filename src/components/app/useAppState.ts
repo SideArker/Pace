@@ -31,6 +31,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const thisPaceIds = useRef(new Set<string>());
   const [pickerFocused, setPickerFocused] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
+  const [pickerSelectedId, setPickerSelectedId] = useState<string | undefined>(undefined);
   const [pickerSearch, setPickerSearch] = useState("");
   const [lineState, setLineState] = useState<{ lines: Line[]; revision: number; changedFrom: number }>({ lines: [], revision: 0, changedFrom: 0 });
   const lines = lineState.lines;
@@ -153,7 +154,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     uiMode, inputConsumed, inputForeground, config, setConfig, latestConfig, skills, setSkills,
     session, setSession, sessionRef, sessionRecords, openSessions,
     setOpenSessions, thisPaceIds, pickerFocused, setPickerFocused, pickerIndex,
-    setPickerIndex, pickerSearch, setPickerSearch, lines, setLines,
+    setPickerIndex, pickerSelectedId, setPickerSelectedId, pickerSearch, setPickerSearch, lines, setLines,
     status, setStatus, runningIds, setRunningIds, draft, setDraft, history, setHistory,
     outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, agentsOpen, setAgentsOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,

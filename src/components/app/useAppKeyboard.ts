@@ -7,6 +7,7 @@ import { selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integ
 import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
 import { resolveQueueSelectionIndex, steerQueuedPrompt } from "../queue-steering.js";
+import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
 import { store } from "./runtime.js";
 import type { useModelRouting } from "./useModelRouting.js";
 import type { useSessionActions } from "./useSessionActions.js";
@@ -35,7 +36,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   liveStatusFocused: boolean;
   statusLayoutRef: { current: { hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem } };
 }) {
-  const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSearch, setPickerSearch,
+  const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSelectedId, pickerSearch, setPickerSearch,
     approval, approvalDetailsOffset, setApprovalDetailsOffset, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     setTranscriptRevision, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
@@ -70,7 +71,9 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     if ((!allowReview && (question || approval)) || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
     const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
     const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
-    setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
+    const nextIdx = pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current);
+    setPickerIndex(nextIdx);
+    state.setPickerSelectedId(sortedSessions[nextIdx]?.id);
     setDockPanel(dockPanels.includes("conversations") ? "conversations" : (dockPanels[0] ?? "conversations"));
     setLiveStatusFocused(false);
     setPickerFocused(true);
@@ -163,14 +166,16 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     }
     const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
     const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
-    setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
+    const nextIdx = pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current);
+    setPickerIndex(nextIdx);
+    state.setPickerSelectedId(sortedSessions[nextIdx]?.id);
     if (!dockPanels.includes(dockPanel)) setDockPanel(dockPanels[0] ?? "conversations");
     setPickerFocused(true);
     return true;
   };
   const cancelArmed = useAppInput({
     foreground, inputConsumed: state.inputConsumed,
-    interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
+    interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex: resolveConversationSelectionIndex(conversations.pickerChoices, pickerSelectedId, pickerIndex), setPickerIndex, setPickerSelectedId: state.setPickerSelectedId,
     pickerSearch, setPickerSearch,
     openSessions: sortedSessions, pickerChoices: conversations.pickerChoices, activateSession, approval, setApprovalDetailsOffset, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, outputsExpanded, setOutputsExpanded,

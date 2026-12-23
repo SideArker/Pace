@@ -77,6 +77,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       setPickerFocused(false);
       const targetIndex = sortedSessions.findIndex(item => item.id === target.id);
       setPickerIndex(targetIndex < 0 ? 0 : targetIndex);
+      state.setPickerSelectedId(target.id);
       setDraft(sessionDrafts.current.get(target.id) ?? "");
       setShowHeader(true);
       renderSessionTurns(target, { initialize: true });
@@ -163,6 +164,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     setHistory([]);
     setPickerFocused(false);
     setPickerIndex(0);
+    state.setPickerSelectedId(fresh.id);
     setLiveStatusExpanded(false);
     setLiveStatusFocused(false);
     setLiveStatusTaskKey(undefined);
