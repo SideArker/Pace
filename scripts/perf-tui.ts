@@ -173,7 +173,27 @@ try {
   ], { encoding: "utf8", timeout: (durationSeconds + 180) * 1_000, maxBuffer: 8 * 1024 * 1024 });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr || result.stdout || `perf-tui exited ${result.status}`);
-  process.stdout.write(result.stdout);
+  const report: Record<string, unknown> = JSON.parse(result.stdout);
+  const fixtureSummary = report.fixtureResult as Record<string, unknown> | null;
+  const diagnostics = fixtureSummary?.diagnostics;
+  if (fixtureSummary && Array.isArray(diagnostics) && diagnostics.length > 120) {
+    const rows = diagnostics as Array<Record<string, number>>;
+    const range = (key: string) => {
+      const values = rows.map(row => row[key]).filter(Number.isFinite);
+      return values.length ? { min: Math.min(...values), max: Math.max(...values) } : undefined;
+    };
+    fixtureSummary.diagnostics = {
+      intervals: rows.length,
+      first: rows[0],
+      last: rows.at(-1),
+      rssBytes: range("rssBytes"),
+      heapUsedBytes: range("heapUsedBytes"),
+      eventLoopP95Ms: range("eventLoopP95Ms"),
+      eventLoopMaxMs: range("eventLoopMaxMs"),
+      gcTotals: fixtureSummary.gcTotals,
+    };
+  }
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 } finally {
   await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
 }
