@@ -58,10 +58,10 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
     trustedSource: {
       kind: "external",
       binary: "agy",
-      docsUrl: "https://antigravity.google",
+      docsUrl: "https://antigravity.google/docs/getting-started/?tab=cli",
     },
     authGuidance: "agy acp --login",
-    installGuidance: "Install Antigravity ('agy' CLI >= 1.5.31) from https://antigravity.google and ensure 'agy' is on PATH.",
+    installGuidance: "Install Antigravity CLI from Google's official guide and ensure 'agy' >= 1.5.31 is on PATH. Pace does not take ownership of this external install.",
   },
   {
     id: "claude-code",

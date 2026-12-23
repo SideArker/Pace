@@ -53,12 +53,57 @@ function mountRouting(saveConfig: (config: Config) => Promise<void>) {
 
 function mockDiscovery() {
   vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
-  vi.spyOn(models, "inspectAcp").mockResolvedValue({
-    agent: "codex", status: "ready", detail: "ready", login: "ACP authenticate", installed: true,
+  vi.spyOn(models, "inspectAcp").mockImplementation(async agent => ({
+    agent, status: "ready", detail: "ready", login: "ACP authenticate", installed: true,
     compatiblePlatform: true, compatibleProtocol: true, compatibleVersion: true,
     models: [], modes: [], capabilities: {}, auth: { state: "unknown", accounts: [], methods: [], canCheckStatus: false, canLogout: false },
-  } as never);
+  } as never));
 }
+
+it("publishes a ready agent's models without waiting for the other discovery probe", async () => {
+  vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
+  const codex = deferred<models.AgentSetup>();
+  const agy = deferred<models.AgentSetup>();
+  vi.spyOn(models, "inspectAcp").mockImplementation(agent => agent === "codex" ? codex.promise : agy.promise);
+  const harness = mountRouting(async () => {});
+  const model = { agent: "codex", backend: "acp", model: "gpt-6-sol", efforts: ["medium"], defaultEffort: "medium" } as const;
+  codex.resolve({
+    agent: "codex", status: "ready", detail: "ready", login: "ACP authenticate", installed: true,
+    compatiblePlatform: true, compatibleProtocol: true, compatibleVersion: true,
+    models: [model], modes: [], capabilities: {}, auth: { state: "unknown", accounts: [], methods: [], canCheckStatus: false, canLogout: false },
+  });
+  await vi.waitFor(() => expect(harness.current.routing.availableModels).toContainEqual(model));
+  expect(harness.current.routing.agentCatalogStatus).toMatchObject({ codex: "ready", agy: "loading" });
+  agy.reject(new Error("adapter unavailable"));
+  await vi.waitFor(() => expect(harness.current.routing.agentCatalogStatus.agy).toBe("unavailable"));
+  expect(harness.current.routing.modelCatalogStatus).toBe("ready");
+});
+
+it("keeps cached models marked stale when a later provider refresh fails", async () => {
+  vi.spyOn(pricing, "refreshVersionManifest").mockResolvedValue(pricing.currentVersionManifest());
+  const retryCodex = deferred<models.AgentSetup>();
+  const retryAgy = deferred<models.AgentSetup>();
+  const calls = new Map<string, number>();
+  vi.spyOn(models, "inspectAcp").mockImplementation(agent => {
+    const count = (calls.get(agent) ?? 0) + 1; calls.set(agent, count);
+    if (count === 2) return agent === "codex" ? retryCodex.promise : retryAgy.promise;
+    return Promise.resolve({
+      agent, status: "ready", detail: "ready", login: "ACP authenticate", installed: true,
+      compatiblePlatform: true, compatibleProtocol: true, compatibleVersion: true,
+      models: [{ agent, backend: "acp", model: agent === "codex" ? "gpt-6-sol" : "gemini-4-neon", efforts: ["medium"], defaultEffort: "medium" }],
+      modes: [], capabilities: {}, auth: { state: "unknown", accounts: [], methods: [], canCheckStatus: false, canLogout: false },
+    } as never);
+  });
+  const harness = mountRouting(async () => {});
+  await vi.waitFor(() => expect(harness.current.routing.agentCatalogStatus).toEqual({ codex: "ready", agy: "ready" }));
+  const savedModels = [...harness.current.routing.availableModels];
+  harness.current.routing.refreshModelCatalog();
+  await vi.waitFor(() => expect(harness.current.routing.agentCatalogStatus).toEqual({ codex: "stale", agy: "stale" }));
+  retryCodex.reject(new Error("Codex probe timed out"));
+  retryAgy.reject(new Error("AGY probe timed out"));
+  await vi.waitFor(() => expect(harness.current.routing.agentCatalogStatus).toEqual({ codex: "stale", agy: "stale" }));
+  expect(harness.current.routing.availableModels).toEqual(savedModels);
+});
 
 it("keeps route state committed only after persistence, clears previews on rejection, and ignores a save after switching sessions", async () => {
   mockDiscovery();

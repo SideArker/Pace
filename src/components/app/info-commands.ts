@@ -1,4 +1,4 @@
-import { inspectAgentInstallation, runAgentLogout } from "../../integrations/agent-login.js";
+import { runAgentLogout } from "../../integrations/agent-login.js";
 import { mkdir } from "node:fs/promises";
 import { COLOR_SCHEMES } from "../../shared/colors.js";
 import { markdownLinks, openLink } from "../../core/system/links.js";
@@ -22,45 +22,25 @@ type InfoOptions = {
   store: PaceStore;
   installedVersion: string;
   setMcpOpen: Dispatch<SetStateAction<boolean>>;
+  setAgentsOpen: Dispatch<SetStateAction<boolean>>;
+  refreshModelCatalog: (forceManifest?: boolean) => void;
   setKnownModels: Dispatch<SetStateAction<string[]>>;
   openPlanReader?: (path?: string) => void;
   add: (role: Line["role"], text: string) => void;
 };
 
 export async function showCommandInfo(command: string, parts: string[], {
-  session, store, installedVersion, setMcpOpen, setKnownModels, openPlanReader, add,
+  session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, add,
 }: InfoOptions) {
   if (command === "/agents") {
     if (parts.length === 2 && parts[0] === "logout" && (parts[1] === "codex" || parts[1] === "agy")) {
       const result = await runAgentLogout(parts[1], session.projectPath);
       add(result.ok ? "info" : "error", result.ok ? `${parts[1]}: logged out via ACP.` : `${parts[1]}: ${result.message ?? "ACP logout failed."}`);
+      if (result.ok) refreshModelCatalog(true);
       return;
     }
-    if (parts.length) { add("error", "Use /agents or /agents logout <codex|agy>."); return; }
-    const agents = await Promise.all((["codex", "agy"] as const).map(agent => inspectAgentInstallation(agent, session.projectPath)));
-    const authLabel = (item: Awaited<ReturnType<typeof inspectAgentInstallation>>) =>
-      item.loginStatus === "logged-in"
-        ? "Logged in"
-        : item.loginStatus === "auth-required"
-          ? "Authentication required"
-          : item.canCheckStatus === false
-            ? "Login unconfirmed (ACP auth/status not advertised)"
-            : "Login unconfirmed";
-    const methodSummary = (item: Awaited<ReturnType<typeof inspectAgentInstallation>>) =>
-      item.authMethods?.length
-        ? `ACP auth methods: ${item.authMethods.map(m => m.type === "terminal" ? `${m.id} (terminal)` : m.id).join(", ")}`
-        : item.agent === "codex"
-          ? "ACP auth: run pace setup to authenticate via ACP"
-          : "ACP terminal auth: agy acp --login (or pace setup)";
-    add("info", agents.map(item => {
-      const ownershipNote = item.ownership && item.ownership !== "missing" ? ` · ${item.ownership}` : "";
-      const installNote = !item.installed
-        ? `Unavailable; ${item.installGuidance ?? "install or verify the ACP adapter"}`
-        : item.compatibleVersion === false
-          ? `installed (${item.version ?? "version unavailable"}${ownershipNote}; incompatible version — ${item.installGuidance ?? "update required"})`
-          : `installed (${item.version ?? "version unavailable"}${ownershipNote}) · ${authLabel(item)}`;
-      return `${item.agent}: ${installNote}\n${methodSummary(item)}`;
-    }).join("\n\n") + "\nCatalog availability does not prove model access or remaining quota.");
+    if (parts.length) { add("error", "Use /agents to open the manager, or /agents logout <codex|agy>."); return; }
+    setAgentsOpen(true);
     return;
   }
   if (command === "/help") {

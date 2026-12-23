@@ -23,6 +23,7 @@ import { openLink } from "../../core/system/links.js";
 import { HeaderLogo, HeaderStatus } from "../Header.js";
 import { BenchmarkManager } from "../BenchmarkManager.js";
 import { McpManager } from "../McpManager.js";
+import { AgentManager } from "../AgentManager.js";
 import { RemoteManager } from '../RemoteManager.js';
 import { MemoryManager } from '../MemoryManager.js';
 import { RulesManager } from '../RulesManager.js';
@@ -44,7 +45,7 @@ export function AppView({ model }: { model: AppController }) {
   const {
     lines, lineRevision, lineChangedFrom, staticHistory, session, transcriptRevision, showHeader, vexState, terminalDimensions, busy,
     liveUsage, workingTip, diffOpen, setDiffOpen, onClear, setTranscriptRevision, setSession,
-    rememberSession, mcpOpen, setMcpOpen, outputsExpanded, modelMenu, menuModels, availableModels,
+    rememberSession, mcpOpen, setMcpOpen, agentsOpen, setAgentsOpen, outputsExpanded, modelMenu, menuModels, availableModels,
     menuEfforts, modelCatalogStatus, menuModel, menuIndex, config, approvalMenu, usageMenu, manualMenu, manualWizard,
     manualStage, manualOptions, convoMenu, queueMenu, queued, status, runningIds, shellJobs,
     backgroundApprovals, backgroundQuestions, approval, approvalDetailsOffset, question, pickerFocused, cancelArmed,
@@ -107,11 +108,11 @@ export function AppView({ model }: { model: AppController }) {
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
   const overlayOpen = (model.helpOpen || model.inlineDetailsOpen) && !tooSmall;
-  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen ||
+  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen || agentsOpen ||
     !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
   const inlineMenuOpen = !fullScreen && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground);
   const inlineReviewOpen = !fullScreen && (foreground === "approval" || foreground === "question");
-  const helpInitialScope = (model.themeOpen || model.remoteOpen || model.benchmarkOpen || diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen)
+  const helpInitialScope = (model.themeOpen || model.remoteOpen || model.benchmarkOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
     ? "manager"
     : pickerFocused
       ? "dock"
@@ -156,6 +157,18 @@ export function AppView({ model }: { model: AppController }) {
     canStart={() => model.jobs.current.size || model.titleAborts.current.size || model.shells.current.size || model.remoteHost.current || model.remoteStatus === 'Starting…' || [...model.sessionRecords.current.values()].some(record => record.deferredTurn || record.queuedPrompts?.length || model.promptQueue.current.operations(record.id).length)
       ? "Wait for main jobs, title jobs, shells, remote host and queued/deferred work to finish before Start. Results remain available." : undefined}
     onClose={() => { model.setBenchmarkOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
+
+  if (agentsOpen) return <AgentManager
+    agents={model.agentSetups}
+    catalogStatus={model.agentCatalogStatus}
+    project={session?.projectPath ?? project}
+    baseDir={store.baseDir}
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    onClose={() => { setAgentsOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+    onRefresh={agent => model.refreshModelCatalog(true, [agent])}
+    onSetup={model.publishAgentSetup}
+  />;
 
   if (diffOpen && session) return <FileDiffPanel store={store} session={session} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
     onClose={() => { setDiffOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
@@ -206,7 +219,7 @@ export function AppView({ model }: { model: AppController }) {
     onClose={() => { model.setRulesOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
   const menusSlot = <>
-    {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
+    {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} agentCatalogStatus={model.agentCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
     {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} items={approvalMenuItems} title={approvalMenuTitle(model.approvalMenuStep)} width={chatWidth} maxHeight={approvalMenuMaxHeight} /> : null}
     {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
     {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}

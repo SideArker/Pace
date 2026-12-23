@@ -119,7 +119,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   };
   const cycleFocus = () => {
     if (
-      state.helpOpen || inlineDetailsOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen ||
+      state.helpOpen || inlineDetailsOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget || state.benchmarkOpen ||
       state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen
     ) return false;
     if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
@@ -263,7 +263,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       });
     },
     onOpenInlineDetails: () => {
-      if (state.helpOpen || diffOpen || mcpOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
+      if (state.helpOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
       setInlineDetailsOpen(prev => !prev);
     },
     liveStatusExpanded,
@@ -326,7 +326,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     },
     onCycleFocus: cycleFocus,
     inlineMode: uiMode === "inline",
-    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
+    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
     if (!queueOps.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;

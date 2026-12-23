@@ -13,6 +13,7 @@ export function ModelMenu({
   availableModels = [],
   efforts = [],
   catalogStatus,
+  agentCatalogStatus,
   selectedModel,
   selectedIndex,
   config,
@@ -24,6 +25,7 @@ export function ModelMenu({
   availableModels?: string[];
   efforts?: readonly string[];
   catalogStatus?: "loading" | "ready" | "unavailable";
+  agentCatalogStatus?: Readonly<Record<string, "loading" | "ready" | "stale" | "unavailable">>;
   selectedModel: string;
   selectedIndex: number;
   config?: Config;
@@ -44,7 +46,7 @@ export function ModelMenu({
       <Text color={theme.secondary} bold>
         ◈ {mode === "models" ? "Agent Models" : `${modelFromKey(selectedModel)?.model ? modelLabel({ agent: modelFromKey(selectedModel)!.agent, backend: modelFromKey(selectedModel)!.backend, model: modelFromKey(selectedModel)!.model! }) : selectedModel} Settings`}
       </Text>
-      {mode === "models" && catalogStatus === "loading" ? <Text color={theme.dim}>Refreshing native agent catalogs…</Text> : null}
+      {mode === "models" && catalogStatus === "loading" ? <Text color={theme.dim}>Discovering agent models…</Text> : null}
       {mode === "models" && catalogStatus === "unavailable" ? <Text color={theme.warning}>Agent catalogs unavailable; showing saved models.</Text> : null}
       {items.slice(start, end).map((item, offset) => {
         const index = start + offset;
@@ -60,7 +62,7 @@ export function ModelMenu({
         return (
           <Box key={item} flexDirection="column">
             {mode === "models" && modelRoute && (offset === 0 || modelFromKey(items[index - 1]!)?.agent !== modelRoute.agent) ?
-              <Text color={theme.secondary} bold>{agentLabel(modelRoute.agent)}</Text> : null}
+              <Text color={theme.secondary} bold>{agentLabel(modelRoute.agent)}{agentCatalogStatus?.[modelRoute.agent] === "stale" ? " · stale results" : agentCatalogStatus?.[modelRoute.agent] === "loading" ? " · loading" : agentCatalogStatus?.[modelRoute.agent] === "unavailable" ? " · unavailable" : ""}</Text> : null}
             <Box gap={1}>
               <Text color={selected ? theme.primary : theme.dim} bold={selected}>
                 {selected ? "▶" : " "}
@@ -71,8 +73,8 @@ export function ModelMenu({
               <Text color={selected ? undefined : undefined} bold={selected}>
                 {mode === "models" ? (modelRoute?.model ? modelLabel(modelRoute) : item) : item}
               </Text>
-              {mode === "models" && configured ? (
-                <Text color={theme.dim}>({configured.efforts.length ? configured.efforts.join(", ") : "native defaults"})</Text>
+              {mode === "models" ? (
+                <Text color={theme.dim}>({configured?.enabled === false ? "intentionally disabled" : configured ? configured.efforts.length ? configured.efforts.join(", ") : "native defaults" : "not enabled"})</Text>
               ) : null}
               {mode === "models" && catalogStatus === "ready" && !availableModels.includes(item) ? (
                 <Text color={theme.warning}>(access unverified)</Text>

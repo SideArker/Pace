@@ -30,7 +30,7 @@ import { useAppKeyboard } from "./useAppKeyboard.js";
 import { createExecutionActions } from "./execution-actions.js";
 import { createAuxiliaryActions } from "./auxiliary-actions.js";
 import { approvalMenuItems as buildApprovalMenuItems } from "../approval-menu.js";
-import { effectiveAcpPermission, nativePermissionLabel } from "../../integrations/acp-permissions.js";
+import { confirmedAcpModeId, permissionStatusLabel } from "../../integrations/acp-permissions.js";
 import { useRemoteHost } from './useRemoteHost.js';
 import { createSubmit } from "./submit.js";
 import { useDeferredTurns } from "./useDeferredTurns.js";
@@ -119,15 +119,14 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     const setup = routing.agentSetups.find(item => item.agent === route.agent);
     const modes = setup?.modes ?? [];
     try {
-      const effective = effectiveAcpPermission(route, state.config?.approvalMode ?? "request-approval", state.config?.acpApprovalPolicy, modes);
-      const modeId = effective.modeId ?? routing.sessionAgentState?.modes.currentModeId;
-      const label = nativePermissionLabel(modeId, modes);
-      if (effective.supported) return `${label} · ${effective.source}`;
-      const requested = state.config?.approvalMode === "full-access" ? "Full Access"
-        : state.config?.approvalMode === "limited" ? "Limited" : "Request Approval";
-      return `${requested} · ${label} not enforced`;
+      const observedModeId = confirmedAcpModeId(
+        routing.sessionAgentState?.modes.currentModeId,
+        routing.sessionAgentState?.modes.source,
+        state.session ? state.connectionBySession[state.session.id]?.state : undefined,
+      );
+      return permissionStatusLabel(route, state.config?.approvalMode ?? "request-approval", state.config?.acpApprovalPolicy, modes, observedModeId);
     } catch (error) {
-      return `Unavailable · ${error instanceof Error ? error.message.replace(/^ACP mode is unavailable: /, "") : "native mode"}`;
+      return `Requested policy · native mode unavailable`;
     }
   })();
   state.inputForeground.current = foreground;
@@ -147,7 +146,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     }),
     [state.session, sessionProcesses, state.lines, activeConnection?.state, state.busy],
   );
-  const modalOrOverlayOpen = state.helpOpen || state.inlineDetailsOpen || state.diffOpen || state.mcpOpen ||
+  const modalOrOverlayOpen = state.helpOpen || state.inlineDetailsOpen || state.diffOpen || state.mcpOpen || state.agentsOpen ||
     !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen ||
     state.remoteOpen || state.themeOpen;
   const statusLayoutRef = useRef<{ hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem }>({
@@ -264,7 +263,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const extraBannerRows = nonApprovalBannerRows + approvalRows;
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
   const fullScreen = tooSmall || state.helpOpen || state.inlineDetailsOpen || state.themeOpen || state.remoteOpen || state.benchmarkOpen ||
-    !!(state.session && (state.diffOpen || state.planReaderTarget || state.mcpOpen || state.memoryOpen || state.rulesOpen));
+    !!(state.session && (state.diffOpen || state.planReaderTarget || state.mcpOpen || state.agentsOpen || state.memoryOpen || state.rulesOpen));
   const layoutShowChat = isFullscreen ? showChat : (showChat && state.lines.length > 0);
   const layoutDockMode = isFullscreen ? dockMode : (dockMode === "right" ? "bottom" : dockMode);
   const activeUsageRoute = sessionUsageRoute(state.session);

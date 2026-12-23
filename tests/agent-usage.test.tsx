@@ -158,13 +158,12 @@ it.each([30, 80])('renders separate native quota and unavailable states at %i co
   expect(text).toContain('Codex Usage'); expect(text).toContain('Agy Usage');
   expect(text).toContain('80% left'); expect(text).toContain('Account limits unavailable');
 });
-it('exposes installation, native version and login status through /agents', async () => {
-  vi.spyOn(login, 'inspectAgentInstallation').mockImplementation(async agent => ({ agent, installed: agent === 'codex', version: 'codex-cli 1.0', loginStatus: 'unknown' }));
+it('opens the interactive Agents Manager through /agents', async () => {
   const lines: string[] = [];
-  await showCommandInfo('/agents', [], { session: newSession('/tmp', 'manual'), store: new PaceStore('/tmp'), installedVersion: '1', setMcpOpen: () => {}, setKnownModels: () => {}, add: (_, text) => { lines.push(text); } });
-  expect(lines.join('\n')).toContain('codex: installed (codex-cli 1.0)');
-  expect(lines.join('\n')).toContain('agy: Unavailable');
-  expect(lines.join('\n')).toContain('Login unconfirmed');
+  const setAgentsOpen = vi.fn();
+  await showCommandInfo('/agents', [], { session: newSession('/tmp', 'manual'), store: new PaceStore('/tmp'), installedVersion: '1', setMcpOpen: () => {}, setAgentsOpen, refreshModelCatalog: () => {}, setKnownModels: () => {}, add: (_, text) => { lines.push(text); } });
+  expect(setAgentsOpen).toHaveBeenCalledWith(true);
+  expect(lines).toEqual([]);
 });
 
 it('uses only advertised /status in a disposable ACP session and closes the worker', async () => {
