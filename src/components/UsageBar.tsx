@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
 import { agentLabel } from "../shared/agents.js";
@@ -11,12 +12,28 @@ import {
   type UsageLimits,
 } from "../integrations/usage.js";
 
-function estimateUsageBlocksRows(blocks: readonly GroupBlock[], includeFooter: boolean, innerBudget?: number): number {
-  const contentRows = blocks.reduce((sum, block, index) => sum +
-    (index > 0 ? 1 : 0) + (block.kind === "bars" ? 1 + block.bars.length * 2 - 1 : 2), 0);
+function estimateUsageBlocksRows(
+  blocks: readonly GroupBlock[],
+  groupGap: number,
+  includeFooter: boolean,
+  innerBudget?: number,
+): number {
+  const contentRows = blocks.reduce(
+    (sum, block, index) => sum + (index > 0 ? groupGap : 0) + (block.kind === "bars" ? 1 + block.bars.length : 2),
+    0,
+  );
   const footerRows = includeFooter && (innerBudget === undefined || innerBudget >= 3) ? 1 : 0;
   return 2 + contentRows + footerRows;
 }
+
+export type ResolvedUsageLayout = {
+  selected: ReturnType<typeof selectUsageBars>;
+  blocks: GroupBlock[];
+  groupGap: 0 | 1;
+  shownBars: number;
+  hiddenByHeight: boolean;
+  estimatedRows: number;
+};
 
 export function resolveUsageLayout(
   readings: readonly AgentUsage[],
@@ -26,46 +43,65 @@ export function resolveUsageLayout(
     display?: UsageDisplayConfig;
     activeRoute?: Pick<Route, "agent" | "model">;
   },
-) {
+): ResolvedUsageLayout {
   const display = options?.display;
   const activeRoute = options?.activeRoute;
   const height = options?.height;
   const isPinned = display?.mode === "pinned" && !!display.pinned?.length;
+  const allBarCount = flattenUsageBars(readings).length;
   const configuredMax = isPinned
     ? Math.max(1, Math.min(display!.pinned!.length, display!.maxBars ?? display!.pinned!.length))
-    : (display?.maxBars ?? Math.max(1, flattenUsageBars(readings).length));
+    : (display?.maxBars ?? Math.max(1, allBarCount));
 
   const probe = selectUsageBars(readings, { display, activeRoute, maxBars: configuredMax });
-  const maxCandidate = Math.max(1, Math.min(configuredMax, probe.bars.length || configuredMax, height ?? configuredMax));
+  const maxCandidate = Math.max(1, Math.min(configuredMax, probe.bars.length || configuredMax));
 
   if (height === undefined) {
     const blocks = buildGroupBlocks(readings, probe.bars);
+    const groupGap: 0 | 1 = 1;
+    const shownBars = blocks.reduce((sum, block) => sum + (block.kind === "bars" ? block.bars.length : 0), 0);
     return {
       selected: probe,
       blocks,
-      estimatedRows: estimateUsageBlocksRows(blocks, probe.hiddenCount > 0) + (readings.length === 0 ? 1 : 0),
+      groupGap,
+      shownBars,
+      hiddenByHeight: false,
+      estimatedRows: estimateUsageBlocksRows(blocks, groupGap, probe.hiddenCount > 0) + (readings.length === 0 ? 1 : 0),
     };
   }
 
   const innerBudget = Math.max(1, height - 2);
-  let chosen = selectUsageBars(readings, { display, activeRoute, maxBars: 1 });
-  let chosenBlocks = buildGroupBlocks(readings, chosen.bars);
-
+  // Prefer showing the most bars that fit; for a given bar count, keep 1 blank row between groups when space permits.
   for (let k = maxCandidate; k >= 1; k--) {
     const candidate = k === maxCandidate ? probe : selectUsageBars(readings, { display, activeRoute, maxBars: k });
     const candidateBlocks = buildGroupBlocks(readings, candidate.bars);
-    const totalRows = estimateUsageBlocksRows(candidateBlocks, candidate.hiddenCount > 0, innerBudget) + (readings.length === 0 ? 1 : 0);
-    if (totalRows <= height) {
-      chosen = candidate;
-      chosenBlocks = candidateBlocks;
-      break;
+    const includeFooter = candidate.hiddenCount > 0 && innerBudget >= 3;
+    for (const gap of [1, 0] as const) {
+      const totalRows = estimateUsageBlocksRows(candidateBlocks, gap, includeFooter, innerBudget) + (readings.length === 0 ? 1 : 0);
+      if (totalRows <= height) {
+        const shownBars = candidateBlocks.reduce((sum, block) => sum + (block.kind === "bars" ? block.bars.length : 0), 0);
+        return {
+          selected: candidate,
+          blocks: candidateBlocks,
+          groupGap: gap,
+          shownBars,
+          hiddenByHeight: candidate.bars.length < probe.bars.length,
+          estimatedRows: totalRows,
+        };
+      }
     }
   }
 
+  const fallback = selectUsageBars(readings, { display, activeRoute, maxBars: 1 });
+  const fallbackBlocks = buildGroupBlocks(readings, fallback.bars);
+  const shownBars = fallbackBlocks.reduce((sum, block) => sum + (block.kind === "bars" ? block.bars.length : 0), 0);
   return {
-    selected: chosen,
-    blocks: chosenBlocks,
-    estimatedRows: Math.min(height, estimateUsageBlocksRows(chosenBlocks, chosen.hiddenCount > 0, innerBudget) + (readings.length === 0 ? 1 : 0)),
+    selected: fallback,
+    blocks: fallbackBlocks,
+    groupGap: 0,
+    shownBars,
+    hiddenByHeight: fallback.bars.length < probe.bars.length,
+    estimatedRows: Math.min(height, estimateUsageBlocksRows(fallbackBlocks, 0, fallback.hiddenCount > 0, innerBudget) + (readings.length === 0 ? 1 : 0)),
   };
 }
 
@@ -198,8 +234,8 @@ function GroupSection({ block, metrics, marginTop = 0 }: { block: GroupBlock; me
           <Text color={theme.secondary} bold>◈ {block.title}</Text>
           {block.stale ? <Text color={theme.dim}> · cached</Text> : null}
         </Text>
-        {block.bars.map((bar, index) => (
-          <Box key={bar.key} marginTop={index > 0 ? 1 : 0}><MeterRow bar={bar} metrics={metrics} /></Box>
+        {block.bars.map(bar => (
+          <MeterRow key={bar.key} bar={bar} metrics={metrics} />
         ))}
       </Box>
     );
@@ -212,7 +248,7 @@ function GroupSection({ block, metrics, marginTop = 0 }: { block: GroupBlock; me
   );
 }
 
-export function UsageBar({
+export const UsageBar = memo(function UsageBar({
   providers,
   limits,
   error,
@@ -238,35 +274,10 @@ export function UsageBar({
 
   const pending = providers === undefined && limits === undefined && error === undefined;
   const readings: AgentUsage[] = providers ?? (pending ? [] : [{ agent: "codex", limits, error }]);
-  const { selected, blocks } = resolveUsageLayout(readings, { width, height, display, activeRoute });
+  const { selected, blocks, groupGap, shownBars, hiddenByHeight } = resolveUsageLayout(readings, { width, height, display, activeRoute });
   const innerWidth = Math.max(16, (width ?? 80) - 4);
   const metrics = computeMeterMetrics(selected.bars, innerWidth);
   const maxContentRows = height !== undefined ? Math.max(1, height - 2) : undefined;
-  const boundedBlocks: GroupBlock[] = [];
-  if (maxContentRows !== undefined) {
-    let used = 0;
-    const footerReserve = selected.hiddenCount > 0 && maxContentRows >= 3 ? 1 : 0;
-    const contentBudget = Math.max(1, maxContentRows - footerReserve);
-    for (const block of blocks) {
-      if (used >= contentBudget) break;
-      const gap = boundedBlocks.length ? 1 : 0;
-      if (block.kind === "bars") {
-        const room = contentBudget - used - gap;
-        const bars = block.bars.slice(0, Math.floor(room / 2));
-        if (!bars.length) break;
-        boundedBlocks.push({ ...block, bars });
-        used += gap + bars.length * 2;
-      } else {
-        if (contentBudget - used - gap < 2) break;
-        boundedBlocks.push(block);
-        used += gap + 2;
-      }
-    }
-  } else {
-    boundedBlocks.push(...blocks);
-  }
-  const shownBars = boundedBlocks.reduce((sum, block) => sum + (block.kind === "bars" ? block.bars.length : 0), 0);
-  const hiddenByHeight = maxContentRows !== undefined && (boundedBlocks.length < blocks.length || shownBars < selected.bars.length);
   const missingPinned = display?.mode === "pinned"
     ? (display.pinned ?? []).filter(key => !selected.allBars.some(bar => bar.key === key)).length
     : 0;
@@ -286,12 +297,12 @@ export function UsageBar({
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={focused ? theme.focus : theme.border} paddingX={1} width={width} maxHeight={height} overflowY="hidden" marginTop={marginTop}>
-      {boundedBlocks.map((block, index) => (
-        <GroupSection key={block.id} block={block} metrics={metrics} marginTop={index > 0 ? 1 : 0} />
+      {blocks.map((block, index) => (
+        <GroupSection key={block.id} block={block} metrics={metrics} marginTop={index > 0 ? groupGap : 0} />
       ))}
       {pending ? <Text color={theme.dim} wrap="truncate-end">Loading usage…</Text> : null}
       {providers?.length === 0 ? <Text color={theme.dim} wrap="truncate-end">No installed agents; check /agents</Text> : null}
       {showFooter ? <Text color={theme.dim} wrap="truncate-end">{footerText}</Text> : null}
     </Box>
   );
-}
+});

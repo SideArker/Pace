@@ -271,8 +271,9 @@ it("dynamically fits usage bars in available dock height and preserves pinned co
 
   const manyWindows = [{ agent: "codex" as const, limits: { windows: Array.from({ length: 7 }, (_, index) => ({ usedPercent: 10 + index, windowDurationMins: 60 * (index + 1) })) } }];
   const manyRoomy = resolveUsageLayout(manyWindows, { width: 50, height: 12 });
-  expect(manyRoomy.selected.bars.length).toBe(4);
-  expect(manyRoomy.selected.bars.length).toBeLessThanOrEqual(7);
+  expect(manyRoomy.selected.bars.length).toBe(7);
+  expect(manyRoomy.estimatedRows).toBe(10);
+  expect(resolveUsageLayout(manyWindows, { width: 50, height: 8 }).selected.bars.length).toBe(4);
   expect(resolveUsageLayout(manyWindows, { width: 50, height: 12, display: { mode: "smart", maxBars: 3 } }).selected.bars).toHaveLength(3);
 
   const pinned = resolveUsageLayout(readings, {
