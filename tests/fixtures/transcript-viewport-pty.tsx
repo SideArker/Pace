@@ -1,6 +1,7 @@
+import { BatchedStatic } from "../../src/components/BatchedStatic.js";
 import React, { useEffect, useRef, useState } from "react";
 import { monitorEventLoopDelay, PerformanceObserver, performance } from "node:perf_hooks";
-import { Box, Static, Text, render, useInput, useStdout } from "ink";
+import { Box, Text, render, useInput, useStdout } from "ink";
 import { Transcript } from "../../src/components/Transcript.js";
 import { ConversationPicker } from "../../src/components/ConversationPicker.js";
 import type { ConversationChoice } from "../../src/components/conversation-menu-utils.js";
@@ -217,7 +218,7 @@ function Probe() {
         />
       ) : (
         <>
-          <Static items={staticHistory}>{line => <Text key={line.id}>{line.text}</Text>}</Static>
+          <BatchedStatic items={staticHistory}>{line => <Text key={line.id}>{line.text}</Text>}</BatchedStatic>
           <Transcript
             lines={history}
             linesRevision={linesRevision}

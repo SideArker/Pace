@@ -1,3 +1,4 @@
+import { BatchedStatic } from "../BatchedStatic.js";
 import { useTheme } from "../../shared/colors.js";
 import { retiredOperation } from "../../core/operations.js";
 import { useFocusScope } from "../../ui/input/index.js";
@@ -9,7 +10,7 @@ import { queuedOperationBlockReason } from "../queue-steering.js";
 import { FullscreenShell, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
-import { Box, Static, Text } from "ink";
+import { Box, Text } from "ink";
 import { join } from "node:path";
 import { ApprovalPanel } from "../ApprovalPanel.js";
 import { availableDockPanels, BottomPanel } from "../BottomPanel.js";
@@ -470,13 +471,13 @@ export function AppView({ model }: { model: AppController }) {
   // Keep history mounted at a stable root position across manager transitions.
   return <>
     {!isFullscreen ? <Box width={terminalColumns} paddingX={1}>
-      <Static key={staticKey} items={fullScreen ? [] : staticItems} style={{ width: contentWidth }}>
+      <BatchedStatic key={staticKey} items={fullScreen ? [] : staticItems} width={contentWidth}>
         {(item, index) => item.kind === "logo"
           ? <HeaderLogo key="logo" width={contentWidth} />
           : item.kind === "status"
             ? <HeaderStatus key="status" project={session?.projectPath ?? project} vexState={vexState} sessionKind={session?.kind} width={contentWidth} />
             : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} width={contentWidth} activitySpacingRows={terminalRows >= 20 && contentWidth >= 100 ? 2 : 1} />}
-      </Static>
+      </BatchedStatic>
     </Box> : null}
     {model.helpOpen && !tooSmall ? <ShortcutHelpModal
       width={terminalColumns}
