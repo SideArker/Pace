@@ -117,9 +117,9 @@ describe("application keyboard input", () => {
     const { options, events } = fixture({ pickerFocused: true, pickerIndex: 1 });
     const ui = await mount(options);
     await ui.key("", { downArrow: true });
-    expect(events.setPickerIndex.mock.calls[0]![0](1)).toBe(0);
+    expect(events.setPickerIndex).toHaveBeenNthCalledWith(1, 0);
     await ui.key("", { upArrow: true });
-    expect(events.setPickerIndex.mock.calls[1]![0](1)).toBe(0);
+    expect(events.setPickerIndex).toHaveBeenNthCalledWith(2, 0);
   });
 
   it("activates another picked conversation and ignores the current one", async () => {
@@ -486,7 +486,7 @@ describe("application keyboard input", () => {
     queue.add(session.id, "first"); queue.add(session.id, "steer me");
     const ui = await mount(options);
     await ui.key("s");
-    expect(onQueueSteer).toHaveBeenCalledExactlyOnceWith(session.id, 1);
+    expect(onQueueSteer).toHaveBeenCalledExactlyOnceWith(session.id, queue.operations(session.id)[1]!.id);
     expect(queue.list(session.id)).toEqual(["first", "steer me"]);
     expect(events.setDraft).not.toHaveBeenCalled();
     expect(events.setQueueMenu).not.toHaveBeenCalled();
@@ -498,7 +498,7 @@ describe("application keyboard input", () => {
     queue.add(session.id, "first"); queue.add(session.id, "steer me");
     const ui = await mount(options);
     await ui.key("m", { meta: true });
-    expect(onQueueSteer).toHaveBeenCalledExactlyOnceWith(session.id, 1);
+    expect(onQueueSteer).toHaveBeenCalledExactlyOnceWith(session.id, queue.operations(session.id)[1]!.id);
     expect(queue.list(session.id)).toEqual(["first", "steer me"]);
     expect(events.setDraft).not.toHaveBeenCalled();
     expect(events.setQueueMenu).not.toHaveBeenCalled();
@@ -511,7 +511,7 @@ describe("application keyboard input", () => {
     queue.add(session.id, "second queued");
     const ui = await mount(options);
     await ui.key("m", { meta: true });
-    expect(onQueueSteer).toHaveBeenCalledExactlyOnceWith(session.id, 0);
+    expect(onQueueSteer).toHaveBeenCalledExactlyOnceWith(session.id, queue.operations(session.id)[0]!.id);
   });
 
   it("reports when there is no queued message to steer on Alt+M", async () => {

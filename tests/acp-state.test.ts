@@ -38,7 +38,7 @@ it('retains state, tool payloads, multimodal output and isolated subagent traffi
   expect(result.result).toContain('[Audio: audio/wav]');
   expect(events.filter(e => e.kind === 'message').at(-1)).toMatchObject({ content: [{ type: 'image', data: 'aGVsbG8=' }, { type: 'audio' }, { type: 'resource_link' }] });
   expect(events).toContainEqual(expect.objectContaining({ kind: 'activity', id: 'child:agent_message_chunk:answer', detail: 'Child answer' }));
-  expect(events).toContainEqual(expect.objectContaining({ kind: 'system', intent: 'auth', durability: 'transient', text: 'Agent authentication: unknown' }));
+  expect(events).not.toContainEqual(expect.objectContaining({ kind: 'system', intent: 'auth', text: 'Agent authentication: unknown' }));
   expect(events).toContainEqual(expect.objectContaining({ kind: 'system', intent: 'diagnostic', durability: 'durable', text: 'ACP unsupported: _future_event' }));
   expect(events).toContainEqual(expect.objectContaining({ kind: 'system', intent: 'diagnostic', durability: 'durable', text: 'ACP unsupported: _custom/notification' }));
   expect(JSON.stringify(events)).not.toContain('DO_NOT_LOG');
