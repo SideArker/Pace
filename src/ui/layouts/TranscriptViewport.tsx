@@ -6,10 +6,10 @@ import { HeaderLogo } from "../../components/Header.js";
 import { TranscriptBlocksView, type Line } from "../../components/Transcript.js";
 import {
   buildViewportSlice,
-  searchTranscriptBlocks,
+  TranscriptExpandableTargetCache,
   TranscriptProjectionCache,
+  TranscriptSearchIndex,
   TranscriptViewportCache,
-  type TranscriptBlock,
 } from "../features/transcript-projection.js";
 
 export type TranscriptViewportState = {
@@ -36,24 +36,6 @@ export function createTranscriptViewportState(): TranscriptViewportState {
     searchMatchIndex: 0,
     focusedTargetKey: undefined,
   };
-}
-
-function collectExpandableTargets(blocks: readonly TranscriptBlock[]): string[] {
-  const targets: string[] = [];
-  for (const block of blocks) {
-    if (block.kind === "header") continue;
-    if (block.kind === "activity-group") {
-      for (const item of block.visibleItems) {
-        if (item.line.activity?.detail) targets.push(item.key);
-      }
-      if (block.hiddenCount > 0 || (block.expanded && block.items.length > 5)) {
-        targets.push(block.key);
-      }
-    } else if (block.line.role === "plan" || block.line.role === "handoff" || block.line.role === "debug" || (block.line.role === "meta" && !!block.line.detail)) {
-      targets.push(block.key);
-    }
-  }
-  return targets;
 }
 
 export function TranscriptViewport({
@@ -92,6 +74,8 @@ export function TranscriptViewport({
   const { stdout } = useStdout();
   const projectionCache = useRef(new TranscriptProjectionCache());
   const measurementCache = useRef(new TranscriptViewportCache());
+  const targetCache = useRef(new TranscriptExpandableTargetCache());
+  const searchIndex = useRef(new TranscriptSearchIndex());
   useEffect(() => {
     // Fullscreen owns transcript scrolling, so ask the terminal to report wheel input.
     stdout.write("\u001b[?1000h\u001b[?1006h");
@@ -103,14 +87,17 @@ export function TranscriptViewport({
   );
   const blocks = projection.blocks;
   const searchMatches = useMemo(
-    () => (state.searchOpen && state.searchQuery ? searchTranscriptBlocks(blocks, state.searchQuery) : []),
+    () => (state.searchOpen && state.searchQuery ? searchIndex.current.search(blocks, state.searchQuery, projection.revision, projection.changedBlockIndex) : []),
     [blocks, projection.revision, state.searchOpen, state.searchQuery],
   );
   const highlightedBlockKeys = useMemo(
     () => new Set(searchMatches),
     [searchMatches, projection.revision],
   );
-  const targets = useMemo(() => collectExpandableTargets(blocks), [blocks, projection.revision]);
+  const targets = useMemo(
+    () => targetCache.current.get(blocks, projection.revision, projection.changedBlockIndex),
+    [blocks, projection.revision, projection.changedBlockIndex],
+  );
 
   const showSearchBar = state.searchOpen;
   const bodyHeight = Math.max(1, height - (showSearchBar ? 1 : 0));
@@ -132,6 +119,16 @@ export function TranscriptViewport({
       projection.changedBlockIndex,
     ),
     [blocks, projection.revision, projection.changedBlockIndex, width, bodyHeight, state.autoFollow, state.anchorBlockKey, state.anchorLineOffset, outputsExpanded, state.expandedActionKeys],
+  );
+  const rowWindows = useMemo(
+    () => new Map(slice.blocks.map(item => [item.block.key, {
+      offset: item.rowOffset ?? 0,
+      rows: item.visibleRows ?? item.rowCount,
+      totalRows: item.rowCount,
+      activityItems: item.visibleActivityItems,
+      activityToggleVisible: item.activityToggleVisible,
+    }])),
+    [slice],
   );
 
   const scrollBy = (delta: number) => {
@@ -225,7 +222,9 @@ export function TranscriptViewport({
   };
 
   const applySearchQuery = (nextQuery: string) => {
-    const matches = nextQuery ? searchTranscriptBlocks(blocks, nextQuery) : [];
+    const matches = nextQuery
+      ? searchIndex.current.search(blocks, nextQuery, projection.revision, projection.changedBlockIndex)
+      : [];
     const firstMatch = matches[0];
     onStateChange(prev => ({
       ...prev,
@@ -241,17 +240,23 @@ export function TranscriptViewport({
       return;
     }
     const idx = state.focusedTargetKey
-      ? targets.indexOf(state.focusedTargetKey)
+      ? targetCache.current.indexOf(state.focusedTargetKey)
       : (delta < 0 ? targets.length : -1);
     const nextIdx = Math.max(0, Math.min(targets.length - 1, idx + delta));
     const nextKey = targets[nextIdx];
     if (!nextKey) return;
-    const targetBlock = blocks.find(b => b.key === nextKey || (b.kind === "activity-group" && b.items.some(i => i.key === nextKey)));
+    const targetBlock = targetCache.current.blockFor(nextKey);
+    const targetSlice = targetBlock ? slice.blocks.find(item => item.block.key === targetBlock.key) : undefined;
+    const targetMetrics = measurementCache.current.activityTarget(nextKey);
+    const targetOffset = targetMetrics?.rowOffset ?? 0;
+    const targetRows = targetMetrics?.rowCount ?? 1;
+    const targetVisible = !!targetSlice && targetOffset < (targetSlice.rowOffset ?? 0) + (targetSlice.visibleRows ?? targetSlice.rowCount) &&
+      targetOffset + targetRows > (targetSlice.rowOffset ?? 0);
     onStateChange(prev => ({
       ...prev,
       focusedTargetKey: nextKey,
-      ...(targetBlock && !slice.blocks.some(sb => sb.block.key === targetBlock.key)
-        ? { autoFollow: false, anchorBlockKey: targetBlock.key, anchorLineOffset: 0 }
+      ...(targetBlock && !targetVisible
+        ? { autoFollow: false, anchorBlockKey: targetBlock.key, anchorLineOffset: targetOffset }
         : {}),
     }));
   };
@@ -367,7 +372,7 @@ export function TranscriptViewport({
             {emptyState}
           </Box>
         ) : (
-          <Box flexDirection="column" width={width} flexShrink={0} marginTop={-slice.anchorLineOffset}>
+          <Box flexDirection="column" width={width} flexShrink={0}>
             <TranscriptBlocksView
               blocks={slice.blocks.map(item => item.block)}
               outputsExpanded={outputsExpanded}
@@ -379,6 +384,7 @@ export function TranscriptViewport({
               focusedTargetKey={focused ? (state.focusedTargetKey ?? targets.at(-1)) : undefined}
               highlightedBlockKeys={highlightedBlockKeys}
               activitySpacingRows={activitySpacingRows}
+              rowWindows={rowWindows}
             />
           </Box>
         )}

@@ -11,11 +11,12 @@ export class TranscriptHistory {
     return this.scannedLineCount;
   }
 
-  update(lines: Line[], _expanded = false): { history: Line[][]; live: Line[] } {
+  update(lines: Line[], _expanded = false, changedFrom = 0): { history: Line[][]; live: Line[]; liveChangedFrom: number } {
     const live: Line[] = [];
     const ready: Line[] = [];
     let blocked = false;
     let firstPendingIndex: number | undefined;
+    let liveChangedFrom: number | undefined;
 
     if (lines.length < this.nextIndex) this.nextIndex = 0;
     for (let index = this.nextIndex; index < lines.length; index += 1) {
@@ -26,6 +27,7 @@ export class TranscriptHistory {
       if (line.streaming) blocked = true;
       if ((line.activity && !line.activity.completed) || (blocked && !previous)) {
         firstPendingIndex ??= index;
+        if (index >= changedFrom && liveChangedFrom === undefined) liveChangedFrom = live.length;
         live.push(line);
         continue;
       }
@@ -58,6 +60,6 @@ export class TranscriptHistory {
     flushGroup();
     if (additions.length) this.history = [...this.history, ...additions];
 
-    return { history: this.history, live };
+    return { history: this.history, live, liveChangedFrom: liveChangedFrom ?? live.length };
   }
 }
