@@ -221,7 +221,7 @@ export function AppView({ model }: { model: AppController }) {
 
   const menusSlot = <>
     {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} agentCatalogStatus={model.agentCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
-    {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} items={approvalMenuItems} title={approvalMenuTitle(model.approvalMenuStep)} width={chatWidth} maxHeight={approvalMenuMaxHeight} /> : null}
+    {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} items={approvalMenuItems} title={approvalMenuTitle(model.approvalMenuStep)} summaryLines={model.approvalSummaryLines} width={chatWidth} maxHeight={approvalMenuMaxHeight} /> : null}
     {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
     {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
     {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
@@ -291,6 +291,7 @@ export function AppView({ model }: { model: AppController }) {
       shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd}
       approvalMode={config?.approvalMode}
       approvalLabel={model.approvalLabel}
+      approvalTone={model.approvalTone}
       memoryEnabled={model.memoryStatus.enabled}
       memoryUnavailable={model.memoryStatus.unavailable}
       editingQueueLabel={editingQueueLabel}

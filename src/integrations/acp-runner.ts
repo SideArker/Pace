@@ -691,14 +691,16 @@ export class AcpRunner implements AgentRunner {
       })
       .onNotification(methods.client.auth.statusUpdate, ({ params }) => {
         const known = ["authenticated", "unauthenticated", "not_required"].includes(params.state) ? params.state : "unknown";
-        emitConnection({ kind: "auth", state: known, accounts: params.accounts ?? [] });
-        emitConnection({
-          kind: "system",
-          intent: "auth",
-          durability: known === "unauthenticated" ? "durable" : "transient",
-          dedupeKey: `auth:${known}`,
-          text: `Agent authentication: ${known}${known === "unauthenticated" ? ". Open /agents to sign in." : ""}`,
-        });
+        emitConnection({ kind: "auth", state: known, accounts: params.accounts ?? [], agent });
+        if (known === "unauthenticated") {
+          emitConnection({
+            kind: "system",
+            intent: "auth",
+            durability: "durable",
+            dedupeKey: `auth:${agent}:unauthenticated`,
+            text: "Agent authentication: unauthenticated. Open /agents to sign in.",
+          });
+        }
       })
       .onNotification("*", ({ method }) => { diagnostic(method); })
       .onRequest("*", ({ method }) => { diagnostic(method); throw RequestError.methodNotFound(method); })
@@ -984,7 +986,7 @@ export class AcpRunner implements AgentRunner {
       supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
       if (init.agentCapabilities?.auth?.status) {
         const auth = await request(methods.agent.auth.status, agent.request(methods.agent.auth.status, {}));
-        emitConnection({ kind: "auth", state: ["authenticated", "unauthenticated", "not_required"].includes(auth.state) ? auth.state : "unknown", accounts: auth.accounts ?? [] });
+        emitConnection({ kind: "auth", state: ["authenticated", "unauthenticated", "not_required"].includes(auth.state) ? auth.state : "unknown", accounts: auth.accounts ?? [], agent });
         if (auth.state === "unauthenticated") {
           authRequired = true;
           throw new Error("Agent authentication required. Open /agents to sign in.");

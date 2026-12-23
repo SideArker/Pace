@@ -21,7 +21,7 @@ export type UserAnswers = Record<string, { answers: string[] }>;
 export type Progress = (
   | { kind: "acpState"; sessionId: string; state: AcpSessionState; removedPlanIds?: string[]; merge?: boolean }
   | { kind: "connection"; state: AcpConnectionState; detail?: string; attempt?: number; maxAttempts?: number }
-  | { kind: "auth"; state: string; accounts: import("@agentclientprotocol/sdk/unstable").AuthAccount[] }
+  | { kind: "auth"; state: string; accounts: import("@agentclientprotocol/sdk/unstable").AuthAccount[]; agent?: string }
   | { kind: "mcpSession"; sessionId: string; agent: import("../shared/usage.js").AgentName; lifecycle: import("./mcp/types.js").McpSessionLifecycle; servers: import("./mcp/types.js").McpSessionServerEntry[] }
   | { kind: "userMessage"; id: string; text: string; content: unknown[] }
   | { kind: "process"; pid: number; worker?: "acp" }

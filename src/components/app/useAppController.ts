@@ -8,6 +8,7 @@ import { buildSessionLiveTasks, extractPlanTasks, type LiveTaskItem } from "../.
 import { computeFullscreenLayoutBudget, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import { measureApprovalDialogHeight } from "../ApprovalPanel.js";
+import { measureApprovalModeMenuRows } from "../ConversationMenus.js";
 import { availableDockPanels } from "../BottomPanel.js";
 import { measureCommandMenuLayout } from "../CommandMenu.js";
 import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
@@ -32,7 +33,7 @@ import { useAppKeyboard } from "./useAppKeyboard.js";
 import { createExecutionActions } from "./execution-actions.js";
 import { createAuxiliaryActions } from "./auxiliary-actions.js";
 import { approvalMenuItems as buildApprovalMenuItems } from "../approval-menu.js";
-import { confirmedAcpModeId, permissionStatusLabel } from "../../integrations/acp-permissions.js";
+import { confirmedAcpModeId, resolvePermissionStatus } from "../../integrations/acp-permissions.js";
 import { useRemoteHost } from './useRemoteHost.js';
 import { createSubmit } from "./submit.js";
 import { useDeferredTurns } from "./useDeferredTurns.js";
@@ -115,22 +116,25 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   };
   const foreground = foregroundPanel({ ...state, ...routing, token: completion.token });
   const approvalMenuItems = buildApprovalMenuItems(state.approvalMenuStep, state.config, routing.agentSetups, routing.availableModels, state.session?.route);
-  const approvalLabel = (() => {
+  const approvalStatus = (() => {
     const route = state.session?.route;
     if (!route || route.backend !== "acp") return undefined;
     const setup = routing.agentSetups.find(item => item.agent === route.agent);
     const modes = setup?.modes ?? [];
-    try {
-      const observedModeId = confirmedAcpModeId(
-        routing.sessionAgentState?.modes.currentModeId,
-        routing.sessionAgentState?.modes.source,
-        state.session ? state.connectionBySession[state.session.id]?.state : undefined,
-      );
-      return permissionStatusLabel(route, state.config?.approvalMode ?? "request-approval", state.config?.acpApprovalPolicy, modes, observedModeId);
-    } catch (error) {
-      return `Requested policy · native mode unavailable`;
-    }
+    const observedModeId = confirmedAcpModeId(
+      routing.sessionAgentState?.modes.currentModeId,
+      routing.sessionAgentState?.modes.source,
+      state.session ? state.connectionBySession[state.session.id]?.state : undefined,
+    );
+    return resolvePermissionStatus(route, state.config?.approvalMode ?? "request-approval", state.config?.acpApprovalPolicy, modes, {
+      observedModeId,
+      turnActive: state.busy,
+      routingMode: state.session?.routingMode,
+    });
   })();
+  const approvalLabel = approvalStatus?.label;
+  const approvalTone = approvalStatus?.tone;
+  const approvalSummaryLines = approvalStatus?.details ?? [];
   state.inputForeground.current = foreground;
   const activeConnection = state.session ? state.connectionBySession[state.session.id] : undefined;
   const sessionProcesses = useMemo(
@@ -253,7 +257,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
           }).rows
         : 1)
     : foreground === "approvalMode"
-      ? Math.min(approvalMenuMaxHeight ?? 5, approvalMenuItems.length + 5)
+      ? measureApprovalModeMenuRows(approvalMenuItems.length, approvalSummaryLines.length, approvalMenuMaxHeight ?? 10)
     : !terminalTooSmall(terminalColumns, terminalRows) && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground)
       ? Math.min(10, Math.max(4, terminalRows - 10))
       : hasCompactDockOverlay
@@ -434,7 +438,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,
-    approvalMenuItems, approvalMenuMaxHeight, approvalLabel,
+    approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,
     hasVisibleActivity: activitySummary.hasActivity,
     hasActiveThinking: activitySummary.hasThinking,
   };

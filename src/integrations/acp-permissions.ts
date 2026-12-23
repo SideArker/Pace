@@ -45,31 +45,107 @@ export function confirmedAcpModeId(
   return source === "session" && (connectionState === "connected" || connectionState === "waiting_for_user") ? modeId : undefined;
 }
 
+export type PermissionStatusSummary = {
+  label: string;
+  tone: "muted" | "warning";
+  details: string[];
+};
+
+export function resolvePermissionStatus(
+  route: Route,
+  globalMode: ApprovalMode,
+  policy: AcpApprovalPolicy | undefined,
+  modes: readonly NativePermissionMode[],
+  options?: {
+    observedModeId?: string;
+    turnActive?: boolean;
+    routingMode?: "auto" | "manual";
+  },
+): PermissionStatusSummary {
+  const policyLabel = globalMode === "full-access" ? "Full Access" : globalMode === "limited" ? "Limited" : "Request Approval";
+  const observedModeId = options?.observedModeId;
+  const turnActive = options?.turnActive ?? false;
+  let requested: EffectiveAcpPermission;
+  try {
+    requested = effectiveAcpPermission(route, globalMode, policy, modes);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const activeLabel = observedModeId ? nativePermissionLabel(observedModeId, modes) : undefined;
+    return {
+      label: activeLabel ? `${activeLabel} (override unavailable)` : `${policyLabel} (override unavailable)`,
+      tone: "warning",
+      details: [
+        `Requested policy: ${policyLabel}`,
+        `Override error: ${message}`,
+        activeLabel ? `Verified active ACP mode: ${activeLabel}` : "Effective ACP mode: not verified yet",
+      ],
+    };
+  }
+  const requestedLabel = requested.supported && requested.modeId
+    ? nativePermissionLabel(requested.modeId, modes)
+    : policyLabel;
+  const sourceLabel = requested.source === "model" ? "model override" : requested.source === "acp" ? "ACP override" : "global default";
+  if (!observedModeId) {
+    if (turnActive) {
+      return {
+        label: `${requestedLabel} (unverified)`,
+        tone: "warning",
+        details: [
+          `Requested: ${requestedLabel} (${sourceLabel})`,
+          requested.supported
+            ? "Effective ACP mode: unverified on the active session"
+            : `Native equivalent for ${policyLabel}: not advertised by ${route.agent}`,
+        ],
+      };
+    }
+    return {
+      label: `${requestedLabel} (requested)`,
+      tone: "muted",
+      details: [
+        `Requested: ${requestedLabel} (${sourceLabel})`,
+        requested.supported
+          ? "Effective ACP mode: verified once a session starts"
+          : `Native equivalent for ${policyLabel}: not advertised by ${route.agent}`,
+        ...(options?.routingMode === "auto" ? ["Note: Auto routing may select a different model or adapter per turn."] : []),
+      ],
+    };
+  }
+  const activeLabel = nativePermissionLabel(observedModeId, modes);
+  if (requested.supported && requested.modeId === observedModeId) {
+    return {
+      label: activeLabel,
+      tone: /full access/i.test(activeLabel) ? "warning" : "muted",
+      details: [
+        `Verified active ACP mode: ${activeLabel}`,
+        `Matches requested: ${requestedLabel} (${sourceLabel})`,
+      ],
+    };
+  }
+  return {
+    label: requested.supported
+      ? `${activeLabel} (requested ${requestedLabel})`
+      : `${activeLabel} (${policyLabel} unsupported)`,
+    tone: "warning",
+    details: [
+      `Verified active ACP mode: ${activeLabel}`,
+      requested.supported
+        ? `Requested: ${requestedLabel} (${sourceLabel})`
+        : `Requested policy ${policyLabel} has no supported native mode for ${route.agent}`,
+    ],
+  };
+}
+
 export function permissionStatusLabel(
   route: Route,
   globalMode: ApprovalMode,
   policy: AcpApprovalPolicy | undefined,
   modes: readonly NativePermissionMode[],
   observedModeId?: string,
+  options?: { turnActive?: boolean; routingMode?: "auto" | "manual" },
 ): string {
-  const policyLabel = globalMode === "full-access" ? "Full Access" : globalMode === "limited" ? "Limited" : "Request Approval";
-  let requested: EffectiveAcpPermission;
-  try { requested = effectiveAcpPermission(route, globalMode, policy, modes); }
-  catch {
-    return observedModeId
-      ? `Active: ${nativePermissionLabel(observedModeId, modes)} · requested unavailable`
-      : `Requested: ${policyLabel} · native unavailable`;
-  }
-  const requestedLabel = requested.supported && requested.modeId
-    ? nativePermissionLabel(requested.modeId, modes)
-    : policyLabel;
-  if (!observedModeId) {
-    return requested.supported
-      ? `Requested: ${requestedLabel} · effective unknown`
-      : globalMode === "request-approval" ? `${policyLabel} · native unknown` : `Requested: ${policyLabel} · native unknown`;
-  }
-  const activeLabel = nativePermissionLabel(observedModeId, modes);
-  return requested.supported && requested.modeId === observedModeId
-    ? `Active: ${activeLabel}`
-    : `Active: ${activeLabel} · requested: ${requestedLabel}`;
+  return resolvePermissionStatus(route, globalMode, policy, modes, {
+    observedModeId,
+    turnActive: options?.turnActive,
+    routingMode: options?.routingMode,
+  }).label;
 }

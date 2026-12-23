@@ -62,6 +62,7 @@ export function ComposerFrame({
   shellCwd,
   approvalMode = "request-approval",
   approvalLabel,
+  approvalTone,
   memoryEnabled = false,
   memoryUnavailable = false,
   compact = false,
@@ -77,6 +78,7 @@ export function ComposerFrame({
   shellCwd?: string;
   approvalMode?: ApprovalMode;
   approvalLabel?: string;
+  approvalTone?: "muted" | "warning";
   memoryEnabled?: boolean;
   memoryUnavailable?: boolean;
   compact?: boolean;
@@ -94,7 +96,11 @@ export function ComposerFrame({
     : approvalLabel ?? (approvalMode === "full-access" ? "Full Access" : approvalMode === "limited" ? "Limited" : "Request Approval");
   const fullAccess = shellMode
     ? approvalMode === "full-access"
-    : approvalLabel ? /^Active:.*Full Access/i.test(approval) : approval.toLowerCase().includes("full access");
+    : approvalTone !== undefined
+      ? approvalTone === "warning"
+      : approvalLabel
+        ? /^Full access$/i.test(approval) || /\((?:override unavailable|unverified|requested |.*unsupported)\)$/i.test(approval)
+        : approval.toLowerCase().includes("full access");
   const layout = terminalLayout(width);
   const metaPrefix = `${isPlanning ? "◈ PLANNING · " : ""}${mode} · ${contextLabel(session)}`;
   const rightHint = composerStatusHint({

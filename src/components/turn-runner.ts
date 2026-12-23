@@ -109,6 +109,7 @@ export function createTurnRunner({
     background: boolean;
   }) => void;
 }) {
+  const lastAuthByAgent = new Map<string, { state: AgentAuthState; accountKey: string }>();
   const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation, alreadyClaimed = false): Promise<boolean> => {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
     if (retired) { addFor(turnSession.id, "error", retired); return false; }
@@ -289,7 +290,15 @@ export function createTurnRunner({
           if (progress.kind === "auth") {
             const authState: AgentAuthState = progress.state === "authenticated" || progress.state === "unauthenticated" || progress.state === "not_required" ? progress.state : "unknown";
             onAuthUpdate?.(sessionId, { state: authState, accounts: progress.accounts });
-            setStatusFor(sessionId, `Agent authentication: ${authState}${progress.accounts.length ? ` — ${progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ")}` : ""}`);
+            const agentKey = progress.agent ?? activeRoute.agent;
+            const accountKey = progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ");
+            const prev = lastAuthByAgent.get(agentKey);
+            lastAuthByAgent.set(agentKey, { state: authState, accountKey });
+            const recovered = prev?.state === "unauthenticated" && authState === "authenticated";
+            const accountChanged = !!prev && prev.accountKey !== accountKey && !!accountKey;
+            if (authState === "unauthenticated" || recovered || accountChanged) {
+              setStatusFor(sessionId, `Agent authentication: ${authState}${accountKey ? ` — ${accountKey}` : ""}`);
+            }
           }
           if (progress.kind === "mcpSession") {
             onMcpSessionUpdate?.(sessionId, progress.agent, {

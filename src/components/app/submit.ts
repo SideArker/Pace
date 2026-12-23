@@ -318,6 +318,22 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (command === "/approval" && session.route.backend === "acp" && parts[0] !== "bash") {
+        if (parts[0] === "status") {
+          const setup = routing.agentSetups.find(item => item.agent === session.route.agent);
+          const { confirmedAcpModeId, resolvePermissionStatus } = await import("../../integrations/acp-permissions.js");
+          const observedModeId = confirmedAcpModeId(
+            routing.sessionAgentState?.modes.currentModeId,
+            routing.sessionAgentState?.modes.source,
+            state.connectionBySession[session.id]?.state,
+          );
+          const status = resolvePermissionStatus(session.route, config.approvalMode ?? "request-approval", config.acpApprovalPolicy, setup?.modes ?? [], {
+            observedModeId,
+            turnActive: jobs.current.has(session.id),
+            routingMode: session.routingMode,
+          });
+          add("info", [`Approval status: ${status.label}`, ...status.details].join("\n"));
+          return;
+        }
         if (jobs.current.has(session.id)) { add("error", "Wait for the active turn before changing its mode."); return; }
         if (parts[0]) {
           const setup = routing.agentSetups.find(item => item.agent === session.route.agent);
