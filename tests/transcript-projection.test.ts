@@ -157,7 +157,7 @@ describe("shared transcript projection", () => {
       anchorBlockKey: group.key,
       anchorLineOffset: 50,
     }, { expandedActionKeys: new Set(["src:tool-2"]) });
-    expect(slice.blocks.map(item => [item.block.kind, item.rowOffset, item.visibleRows, item.rowCount])).toEqual([["activity-group", 50, 12, 502]]);
+    expect(slice.blocks.map(item => [item.block.kind, item.rowOffset, item.visibleRows, item.rowCount])).toEqual([["activity-group", 50, 12, 501]]);
     const rowWindows = new Map(slice.blocks.map(item => [item.block.key, {
       offset: item.rowOffset ?? 0,
       rows: item.visibleRows ?? item.rowCount,
@@ -173,10 +173,10 @@ describe("shared transcript projection", () => {
       expandedActionKeys: new Set(["src:tool-2"]),
       rowWindows,
     }), { columns: 40 });
-    expect(rendered).toContain("detail-048");
-    expect(rendered).toContain("detail-059");
-    expect(rendered).not.toContain("detail-047");
-    expect(rendered).not.toContain("detail-060");
+    expect(rendered).toContain("detail-049");
+    expect(rendered).toContain("detail-060");
+    expect(rendered).not.toContain("detail-048");
+    expect(rendered).not.toContain("detail-061");
   });
 
   it("keeps expanded Bash output row-bounded when scrolling a large activity item", () => {
@@ -330,10 +330,10 @@ describe("shared transcript projection", () => {
 
     const canonicalOrder = lines.map(line => line.text);
     const blocks = projectTranscript(lines);
-    expect(blocks.map(b => b.kind)).toEqual(["entry", "entry", "activity-group", "activity-group"]);
-    expect(blocks[1]?.kind === "entry" ? blocks[1].line.text : "").toBe("Inspection finished.");
+    expect(blocks.map(b => b.kind)).toEqual(["entry", "activity-group", "entry", "activity-group"]);
+    expect(blocks[2]?.kind === "entry" ? blocks[2].line.text : "").toBe("Inspection finished.");
 
-    const firstGroup = blocks[2]!;
+    const firstGroup = blocks[1]!;
     if (firstGroup.kind !== "activity-group") throw new Error("Expected activity group");
     expect(firstGroup.hiddenCount).toBe(2);
     expect(firstGroup.items.map(i => i.line.text)).toEqual([
@@ -350,15 +350,13 @@ describe("shared transcript projection", () => {
       "src/d.ts",
       "src/b.ts",
     ]);
-    expect(firstGroup.afterMessage).toBe(true);
-    expect(activityGroupTargetRowOffset(firstGroup, firstGroup.visibleItems[0]!.key, 100, { expanded: false, livePreview: true }, 2)).toBe(2);
+    expect(firstGroup.afterMessage).toBe(false);
+    expect(activityGroupTargetRowOffset(firstGroup, firstGroup.visibleItems[0]!.key, 100, { expanded: false, livePreview: true }, 2)).toBe(0);
     expect(activityGroupTargetRowOffset(firstGroup, firstGroup.key, 100, { expanded: false, livePreview: true }, 2))
-      .toBe(2 + firstGroup.visibleItems.reduce((rows, item) => rows + measureProjectedActivityItem(item, 100, { expanded: false, livePreview: true }), 0));
-    expect(measureTranscriptBlock(firstGroup, 100, { livePreview: true, activitySpacingRows: 2 }))
-      .toBe(measureTranscriptBlock(firstGroup, 100, { livePreview: true, activitySpacingRows: 1 }) + 1);
+      .toBe(firstGroup.visibleItems.reduce((rows, item) => rows + measureProjectedActivityItem(item, 100, { expanded: false, livePreview: true }), 0));
 
     const expandedBlocks = projectTranscript(lines, { expandedGroupKeys: new Set([firstGroup.key]) });
-    const expandedGroup = expandedBlocks[2]!;
+    const expandedGroup = expandedBlocks[1]!;
     if (expandedGroup.kind !== "activity-group") throw new Error("Expected activity group");
     expect(expandedGroup.hiddenCount).toBe(0);
     expect(expandedGroup.visibleItems.map(i => i.line.text)).toEqual(firstGroup.items.map(i => i.line.text));
@@ -375,7 +373,32 @@ describe("shared transcript projection", () => {
     expect(rendered).toContain("src/b.ts");
     expect(rendered).toContain("src/d.ts");
     expect(rendered).toContain("src/running.ts");
-    expect(rendered.indexOf("Inspection finished.")).toBeLessThan(rendered.indexOf("src/running.ts"));
+    expect(rendered.indexOf("src/running.ts")).toBeLessThan(rendered.indexOf("Inspection finished."));
+  });
+
+  it("preserves activity anchors across interleaved messages, notices and late updates", () => {
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "codex", text: "Working", spaceBefore: false, sourceId: "message-1" },
+      activity(2, "first", { completed: false }),
+      activity(3, "second", { completed: false }),
+      { id: 4, role: "codex", text: "Final", spaceBefore: false, sourceId: "message-2" },
+      { id: 5, role: "system", text: "Later notice", spaceBefore: false },
+      activity(6, "later"),
+    ];
+    const cache = new TranscriptProjectionCache();
+    const options = {};
+    const initial = cache.project(lines, options, 0).blocks;
+    expect(initial.map(block => block.key)).toEqual(["src:message-1", "group:src:tool-2", "src:message-2", "id:5", "group:src:tool-6"]);
+    lines[1] = { ...lines[1]!, activity: { ...lines[1]!.activity!, completed: true } };
+    const updated = cache.project(lines, options, 1).blocks;
+    expect(updated.map(block => block.key)).toEqual(["src:message-1", "group:src:tool-2", "src:message-2", "id:5", "group:src:tool-6"]);
+    expect(updated).toEqual(projectTranscript(lines));
+    const group = updated[1]!;
+    if (group.kind !== "activity-group") throw new Error("Expected activity group");
+    expect(group.visibleItems.map(item => item.line.text)).toEqual(["second", "first"]);
+    const expanded = projectTranscript(lines, { expandedGroupKeys: new Set([group.key]) })[1]!;
+    if (expanded.kind !== "activity-group") throw new Error("Expected activity group");
+    expect(expanded.visibleItems.map(item => item.line.text)).toEqual(["first", "second"]);
   });
 
   it("keeps an updated action at the same display target and never reverses source event order", () => {
