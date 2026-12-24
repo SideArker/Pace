@@ -570,7 +570,14 @@ it("prevents mutating an already-dispatched queued operation during delayed exec
   // Complete Turn 2 -> op1 is acknowledged & removed cleanly, op2 drains with its edited text, and user's draft stays preserved
   await vi.waitFor(() => expect(resolveTurn2).toBeTypeOf("function"));
   resolveTurn2();
-  await vi.waitFor(() => expect(env.jobs.current.size).toBe(0));
+  // The job is removed before the final lifecycle write and completion event.
+  await vi.waitFor(() => expect(env.completions).toHaveLength(3));
+  expect(env.jobs.current.size).toBe(0);
+  const saved = (await env.store.load(env.root, env.source.id))!;
+  expect(saved.dispatchedOperations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: op1.id, state: "completed", outcome: "succeeded" }),
+    expect.objectContaining({ id: op2.id, state: "completed", outcome: "succeeded" }),
+  ]));
   expect(env.queue.operations(env.source.id)).toEqual([]);
   expect(env.source.turns.slice(1).map(t => t.prompt)).toEqual([
     "Turn 1",
