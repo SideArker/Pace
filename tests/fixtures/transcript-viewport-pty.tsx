@@ -334,7 +334,7 @@ if (isFullApp) {
   };
   process.on("SIGTERM", emitAndExit);
   process.stdin.on("data", chunk => {
-    if (chunk.includes(3)) {
+    if (Buffer.from(chunk).includes(3)) {
       setTimeout(emitAndExit, 120);
     }
   });

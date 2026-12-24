@@ -46,7 +46,7 @@ if (!Number.isFinite(idleSeconds) || idleSeconds < 0 || idleSeconds > 60) throw 
 const home = await mkdtemp(join(tmpdir(), "pace-perf-tui-"));
 const fixture = resolve(process.cwd(), "tests/fixtures/transcript-viewport-pty.tsx");
 const python = String.raw`
-import fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+import fcntl, json, os, pty, re, secrets, select, signal, struct, subprocess, sys, termios, time
 
 node, fixture, home, rows, cols, records, block_rows, duration, sample_count, stream_ms, mode, shape, conversations, max_fps, idle_seconds, node_version, platform, arch, resize_enabled = sys.argv[1:]
 rows, cols, records, block_rows = map(int, (rows, cols, records, block_rows))
@@ -120,6 +120,7 @@ latency = {"initial": [], "resized": []}
 resized = False
 resize_rows, resize_cols = (max(12, rows - 6), max(60, cols - 12)) if resize_enabled == "true" else (rows, cols)
 for sample in range(sample_count):
+    if proc.poll() is not None: raise SystemExit("The PTY app exited before input sampling completed")
     if resize_enabled == "true" and not resized and sample >= sample_count // 2:
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", resize_rows, resize_cols, 0, 0))
         os.kill(proc.pid, signal.SIGWINCH)
@@ -130,7 +131,9 @@ for sample in range(sample_count):
     target = sample + 1
     began = time.monotonic()
     if is_full_app:
-        marker = f"Q{target:02d}"
+        # A fresh complete token cannot match a previous frame in the rolling PTY buffer.
+        marker = "Q" + secrets.token_hex(8) + "Z"
+        if marker in visible(): raise SystemExit("Input acknowledgement already present before typing")
         os.write(master, marker.encode("ascii"))
         target_text = marker
     else:
@@ -139,12 +142,12 @@ for sample in range(sample_count):
     deadline = began + 8
     while time.monotonic() < deadline and target_text not in visible():
         read_for(0.02)
-    if target_text not in visible():
+    if target_text not in visible() or proc.poll() is not None:
         proc.terminate(); proc.wait(timeout=3)
-        raise SystemExit("The PTY input acknowledgement was not rendered within 8 seconds")
+        raise SystemExit("The PTY app exited or input acknowledgement was not rendered within 8 seconds")
     latency["resized" if resized else "initial"].append((time.monotonic() - began) * 1000)
     if is_full_app:
-        os.write(master, b"\x7f" * len(target_text))
+        os.write(master, b"\x17")  # Ctrl+W removes the whole alphanumeric token.
         read_for(0.02)
     scheduled = started + duration * (sample + 1) / sample_count
     read_for(max(0, scheduled - time.monotonic()))
