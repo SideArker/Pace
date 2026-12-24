@@ -77,10 +77,27 @@ it("accept queues verify and execute with identity and recipient, then drains bo
 
 it("restart resumes persisted operations without reclassifying legacy command text", async () => {
   const env = await fixture(); env.session.kind = "normal";
-  env.session.queuedPrompts = [operation("/verify", env.session.id, "plan-task")]; await env.store.saveChanges(env.session);
+  const queued = operation("/verify", env.session.id, "plan-task");
+  env.session.queuedPrompts = [queued]; await env.store.saveChanges(env.session);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  env.hold(() => held);
   const domain = env.create(); await domain.resumeQueues();
-  await vi.waitFor(async () => expect((await env.store.load(env.root, env.session.id))?.queuedPrompts).toEqual([]));
-  expect(env.calls[0]?.[6]).toBe("main");
+  try {
+    await vi.waitFor(() => expect(env.calls).toHaveLength(1));
+    const running = (await new PaceStore(env.store.baseDir).load(env.root, env.session.id))!;
+    expect(running.queuedPrompts).toEqual([]);
+    expect(running.dispatchedOperations).toContainEqual(expect.objectContaining({ id: queued.id, operation: queued, state: "dispatched" }));
+    expect(env.calls[0]?.[6]).toBe("main");
+  } finally { env.hold(); release(); }
+  await vi.waitFor(async () => expect((await new PaceStore(env.store.baseDir).load(env.root, env.session.id))?.dispatchedOperations)
+    .toContainEqual(expect.objectContaining({ id: queued.id, operation: queued, state: "completed", outcome: "succeeded" })));
+  await domain.close();
+  await env.create().resumeQueues();
+  expect(env.calls).toHaveLength(1);
+  const resumed = (await new PaceStore(env.store.baseDir).load(env.root, env.session.id))!;
+  expect(resumed.queuedPrompts).toEqual([]);
+  expect(resumed.turns).toContainEqual(expect.objectContaining({ operation: queued }));
 });
 
 it("restart pauses uncertain attempts and retains queued operations", async () => {
