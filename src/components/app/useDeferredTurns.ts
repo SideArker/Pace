@@ -42,7 +42,9 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
               const claimed = claimNextQueuedOperation
                 ? await claimNextQueuedOperation(target.id, full, { targetId: latestHead.id })
                 : latestHead;
-              if (!claimed || !active) return;
+              // Once persisted, the claimant must hand the operation to the runner even
+              // if a dependency change has cleaned up this effect in the meantime.
+              if (!claimed) return;
               await runTurn(claimed.text, full, latestConfig.current ?? config, claimed.intent, undefined, false, claimed, !!claimNextQueuedOperation);
             })().catch(error => addFor(target.id, "error", `Could not resume queued operation: ${String(error)}`)).finally(() => checking.delete(target.id));
           }

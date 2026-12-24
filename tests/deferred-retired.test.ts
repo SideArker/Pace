@@ -21,3 +21,19 @@ it('blocks retired queue/deferred work before scheduler admission over repeated 
   expect(runTurn).not.toHaveBeenCalled(); expect(load).not.toHaveBeenCalled(); expect(addFor).not.toHaveBeenCalled();
   expect(queue.peekOperation(queued.id)).toEqual(item); expect(deferred.deferredTurn).toBeDefined();
 });
+
+it('hands a durable claim to the runner after the scheduling effect is cleaned up', async () => {
+  const session = newSession('/fixture', 'manual');
+  const item = operation('queued prompt', session.id);
+  const queue = new PromptQueue(); queue.restore(session.id, [item]);
+  vi.spyOn(store, 'load').mockResolvedValue(session);
+  let resolveClaim!: (value: typeof item) => void;
+  const claim = vi.fn(() => new Promise<typeof item>(resolve => { resolveClaim = resolve; }));
+  const runTurn = vi.fn(async () => true);
+  useDeferredTurns({ state: { config: DEFAULT_CONFIG, openSessions: [session], jobs: { current: new Map() }, latestConfig: { current: DEFAULT_CONFIG }, activeSessionId: { current: session.id }, sessionLines: { current: new Map() }, setSession: vi.fn(), vexState: 'connected' },
+    transcript: { addFor: vi.fn(), renderSessionTurns: vi.fn() }, queue: { promptQueue: { current: queue }, claimNextQueuedOperation: claim }, rememberSession: vi.fn(), runTurn } as never);
+  await vi.waitFor(() => expect(claim).toHaveBeenCalledOnce());
+  cleanup?.(); cleanup = undefined;
+  resolveClaim(item);
+  await vi.waitFor(() => expect(runTurn).toHaveBeenCalledWith(item.text, session, DEFAULT_CONFIG, item.intent, undefined, false, item, true));
+});
