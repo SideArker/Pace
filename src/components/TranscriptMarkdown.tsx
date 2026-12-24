@@ -21,13 +21,13 @@ function markdownRuns(source: string): MarkdownRun[] {
     const index = match.index ?? 0;
     if (index > offset) runs.push({ text: source.slice(offset, index) });
     const token = match[0];
-    if (token.startsWith("`")) runs.push({ text: token.slice(1, -1), code: true, color: "warning" });
+    if (token.startsWith("`")) runs.push({ text: token.slice(1, -1), code: true, color: "accent" });
     else if (token.startsWith("**") || token.startsWith("__")) runs.push({ text: token.slice(2, -2), bold: true });
     else if (token.startsWith("~~")) runs.push({ text: token.slice(2, -2), dimColor: true });
     else if (token.startsWith("*") || token.startsWith("_")) runs.push({ text: token.slice(1, -1), italic: true });
     else {
       const link = /^\[([^\]]+)\]\((.+)\)$/.exec(token)!;
-      runs.push({ text: link[1]!, color: "primary", underline: true, url: link[2] });
+      runs.push({ text: link[1]!, color: "accent", url: link[2] });
     }
     offset = index + token.length;
   }
@@ -82,7 +82,7 @@ function columnWidths(table: Table, available: number): number[] {
 
 function Runs({ runs, color, bold = false }: { runs: MarkdownRun[]; color?: string; bold?: boolean }) {
   const theme = useTheme();
-  return <Text color={color} bold={bold}>{runs.map((run, index) => <Text key={index} color={run.color ? theme[run.color] : color} bold={bold || run.bold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{run.code ? <Text backgroundColor={theme.codeBg}>{run.text}</Text> : run.url ? terminalLink(run.text, run.url) : run.text}</Text>)}</Text>;
+  return <Text color={color} bold={bold}>{runs.map((run, index) => <Text key={index} color={run.color ? theme[run.color] : color} bold={bold || run.bold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{run.url ? terminalLink(run.text, run.url) : run.text}</Text>)}</Text>;
 }
 type MarkdownRow = { runs: MarkdownRun[]; rule?: number };
 const layouts = new WeakMap<object, { source: string; width: number; rows: MarkdownRow[] }>();
@@ -169,6 +169,7 @@ export function markdownRows(source: string, width: number, owner?: object): rea
     const heading = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/.exec(line);
     if (heading) {
       const level = heading[1]!.length;
+      if (width >= 40 && i > 0 && lines[i - 1]?.trim()) push([{ text: ' ' }]);
       const color = level <= 3 ? 'secondary' : 'muted';
       inline(heading[2]!, 0, [{ text: level === 3 ? '▎ ' : level < 3 ? '◆ ' : '• ', color, bold: true }], { color, bold: true });
       continue;
