@@ -30,12 +30,6 @@ import { CommandMenu } from "../src/components/CommandMenu.js";
 import { TranscriptViewport } from "../src/ui/layouts/TranscriptViewport.js";
 import { projectTranscript } from "../src/ui/features/transcript-projection.js";
 
-vi.mock("../src/benchmark/preferences.js", () => ({
-  loadPreferences: async () => undefined,
-  savePreferences: async () => {},
-  baselineChoices: async () => [],
-}));
-
 class Terminal extends Writable {
   isTTY = true;
   columns = 120;
@@ -112,8 +106,8 @@ it("keeps Conversations visible by default with 1 conversation and preserves cha
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("◈ Commands"));
   const withMenu = stripVTControlCharacters(ui.stdout.writes.join(""));
   expect(withMenu).toContain("/agents");
-  expect(withMenu).toContain("1–8 of 34");
-  ui.stdin.write("\x1b[B".repeat(19));
+  expect(withMenu).toContain("1–8 of 32");
+  ui.stdin.write("\x1b[B".repeat(18));
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("▶ /models"));
   ui.stdin.write("\t"); // Tab completes the same selected match.
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("❯ /models"));
@@ -121,7 +115,7 @@ it("keeps Conversations visible by default with 1 conversation and preserves cha
   await ui.instance.waitUntilRenderFlush();
   ui.stdin.write("/");
   await ui.instance.waitUntilRenderFlush();
-  ui.stdin.write("\x1b[B".repeat(19));
+  ui.stdin.write("\x1b[B".repeat(18));
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("▶ /models"));
   ui.stdin.write("\r");
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("❯ /models"));

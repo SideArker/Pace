@@ -10,11 +10,11 @@ Pace is a terminal coding client that coordinates complete coding agents. The co
 - `PaceStore` saves configuration, conversation history, task state and artifacts locally, organized by project and conversation.
 - Vex recommends model/settings routes and workflows. The selected agent executes the task; Vex does not replace the harness with a raw model API call.
 
-`AgentRuntime` dispatches concrete routes to native ACP harnesses without cross-agent failover. Codex ACP (`@agentclientprotocol/codex-acp`) is the default; AGY ACP (`agy acp --stdio --process-per-session`) is also available. Pace has no direct App Server transport, including model discovery, quota, benchmark inference or smoke scripts. Native harness dependencies remain owned by their adapters.
+`AgentRuntime` dispatches concrete routes to native ACP harnesses without cross-agent failover. Codex ACP (`@agentclientprotocol/codex-acp`) is the default; AGY ACP (`agy acp --stdio --process-per-session`) is also available. Pace has no direct App Server transport. Native harness dependencies remain owned by their adapters.
 
 ```mermaid
 flowchart TD
-  UI["TUI / pace exec / remote host v2"] --> Core["Workflow orchestrator"]
+  UI["TUI / pace exec"] --> Core["Workflow orchestrator"]
   Core --> Store["Pace conversations, tasks and artifacts"]
   Core --> Vex["Vex: workflow and route selection"]
   Core --> Runner["AgentRuntime / AgentRunner"]
@@ -68,7 +68,7 @@ Pace depends on `@sidearker/vex-mcp` `^0.1.4`, which supports up to 64 routing c
 
 Pricing is an optional API list-price estimate for Codex models with a stated source and check date, separate from token usage, subscription billing and quota. Missing or unknown pricing does not block model discovery, manual selection or automatic routing, and Vex prompts (`routing-prompts.v2.json`) do not optimize dollar cost or load legacy v1 cost-minimizing overrides.
 
-The remote host speaks protocol `v2` (`pace-remote-v2`) and rejects `v1` clients with `426 Upgrade Required`. It projects agent/backend/settings routes, agent capabilities and native modes, and requires `attemptId`, `requestId` and native `optionId` outcomes when answering ACP permission prompts. Updating the separate `Pace-remote` client UI is outside this repository. The VS Code extension reads Markdown plans and artifacts and does not execute turns.
+The legacy Pace Remote host has been retired. The VS Code extension reads Markdown plans and artifacts and does not execute turns.
 
 See [task workflows](task-workflows.md), [rules and memory](rules.md) and [testing](testing.md) for user workflows and verification commands.
 

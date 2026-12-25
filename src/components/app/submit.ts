@@ -16,13 +16,12 @@ import type { useModelRouting } from "./useModelRouting.js";
 import type { createCommandCompletion } from "./command-completion.js";
 import type { useSessionActions } from "./useSessionActions.js";
 import type { createPlanningActions } from "./planning-actions.js";
-import type { createAuxiliaryActions } from "./auxiliary-actions.js";
 import type { createExecutionActions } from "./execution-actions.js";
 import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 
-export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders }: {
+export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders }: {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
@@ -30,7 +29,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   completion: ReturnType<typeof createCommandCompletion>;
   sessions: ReturnType<typeof useSessionActions>;
   planning: ReturnType<typeof createPlanningActions>;
-  auxiliary: ReturnType<typeof createAuxiliaryActions>;
   execution: ReturnType<typeof createExecutionActions>;
   openPlanReader: (path?: string) => void;
   exit: () => void;
@@ -41,7 +39,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   usageProviders?: AgentUsage[];
 }) {
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
-    setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen, setBenchmarkOpen,
+    setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen,
     setApprovalMenu, setApprovalMenuStep, setConfig, latestConfig, setConvoMenu, vexState,
     setQueueMenu, activeSessionId, notify, editingQueueItem, setEditingQueueItem } = state;
   const { add, addFor } = transcript;
@@ -51,7 +49,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   const { registeredCommands, nativeCommands = [], changeAutoLaunch } = completion;
   const { startNewConversation, cancelRetry } = sessions;
   const { continueVerifier, startOrTogglePlanning, handleExecutePlan, handleVerifyPlan } = planning;
-  const { handleRemote } = auxiliary;
   const { runTurn, shell, compact } = execution;
   const { setSkills } = state;
   const commitQueueEdit = (raw: string): boolean => {
@@ -122,16 +119,16 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       shell(shellCommand);
       return;
     }
-    if (!isDebugBuild && /^\/(?:feedback|benchmark)(?:\s|$)/.test(text)) {
+    if (/^\/benchmark(?:\s|$)/.test(text)) { setDraft(""); add("error", "Benchmark Center has been retired."); return; }
+    if (!isDebugBuild && /^\/feedback(?:\s|$)/.test(text)) {
       setDraft("");
       add("error", `${text.split(/\s/)[0]} is available only in a debug build of Pace.`);
       return;
     }
     if (/^\/memory(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/memory') add('error', 'Type /memory without arguments.'); else state.setMemoryOpen(true); return; }
     if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') add('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.'); else state.setRulesOpen(true); return; }
-    if (/^\/benchmark(?:\s|$)/.test(text)) { setDraft(""); if (text !== "/benchmark") add("error", "Type /benchmark without arguments."); else setBenchmarkOpen(true); return; }
     if (text === "/remote" || text.startsWith("/remote ")) {
-      await handleRemote(text);
+      setDraft(""); add("error", "Pace Remote is retired and unavailable in this build.");
       return;
     }
     const retired = retiredOperation(text);
@@ -148,7 +145,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setQueueVersion(value => value + 1); setDraft("");
       add("info", `Queued operation ${position}: ${text}`); return;
     }
-    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
+    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
       if (isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!) && !skillCommand(text, enabledSkills(skills, config))) {
         add("info", "This conversation is working. Use /new or the conversation picker to switch conversations.");
         return;

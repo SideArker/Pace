@@ -5,7 +5,6 @@ import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contra
 import type { McpSessionAttachment } from "../../core/mcp/types.js";
 import type { Config, OperationIntent, QueuedOperation, Session, UiMode } from "../../shared/types.js";
 import type { Skill } from "../../core/system/skills.js";
-import type { RemoteHost } from "../../remote/server.js";
 import type { RunningProcess } from "../../ui/features/live-tasks.js";
 import type { PendingApproval, PendingQuestion, TurnJob } from "../turn-runner.js";
 import type { Line } from "../Transcript.js";
@@ -57,8 +56,6 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [diffOpen, setDiffOpen] = useState(false);
   const [planReaderTarget, setPlanReaderTarget] = useState<{ path?: string; fallback?: string }>();
   const [themeOpen, setThemeOpen] = useState(false);
-  const [benchmarkOpen, setBenchmarkOpen] = useState(false);
-  const [remoteOpen, setRemoteOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -81,7 +78,6 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [question, setQuestion] = useState<PendingQuestion>();
   const [pendingRevision, setPendingRevision] = useState(0);
   const runTurnRef = useRef<((text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry?: boolean, operation?: QueuedOperation) => Promise<boolean>) | undefined>(undefined);
-  const remoteHost = useRef<RemoteHost | undefined>(undefined);
   const [approvalMenu, setApprovalMenu] = useState(false);
   const [approvalMenuStep, setApprovalMenuStep] = useState<ApprovalMenuStep>("scope");
   const [usageMenu, setUsageMenu] = useState(false);
@@ -157,14 +153,14 @@ export function useAppState(uiMode: UiMode = "inline") {
     setPickerIndex, pickerSelectedId, setPickerSelectedId, pickerSearch, setPickerSearch, lines, setLines,
     status, setStatus, runningIds, setRunningIds, draft, setDraft, history, setHistory,
     outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, mcpOpen,
-    setMcpOpen, agentsOpen, setAgentsOpen, benchmarkOpen, setBenchmarkOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
-    memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen, remoteOpen, setRemoteOpen,
+    setMcpOpen, agentsOpen, setAgentsOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
+    memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen,
     setTranscriptRevision, lineRevision, lineChangedFrom, showHeader, setShowHeader, selection, setSelection,
     shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
     liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpBySession, setSessionMcpBySession,
     approval, setApproval, approvalDetailsOffset, setApprovalDetailsOffset, question, setQuestion, pendingRevision,
-    setPendingRevision, runTurnRef, remoteHost, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu,
+    setPendingRevision, runTurnRef, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu,
     vexState, setVexState, resumeMenu, setResumeMenu, convoMenu,
     setConvoMenu, queueMenu, setQueueMenu, resumeChoices, setResumeChoices,
     resumeProcessIds, setResumeProcessIds, missingProjectPaths, setMissingProjectPaths, nextId,

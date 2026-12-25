@@ -292,7 +292,7 @@ it('enforces A06/A03 guard: zero native codex mcp / agy mcp or codex-cli invocat
     'src/components/McpManager.tsx',
     'src/components/app/info-commands.ts',
     'src/integrations/mcp-service.ts',
-    'src/benchmark/isolation.ts',
+    'scripts/smoke-isolation.ts',
   ]) {
     const source = await readFile(resolve(rel), 'utf8');
     expect(source, `${rel} must not spawn native codex mcp / agy mcp or codexCommand`).not.toMatch(/codexCommand|@openai\/codex|codex sandbox|Use agy mcp|runMcpCommand|executeMcpCommand|readMcpServers|listMcpServers/);

@@ -9,8 +9,7 @@
     "src/**/*.tsx",
     "tests/**/*.ts",
     "tests/**/*.tsx",
-    "scripts/**/*.ts",
-    "benchmark/**/*.ts"
+    "scripts/**/*.ts"
   ],
   "exclude": [
     "dist",

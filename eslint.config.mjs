@@ -79,7 +79,7 @@ export default [
     ],
   },
   {
-    files: ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}", "scripts/**/*.ts", "benchmark/**/*.ts", "extensions/vscode/src/**/*.ts"],
+    files: ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}", "scripts/**/*.ts", "extensions/vscode/src/**/*.ts"],
     languageOptions: {
       parser: tseslint.parser,
       parserOptions: {

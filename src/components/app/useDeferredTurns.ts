@@ -39,13 +39,14 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
               // Revalidate the live queue head after async load and atomically claim it before dispatch.
               const latestHead = promptQueue.current.operations(target.id).find(op => !nonExecutableQueuedOperationReason(op, full));
               if (!latestHead) return;
-              const claimed = claimNextQueuedOperation
-                ? await claimNextQueuedOperation(target.id, full, { targetId: latestHead.id })
-                : latestHead;
-              // Once persisted, the claimant must hand the operation to the runner even
-              // if a dependency change has cleaned up this effect in the meantime.
-              if (!claimed) return;
-              await runTurn(claimed.text, full, latestConfig.current ?? config, claimed.intent, undefined, false, claimed, !!claimNextQueuedOperation);
+              if (claimNextQueuedOperation) {
+                await claimNextQueuedOperation(target.id, full, { targetId: latestHead.id }, async (claimed, saved) => {
+                  // A durable claim owns dispatch even if this effect is cleaned up.
+                  return runTurn(claimed.text, saved, latestConfig.current ?? config, claimed.intent, undefined, false, claimed, true);
+                });
+              } else {
+                await runTurn(latestHead.text, full, latestConfig.current ?? config, latestHead.intent, undefined, false, latestHead);
+              }
             })().catch(error => addFor(target.id, "error", `Could not resume queued operation: ${String(error)}`)).finally(() => checking.delete(target.id));
           }
         }

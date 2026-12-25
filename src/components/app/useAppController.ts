@@ -32,10 +32,8 @@ import { useSessionActions } from "./useSessionActions.js";
 import { createPlanningActions } from "./planning-actions.js";
 import { useAppKeyboard } from "./useAppKeyboard.js";
 import { createExecutionActions } from "./execution-actions.js";
-import { createAuxiliaryActions } from "./auxiliary-actions.js";
 import { approvalMenuItems as buildApprovalMenuItems } from "../approval-menu.js";
 import { confirmedAcpModeId, resolvePermissionStatus } from "../../integrations/acp-permissions.js";
-import { useRemoteHost } from './useRemoteHost.js';
 import { createSubmit } from "./submit.js";
 import { useDeferredTurns } from "./useDeferredTurns.js";
 import { store, project } from "./runtime.js";
@@ -157,8 +155,8 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     [state.session, sessionProcesses, state.lines, activeConnection?.state, state.busy],
   );
   const modalOrOverlayOpen = state.helpOpen || state.inlineDetailsOpen || state.diffOpen || state.mcpOpen || state.agentsOpen ||
-    !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen ||
-    state.remoteOpen || state.themeOpen;
+    !!state.planReaderTarget || state.memoryOpen || state.rulesOpen ||
+    state.themeOpen;
   const statusLayoutRef = useRef<{ hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem }>({
     hasLiveStatus: false,
     expandedVisible: false,
@@ -286,7 +284,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     : 0;
   const extraBannerRows = nonApprovalBannerRows + approvalRows;
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
-  const fullScreen = tooSmall || state.helpOpen || state.inlineDetailsOpen || state.themeOpen || state.remoteOpen || state.benchmarkOpen ||
+  const fullScreen = tooSmall || state.helpOpen || state.inlineDetailsOpen || state.themeOpen ||
     !!(state.session && (state.diffOpen || state.planReaderTarget || state.mcpOpen || state.agentsOpen || state.memoryOpen || state.rulesOpen));
   const layoutShowChat = isFullscreen ? showChat : (showChat && state.lines.length > 0);
   const layoutDockMode = isFullscreen ? dockMode : (dockMode === "right" ? "bottom" : dockMode);
@@ -420,13 +418,8 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     refreshUsage: usage.refreshUsage,
     getUsage,
   });
-  const remote = useRemoteHost({ state, promptQueue: queue.promptQueue,
-    rememberSession: conversations.rememberSession, add: transcript.add });
-  const auxiliary = createAuxiliaryActions({
-    handleRemote: remote.handleRemote,
-  });
   const { submit, submitReviewComment } = createSubmit({
-    state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear: modeClear, saveTheme, saveUsageDisplay,
+    state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear: modeClear, saveTheme, saveUsageDisplay,
     refreshUsage: usage.refreshUsage,
     usageProviders: usage.usageProviders,
   });
@@ -449,7 +442,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     : resolveConversationSelectionIndex(conversations.pickerChoices, state.pickerSelectedId, state.pickerIndex);
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
-    ...remote, pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
+    pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
     openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,

@@ -31,7 +31,6 @@ import * as globalMemory from '../src/core/memory/global.js';
 import { memorySetupService } from '../src/core/memory/setup.js';
 import { rulesService } from '../src/core/rules.js';
 
-vi.mock("../src/benchmark/preferences.js",()=>({loadPreferences:async()=>undefined,savePreferences:async()=>{},baselineChoices:async()=>[]}));
 
 class Terminal extends Writable {
   isTTY = true;
@@ -519,24 +518,15 @@ for (const command of ["/new", "/plan", "/execute"]) {
   });
 }
 
-it("opens Benchmark Center through the composed debug command without starting a turn", async () => {
+it.each([
+  ["/benchmark", "Benchmark Center has been retired"],
+  ["/remote", "Pace Remote is retired and unavailable in this build"],
+])("reports retired command %s without starting a turn", async (command, message) => {
   const ui = await mount();
   const turn = vi.spyOn(Orchestrator.prototype, "turn");
-  await ui.submit("/benchmark");
-  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Benchmark Center"));
+  await ui.submit(command);
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain(message));
   expect(turn).not.toHaveBeenCalled();
-  ui.stdin.write("\x1b");
-  await ui.instance.waitUntilRenderFlush();
-});
-it('opens benchmark results during a main job and blocks Start without cancelling the job',async()=>{
- const ui=await mount();let complete:(value:any)=>void=()=>{};let mainSignal:AbortSignal|undefined;
- const turn=vi.spyOn(Orchestrator.prototype,'turn').mockImplementation(async(_prompt,session,_config,_progress,signal)=>{mainSignal=signal;return await new Promise(resolve=>{complete=()=>resolve({session,result:'Finished mock main job',route:session.route,note:'Mock route',durationMs:1,stages:[],routing:[],artifacts:[]});});});
- await ui.submit('Keep this mocked job active');await vi.waitFor(()=>expect(turn).toHaveBeenCalledOnce());
- await ui.submit('/benchmark');await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain('Benchmark Center'));
- for(const ready of ['❯ Scout → same / fresh completion thread','❯ quick','❯ Start']){ui.stdin.write('\r');await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain(ready));await ui.instance.waitUntilRenderFlush();}
- ui.stdin.write('\r');await ui.instance.waitUntilRenderFlush();
- await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain('Wait for main jobs'));
- expect(turn).toHaveBeenCalledOnce();expect(mainSignal?.aborted).toBe(false);complete(undefined);
 });
 
 it('shows the execution plan preview and toggles the full handoff with Ctrl+O', async () => {
@@ -1234,6 +1224,11 @@ it.each([false, true])('restores every saved entry when switching to and from a 
   if (background) saved.queuedPrompts = [operation('Background work', saved.id)];
   vi.spyOn(PaceStore.prototype, 'load').mockImplementation(async (_project, id) => id === saved.id ? saved : undefined);
   vi.spyOn(PaceStore.prototype, 'update').mockImplementation(async (_identity, mutate) => { await mutate(saved); return saved; });
+  vi.spyOn(PaceStore.prototype, 'withQueuedOperation').mockImplementation(async (_identity, item, work) => {
+    saved.queuedPrompts = (saved.queuedPrompts ?? []).filter(entry => typeof entry === 'string' || entry.id !== item.id);
+    saved.dispatchedOperations = [...(saved.dispatchedOperations ?? []), { id: item.id, operation: item, state: 'dispatched', claimedAt: new Date().toISOString() }];
+    return work(saved, item);
+  });
   vi.spyOn(PaceStore.prototype, 'activate').mockResolvedValue();
   let finish!: () => void;
   const turn = vi.spyOn(Orchestrator.prototype, 'turn').mockImplementation(async (_prompt, session, _config, output) => {

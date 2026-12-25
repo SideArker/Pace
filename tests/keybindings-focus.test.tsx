@@ -30,11 +30,6 @@ import {
   useScopedInput,
 } from "../src/ui/input/index.js";
 
-vi.mock("../src/benchmark/preferences.js", () => ({
-  loadPreferences: async () => undefined,
-  savePreferences: async () => {},
-  baselineChoices: async () => [],
-}));
 
 class Terminal extends Writable {
   isTTY = true;

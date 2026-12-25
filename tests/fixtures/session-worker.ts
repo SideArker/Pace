@@ -5,7 +5,19 @@ const store = new PaceStore(root);
 const identity = { projectPath: project, id };
 const wait = (command: string) => new Promise<void>(resolve => { const listen = (value: unknown) => { if (value === command) { process.off('message', listen); resolve(); } }; process.on('message', listen); });
 try {
-  if (action === 'queue-add') {
+  if (action === 'queue-claim') {
+    const saved = (await store.load(project, id))!;
+    const item = saved.queuedPrompts?.find(value => typeof value !== 'string');
+    if (!item || typeof item === 'string') throw new Error('Missing queued operation');
+    process.send!('ready'); await wait('go');
+    await store.withQueuedOperation(identity, item, async current => {
+      process.send!('claimed'); await wait('release');
+      await store.update(current, latest => {
+        const record = latest.dispatchedOperations!.find(entry => entry.id === item.id)!;
+        record.state = 'completed'; record.outcome = 'succeeded';
+      }, false);
+    });
+  } else if (action === 'queue-add') {
     const { operation } = await import('../../src/core/operations.js');
     process.send!('ready'); await wait('go');
     await store.update(identity, latest => { latest.queuedPrompts = [...latest.queuedPrompts ?? [], operation('child', id)]; });

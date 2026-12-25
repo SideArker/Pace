@@ -17,7 +17,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { DEFAULT_CONFIG, isRecord, parseConfig } from "../shared/config.js";
-import type { Config, Notice, Session } from "../shared/types.js";
+import type { Config, Notice, QueuedOperation, Session } from "../shared/types.js";
 import { normalizeProject, projectKey } from "./session-model.js";
 import { conversationMetadata, parseSession, parseSessionSummary } from "./session-record.js";
 import { legacySessionSummaries, parseLegacySession, remapLegacySession, relocateLegacyArtifacts } from "./legacy-conversations.js";
@@ -47,7 +47,7 @@ const snapshotBaseline = Symbol("PaceStore session baseline");
 type SnapshotSession = Session & { [snapshotBaseline]?: Session };
 const revisionBaselines = new Map<string, WeakRef<Session>>();
 const recentRevisionBaselines = new Map<string, Session>();
-const executionScope = new AsyncLocalStorage<string>();
+const executionScope = new AsyncLocalStorage<{ key: string; active: boolean; kind: "execution" | "idle" }>();
 const activeAttempts = new Set<string>();
 const releasedAttempts = new Set<string>();
 const MAX_TRACKED_REVISIONS = 2000;
@@ -66,6 +66,25 @@ function attachBaseline(session: Session, baseline: Session): void {
 
 function attemptKey(session: SessionIdentity, attemptId: string): string {
   return `${resolve(session.projectPath)}:${session.id}:${attemptId}`;
+}
+function validateDispatchedLifecycle(previous: Session | undefined, next: Session): void {
+  const saved = new Map((previous?.dispatchedOperations ?? []).map(record => [record.id, record]));
+  const current = new Map((next.dispatchedOperations ?? []).map(record => [record.id, record]));
+  const allowed: Record<string, readonly string[]> = {
+    waiting: ["waiting", "dispatched"],
+    dispatched: ["dispatched", "delivered", "completed", "interrupted"],
+    delivered: ["delivered", "completed", "interrupted"],
+    completed: ["completed"],
+    interrupted: ["interrupted"],
+  };
+  for (const [id, prior] of saved) {
+    const record = current.get(id);
+    if (!record) throw new Error(`Dispatched operation ${id} cannot be removed from durable history`);
+    if (!allowed[prior.state]?.includes(record.state))
+      throw new Error(`Invalid queued operation lifecycle transition: ${prior.state} -> ${record.state}`);
+    if (!isDeepStrictEqual(prior.operation, record.operation))
+      throw new Error(`Dispatched operation ${id} identity cannot change`);
+  }
 }
 export function registerActiveAttempt(session: SessionIdentity, attemptId: string): () => void {
   const key = attemptKey(session, attemptId);
@@ -468,23 +487,59 @@ export class PaceStore {
     });
   }
   async withExecution<T>(session: Session, work: () => Promise<T>): Promise<T> {
+    const current = executionScope.getStore();
+    if (current?.active && current.kind === "execution" && current.key === this.key(session)) return work();
     const lease = await this.claim(session);
+    const scope = { key: this.key(session), active: true, kind: "execution" as const };
     try {
-      return await executionScope.run(this.key(session), async () => {
+      return await executionScope.run(scope, async () => {
         await this.saveChanges(session, false);
         return work();
       });
-    } finally { await lease.release(); }
+    } finally { scope.active = false; await lease.release(); }
+  }
+  /** Claim the exact durable queue revision and keep execution ownership through dispatch. */
+  async withQueuedOperation<T>(
+    identity: SessionIdentity,
+    expected: QueuedOperation,
+    work: (session: Session, operation: QueuedOperation) => Promise<T>,
+    validate: (session: Session, operation: QueuedOperation) => boolean = () => true,
+  ): Promise<T | undefined> {
+    const lease = await this.claim(identity);
+    const scope = { key: this.key(identity), active: true, kind: "execution" as const };
+    try {
+      const durableExpected = JSON.parse(JSON.stringify(expected)) as typeof expected;
+      return await executionScope.run(scope, async () => {
+        const saved = await this.serial(identity, async () => {
+          const latest = await this.readSaved(identity);
+          if (!latest || latest.id !== durableExpected.sessionId || durableExpected.sessionId !== identity.id) return undefined;
+          const index = (latest.queuedPrompts ?? []).findIndex(item => typeof item !== "string" && item.id === durableExpected.id);
+          const current = index < 0 ? undefined : latest.queuedPrompts![index];
+          if (!current || typeof current === "string" || !isDeepStrictEqual(current, durableExpected) || !validate(latest, current)) return undefined;
+          const previous = latest.dispatchedOperations?.find(record => record.id === durableExpected.id);
+          if (previous && previous.state !== "waiting") return undefined;
+          latest.queuedPrompts!.splice(index, 1);
+          const record = { id: current.id, operation: { ...current }, state: "dispatched" as const, claimedAt: new Date().toISOString() };
+          latest.dispatchedOperations = [...(latest.dispatchedOperations ?? []).filter(entry => entry.id !== current.id), record];
+          return this.write(latest, latest.revision ?? 0, false);
+        });
+        if (!saved) return undefined;
+        const claimed = saved.dispatchedOperations?.find(record => record.id === durableExpected.id)?.operation;
+        if (!claimed) throw new Error("Queued operation claim was not persisted");
+        return work(saved, claimed);
+      });
+    } finally { scope.active = false; await lease.release(); }
   }
   /** Hold admission throughout file restoration as well as the final state write. */
   async withIdleSession<T>(identity: SessionIdentity, work: (latest: Session) => Promise<T>): Promise<T> {
     const lease = await this.claim(identity, true);
+    const scope = { key: this.key(identity), active: true, kind: "idle" as const };
     try {
       const latest = await this.readSaved(identity) ?? ("turns" in identity && !(identity as Session).revision ? structuredClone(identity as Session) : undefined);
       if (!latest) throw new Error("Pace session not found");
       this.track(latest);
-      return await executionScope.run(this.key(identity), () => work(latest));
-    } finally { await lease.release(); }
+      return await executionScope.run(scope, () => work(latest));
+    } finally { scope.active = false; await lease.release(); }
   }
   async ownAttempt(identity: SessionIdentity, id: string): Promise<ProcessLock> {
     return this.serial(identity, async () => {
@@ -550,7 +605,9 @@ export class PaceStore {
   }
   private async write(session: Session, revision: number, activate: Activation): Promise<Session> {
     if (session.metadataOnly) throw new Error("Load the full conversation before saving picker metadata");
-    if (executionScope.getStore() !== this.key(session)) {
+    validateDispatchedLifecycle(await this.readSaved(session), session);
+    const scope = executionScope.getStore();
+    if (!scope?.active || scope.key !== this.key(session)) {
       const latest = await this.readSaved(session);
       if (latest && (latest.threadId !== session.threadId || latest.turns.some(turn => !session.turns.some(item => item.at === turn.at)))) {
         const owner = await readOwner(`${this.key(session)}.execution`);

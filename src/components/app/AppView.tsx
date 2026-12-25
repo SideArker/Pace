@@ -22,10 +22,8 @@ import { FileDiffPanel } from "../FileDiffPanel.js";
 import { PlanReaderPanel } from "../PlanReaderPanel.js";
 import { openLink } from "../../core/system/links.js";
 import { HeaderLogo, HeaderStatus } from "../Header.js";
-import { BenchmarkManager } from "../BenchmarkManager.js";
 import { McpManager } from "../McpManager.js";
 import { AgentManager } from "../AgentManager.js";
-import { RemoteManager } from '../RemoteManager.js';
 import { MemoryManager } from '../MemoryManager.js';
 import { RulesManager } from '../RulesManager.js';
 import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu, UsageMenu } from "../Menus.js";
@@ -109,11 +107,11 @@ export function AppView({ model }: { model: AppController }) {
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
   const overlayOpen = (model.helpOpen || model.inlineDetailsOpen) && !tooSmall;
-  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen || agentsOpen ||
+  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || agentsOpen ||
     !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
   const inlineMenuOpen = !fullScreen && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground);
   const inlineReviewOpen = !fullScreen && (foreground === "approval" || foreground === "question");
-  const helpInitialScope = (model.themeOpen || model.remoteOpen || model.benchmarkOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
+  const helpInitialScope = (model.themeOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
     ? "manager"
     : pickerFocused
       ? "dock"
@@ -148,16 +146,6 @@ export function AppView({ model }: { model: AppController }) {
       model.setThemeOpen(false); onClear(); setTranscriptRevision(value => value + 1);
       model.notify("success", `Color scheme: ${scheme}.`, session?.id);
     }} />;
-
-  if (model.remoteOpen) return <RemoteManager width={terminalColumns} height={Math.max(1, terminalRows - 1)}
-    status={model.remoteStatus} logs={model.remoteLogs} pairing={model.remotePairing} conflict={model.remoteConflict} error={model.remoteError}
-    onStart={model.startRemote} onStop={model.stopRemote} onPair={model.renewRemotePairing}
-    onClose={() => { model.setRemoteOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
-
-  if (model.benchmarkOpen) return <BenchmarkManager width={terminalColumns} height={Math.max(1, terminalRows - 1)}
-    canStart={() => model.jobs.current.size || model.titleAborts.current.size || model.shells.current.size || model.remoteHost.current || model.remoteStatus === 'Starting…' || [...model.sessionRecords.current.values()].some(record => record.deferredTurn || record.queuedPrompts?.length || model.promptQueue.current.operations(record.id).length)
-      ? "Wait for main jobs, title jobs, shells, remote host and queued/deferred work to finish before Start. Results remain available." : undefined}
-    onClose={() => { model.setBenchmarkOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
   if (agentsOpen) return <AgentManager
     agents={model.agentSetups}

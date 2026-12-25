@@ -44,7 +44,6 @@ Usage is correlated by Codex thread and turn IDs, including notifications receiv
 
 This change adds no automatic context strategy controller, fresh replay, or new compaction policy. Changing model or effort continues the existing thread. Existing checkpoint triggers remain 16 turns or 75% measured context; authorship remains the main session route. Auxiliary roles cannot replace that route or trigger its checkpoint.
 
-The fresh-completion benchmark does not validate checkpoint thresholds, authorship, Vex profiles or routing quality. Production context policy remains unchanged; stable leadership alone does not establish quality or savings.
 
 Deferred questions: behavior near the context limit with rich tool history, costs beyond two subsequent turns, complete native compaction cost, and fidelity across checkpoint authors. Any new automatic migration or authorship policy needs separate evidence and user decision. Those studies are outside this routing change.
 

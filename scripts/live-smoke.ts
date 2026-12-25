@@ -7,7 +7,7 @@ import { PaceStore, newSession } from '../src/core/sessions.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { AcpRunner } from '../src/integrations/acp-runner.js';
 import { VexRouter } from '../src/core/vex/client.js';
-import { isolatedAcp } from '../src/benchmark/isolation.js';
+import { isolatedAcp } from './smoke-isolation.js';
 import { DEFAULT_CONFIG, parseConfig } from '../src/shared/config.js';
 import type { Progress } from "../src/core/agent.js";
 

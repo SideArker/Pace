@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { PaceStore, newSession, SessionConflictError } from "../src/core/sessions.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
 import { reapplyChanges } from "../src/core/sessions-revisions.js";
@@ -142,6 +142,93 @@ describe("durable queued prompt lifecycle", () => {
     expect(record?.state).toBe("interrupted");
     expect(record?.outcome).toBe("uncertain");
     expect(record?.completedAt).toBeTruthy();
+  });
+
+  test("atomic production claim rejects a deleted or revised candidate from a stale queue snapshot", async () => {
+    const root = tempDir(), project = join(root, "repo"), store = new PaceStore(root);
+    const session = newSession(project, "manual"), item = operation("original", session.id);
+    session.queuedPrompts = [item]; await store.saveChanges(session);
+    const selected = structuredClone(item);
+    await store.update(session, latest => { latest.queuedPrompts = [{ ...item, text: "edited before claim" }]; });
+    expect(await store.withQueuedOperation(session, selected, async () => "launched")).toBeUndefined();
+    let saved = (await store.load(project, session.id))!;
+    expect(saved.queuedPrompts).toEqual([{ ...item, text: "edited before claim" }]);
+    expect(saved.dispatchedOperations ?? []).toEqual([]);
+    await store.update(saved, latest => { latest.queuedPrompts = []; });
+    expect(await store.withQueuedOperation(session, { ...item, text: "edited before claim" }, async () => "launched")).toBeUndefined();
+    saved = (await store.load(project, session.id))!;
+    expect(saved.queuedPrompts).toEqual([]); expect(saved.dispatchedOperations ?? []).toEqual([]);
+  });
+
+  test("claim validates admission against a concurrent durable update", async () => {
+    const root = tempDir(), project = join(root, "repo"), writer = new PaceStore(root), claimant = new PaceStore(root);
+    const session = newSession(project, "manual"), item = operation("wait", session.id);
+    session.queuedPrompts = [item]; await writer.saveChanges(session);
+    let entered!: () => void, release!: () => void;
+    const insideWrite = new Promise<void>(resolve => { entered = resolve; });
+    const holdWrite = new Promise<void>(resolve => { release = resolve; });
+    const update = writer.update(session, async latest => {
+      entered(); await holdWrite;
+      latest.deferredTurn = { prompt: item.text, retryAt: new Date(Date.now() + 60_000).toISOString(), attempt: 1 };
+    }, false);
+    await insideWrite;
+    let launched = false;
+    const claim = claimant.withQueuedOperation(session, item, async () => { launched = true; }, latest => !latest.deferredTurn);
+    release(); await update;
+    expect(await claim).toBeUndefined();
+    expect(launched).toBe(false);
+    const saved = await claimant.load(project, session.id);
+    expect(saved?.queuedPrompts).toEqual([item]);
+    expect(saved?.dispatchedOperations ?? []).toEqual([]);
+  });
+
+  test("independent stores cannot claim the same durable operation while dispatch is owned", async () => {
+    const root = tempDir(), project = join(root, "repo"), storeA = new PaceStore(root), storeB = new PaceStore(root);
+    const session = newSession(project, "manual"), item = operation("run once", session.id);
+    session.queuedPrompts = [item]; await storeA.saveChanges(session);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let launched = 0;
+    const first = storeA.withQueuedOperation(session, item, async saved => {
+      launched++; await held;
+      await storeA.update(saved, latest => {
+        const record = latest.dispatchedOperations!.find(entry => entry.id === item.id)!;
+        record.state = "completed"; record.outcome = "succeeded";
+      }, false);
+      return true;
+    });
+    await vi.waitFor(async () => expect((await storeB.load(project, session.id))?.dispatchedOperations).toContainEqual(expect.objectContaining({ id: item.id, state: "dispatched" })));
+    await expect(storeB.withQueuedOperation(session, item, async () => { launched++; return true; })).rejects.toThrow("owned");
+    expect(launched).toBe(1);
+    release(); await expect(first).resolves.toBe(true);
+    expect((await storeB.load(project, session.id))?.dispatchedOperations).toContainEqual(expect.objectContaining({ id: item.id, state: "completed", outcome: "succeeded" }));
+  });
+
+  test("a failed claim persistence leaves the durable prompt waiting and retryable", async () => {
+    const root = tempDir(), project = join(root, "repo"), store = new PaceStore(root);
+    const session = newSession(project, "manual"), item = operation("run once", session.id);
+    session.queuedPrompts = [item]; await store.saveChanges(session);
+    const write = vi.spyOn(store as unknown as { write: () => Promise<never> }, "write").mockRejectedValueOnce(new Error("disk write failed"));
+    await expect(store.withQueuedOperation(session, item, async () => "must not run")).rejects.toThrow("disk write failed");
+    write.mockRestore();
+    const saved = (await store.load(project, session.id))!;
+    expect(saved.queuedPrompts).toEqual([JSON.parse(JSON.stringify(item))]);
+    expect(saved.dispatchedOperations ?? []).toEqual([]);
+    await expect(store.withQueuedOperation(session, item, async () => "retry ran")).resolves.toBe("retry ran");
+  });
+
+  test("durable operation lifecycle rejects backward and identity-changing transitions", async () => {
+    const root = tempDir(), project = join(root, "repo"), store = new PaceStore(root);
+    const session = newSession(project, "manual"), item = operation("run once", session.id);
+    session.queuedPrompts = [item]; await store.saveChanges(session);
+    const claimResult = await store.withQueuedOperation(session, item, async saved => store.update(saved, latest => {
+      latest.dispatchedOperations![0]!.state = "completed";
+      latest.dispatchedOperations![0]!.outcome = "succeeded";
+    }, false));
+    expect(claimResult?.dispatchedOperations?.[0]?.state).toBe("completed");
+    expect((await store.load(project, session.id))?.dispatchedOperations?.[0]?.state).toBe("completed");
+    await expect(store.update(claimResult!, latest => { latest.dispatchedOperations!.find(record => record.id === item.id)!.state = "delivered"; }, false)).rejects.toThrow("Invalid queued operation lifecycle transition");
+    await expect(store.update(claimResult!, latest => { latest.dispatchedOperations!.find(record => record.id === item.id)!.operation.text = "mutated"; }, false)).rejects.toThrow("identity cannot change");
   });
 
   test("allows deleting retired and settled unknown steering items while blocking active work and non-executable auto-dispatch", () => {

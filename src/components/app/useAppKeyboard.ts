@@ -119,8 +119,8 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   };
   const cycleFocus = () => {
     if (
-      state.helpOpen || inlineDetailsOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget || state.benchmarkOpen ||
-      state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen
+      state.helpOpen || inlineDetailsOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget ||
+      state.memoryOpen || state.rulesOpen || state.themeOpen
     ) return false;
     if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
     if (!liveStatusExpanded && !transcriptFocused && !pickerFocused && statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand) {
@@ -265,7 +265,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       });
     },
     onOpenInlineDetails: () => {
-      if (state.helpOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen) return;
+      if (state.helpOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen) return;
       setInlineDetailsOpen(prev => !prev);
     },
     liveStatusExpanded,
@@ -328,7 +328,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     },
     onCycleFocus: cycleFocus,
     inlineMode: uiMode === "inline",
-    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen || state.remoteOpen || state.themeOpen,
+    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
     if (!queueOps.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;

@@ -110,8 +110,8 @@ export function createExecutionActions({ state, transcript, queue, interactions,
         if (activeSessionId.current !== sessionId) unreadCompletions.current.add(sessionId);
         setRunningIds([...jobs.current.keys()]);
         if (completed) {
-          void claimNextQueuedOperation(sessionId, target).then(next => {
-            if (next) void runTurn(next.text, target, config, next.intent, undefined, false, next, true);
+          void claimNextQueuedOperation(sessionId, target, undefined, async (next, saved) => {
+            return runTurn(next.text, saved, config, next.intent, undefined, false, next, true);
           }).catch(error => addFor(sessionId, "error", `Could not dispatch next queued operation: ${String(error)}`));
         }
       }

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { isDebugBuild } from "../core/build-mode.js";
 import { render } from "ink";
 import { PACE_VERSION as version } from "../shared/version.js";
 import { access } from "node:fs/promises";
@@ -12,11 +11,6 @@ import { execTurn } from "../core/exec.js";
 import { getGitBranch } from "../core/system/git.js";
 import { interactiveInkOptions, parseLaunchFlags, resolveLaunchMode } from "./terminal-options.js";
 import { hasConfiguredKey, promptForKey } from "../core/system/keys.js";
-import { RemoteDomain } from "../remote/domain.js";
-import { startRemoteHost } from "../remote/server.js";
-import { lanAddresses, remoteLock } from "../remote/security.js";
-import qrcode from "qrcode-terminal";
-import { pairingLink } from "../remote/pairing-link.js";
 
 export function runTerminalClear(): void {
   try {
@@ -41,7 +35,7 @@ if (parsedFlags.conflict) {
 } else if (args.includes("--version")) console.log(`pace ${version}`);
 else if (args.includes("--help"))
   console.log(
-    `Pace ${version} · terminal coding client for ACP agents\n\nUsage: pace [--alt-screen|--no-alt-screen] [${isDebugBuild ? "benchmark|" : ""}doctor|setup|sessions|agents [arguments...]|mcp [arguments...]|remote start|remote status|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; ${isDebugBuild ? "/benchmark " : ""} /help /theme [scheme] /ui [fullscreen|inline] /execute [id|file] /models /mcp /memory /version /auto /manual /workflow /approval /remote /tasks /task /new /convo /compact /context /cancelretry /links [number] /debug [turn] /artifacts [open <id>|folder] /skills /<skill> /stats /clear /exit\nAgents: pace agents list|plan|install|update|repair|remove|verify manages optional Pace-owned ACP adapters and inspects external installs\nMCP: /mcp opens the interactive manager; pace mcp list|get|add|edit|enable|disable|remove|test|login|logout|migrate-codex manages Pace-owned MCP servers across compatible ACP agents; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
+    `Pace ${version} · terminal coding client for ACP agents\n\nUsage: pace [--alt-screen|--no-alt-screen] [doctor|setup|sessions|agents [arguments...]|mcp [arguments...]|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; /help /theme [scheme] /ui [fullscreen|inline] /execute [id|file] /models /mcp /memory /version /auto /manual /workflow /approval /tasks /task /new /convo /compact /context /cancelretry /links [number] /debug [turn] /artifacts [open <id>|folder] /skills /<skill> /stats /clear /exit\nAgents: pace agents list|plan|install|update|repair|remove|verify manages optional Pace-owned ACP adapters and inspects external installs\nMCP: /mcp opens the interactive manager; pace mcp list|get|add|edit|enable|disable|remove|test|login|logout|migrate-codex manages Pace-owned MCP servers across compatible ACP agents; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
   );
 else if (args[0] === "set-key") {
   await promptForKey();
@@ -134,29 +128,8 @@ else if (args[0] === "doctor") {
     }
   }
 } else if (args[0] === "remote") {
-  const store = new PaceStore(undefined, message => console.error(message));
-  const action = args[1] ?? "start";
-  if (action === "status") {
-    try { const release = await remoteLock(store.baseDir); await release(); console.log("Remote host stopped."); }
-    catch (error) { console.log(String(error).includes("already owns") ? "Remote host lock exists; verify PID and inspect listener before use." : `Remote host unavailable: ${String(error)}`); }
-  } else if (action !== "start" || args.length > 2) {
-    console.error("Usage: pace remote [start|status]"); process.exitCode = 2;
-  } else {
-    const addresses = lanAddresses();
-    if (!addresses.length) { console.error("No private IPv4 LAN interface found."); process.exitCode = 1; }
-    else {
-      const roots = [process.cwd(), ...(await store.listProjects({ summariesOnly: true })).filter(item => item.exists).map(item => item.projectPath)];
-      const runner = new (await import("../integrations/agent-runtime.js")).AgentRuntime();
-      const orchestrator = new (await import("../core/orchestrator.js")).Orchestrator(store, runner, new VexRouter());
-      const domain = new RemoteDomain(store, orchestrator, [...new Set(roots)]);
-      const host = await startRemoteHost({ baseDir: store.baseDir, address: addresses[0]!, domain });
-      console.log(`Remote host listening on ${host.address}. Scan one-time pairing code within 2 minutes:`);
-      qrcode.generate(pairingLink(host.pairing), { small: true });
-      const shutdown = () => { void host.close().then(() => process.exit(0), error => { console.error(`Remote shutdown failed: ${String(error)}`); process.exit(1); }); };
-      process.once("SIGINT", shutdown); process.once("SIGTERM", shutdown);
-      await new Promise<void>(resolve => { process.once("beforeExit", resolve); });
-    }
-  }
+  console.error("Pace Remote is retired and unavailable in this build.");
+  process.exitCode = 2;
 } else if (args[0] === "exec") {
   const { AgentRuntime } = await import("../integrations/agent-runtime.js");
   process.exitCode = await execTurn(args.slice(1).join(" "), process.cwd(), new AgentRuntime());

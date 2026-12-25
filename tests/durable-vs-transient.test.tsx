@@ -9,7 +9,6 @@ import { linesFromSession } from "../src/components/session-transcript.js";
 import { WorkingStatus } from "../src/components/WorkingStatus.js";
 import { newSession, PaceStore } from "../src/core/sessions.js";
 import { finishPublic, upsertPublic } from "../src/core/public-transcript.js";
-import { activityPage, sessionTitle } from "../src/remote/session-projection.js";
 import { VexRouter } from "../src/core/vex/client.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
 import type { Config, Session } from "../src/shared/types.js";
@@ -22,11 +21,6 @@ import * as memoryConfig from "../src/core/memory/config.js";
 import * as globalMemory from "../src/core/memory/global.js";
 import { createTranscriptActions } from "../src/components/app/transcript-actions.js";
 
-vi.mock("../src/benchmark/preferences.js", () => ({
-  loadPreferences: async () => undefined,
-  savePreferences: async () => {},
-  baselineChoices: async () => [],
-}));
 
 class Terminal extends Writable {
   isTTY = true;
@@ -243,10 +237,6 @@ describe("durable transcript vs transient live UI separation", () => {
     expect(texts).toContain("Which branch?\nYou: main");
     expect(texts).toContain("Confirm target?\nYou: staging");
 
-    const page = activityPage(session);
-    expect(page.items.map(i => i.text)).not.toContain("Reconnecting");
-    expect(page.items.filter(i => i.text === "ACP unsupported: _future_event")).toHaveLength(1);
-
     // Live addFor dedupes by dedupeKey and forwards transient notices only to notify
     const sessionLines = { current: new Map<string, ReturnType<typeof linesFromSession>["lines"]>() };
     const notify = vi.fn();
@@ -292,7 +282,7 @@ describe("durable transcript vs transient live UI separation", () => {
     expect(rendered).not.toContain("UNIQUE_DUP_LINE");
   });
 
-  it("surfaces session_info_update title in remote projection and fullscreen header unless explicitly renamed", async () => {
+  it("surfaces session_info_update title in the fullscreen header unless explicitly renamed", async () => {
     const s = newSession("/repo", "auto");
     s.threadId = "acp-t1";
     s.acpSessions = {
@@ -304,11 +294,6 @@ describe("durable transcript vs transient live UI separation", () => {
         cursors: {},
       },
     } as unknown as Session["acpSessions"];
-    expect(sessionTitle(s)).toBe("Live ACP Session Title");
-
-    s.title = "Explicit User Title";
-    expect(sessionTitle(s)).toBe("Explicit User Title");
-
     const ui = await mountApp("fullscreen");
     const state = ui.getState();
     const liveSession: Session = {

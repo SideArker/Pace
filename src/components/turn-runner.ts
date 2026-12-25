@@ -82,7 +82,12 @@ export function createTurnRunner({
   getTurnActivities: (sessionId: string, turnId: number) => TurnActivity[];
   finishTurnActivities?: (sessionId: string, turnId: number) => void;
   restoreTranscript?: (session: Session, options?: { initialize?: boolean }) => void;
-  claimNextQueuedOperation?: (sessionId: string, turnSession: Session, options?: { targetId?: string }) => Promise<QueuedOperation | undefined>;
+  claimNextQueuedOperation?: (
+    sessionId: string,
+    turnSession: Session,
+    options?: { targetId?: string },
+    dispatch?: (operation: QueuedOperation, session: Session) => Promise<unknown>,
+  ) => Promise<QueuedOperation | undefined>;
   setStatusFor: Status;
   showApproval: (request: Extract<Progress, { kind: "approval" }>, sessionId?: string, owner?: AbortController) => void;
   showQuestion: (request: Extract<Progress, { kind: "question" }>, sessionId?: string, owner?: AbortController) => void;
@@ -125,12 +130,15 @@ export function createTurnRunner({
         return false;
       }
       if (claimNextQueuedOperation && promptQueue.current.getOperationById(turnSession.id, queuedOperation.id)) {
-        const claimed = await claimNextQueuedOperation(turnSession.id, turnSession, { targetId: queuedOperation.id });
+        let dispatched = false;
+        const claimed = await claimNextQueuedOperation(turnSession.id, turnSession, { targetId: queuedOperation.id }, async (operation, saved) => {
+          dispatched = await runTurn(operation.text, saved, turnConfig, operation.intent, displayPrompt, automaticRetry, operation, true);
+          return dispatched;
+        });
         if (!claimed) {
           addFor(turnSession.id, "error", "Queued operation is no longer available to dispatch.");
-          return false;
         }
-        alreadyClaimed = true;
+        return !!claimed && dispatched;
       }
     }
     const updateDispatchedRecord = async (patch: Partial<DispatchedOperationRecord>) => {
@@ -159,8 +167,8 @@ export function createTurnRunner({
     };
     const drainNext = (targetSession: Session) => {
       if (claimNextQueuedOperation) {
-        void claimNextQueuedOperation(targetSession.id, targetSession).then(next => {
-          if (next) void runTurn(next.text, targetSession, getConfig(), next.intent, undefined, false, next, true);
+        void claimNextQueuedOperation(targetSession.id, targetSession, undefined, async (next, saved) => {
+          return runTurn(next.text, saved, getConfig(), next.intent, undefined, false, next, true);
         }).catch(error => addFor(targetSession.id, "error", `Could not dispatch next queued operation: ${String(error)}`));
         return;
       }
@@ -184,7 +192,7 @@ export function createTurnRunner({
         promptQueue.current.acknowledge(turnSession.id, queuedOperation.id);
         await updateDispatchedRecord({ state: "completed", outcome: "succeeded", completedAt: new Date().toISOString() });
       }
-      if (success) drainNext(turnSession);
+      if (success && !alreadyClaimed) drainNext(turnSession);
       return success;
       } catch (error) {
         if (queuedOperation) {
@@ -227,7 +235,7 @@ export function createTurnRunner({
     if (queuedOperation) {
       void updateDispatchedRecord({ state: "dispatched", dispatchedAt: new Date().toISOString() });
     }
-    // Queue/Remote work can start before this conversation has ever been opened.
+    // Queued work can start before this conversation has ever been opened.
     // Seed its display from saved history before appending the new turn.
     restoreTranscript?.(turnSession, { initialize: true });
     resetThoughtUsage(sessionId);
@@ -619,7 +627,7 @@ export function createTurnRunner({
         });
       }
       if (succeeded && !deferredForRetry && !failedForRetry && !turnSession.deferredTurn) {
-        drainNext(turnSession);
+        if (!alreadyClaimed) drainNext(turnSession);
       }
     }
     return succeeded;
