@@ -119,7 +119,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       shell(shellCommand);
       return;
     }
-    if (/^\/benchmark(?:\s|$)/.test(text)) { setDraft(""); add("error", "Benchmark Center has been retired."); return; }
     if (!isDebugBuild && /^\/feedback(?:\s|$)/.test(text)) {
       setDraft("");
       add("error", `${text.split(/\s/)[0]} is available only in a debug build of Pace.`);
@@ -127,10 +126,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     }
     if (/^\/memory(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/memory') add('error', 'Type /memory without arguments.'); else state.setMemoryOpen(true); return; }
     if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') add('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.'); else state.setRulesOpen(true); return; }
-    if (text === "/remote" || text.startsWith("/remote ")) {
-      setDraft(""); add("error", "Pace Remote is retired and unavailable in this build.");
-      return;
-    }
     const retired = retiredOperation(text);
     if (retired) { setDraft(""); add("error", retired); return; }
     const commandOperation = operation(text, session.id, session.activeTask?.id);

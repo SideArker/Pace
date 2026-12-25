@@ -68,7 +68,7 @@ Pace depends on `@sidearker/vex-mcp` `^0.1.4`, which supports up to 64 routing c
 
 Pricing is an optional API list-price estimate for Codex models with a stated source and check date, separate from token usage, subscription billing and quota. Missing or unknown pricing does not block model discovery, manual selection or automatic routing, and Vex prompts (`routing-prompts.v2.json`) do not optimize dollar cost or load legacy v1 cost-minimizing overrides.
 
-The legacy Pace Remote host has been retired. The VS Code extension reads Markdown plans and artifacts and does not execute turns.
+The VS Code extension reads Markdown plans and artifacts and does not execute turns.
 
 See [task workflows](task-workflows.md), [rules and memory](rules.md) and [testing](testing.md) for user workflows and verification commands.
 
@@ -78,4 +78,4 @@ ACP text chunks are buffered per message instead of streamed live into the termi
 
 Ink Static receives all settled rows, including every agent message as soon as it spawns. Only pending tools stay in the live region, and partial ACP tool updates preserve omitted or null status/output fields, so a detail update cannot revive a completed command. ACP tool `kind` is retained in live and persisted activities and determines the displayed operation (Read, Edit, Delete, Move, Search, Execute, Think, Fetch, Switch mode, or Tool). Agent-authored titles remain display text; Pace does not infer a kind from tool names, titles, or raw input. Missing or unknown kinds use Tool. Older saved activities without kind metadata retain their existing display.
 
-ACP form questions retain the request message separately from each field's title and description. Required fields follow the schema's `required` list; optional fields can be left blank. Enum labels are displayed while their underlying values are returned, booleans use explicit choices, and arrays use multi-select controls. Schema defaults prepopulate drafts. The terminal and remote answer path share schema validation using the installed MCP SDK validator, and ACP responses preserve scalar types. An accepted optional form can return empty content; cancellation remains a separate outcome.
+ACP form questions retain the request message separately from each field's title and description. Required fields follow the schema's `required` list; optional fields can be left blank. Enum labels are displayed while their underlying values are returned, booleans use explicit choices, and arrays use multi-select controls. Schema defaults prepopulate drafts. The terminal answer path validates responses using the installed MCP SDK validator, and ACP responses preserve scalar types. An accepted optional form can return empty content; cancellation remains a separate outcome.

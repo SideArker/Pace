@@ -518,17 +518,6 @@ for (const command of ["/new", "/plan", "/execute"]) {
   });
 }
 
-it.each([
-  ["/benchmark", "Benchmark Center has been retired"],
-  ["/remote", "Pace Remote is retired and unavailable in this build"],
-])("reports retired command %s without starting a turn", async (command, message) => {
-  const ui = await mount();
-  const turn = vi.spyOn(Orchestrator.prototype, "turn");
-  await ui.submit(command);
-  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain(message));
-  expect(turn).not.toHaveBeenCalled();
-});
-
 it('shows the execution plan preview and toggles the full handoff with Ctrl+O', async () => {
   const ui = await mount();
   ui.stdin.write('\x1bp'); await ui.instance.waitUntilRenderFlush();

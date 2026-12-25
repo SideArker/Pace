@@ -84,8 +84,6 @@ Multimodal output retains the original content in saved history and displays tex
 
 Codex ACP is the default and AGY ACP is the second native runtime. Pace no longer ships or launches its own App Server transport. Historical backend identities remain readable; executable Codex routes migrate to ACP. Existing v2 preferences are retained; the legacy v1 config remains unsupported.
 
-Benchmark Center, its CLI and performance harnesses, and the legacy Pace Remote host have been retired. Existing saved conversations and benchmark result files are left in place.
-
 Pace uses `@sidearker/vex-mcp` `0.1.4`, which supports up to 64 model/effort routing choices directly without setting `VEX_SERVER_PATH`. For local Vex development, you can still override the server path with `VEX_SERVER_PATH`.
 
 Enabled native agents share public conversation context (public results, instructions, steering, enabled memory and referenced artifacts) across routes. Native tools retain their own filesystem permissions. Automatic routing sends bounded evidence to the configured Vex provider; explicit manual routes do not call Vex. Pace does not offer cross-provider failover.

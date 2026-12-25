@@ -127,9 +127,6 @@ else if (args[0] === "doctor") {
       process.exitCode = 1;
     }
   }
-} else if (args[0] === "remote") {
-  console.error("Pace Remote is retired and unavailable in this build.");
-  process.exitCode = 2;
 } else if (args[0] === "exec") {
   const { AgentRuntime } = await import("../integrations/agent-runtime.js");
   process.exitCode = await execTurn(args.slice(1).join(" "), process.cwd(), new AgentRuntime());

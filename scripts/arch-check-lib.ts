@@ -264,11 +264,8 @@ export function checkLayerRule(edge: DependencyEdge): string | undefined {
 
   if (from.top === "shared" && to.top !== "shared") return `shared -> ${to.top}`;
   if (from.top === "core" && to.top !== "core" && to.top !== "shared") return `core -> ${to.top}`;
-  if (from.top === "integrations" && ["components", "ui", "entrypoints", "remote", "benchmark"].includes(to.top)) {
+  if (from.top === "integrations" && ["components", "ui", "entrypoints"].includes(to.top)) {
     return `integrations -> ${to.top}`;
-  }
-  if (from.top === "remote" && ["components", "ui", "entrypoints", "benchmark"].includes(to.top)) {
-    return `remote -> ${to.top}`;
   }
   if (from.top === "ui") {
     const targetArea = to.top === "ui" && to.sub ? `ui/${to.sub}` : to.top;
@@ -281,7 +278,7 @@ export function checkLayerRule(edge: DependencyEdge): string | undefined {
     if (from.sub === "primitives" && !((to.top === "ui" && ["primitives", "theme", "input"].includes(to.sub ?? "")) || to.top === "shared")) {
       return `ui/primitives -> ${targetArea}`;
     }
-    if (["entrypoints", "benchmark", "remote"].includes(to.top)) {
+    if (to.top === "entrypoints") {
       return `ui -> ${to.top}`;
     }
   }

@@ -170,7 +170,7 @@ describe("durable transcript vs transient live UI separation", () => {
     await vi.waitFor(() => expect(ui.getState().inlineDetailsOpen).toBe(false));
   });
 
-  it("excludes transient ACP notices and deduplicates replayable notices across publicTranscript, linesFromSession, live addFor, and remote projection", () => {
+  it("excludes transient ACP notices and deduplicates replayable notices across publicTranscript, linesFromSession, and live addFor", () => {
     const session = newSession("/test", "auto");
     const attempt = {
       id: "a1",
