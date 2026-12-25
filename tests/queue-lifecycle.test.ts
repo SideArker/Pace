@@ -7,6 +7,7 @@ import { PromptQueue } from "../src/core/prompt-queue.js";
 import { reapplyChanges } from "../src/core/sessions-revisions.js";
 import { operation } from "../src/core/operations.js";
 import {
+  hasUnresolvedInterruption,
   nonExecutableQueuedOperationReason,
   queuedOperationDeleteBlockReason,
   queuedOperationEditBlockReason,
@@ -263,5 +264,84 @@ describe("durable queued prompt lifecycle", () => {
 
     expect(queuedOperationDeleteBlockReason(running, session, { operationId: running.id, pendingSteerOperationId: undefined })).toBeTruthy();
     expect(queuedOperationDeleteBlockReason(unknownSteer, session, { operationId: undefined, pendingSteerOperationId: unknownSteer.id })).toBeTruthy();
+  });
+
+  test("clears deferredTurn on interrupted lead recovery and pauses auto-drain until a newer turn completes", async () => {
+    const dir = tempDir();
+    const project = join(dir, "repo");
+    const store = new PaceStore(dir);
+    const session = newSession(project, "manual");
+    const deferredOp = operation("retry me", session.id);
+    const queuedOp = operation("after crash", session.id);
+    const startedAt = new Date(Date.now() - 5_000).toISOString();
+    session.attempts = [
+      {
+        id: "attempt-interrupted",
+        taskId: session.id,
+        generation: 1,
+        stage: "final",
+        role: "main",
+        status: "running",
+        route: session.route,
+        startedAt,
+        observations: [],
+      },
+    ];
+    session.deferredTurn = {
+      prompt: deferredOp.text,
+      retryAt: new Date(Date.now() - 1_000).toISOString(),
+      attempt: 1,
+      reason: "network",
+      operation: deferredOp,
+    };
+    session.queuedPrompts = [queuedOp];
+    await store.saveChanges(session);
+
+    const reloaded = (await store.load(project, session.id))!;
+    expect(reloaded.deferredTurn).toBeUndefined();
+    expect(reloaded.attempts?.[0]?.status).toBe("failed");
+    expect(hasUnresolvedInterruption(reloaded)).toBe(true);
+
+    reloaded.attempts!.push({
+      id: "attempt-recovered",
+      taskId: session.id,
+      generation: 1,
+      stage: "final",
+      role: "main",
+      status: "completed",
+      route: session.route,
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      observations: [],
+    });
+    expect(hasUnresolvedInterruption(reloaded)).toBe(false);
+  });
+
+  test("allows dispatched -> waiting only for deferred retry while rejecting delivered -> waiting", async () => {
+    const root = tempDir(), project = join(root, "repo"), store = new PaceStore(root);
+    const session = newSession(project, "manual"), item = operation("defer me", session.id);
+    session.queuedPrompts = [item]; await store.saveChanges(session);
+    const deferred = await store.withQueuedOperation(session, item, async saved => store.update(saved, latest => {
+      const record = latest.dispatchedOperations!.find(entry => entry.id === item.id)!;
+      record.state = "waiting";
+      record.outcome = "deferred";
+    }, false));
+    expect(deferred?.dispatchedOperations?.[0]).toMatchObject({ state: "waiting", outcome: "deferred" });
+
+    const redispatched = await store.update(deferred!, latest => {
+      const record = latest.dispatchedOperations!.find(entry => entry.id === item.id)!;
+      record.state = "dispatched";
+      record.dispatchedAt = new Date().toISOString();
+    }, false);
+    const delivered = await store.update(redispatched, latest => {
+      const record = latest.dispatchedOperations!.find(entry => entry.id === item.id)!;
+      record.state = "delivered";
+      record.deliveredAt = new Date().toISOString();
+    }, false);
+    await expect(store.update(delivered, latest => {
+      const record = latest.dispatchedOperations!.find(entry => entry.id === item.id)!;
+      record.state = "waiting";
+      record.outcome = "deferred";
+    }, false)).rejects.toThrow("Invalid queued operation lifecycle transition");
   });
 });

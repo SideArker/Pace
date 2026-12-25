@@ -80,7 +80,9 @@ function validateDispatchedLifecycle(previous: Session | undefined, next: Sessio
   for (const [id, prior] of saved) {
     const record = current.get(id);
     if (!record) throw new Error(`Dispatched operation ${id} cannot be removed from durable history`);
-    if (!allowed[prior.state]?.includes(record.state))
+    const allowedTransition = allowed[prior.state]?.includes(record.state) ||
+      (prior.state === "dispatched" && record.state === "waiting" && record.outcome === "deferred");
+    if (!allowedTransition)
       throw new Error(`Invalid queued operation lifecycle transition: ${prior.state} -> ${record.state}`);
     if (!isDeepStrictEqual(prior.operation, record.operation))
       throw new Error(`Dispatched operation ${id} identity cannot change`);
@@ -436,6 +438,7 @@ export class PaceStore {
     }
     if (!interrupted.length && !interruptedDispatched.length) return false;
     const recovered = await this.update(session, async latest => {
+      let interruptedLeadAttempt = false;
       for (const attempt of latest.attempts ?? []) {
         if (!interrupted.includes(attempt.id) || !["running", "awaiting_user"].includes(attempt.status) || isActiveAttempt(latest, attempt.id)) continue;
         const owner = await readOwner(`${this.key(latest)}.attempt-${encodeURIComponent(attempt.id)}`).catch(() => attempt.owner) ?? attempt.owner;
@@ -443,11 +446,15 @@ export class PaceStore {
         attempt.status = "failed";
         attempt.finishedAt = new Date().toISOString();
         attempt.error ??= "Pace stopped before this execution's final state was saved; continue from the saved thread and observations.";
+        if (attempt.role === "main" || attempt.role === "scout" || attempt.role === "verifier") {
+          interruptedLeadAttempt = true;
+        }
         if ((attempt.role === "main" || attempt.role === "scout") && latest.activeTask?.id === attempt.taskId) {
           latest.activeTask.assessment = "unknown";
           if (latest.activeTask.workflow) { latest.activeTask.workflow.status = "pending"; latest.activeTask.workflow.needsAssessment = true; }
         }
       }
+      const interruptedDeferredOp = !!latest.deferredTurn?.operation?.id && interruptedDispatched.includes(latest.deferredTurn.operation.id);
       for (const record of latest.dispatchedOperations ?? []) {
         if (!interruptedDispatched.includes(record.id)) continue;
         if (record.state !== "dispatched" && record.state !== "delivered") continue;
@@ -457,8 +464,13 @@ export class PaceStore {
         record.completedAt ??= new Date().toISOString();
         record.error ??= "Pace stopped before this dispatched operation completed; it was not returned to the queue to avoid duplicate execution.";
       }
+      if ((interruptedLeadAttempt || interruptedDeferredOp) && latest.deferredTurn) {
+        // An interrupted lead attempt or deferred operation may already have executed; never replay it automatically.
+        latest.deferredTurn = undefined;
+      }
     }, activate);
     Object.assign(session, recovered);
+    if (!("deferredTurn" in recovered)) delete session.deferredTurn;
     this.track(session);
     return true;
   }

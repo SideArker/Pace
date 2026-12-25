@@ -19,6 +19,42 @@ export function resolveQueueSelectionIndex(
   return Math.max(0, Math.min(fallbackIndex, operations.length - 1));
 }
 
+/** Return true when the latest lead attempt or dispatched operation was interrupted without a newer completed turn. */
+export function hasUnresolvedInterruption(
+  session: Pick<Session, "attempts" | "dispatchedOperations" | "turns"> | undefined,
+): boolean {
+  if (!session) return false;
+  const leadAttempts = (session.attempts ?? []).filter(
+    attempt => attempt.role === "main" || attempt.role === "scout" || attempt.role === "verifier",
+  );
+  const latestLeadAttempt = leadAttempts.at(-1);
+  if (
+    latestLeadAttempt?.status === "failed" &&
+    (latestLeadAttempt.acpFailure?.interrupted ||
+      latestLeadAttempt.error?.startsWith("Pace stopped before this execution"))
+  ) {
+    const interruptedAt = Date.parse(latestLeadAttempt.finishedAt ?? latestLeadAttempt.startedAt);
+    const lastTurn = session.turns.at(-1);
+    const supersededByTurn = !!lastTurn && !lastTurn.failed && Number.isFinite(interruptedAt) && Date.parse(lastTurn.at) > interruptedAt;
+    if (!supersededByTurn) return true;
+  }
+  for (const record of session.dispatchedOperations ?? []) {
+    if (record.state !== "interrupted") continue;
+    const interruptedAt = Date.parse(record.completedAt ?? record.claimedAt);
+    if (!Number.isFinite(interruptedAt)) return true;
+    const supersededByAttempt = leadAttempts.some(
+      attempt =>
+        attempt.status === "completed" &&
+        attempt.id !== record.attemptId &&
+        Date.parse(attempt.finishedAt ?? attempt.startedAt) >= interruptedAt,
+    );
+    const lastTurn = session.turns.at(-1);
+    const supersededByTurn = !!lastTurn && !lastTurn.failed && Date.parse(lastTurn.at) > interruptedAt;
+    if (!supersededByAttempt && !supersededByTurn) return true;
+  }
+  return false;
+}
+
 /** Return a reason if a queued operation is ineligible for automatic dispatch. */
 export function nonExecutableQueuedOperationReason(
   op: QueuedOperation,

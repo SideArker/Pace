@@ -1,5 +1,5 @@
 import { retiredOperation } from "../../core/operations.js";
-import { nonExecutableQueuedOperationReason } from "../queue-steering.js";
+import { hasUnresolvedInterruption, nonExecutableQueuedOperationReason } from "../queue-steering.js";
 import { useEffect } from "react";
 import { getSharedNetworkMonitor } from "../../core/network/index.js";
 import { transientRetryAt } from "../../core/usage-retry.js";
@@ -29,13 +29,14 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
       for (const target of openSessions) {
         const pending = target.deferredTurn;
         if (!pending && !jobs.current.has(target.id) && !checking.has(target.id) && !target.turns.at(-1)?.failed &&
+          !hasUnresolvedInterruption(target) &&
           !target.attempts?.some(item => ["running", "awaiting_user"].includes(item.status))) {
           const item = promptQueue.current.operations(target.id).find(op => !nonExecutableQueuedOperationReason(op, target));
           if (item) {
             checking.add(target.id);
             void (async () => {
               const full = await store.load(target.projectPath, target.id);
-              if (!active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
+              if (!active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || hasUnresolvedInterruption(full) || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
               // Revalidate the live queue head after async load and atomically claim it before dispatch.
               const latestHead = promptQueue.current.operations(target.id).find(op => !nonExecutableQueuedOperationReason(op, full));
               if (!latestHead) return;

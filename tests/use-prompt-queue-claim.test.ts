@@ -94,3 +94,28 @@ it("does not drain the next prompt when completion was not persisted", async () 
   expect(saved?.queuedPrompts).toEqual([second]);
   expect(saved?.dispatchedOperations).toContainEqual(expect.objectContaining({ id: first.id, state: "interrupted", outcome: "uncertain" }));
 });
+
+it("does not claim a prompt removed while an earlier queue save is still in flight", async () => {
+  root = await mkdtemp(join(tmpdir(), "pace-tui-claim-"));
+  const store = new PaceStore(root); runtime.store = store;
+  const session = newSession(join(root, "repo"), "manual");
+  const queued = operation("remove me", session.id);
+  session.queuedPrompts = [queued]; await store.saveChanges(session);
+  const { usePromptQueue } = await import("../src/components/app/usePromptQueue.js");
+  let releaseSave!: () => void;
+  const queueSaves = new Map<string, Promise<void>>();
+  queueSaves.set(session.id, new Promise<void>(resolve => { releaseSave = resolve; }));
+  const state = {
+    jobs: { current: new Map() }, sessionRef: { current: session }, sessionRecords: { current: new Map([[session.id, session]]) },
+    queueSaves: { current: queueSaves }, activeSessionId: { current: session.id }, session, setQueueVersion: vi.fn(),
+  } as never;
+  const queue = usePromptQueue({ state, transcript: { addFor: vi.fn(), add: vi.fn() } as never });
+  queue.syncSessionQueue(session.id, session);
+  const dispatch = vi.fn(async () => true);
+  const claim = queue.claimNextQueuedOperation(session.id, session, { targetId: queued.id }, dispatch);
+  // Remove the item while the first save is still pending; claim must wait and observe removal.
+  queue.promptQueue.current.removeById(session.id, queued.id);
+  releaseSave();
+  await expect(claim).resolves.toBeUndefined();
+  expect(dispatch).not.toHaveBeenCalled();
+});

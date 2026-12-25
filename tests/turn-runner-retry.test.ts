@@ -7,6 +7,8 @@ import { singleVex } from "./routing-fixture.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
 import { PaceStore, newSession, retryableTurn } from "../src/core/sessions.js";
+import { operation } from "../src/core/operations.js";
+import { AgentRunError } from "../src/core/agent.js";
 import type { AgentRunner } from "../src/core/agent.js";
 import type { Config } from "../src/shared/types.js";
 
@@ -181,4 +183,55 @@ it("adds intermediate and final agent messages to the transcript in chronologica
   expect(msg1Idx).toBeGreaterThanOrEqual(0);
   expect(actIdx).toBeGreaterThan(msg1Idx);
   expect(msg2Idx).toBeGreaterThan(actIdx);
+});
+
+it("transitions a deferred queued operation through waiting -> dispatched -> interrupted on retry interruption", async () => {
+  dir = await mkdtemp(join(tmpdir(), "pace-retry-"));
+  const session = newSession(dir, "manual");
+  session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
+  const queued = operation("Do risky edit", session.id);
+  session.queuedPrompts = [queued];
+  const store = new PaceStore(dir);
+  await store.saveChanges(session);
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", efforts: ["high"] }] };
+  let call = 0;
+  const runner: AgentRunner = {
+    async run() {
+      call++;
+      if (call === 1) throw new Error("model at capacity");
+      throw new AgentRunError("Stream broke after dispatch", undefined, undefined, undefined, {
+        kind: "network",
+        retryable: true,
+        safeAutoRetry: false,
+        confirmedNotExecuted: false,
+        interrupted: true,
+        hadPartialOutput: false,
+        hadToolExecution: false,
+        reconciled: false,
+      });
+    },
+  };
+  const queue = new PromptQueue();
+  queue.restore(session.id, [queued]);
+  const runTurn = createTurnRunner({
+    turnSequence: { current: 0 }, activeSessionId: { current: session.id }, jobs: { current: new Map() }, sessionLines: { current: new Map() },
+    promptQueue: { current: queue }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() },
+    pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() }, runner,
+    orchestrator: new Orchestrator(store, runner, singleVex("0:high")), store, rememberSession: () => {}, onTurnStart: () => {},
+    setRunningIds: () => {}, addFor: () => {}, activityFor: () => {},
+    recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: () => {},
+    showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {},
+    setVexState: () => {}, refreshUsage: () => {}, setQueueVersion: () => {}, setProcesses: () => {},
+    setLiveUsage: () => {}, getConfig: () => config,
+  });
+
+  await runTurn(queued.text, session, config, queued.intent, undefined, false, queued, true);
+  let saved = (await store.load(dir, session.id))!;
+  expect(saved.deferredTurn?.operation?.id).toBe(queued.id);
+  expect(saved.dispatchedOperations).toContainEqual(expect.objectContaining({ id: queued.id, state: "waiting", outcome: "deferred" }));
+
+  await runTurn(saved.deferredTurn!.prompt, saved, config, saved.deferredTurn!.intent, undefined, true, saved.deferredTurn!.operation);
+  saved = (await store.load(dir, session.id))!;
+  expect(saved.deferredTurn).toBeUndefined();
+  expect(saved.dispatchedOperations).toContainEqual(expect.objectContaining({ id: queued.id, state: "interrupted", outcome: "uncertain" }));
 });

@@ -2,7 +2,7 @@ import { retiredOperation } from "../../core/operations.js";
 import { useCallback, useRef } from "react";
 import { PromptQueue, applyQueueMutation, type QueueMutation } from "../../core/prompt-queue.js";
 import type { QueuedOperation, Session } from "../../shared/types.js";
-import { nonExecutableQueuedOperationReason, queuedOperationDeleteBlockReason } from "../queue-steering.js";
+import { hasUnresolvedInterruption, nonExecutableQueuedOperationReason, queuedOperationDeleteBlockReason } from "../queue-steering.js";
 import { store } from "./runtime.js";
 import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
@@ -90,13 +90,18 @@ export function usePromptQueue({ state, transcript }: {
     options?: { targetId?: string },
     dispatch?: (operation: QueuedOperation, session: Session) => Promise<unknown>,
   ): Promise<QueuedOperation | undefined> {
+    // Wait for every chained in-flight queue mutation before selecting a candidate so a removed or edited prompt is never claimed.
+    while (true) {
+      const pendingSave = queueSaves.current.get(sessionId);
+      if (!pendingSave) break;
+      await pendingSave;
+    }
     const ops = promptQueue.current.operations(sessionId);
-    const candidate = options?.targetId
+    const liveCandidate = options?.targetId
       ? ops.find(item => item.id === options.targetId)
       : ops.find(item => !nonExecutableQueuedOperationReason(item, turnSession));
-    if (!candidate || nonExecutableQueuedOperationReason(candidate, turnSession)) return undefined;
-    const previous = queueSaves.current.get(sessionId) ?? Promise.resolve();
-    await previous;
+    if (!liveCandidate || nonExecutableQueuedOperationReason(liveCandidate, turnSession)) return undefined;
+    const candidate = structuredClone(liveCandidate);
     let dispatchSucceeded = true;
     const claimed = await store.withQueuedOperation(turnSession, candidate, async (saved, removed) => {
       let claimedSet = claimedInFlight.current.get(sessionId);
@@ -125,7 +130,7 @@ export function usePromptQueue({ state, transcript }: {
         setQueueVersion(value => value + 1);
       }
     }, latest => !nonExecutableQueuedOperationReason(candidate, latest) &&
-      !latest.deferredTurn && !latest.turns.at(-1)?.failed &&
+      !latest.deferredTurn && !latest.turns.at(-1)?.failed && !hasUnresolvedInterruption(latest) &&
       !latest.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status)));
     if (claimed) {
       if (dispatch && dispatchSucceeded) await claimNextQueuedOperation(sessionId, turnSession, undefined, dispatch);

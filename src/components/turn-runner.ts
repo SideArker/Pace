@@ -141,29 +141,60 @@ export function createTurnRunner({
         return !!claimed && dispatched;
       }
     }
-    const updateDispatchedRecord = async (patch: Partial<DispatchedOperationRecord>) => {
-      if (!queuedOperation) return;
-      const existing = turnSession.dispatchedOperations?.find(entry => entry.id === queuedOperation.id);
-      const next: DispatchedOperationRecord = existing
-        ? { ...existing, ...patch }
-        : {
-            id: queuedOperation.id,
-            operation: { ...queuedOperation },
-            state: patch.state ?? "dispatched",
-            claimedAt: patch.claimedAt ?? new Date().toISOString(),
-            ...patch,
+    let lifecycleSave: Promise<void> = Promise.resolve();
+    const lifecycleRank: Record<DispatchedOperationRecord["state"], number> = {
+      waiting: 0,
+      dispatched: 1,
+      delivered: 2,
+      completed: 3,
+      interrupted: 3,
+    };
+    const updateDispatchedRecord = (patch: Partial<DispatchedOperationRecord>): Promise<void> => {
+      if (!queuedOperation) return Promise.resolve();
+      const operationSnapshot = structuredClone(queuedOperation);
+      const run = async () => {
+        const merge = (prior: DispatchedOperationRecord | undefined): DispatchedOperationRecord | undefined => {
+          const nextState = patch.state ?? prior?.state ?? "dispatched";
+          const allowDeferReset = prior?.state === "dispatched" && nextState === "waiting" && patch.outcome === "deferred";
+          if (prior && !allowDeferReset && lifecycleRank[nextState] < lifecycleRank[prior.state]) {
+            return undefined;
+          }
+          if (prior && (prior.state === "completed" || prior.state === "interrupted") && nextState !== prior.state) {
+            return undefined;
+          }
+          return {
+            id: operationSnapshot.id,
+            operation: prior?.operation ?? operationSnapshot,
+            claimedAt: prior?.claimedAt ?? patch.claimedAt ?? new Date().toISOString(),
+            ...(prior?.dispatchedAt ?? patch.dispatchedAt ? { dispatchedAt: prior?.dispatchedAt ?? patch.dispatchedAt } : {}),
+            ...(prior?.deliveredAt ?? patch.deliveredAt ? { deliveredAt: prior?.deliveredAt ?? patch.deliveredAt } : {}),
+            ...(prior?.completedAt ?? patch.completedAt ? { completedAt: prior?.completedAt ?? patch.completedAt } : {}),
+            ...(patch.attemptId ?? prior?.attemptId ? { attemptId: patch.attemptId ?? prior?.attemptId } : {}),
+            ...(patch.outcome ?? prior?.outcome ? { outcome: patch.outcome ?? prior?.outcome } : {}),
+            ...(patch.error ?? prior?.error ? { error: patch.error ?? prior?.error } : {}),
+            state: nextState,
           };
-      turnSession.dispatchedOperations = [...(turnSession.dispatchedOperations ?? []).filter(entry => entry.id !== queuedOperation.id), next];
-      if (!turnSession.revision) return;
-      try {
-        const saved = await store.update(turnSession, latest => {
-          latest.queuedPrompts = (latest.queuedPrompts ?? []).filter(item => typeof item === "string" || item.id !== queuedOperation.id);
-          latest.dispatchedOperations = [...(latest.dispatchedOperations ?? []).filter(entry => entry.id !== queuedOperation.id), next];
-        }, () => activeSessionId.current === turnSession.id);
-        store.refreshQueue(turnSession, saved.queuedPrompts, saved.dispatchedOperations, true);
-      } catch {
-        // Keep the in-memory lifecycle transition; caller handles final state save.
-      }
+        };
+        const localNext = merge(turnSession.dispatchedOperations?.find(entry => entry.id === operationSnapshot.id));
+        if (localNext) {
+          turnSession.dispatchedOperations = [...(turnSession.dispatchedOperations ?? []).filter(entry => entry.id !== operationSnapshot.id), localNext];
+        }
+        if (!turnSession.revision) return;
+        try {
+          const saved = await store.update(turnSession, latest => {
+            const persistedNext = merge(latest.dispatchedOperations?.find(entry => entry.id === operationSnapshot.id));
+            if (!persistedNext) return;
+            latest.queuedPrompts = (latest.queuedPrompts ?? []).filter(item => typeof item === "string" || item.id !== operationSnapshot.id);
+            latest.dispatchedOperations = [...(latest.dispatchedOperations ?? []).filter(entry => entry.id !== operationSnapshot.id), persistedNext];
+          }, () => activeSessionId.current === turnSession.id);
+          store.refreshQueue(turnSession, saved.queuedPrompts, saved.dispatchedOperations, true);
+        } catch {
+          // Keep the in-memory lifecycle transition; caller handles final state save.
+        }
+      };
+      const chained = lifecycleSave.then(run, run);
+      lifecycleSave = chained;
+      return chained;
     };
     const drainNext = (targetSession: Session) => {
       if (claimNextQueuedOperation) {
@@ -188,9 +219,18 @@ export function createTurnRunner({
       if (activeSessionId.current === turnSession.id) { activeSessionId.current = execution.session.id; setSession(execution.session); }
       rememberSession(execution.session);
       const success = execution.completed || await runTurn(execution.prompt, execution.session, turnConfig, intent, displayPrompt, automaticRetry, queuedOperation, alreadyClaimed);
-      if (success && queuedOperation) {
+      if (queuedOperation) {
         promptQueue.current.acknowledge(turnSession.id, queuedOperation.id);
-        await updateDispatchedRecord({ state: "completed", outcome: "succeeded", completedAt: new Date().toISOString() });
+        if (success) {
+          await updateDispatchedRecord({ state: "completed", outcome: "succeeded", completedAt: new Date().toISOString() });
+        } else {
+          const inner = execution.session.dispatchedOperations?.find(entry => entry.id === queuedOperation.id);
+          await updateDispatchedRecord(
+            inner && (inner.state === "interrupted" || inner.state === "completed" || inner.state === "waiting")
+              ? { state: inner.state, outcome: inner.outcome, ...(inner.completedAt ? { completedAt: inner.completedAt } : {}), ...(inner.error ? { error: inner.error } : {}) }
+              : { state: "completed", outcome: "failed", completedAt: new Date().toISOString() },
+          );
+        }
       }
       if (success && !alreadyClaimed) drainNext(turnSession);
       return success;
@@ -608,9 +648,9 @@ export function createTurnRunner({
       if (queuedOperation && !conflictRecovered && !recoveredSession) {
         promptQueue.current.acknowledge(sessionId, queuedOperation.id);
         await updateDispatchedRecord({
-          state: ambiguousInterrupt ? "interrupted" : "completed",
+          state: ambiguousInterrupt ? "interrupted" : deferredForRetry ? "waiting" : "completed",
           outcome: succeeded ? "succeeded" : deferredForRetry ? "deferred" : ambiguousInterrupt ? "uncertain" : cancelledTurn ? "cancelled" : "failed",
-          completedAt: new Date().toISOString(),
+          ...(deferredForRetry ? {} : { completedAt: new Date().toISOString() }),
         });
       }
       if (!deferredForRetry && !ambiguousInterrupt && !clarificationRequested && !conflictRecovered) {
