@@ -1,4 +1,11 @@
-export type PastedBlock = { start: number; end: number; lines: number };
+export type PastedBlock = {
+  start: number;
+  end: number;
+  lines: number;
+  kind?: "paste" | "image";
+  label?: string;
+  attachmentId?: string;
+};
 
 export function insertDraftText(value: string, cursor: number, text: string, blocks: PastedBlock[]) {
   const length = text.length;
@@ -46,6 +53,50 @@ export function skipPastedBlock(cursor: number, direction: "left" | "right", blo
   return block ? direction === "left" ? block.start : block.end : cursor;
 }
 
+export function insertImageToken(value: string, cursor: number, token: string, attachmentId: string, blocks: PastedBlock[]) {
+  const needsLeadSpace = cursor > 0 && !/\s/.test(value[cursor - 1]!);
+  const needsTrailSpace = cursor < value.length && !/\s/.test(value[cursor]!);
+  const prefix = needsLeadSpace ? " " : "";
+  const suffix = needsTrailSpace ? " " : " ";
+  const inserted = `${prefix}${token}${suffix}`;
+  const start = cursor + prefix.length;
+  const end = start + token.length;
+  const next = insertDraftText(value, cursor, inserted, blocks);
+  return {
+    ...next,
+    blocks: [...next.blocks, { start, end, lines: 1, kind: "image" as const, label: token, attachmentId }]
+      .sort((a, b) => a.start - b.start),
+  };
+}
+
+export function removeImageBlockByAttachmentId(value: string, cursor: number, attachmentId: string, blocks: PastedBlock[]) {
+  const block = blocks.find(item => item.kind === "image" && item.attachmentId === attachmentId);
+  if (!block) return { value, cursor, blocks, removed: false };
+  let start = block.start;
+  let end = block.end;
+  if (end < value.length && value[end] === " " && (start === 0 || value[start - 1] === " ")) end += 1;
+  else if (start > 0 && value[start - 1] === " " && (end === value.length || value[end] === " ")) start -= 1;
+  const next = deleteDraftRange(value, start, end, blocks);
+  const nextCursor = cursor > end ? cursor - (end - start) : cursor >= start ? start : cursor;
+  return { ...next, cursor: Math.max(0, Math.min(next.value.length, nextCursor)), removed: true };
+}
+
+export function syncImageBlocksFromText(value: string, attachments: readonly { id: string; number: number }[], existingBlocks: PastedBlock[]): PastedBlock[] {
+  const pasteOnly = existingBlocks.filter(block => block.kind !== "image");
+  const imageBlocks: PastedBlock[] = [];
+  for (const att of attachments) {
+    const token = `[Image #${att.number}]`;
+    let from = 0;
+    while (from < value.length) {
+      const idx = value.indexOf(token, from);
+      if (idx < 0) break;
+      imageBlocks.push({ start: idx, end: idx + token.length, lines: 1, kind: "image", label: token, attachmentId: att.id });
+      from = idx + token.length;
+    }
+  }
+  return [...pasteOnly, ...imageBlocks].sort((a, b) => a.start - b.start);
+}
+
 export function displayPastedBlocks(value: string, cursor: number, blocks: PastedBlock[]) {
   let display = "";
   let rawIndex = 0;
@@ -53,7 +104,7 @@ export function displayPastedBlocks(value: string, cursor: number, blocks: Paste
   const markers: { start: number; end: number }[] = [];
   for (const block of blocks) {
     display += value.slice(rawIndex, block.start);
-    const marker = `[Pasted ${block.lines} line${block.lines === 1 ? "" : "s"}]`;
+    const marker = block.label ?? `[Pasted ${block.lines} line${block.lines === 1 ? "" : "s"}]`;
     const start = display.length;
     display += marker;
     markers.push({ start, end: display.length });

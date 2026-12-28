@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import type { NoticeDurability, SystemNoticeIntent } from "../../shared/types.js";
+import type { ImageAttachment, NoticeDurability, SystemNoticeIntent } from "../../shared/types.js";
 import { parseArtifactLineFallback, type ArtifactCardMeta } from "../../core/system/artifacts.js";
 import { acpContentText } from "../../integrations/acp-content.js";
 import { countWrappedDisplayText } from "../../components/display-wrap.js";
@@ -33,6 +33,7 @@ export type TranscriptLine = {
   artifact?: ArtifactCardMeta;
   spaceBefore: boolean;
   content?: unknown[];
+  attachments?: ImageAttachment[];
   activity?: {
     data?: unknown;
     category: "thinking" | "command" | "files" | "tool" | "search" | "plan";
@@ -626,7 +627,8 @@ export function measureTranscriptBlock(
   if (line.role === "you" || line.role === "codex" || line.role === "side") {
     const labelWidth = line.role === "you" ? 6 : 7;
     const text = formatAcpContentSummary(line);
-    return space + markdownRows(sanitizeForMeasure(text), Math.max(1, width - labelWidth), line).length;
+    const extraAttachmentRows = line.role === "you" && line.attachments?.length ? 1 : 0;
+    return space + markdownRows(sanitizeForMeasure(text), Math.max(1, width - labelWidth), line).length + extraAttachmentRows;
   }
   if (line.role === "question" || (line.role === "info" && line.text.includes("\nYou:"))) {
     const idx = line.text.indexOf("\nYou:");

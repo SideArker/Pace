@@ -11,6 +11,7 @@ import { execTurn } from "../core/exec.js";
 import { getGitBranch } from "../core/system/git.js";
 import { interactiveInkOptions, parseLaunchFlags, resolveLaunchMode } from "./terminal-options.js";
 import { hasConfiguredKey, promptForKey } from "../core/system/keys.js";
+import { cleanupTerminalGraphics } from "../integrations/terminal-graphics.js";
 
 export function runTerminalClear(): void {
   try {
@@ -171,10 +172,13 @@ else if (args[0] === "doctor") {
     try {
       await instance.waitUntilExit();
     } catch (error) {
+      cleanupTerminalGraphics();
       if (launch.alternateScreen && process.stdout.isTTY) {
         process.stdout.write("\u001b[?1006l\u001b[?1002l\u001b[?1000l\x1b[?1049l\x1b[?25h");
       }
       throw error;
+    } finally {
+      cleanupTerminalGraphics();
     }
   }
 }

@@ -5,10 +5,11 @@ import { Box, Text, usePaste, useStdout } from "ink";
 import { matchesKeybinding, useFocusScope, useIsModalTrapped, useScopedInput } from "../ui/input/index.js";
 import {
   deleteDraftRange, deleteWordBackward, deleteWordForward, displayPastedBlocks,
-  insertDraftText, insertPastedBlock, isAltBackspaceKey, isAltDeleteKey,
-  isNewlineKey, isSteerShortcut, skipPastedBlock, verticalCursor,
+  insertDraftText, insertImageToken, insertPastedBlock, isAltBackspaceKey, isAltDeleteKey,
+  isNewlineKey, isSteerShortcut, skipPastedBlock, syncImageBlocksFromText, verticalCursor,
   type PastedBlock,
 } from "./composer-editing.js";
+import { imageToken, type ImageAttachment } from "../shared/attachments.js";
 import {
   commandRanges, composerInputWidth, inputColumns, markdownDraftRanges, paceGradient, visibleInputRows,
 } from "./composer-display.js";
@@ -27,7 +28,10 @@ type Props = {
   value: string;
   onChange: (value: string) => void;
   onSubmit: (value: string, options?: { steer?: boolean }) => void;
-  onImagePaste?: () => Promise<string | undefined>;
+  onImagePaste?: () => Promise<ImageAttachment | string | undefined>;
+  attachments?: readonly ImageAttachment[];
+  onAttachmentsRemoved?: (removedIds: readonly string[]) => void;
+  onFocusAttachments?: () => boolean;
   history: string[];
   disabled: boolean;
   acceptInput?: () => boolean;
@@ -49,7 +53,7 @@ type Props = {
   cursorRef?: MutableRefObject<number>;
 };
 
-export function Composer({ value, onChange, onSubmit, onImagePaste, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4, multiline = false, cursorRef }: Props) {
+export function Composer({ value, onChange, onSubmit, onImagePaste, attachments, onAttachmentsRemoved, onFocusAttachments, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4, multiline = false, cursorRef }: Props) {
   const theme = useTheme();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
@@ -86,17 +90,31 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
     } else if (!previousValue.current && value) {
       setCursor(value.length);
     }
-    if (value !== expectedValue.current) setPastedBlocks([]);
+    if (value !== expectedValue.current) {
+      setPastedBlocks(attachments?.length ? syncImageBlocksFromText(value, attachments, []) : []);
+    } else if (attachments !== undefined) {
+      setPastedBlocks(prev => syncImageBlocksFromText(value, attachments, prev));
+    }
     previousValue.current = value;
     expectedValue.current = value;
-  }, [value]);
+  }, [value, attachments]);
   const changeDraft = (next: { value: string; cursor: number; blocks: PastedBlock[] }) => {
+    if (attachments?.length && onAttachmentsRemoved) {
+      const removed = attachments
+        .filter(att => !next.value.includes(imageToken(att.number)))
+        .map(att => att.id);
+      if (removed.length) onAttachmentsRemoved(removed);
+    }
     expectedValue.current = next.value;
     onChange(next.value);
     setCursor(next.cursor);
     setPastedBlocks(next.blocks);
     setHistoryIndex(undefined);
   };
+  const draftStateRef = useRef({ value, cursor, pastedBlocks });
+  draftStateRef.current = { value, cursor, pastedBlocks };
+  const changeDraftLatest = useRef(changeDraft);
+  changeDraftLatest.current = changeDraft;
   const insert = (text: string) => {
     changeDraft(insertDraftText(value, cursor, text, pastedBlocks));
   };
@@ -114,20 +132,33 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, history, dis
     if (acceptInput?.() === false) return false;
     if (matchesKeybinding("composer.clearDraft", input, key)) {
       if (value) {
+        if (attachments?.length && onAttachmentsRemoved) {
+          onAttachmentsRemoved(attachments.map(att => att.id));
+        }
+        expectedValue.current = "";
         onChange("");
         setCursor(0);
+        setPastedBlocks([]);
         setHistoryIndex(undefined);
         return true;
       }
       return false;
     }
+    if (!shellMode && attachments?.length && onFocusAttachments && matchesKeybinding("composer.focusAttachments", input, key)) {
+      return onFocusAttachments();
+    }
     if (!shellMode && onImagePaste && matchesKeybinding("composer.pasteImage", input, key)) {
       void onImagePaste().then(pasted => {
         if (!active.current || !pasted) return;
+        const current = draftStateRef.current;
+        if (typeof pasted !== "string") {
+          changeDraftLatest.current(insertImageToken(current.value, current.cursor, imageToken(pasted.number), pasted.id, current.pastedBlocks));
+          return;
+        }
         if (pasted.startsWith("[Pace image: ")) {
-          insertLatest.current(`${value ? " " : ""}${pasted} `);
+          insertLatest.current(`${current.value ? " " : ""}${pasted} `);
         } else {
-          changeDraft(insertPastedBlock(value, cursor, pasted.replace(/\r\n?/g, "\n"), pastedBlocks));
+          changeDraftLatest.current(insertPastedBlock(current.value, current.cursor, pasted.replace(/\r\n?/g, "\n"), current.pastedBlocks));
         }
       });
       return true;

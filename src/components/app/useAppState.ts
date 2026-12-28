@@ -3,7 +3,7 @@ import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Progress } from "../../core/agent.js";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
 import type { McpSessionAttachment } from "../../core/mcp/types.js";
-import type { Config, OperationIntent, QueuedOperation, Session, UiMode } from "../../shared/types.js";
+import type { Config, ImageAttachment, OperationIntent, QueuedOperation, Session, UiMode } from "../../shared/types.js";
 import type { Skill } from "../../core/system/skills.js";
 import type { RunningProcess } from "../../ui/features/live-tasks.js";
 import type { PendingApproval, PendingQuestion, TurnJob } from "../turn-runner.js";
@@ -58,6 +58,12 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [status, setStatus] = useState("Loading…");
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
+  const [draftAttachments, setDraftAttachments] = useState<ImageAttachment[]>([]);
+  const sessionAttachments = useRef(new Map<string, ImageAttachment[]>());
+  const nextImageSeq = useRef(new Map<string, number>());
+  const [attachmentsFocused, setAttachmentsFocused] = useState(false);
+  const [attachmentIndex, setAttachmentIndex] = useState(0);
+  const [previewAttachment, setPreviewAttachment] = useState<ImageAttachment | undefined>(undefined);
   const [history, setHistory] = useState<string[]>([]);
   const [outputsExpanded, setOutputsExpanded] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
@@ -94,7 +100,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   }, [approval?.id]);
   const [question, setQuestion] = useState<PendingQuestion>();
   const [pendingRevision, setPendingRevision] = useState(0);
-  const runTurnRef = useRef<((text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry?: boolean, operation?: QueuedOperation) => Promise<boolean>) | undefined>(undefined);
+  const runTurnRef = useRef<((text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry?: boolean, operation?: QueuedOperation, alreadyClaimed?: boolean, attachments?: readonly ImageAttachment[]) => Promise<boolean>) | undefined>(undefined);
   const [approvalMenu, setApprovalMenu] = useState(false);
   const [approvalMenuStep, setApprovalMenuStep] = useState<ApprovalMenuStep>("scope");
   const [usageMenu, setUsageMenu] = useState(false);
@@ -263,7 +269,11 @@ export function useAppState(uiMode: UiMode = "inline") {
     session, setSession, sessionRef, sessionRecords, openSessions,
     setOpenSessions, thisPaceIds, pickerFocused, setPickerFocused, pickerIndex,
     setPickerIndex, pickerSelectedId, setPickerSelectedId, pickerSearch, setPickerSearch, lines, setLines,
-    status, setStatus, runningIds, setRunningIds, draft, setDraft, history, setHistory,
+    status, setStatus, runningIds, setRunningIds, draft, setDraft,
+    draftAttachments, setDraftAttachments, sessionAttachments, nextImageSeq,
+    attachmentsFocused, setAttachmentsFocused, attachmentIndex, setAttachmentIndex,
+    previewAttachment, setPreviewAttachment,
+    history, setHistory,
     outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget,
     settingsOpen, setSettingsOpen, settingsCategory, setSettingsCategory,
     settingsSnapshotRef, settingsReturnPendingRef, settingsPatchRef, modelsOpen, setModelsOpen,

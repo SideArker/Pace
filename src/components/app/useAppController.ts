@@ -12,6 +12,7 @@ import { measureApprovalModeMenuRows } from "../ConversationMenus.js";
 import { availableDockPanels } from "../BottomPanel.js";
 import { measureCommandMenuLayout } from "../CommandMenu.js";
 import { composerInputWidth, visibleInputRows } from "../composer-display.js";
+import { computeAttachmentStripRows } from "../../ui/features/ImagePreview.js";
 import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { resolveWorkingStatusView } from "../WorkingStatus.js";
@@ -221,12 +222,35 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     agentsOpen: state.agentsOpen,
     diffOpen: state.diffOpen,
     planReaderTarget: state.planReaderTarget,
+    previewAttachment: state.previewAttachment,
     mcpOpen: state.mcpOpen,
     memoryOpen: state.memoryOpen,
     rulesOpen: state.rulesOpen,
     hasSession: Boolean(state.session),
   };
   const modalOrOverlayOpen = isAnyOverlayOpen(overlayFlags);
+  const prevSessionIdForAttachments = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const nextId = state.session?.id;
+    const prevId = prevSessionIdForAttachments.current;
+    if (prevId === nextId) return;
+    if (prevId) {
+      state.sessionAttachments.current.set(prevId, state.draftAttachments);
+    }
+    prevSessionIdForAttachments.current = nextId;
+    const restored = nextId ? (state.sessionAttachments.current.get(nextId) ?? []) : [];
+    state.setDraftAttachments(restored);
+    state.setAttachmentsFocused(false);
+    state.setAttachmentIndex(0);
+    state.setPreviewAttachment(undefined);
+  }, [state.session?.id]);
+  useEffect(() => {
+    if (!state.draftAttachments.length && state.attachmentsFocused) {
+      state.setAttachmentsFocused(false);
+    } else if (state.attachmentIndex >= state.draftAttachments.length) {
+      state.setAttachmentIndex(Math.max(0, state.draftAttachments.length - 1));
+    }
+  }, [state.draftAttachments.length, state.attachmentsFocused, state.attachmentIndex]);
   const statusLayoutRef = useRef<{ hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem }>({
     hasLiveStatus: false,
     expandedVisible: false,
@@ -279,12 +303,20 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
   const compactPicker = terminalLayout(terminalColumns, terminalRows).short && foreground === "picker";
   const showChat = passive || foreground === "picker" || foreground === "search";
+  const attachmentStripLayout = computeAttachmentStripRows({
+    count: state.shellMode ? 0 : state.draftAttachments.length,
+    terminalHeight: terminalRows,
+    isFullscreen,
+    previewMode: state.config?.transcript?.imagePreview ?? "auto",
+    isTTY: Boolean(process.stdout.isTTY),
+    hasGraphicsPosition: isFullscreen && !modalOrOverlayOpen && !blocksComposer,
+  });
   const editingQueueActive = !!(state.editingQueueItem && state.editingQueueItem.sessionId === state.session?.id);
-  const composerChromeRows = compact
+  const composerChromeRows = (compact
     ? (editingQueueActive ? 4 : 3)
     : (chatWidth >= 50 ? 5 : 6) +
       (memoryStatus.enabled ? 1 : 0) +
-      (editingQueueActive ? 1 : 0);
+      (editingQueueActive ? 1 : 0)) + attachmentStripLayout.rows;
   const extraWorkingRows = (state.busy && state.session && state.liveUsage[state.session.id] ? 1 : 0) + (state.busy && workingTip ? 1 : 0);
   const hasLiveStatus = !blocksComposer && !compactPicker && (
     state.busy ||
@@ -535,7 +567,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
     openPlanReader, handleArtifactAction, sessionArtifacts, activeTaskCounts, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
-    layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,
+    layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight, attachmentStripLayout,
     approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,
     hasVisibleActivity: activitySummary.hasActivity,
     hasActiveThinking: activitySummary.hasThinking,

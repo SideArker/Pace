@@ -1,5 +1,6 @@
 import type { ImageAttachment } from "./attachments.js";
 export type { AttachmentKind, ImageAttachment, ImageMimeType } from "./attachments.js";
+import type {
   AcpFailureMetadata,
   AcpSessionState,
   AgentCapabilities,

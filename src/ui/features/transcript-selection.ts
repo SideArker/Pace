@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import stringWidth from "string-width";
+import { formatAttachmentSummary } from "../../shared/attachments.js";
 import { parseArtifactLineFallback } from "../../core/system/artifacts.js";
 import { wrapDisplayText } from "../../components/display-wrap.js";
 import { markdownRows, trimBlankLines, type MarkdownRow } from "../../components/TranscriptMarkdown.js";
@@ -272,6 +273,17 @@ export function extractBlockSelectableRows(
     mdRows.forEach((mdRow, idx) => {
       rows.push(markdownRowToSelectable(block.key, startRow + idx, mdRow, label, labelWidth, idx === 0));
     });
+    if (line.role === "you" && line.attachments?.length) {
+      rows.push({
+        blockKey: block.key,
+        blockRow: rows.length,
+        prefix: " ".repeat(labelWidth),
+        displayPrefix: " ".repeat(labelWidth),
+        content: formatAttachmentSummary(line.attachments),
+        gutterWidth: labelWidth,
+        hardBreak: true,
+      });
+    }
     return rows;
   }
 

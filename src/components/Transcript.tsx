@@ -1,6 +1,7 @@
 import { memo, useRef } from "react";
 import { parseArtifactLineFallback } from "../core/system/artifacts.js";
 import { ArtifactCard } from "../ui/features/ArtifactCard.js";
+import { AttachmentChipRow } from "../ui/features/AttachmentChip.js";
 import { ColorSweep, WorkSpinner } from "./WorkingStatus.js";
 import { useTheme } from "../shared/colors.js";
 import { ThemedRule } from "./ThemedRule.js";
@@ -483,8 +484,11 @@ const EntryRow = memo(function EntryRow({
     return (
       <Box gap={showLabel ? 1 : 0} marginTop={leadingRows} paddingLeft={showLabel ? 0 : labelWidth} width={width}>
         {showLabel ? <Box flexShrink={0}><Text color={color} bold>{label}</Text></Box> : null}
-        <Box flexGrow={1} flexShrink={1}>
-          {line.role === "system" ? <Text color={theme.muted}>{wrapDisplayTextWindow(sanitizeDetailText(trimBlankLines(source)), contentWidth, contentOffset, contentRows, line).join("\n")}</Text> : <MarkdownText owner={line} source={sanitizeDetailText(source)} rowWindow={{ offset: contentOffset, rows: contentRows }} color={line.role === "side" ? theme.muted : line.role === "error" ? color : undefined} width={contentWidth} />}
+        <Box flexGrow={1} flexShrink={1} flexDirection="column">
+          {line.role === "system" ? <Text color={theme.muted}>{wrapDisplayTextWindow(sanitizeDetailText(trimBlankLines(source)), contentWidth, contentOffset, contentRows, line).join("\n")}</Text> : <MarkdownText owner={line} source={sanitizeDetailText(source)} rowWindow={{ offset: contentOffset, rows: Math.max(0, contentRows - (line.role === "you" && line.attachments?.length && contentOffset + contentRows > markdownRows(sanitizeDetailText(source), contentWidth, line).length ? 1 : 0)) }} color={line.role === "side" ? theme.muted : line.role === "error" ? color : undefined} width={contentWidth} />}
+          {line.role === "you" && line.attachments?.length && contentOffset + contentRows > markdownRows(sanitizeDetailText(source), contentWidth, line).length ? (
+            <AttachmentChipRow attachments={line.attachments} width={contentWidth} />
+          ) : null}
         </Box>
       </Box>
     );
@@ -627,8 +631,9 @@ const EntryRow = memo(function EntryRow({
               ❯ You
             </Text>
           </Box>
-          <Box flexGrow={1} flexShrink={1}>
+          <Box flexGrow={1} flexShrink={1} flexDirection="column">
             <MarkdownText owner={line} source={displaySource} color={undefined} width={Math.max(1, width - 6)} />
+            {line.attachments?.length ? <AttachmentChipRow attachments={line.attachments} width={Math.max(1, width - 6)} /> : null}
           </Box>
         </Box>
       ) : line.role === "verify-actions" ? (

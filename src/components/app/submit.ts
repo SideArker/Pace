@@ -44,7 +44,8 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
     setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen,
     setApprovalMenu, setApprovalMenuStep, setConfig, latestConfig, setConvoMenu, vexState,
-    setQueueMenu, activeSessionId, notify, editingQueueItem, setEditingQueueItem } = state;
+    setQueueMenu, activeSessionId, notify, editingQueueItem, setEditingQueueItem,
+    draftAttachments, setDraftAttachments, sessionAttachments, setAttachmentsFocused } = state;
   const { add, addFor } = transcript;
   const { promptQueue } = queue;
   const { setKnownModels, enabledModels, availableWorkflows, saveRouting, saveWorkflow,
@@ -131,7 +132,24 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') notify('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.', session.id); else state.setRulesOpen(true); return; }
     const retired = retiredOperation(text);
     if (retired) { setDraft(""); add("error", retired); return; }
-    const commandOperation = operation(text, session.id, session.activeTask?.id);
+    const commandOperation = operation(text, session.id, session.activeTask?.id, !shellMode && draftAttachments.length ? draftAttachments : undefined);
+    const submitAttachments = commandOperation.attachments;
+    const isOrdinaryPrompt = !shellMode && !(text.startsWith("/") && isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!));
+    if (submitAttachments?.length && isOrdinaryPrompt && session.route.backend === "acp") {
+      const setup = routing.agentSetups.find(item => item.agent === session.route.agent);
+      const imageCap = setup?.capabilities?.images?.status;
+      if (imageCap === "unavailable") {
+        notify("error", `${session.route.agent} does not support image input. Remove image attachments (Alt+I) or switch to an image-capable agent.`, session.id);
+        return;
+      }
+    }
+    const clearDraftAttachments = () => {
+      if (draftAttachments.length) {
+        setDraftAttachments([]);
+        sessionAttachments.current.delete(session.id);
+        setAttachmentsFocused(false);
+      }
+    };
     const queuedCommand = /^\/(verify|execute|run-plan)(?:\s+([\s\S]*))?$/.exec(text);
     if (queuedCommand) {
       commandOperation.intent = queuedCommand[1] === "verify" ? "verify_plan" : "execute_plan";
@@ -140,7 +158,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     }
     if ((jobs.current.has(session.id) || !!session.deferredTurn) && queuedCommand) {
       const position = promptQueue.current.add(session.id, commandOperation);
-      setQueueVersion(value => value + 1); setDraft("");
+      setQueueVersion(value => value + 1); setDraft(""); clearDraftAttachments();
       notify("info", `Queued operation ${position}: ${text}`, session.id); return;
     }
     if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|settings|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
@@ -151,6 +169,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       const position = promptQueue.current.add(session.id, commandOperation);
       setQueueVersion(value => value + 1);
       setDraft("");
+      clearDraftAttachments();
       if (options?.steer) {
         void steerQueuedPrompt(session.id, commandOperation.id, jobs.current, promptQueue.current).then(prompt => {
           addFor(session.id, "you", `Steering: ${prompt}`);
@@ -165,6 +184,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       return;
     }
     setDraft("");
+    clearDraftAttachments();
     setSelection(0);
     if (text.startsWith("/") && isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!)) {
       const [command, ...parts] = text.split(/\s+/);
@@ -457,7 +477,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       );
       return;
     }
-    void runTurn(text, session, config);
+    void runTurn(text, session, config, undefined, undefined, false, undefined, false, submitAttachments);
   };
 
   const submitReviewComment = async (raw: string) => {
