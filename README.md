@@ -65,14 +65,13 @@ npm run build
 npm test
 ```
 
-Use `npm run dev` to run from the checkout. `npm run release:check` runs the build, benchmark type check, and test suite. Tests use mocked providers and local stubs; see [test evidence and opt-in checks](docs/testing.md).
+Use `npm run dev` to run from the checkout. `npm run release:check` runs the build, architecture check, and test suite. Tests use mocked providers and local stubs; see [test evidence and opt-in checks](docs/testing.md).
 
 ## Documentation
 
 - [Rules and memory](docs/rules.md)
 - [VS Code plan reader](extensions/vscode/README.md)
 - [Architecture and runtime](docs/architecture.md)
-- [Benchmark](benchmark/README.md)
 - [Test evidence](docs/testing.md)
 
 ## ACP migration and release channels
@@ -83,7 +82,7 @@ ACP buffers notifications sent before `session/new` returns, preserves configura
 
 Multimodal output retains the original content in saved history and displays text descriptions for images and audio in the terminal. Main prompts accept `[Pace audio: /absolute/path/sample.wav]` when the agent supports audio, and `[Pace resource: file:///absolute/path/file]` for resource links, alongside existing image attachments. ACP authentication status is checked when advertised; sign-in continues through the native agent in `/agents`. Unsupported ACP methods and update variants are recorded by name without logging their payloads. Cursor announcements are retained; cursor navigation, fork and rewind controls remain outside this implementation.
 
-Codex ACP is the default and AGY ACP is the second native runtime. Pace no longer ships or launches its own App Server transport, including discovery, quota, benchmarks and smoke scripts. Historical backend identities remain readable; executable Codex routes migrate to ACP. Existing v2 preferences are retained; the legacy v1 config remains unsupported.
+Codex ACP is the default and AGY ACP is the second native runtime. Pace no longer ships or launches its own App Server transport. Historical backend identities remain readable; executable Codex routes migrate to ACP. Existing v2 preferences are retained; the legacy v1 config remains unsupported.
 
 Pace uses `@sidearker/vex-mcp` `0.1.4`, which supports up to 64 model/effort routing choices directly without setting `VEX_SERVER_PATH`. For local Vex development, you can still override the server path with `VEX_SERVER_PATH`.
 
@@ -91,4 +90,4 @@ Enabled native agents share public conversation context (public results, instruc
 
 The next incompatible release belongs to the next major line. Release policy targets `legacy` at the final old-line version, `dev` at a prerelease, and `stable` plus `latest` at the same tested stable version. The bundled manifest currently retains 1.1.0 as the stable/legacy baseline; no new Dev release is declared. These are release-policy targets, not evidence that registry tags have been changed. After a separate release task verifies the actual tags, installation uses `npm install -g @sidearker/pace@legacy`, `@stable`, or `@dev`. Do not promote incomplete migration work to `latest`; do not unpublish older versions. Publishing, tag changes and deprecation are separate authorized release operations.
 
-Use `/agents` to check installed Codex/AGY versions and native login status. The Usage dock displays compact inline native account quotas (up to 4 bars by default, stacked with uniform bar widths) and reports quota failures independently. In Smart mode (default), it adapts per conversation to prioritize the active agent/model pool (such as `Codex Usage`, `Agy Usage`, or `Agy Claude Usage`) plus any quota below 25% remaining. Use `/usage` (inline dialog with `↑/↓`, `Enter`, `Esc`, or `/usage smart|pinned|off|refresh`) to inspect all bars, pin specific bars, or hide the dock. `/models` groups models by integration (Codex, Agy, and any additional catalog agents); display names use `Provider/Model Effort` (for example, `Codex/Sol 6.2 Ultra`), while native model IDs and saved routing keys stay unchanged.
+Use `/agents` to check installed Codex/AGY versions and native login status. The Usage dock displays compact inline native account quotas (sized dynamically to fit the available sidebar or bottom-bar space, stacked with uniform bar widths) and reports quota failures independently. In Smart mode (default), it adapts per conversation to prioritize the active agent/model pool (such as `Codex Usage`, `Agy Usage`, or `Agy Claude Usage`) plus any quota below 25% remaining. Use `/usage` (inline dialog with `↑/↓`, `Enter`, `Esc`, or `/usage smart|pinned|off|refresh`) to inspect all bars, pin specific bars, or hide the dock. `/models` groups models by integration (Codex, Agy, and any additional catalog agents); display names use `Provider/Model Effort` (for example, `Codex/Sol 6.2 Ultra`), while native model IDs and saved routing keys stay unchanged.

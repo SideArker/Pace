@@ -233,6 +233,7 @@ function ActivityItemRow({
     : focused
       ? theme.focus
       : theme[activityColors[activity.category]];
+  const compactActiveAcp = !activity.completed && !line.pendingApproval && preview && !expanded && !(activity.category === "command" && line.sourceId?.startsWith("shell-"));
   if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows)) {
     if (activity.category === "command" && line.sourceId?.startsWith("shell-")) {
       return <ShellOutputWindow line={line} width={width} preview={preview} tick={tick} rowWindow={rowWindow} />;
@@ -242,13 +243,27 @@ function ActivityItemRow({
     const rows = wrapDisplayTextWindow(sanitizeDetailText(content), bodyWidth, rowWindow.offset, rowWindow.rows, line);
     return (
       <Text color={titleColor} bold={focused || activity.category === "command"}>
-        {rowWindow.offset === 0 ? <>{activity.completed ? completedGlyph : <WorkSpinner tick={tick} />} </> : null}
+        {rowWindow.offset === 0 ? <>{activity.completed ? completedGlyph : compactActiveAcp ? "◌" : <WorkSpinner tick={tick} />} </> : null}
         {rows.join("\n")}
       </Text>
     );
   }
   if (activity.category === "command" && line.sourceId?.startsWith("shell-")) {
     return <ShellOutput line={line} width={width} preview={preview} tick={tick} />;
+  }
+  if (compactActiveAcp) {
+    return (
+      <Box gap={1} width={width}>
+        <Box flexShrink={0}>
+          <Text color={theme.dim}>◌</Text>
+        </Box>
+        <Box flexShrink={1}>
+          <Text wrap="truncate" color={theme.muted}>
+            {formatActivityTitle(line, width)}
+          </Text>
+        </Box>
+      </Box>
+    );
   }
   return (
     <Box flexDirection="column" width={width}>

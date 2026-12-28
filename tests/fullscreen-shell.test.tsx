@@ -20,11 +20,6 @@ import * as globalMemory from "../src/core/memory/global.js";
 import { buildViewportSlice, projectTranscript } from "../src/ui/features/transcript-projection.js";
 import { FullscreenShell } from "../src/ui/layouts/FullscreenShell.js";
 
-vi.mock("../src/benchmark/preferences.js", () => ({
-  loadPreferences: async () => undefined,
-  savePreferences: async () => {},
-  baselineChoices: async () => [],
-}));
 
 class Terminal extends Writable {
   isTTY = true;

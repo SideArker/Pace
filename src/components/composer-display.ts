@@ -27,6 +27,10 @@ export function inputColumns(value: string, width: number, shellMode: boolean): 
   return columns;
 }
 
+export function composerInputWidth(width: number, shellMode: boolean): number {
+  return Math.max(1, width - (shellMode ? 10 : 3) - 1);
+}
+
 export function visibleInputRows(value: string, cursor: number, width: number, maxRows: number): { start: number; end: number }[] {
   const rows: { start: number; end: number }[] = [];
   let start = 0;

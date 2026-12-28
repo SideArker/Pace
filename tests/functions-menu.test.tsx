@@ -14,7 +14,6 @@ import * as skills from "../src/core/system/skills.js";
 import * as memoryConfig from "../src/core/memory/config.js";
 import * as globalMemory from "../src/core/memory/global.js";
 
-vi.mock("../src/benchmark/preferences.js", () => ({ loadPreferences: async () => undefined, savePreferences: async () => {}, baselineChoices: async () => [] }));
 
 class Terminal extends Writable {
   isTTY = true;

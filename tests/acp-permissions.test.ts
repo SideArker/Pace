@@ -1,5 +1,9 @@
+import React from "react";
+import { stripVTControlCharacters } from "node:util";
+import { renderToString } from "ink";
 import { expect, it } from "vitest";
-import { confirmedAcpModeId, effectiveAcpPermission, permissionStatusLabel } from "../src/integrations/acp-permissions.js";
+import { ApprovalModeMenu, measureApprovalModeMenuRows } from "../src/components/ConversationMenus.js";
+import { confirmedAcpModeId, effectiveAcpPermission, permissionStatusLabel, resolvePermissionStatus } from "../src/integrations/acp-permissions.js";
 
 const codexModes = [
   { id: "read-only", name: "Read-only" },
@@ -24,18 +28,29 @@ it("does not claim a native full-access or limited mode where discovery found no
   expect(effectiveAcpPermission(route, "limited", undefined, codexModes)).toEqual({ source: "global", supported: false });
 });
 
-it("labels requested policy separately from a native mode acknowledged by the current ACP session", () => {
-  expect(permissionStatusLabel(route, "full-access", undefined, codexModes)).toBe("Requested: Full access · effective unknown");
-  expect(permissionStatusLabel(route, "full-access", undefined, codexModes, "agent-full-access")).toBe("Active: Full access");
-  expect(permissionStatusLabel(route, "full-access", undefined, codexModes, "read-only")).toBe("Active: Read-only · requested: Full access");
+it("renders compact truthful idle, unverified, verified, and mismatch approval labels and tones", () => {
+  const idleFull = resolvePermissionStatus(route, "full-access", undefined, codexModes);
+  expect(idleFull.label).toBe("Full access (requested)");
+  expect(idleFull.tone).toBe("muted");
+  expect(idleFull.details.length).toBeGreaterThan(0);
+
+  const activeUnverified = resolvePermissionStatus(route, "full-access", undefined, codexModes, { turnActive: true });
+  expect(activeUnverified.label).toBe("Full access (unverified)");
+  expect(activeUnverified.tone).toBe("warning");
+
+  const activeVerified = resolvePermissionStatus(route, "full-access", undefined, codexModes, { observedModeId: "agent-full-access" });
+  expect(activeVerified.label).toBe("Full access");
+  expect(activeVerified.tone).toBe("warning");
+
+  expect(permissionStatusLabel(route, "full-access", undefined, codexModes, "read-only")).toBe("Read-only (requested Full access)");
   expect(permissionStatusLabel({ agent: "agy", backend: "acp", model: "gemini-4-neon" }, "full-access", undefined, [{ id: "default", name: "Default" }]))
-    .toBe("Requested: Full Access · native unknown");
+    .toBe("Full Access (requested)");
   expect(permissionStatusLabel({ agent: "agy", backend: "acp", model: "gemini-4-neon" }, "request-approval", undefined, [{ id: "default", name: "Default" }]))
-    .toBe("Request Approval · native unknown");
+    .toBe("Request Approval (requested)");
   expect(permissionStatusLabel({ agent: "agy", backend: "acp", model: "gemini-4-neon" }, "request-approval", undefined, [{ id: "default", name: "Default" }], "default"))
-    .toBe("Active: Native mode 'default' · requested: Request Approval");
+    .toBe("Native mode 'default' (Request Approval unsupported)");
   expect(permissionStatusLabel(route, "request-approval", { byAgent: { codex: "gone" } }, codexModes, "read-only"))
-    .toBe("Active: Read-only · requested unavailable");
+    .toBe("Read-only (override unavailable)");
 });
 
 it("does not present a persisted mode as effective when the ACP session is not connected", () => {
@@ -43,4 +58,20 @@ it("does not present a persisted mode as effective when the ACP session is not c
   expect(confirmedAcpModeId("read-only", "session", "waiting_for_user")).toBe("read-only");
   expect(confirmedAcpModeId("read-only", "session", "disconnected")).toBeUndefined();
   expect(confirmedAcpModeId("read-only", "catalog", "connected")).toBeUndefined();
+});
+
+it("measures and renders ApprovalModeMenu summaryLines without clipping", () => {
+  const items = [
+    { key: "global", label: "Global default", detail: "Current default: request-approval" },
+    { key: "acp-list", label: "Per ACP" },
+    { key: "model-list", label: "Per model" },
+  ];
+  const summaryLines = ["Requested: Read-only (global default)", "Effective ACP mode: verified once a session starts"];
+  const expectedRows = measureApprovalModeMenuRows(items.length, summaryLines.length, 10);
+  const rendered = stripVTControlCharacters(renderToString(
+    React.createElement(ApprovalModeMenu, { selectedIndex: 0, items, title: "Approval · Scope", summaryLines, width: 72, maxHeight: 10 }),
+    { columns: 72 },
+  ));
+  expect(rendered.trimEnd().split("\n")).toHaveLength(expectedRows);
+  expect(rendered).toContain("Requested: Read-only");
 });

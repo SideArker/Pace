@@ -38,7 +38,7 @@ export function createTranscriptViewportState(): TranscriptViewportState {
   };
 }
 
-export function TranscriptViewport({
+export const TranscriptViewport = React.memo(function TranscriptViewport({
   lines,
   linesRevision = 0,
   linesChangedFrom = 0,
@@ -132,33 +132,45 @@ export function TranscriptViewport({
   );
 
   const scrollBy = (delta: number) => {
-    const next = buildViewportSlice(
-      blocks,
-      width,
-      bodyHeight,
-      {
-        autoFollow: state.autoFollow,
-        anchorBlockKey: state.anchorBlockKey,
-        anchorLineOffset: state.anchorLineOffset,
-        scrollDelta: delta,
-      },
-      { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: state.expandedActionKeys, activitySpacingRows },
-      measurementCache.current,
-      projection.revision,
-      projection.changedBlockIndex,
-    );
-    onStateChange(prev => ({
-      ...prev,
-      autoFollow: next.atBottom,
-      anchorBlockKey: next.anchorBlockKey,
-      anchorLineOffset: next.anchorLineOffset,
-    }));
+    onStateChange(prev => {
+      const next = buildViewportSlice(
+        blocks,
+        width,
+        bodyHeight,
+        {
+          autoFollow: prev.autoFollow,
+          anchorBlockKey: prev.anchorBlockKey,
+          anchorLineOffset: prev.anchorLineOffset,
+          scrollDelta: delta,
+        },
+        { outputsExpanded, detailsExpanded: outputsExpanded, livePreview: true, expandedActionKeys: prev.expandedActionKeys, activitySpacingRows },
+        measurementCache.current,
+        projection.revision,
+        projection.changedBlockIndex,
+      );
+      if (
+        prev.autoFollow === next.atBottom &&
+        prev.anchorBlockKey === next.anchorBlockKey &&
+        prev.anchorLineOffset === next.anchorLineOffset
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        autoFollow: next.atBottom,
+        anchorBlockKey: next.anchorBlockKey,
+        anchorLineOffset: next.anchorLineOffset,
+      };
+    });
   };
   const wheelHandler = useRef<(data: unknown) => void>(() => {});
   wheelHandler.current = data => {
     if (!inputActive || typeof data !== "string") return;
-    const wheel = /\u001b?\[<(64|65);\d+;\d+M/.exec(data);
-    if (wheel) scrollBy(wheel[1] === "64" ? -3 : 3);
+    let totalDelta = 0;
+    for (const match of data.matchAll(/\u001b?\[<(64|65);\d+;\d+M/g)) {
+      totalDelta += match[1] === "64" ? -3 : 3;
+    }
+    if (totalDelta !== 0) scrollBy(totalDelta);
   };
   useEffect(() => {
     if (!internal_eventEmitter?.on) return;
@@ -391,4 +403,4 @@ export function TranscriptViewport({
       </Box>
     </Box>
   );
-}
+});

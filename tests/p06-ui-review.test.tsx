@@ -30,12 +30,6 @@ import { CommandMenu } from "../src/components/CommandMenu.js";
 import { TranscriptViewport } from "../src/ui/layouts/TranscriptViewport.js";
 import { projectTranscript } from "../src/ui/features/transcript-projection.js";
 
-vi.mock("../src/benchmark/preferences.js", () => ({
-  loadPreferences: async () => undefined,
-  savePreferences: async () => {},
-  baselineChoices: async () => [],
-}));
-
 class Terminal extends Writable {
   isTTY = true;
   columns = 120;
@@ -112,8 +106,8 @@ it("keeps Conversations visible by default with 1 conversation and preserves cha
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("◈ Commands"));
   const withMenu = stripVTControlCharacters(ui.stdout.writes.join(""));
   expect(withMenu).toContain("/agents");
-  expect(withMenu).toContain("1–8 of 34");
-  ui.stdin.write("\x1b[B".repeat(19));
+  expect(withMenu).toContain("1–8 of 32");
+  ui.stdin.write("\x1b[B".repeat(18));
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("▶ /models"));
   ui.stdin.write("\t"); // Tab completes the same selected match.
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("❯ /models"));
@@ -121,7 +115,7 @@ it("keeps Conversations visible by default with 1 conversation and preserves cha
   await ui.instance.waitUntilRenderFlush();
   ui.stdin.write("/");
   await ui.instance.waitUntilRenderFlush();
-  ui.stdin.write("\x1b[B".repeat(19));
+  ui.stdin.write("\x1b[B".repeat(18));
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("▶ /models"));
   ui.stdin.write("\r");
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("❯ /models"));
@@ -271,9 +265,10 @@ it("dynamically fits usage bars in available dock height and preserves pinned co
 
   const manyWindows = [{ agent: "codex" as const, limits: { windows: Array.from({ length: 7 }, (_, index) => ({ usedPercent: 10 + index, windowDurationMins: 60 * (index + 1) })) } }];
   const manyRoomy = resolveUsageLayout(manyWindows, { width: 50, height: 12 });
-  expect(manyRoomy.selected.bars.length).toBe(4);
-  expect(manyRoomy.selected.bars.length).toBeLessThanOrEqual(7);
-  expect(resolveUsageLayout(manyWindows, { width: 50, height: 12, display: { mode: "smart", maxBars: 3 } }).selected.bars).toHaveLength(3);
+  expect(manyRoomy.selected.bars.length).toBe(7);
+  expect(manyRoomy.estimatedRows).toBe(10);
+  expect(resolveUsageLayout(manyWindows, { width: 50, height: 8 }).selected.bars.length).toBe(4);
+  expect(resolveUsageLayout(manyWindows, { width: 50, height: 12, display: { mode: "smart", maxBars: 3 } }).selected.bars).toHaveLength(7);
 
   const pinned = resolveUsageLayout(readings, {
     width: 50,
@@ -290,7 +285,7 @@ it("dynamically fits usage bars in available dock height and preserves pinned co
   expect(renderedTight).toContain("╰");
 });
 
-it("accounts for spacing between usage windows and provider groups, and names persisted maxBars limits", () => {
+it("accounts for spacing between usage windows and provider groups, and ignores legacy maxBars limits", () => {
   const readings = [
     { agent: "codex" as const, limits: { windows: [
       { usedPercent: 10, windowDurationMins: 300 }, { usedPercent: 20, windowDurationMins: 10080 },
@@ -303,9 +298,9 @@ it("accounts for spacing between usage windows and provider groups, and names pe
   expect(rendered.split("\n").length).toBeLessThanOrEqual(14);
   expect(rendered.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
 
-  const limited = renderToString(<UsageBar providers={readings} width={80} height={20} display={{ mode: "smart", maxBars: 2 }} />, { columns: 80 });
-  expect(limited).toContain("max 2");
-  expect(limited).toContain("2/4 shown");
+  const ignoredLegacyCap = stripVTControlCharacters(renderToString(<UsageBar providers={readings} width={80} height={20} display={{ mode: "smart", maxBars: 2 }} />, { columns: 80 }));
+  expect(ignoredLegacyCap).not.toContain("max 2");
+  expect(ignoredLegacyCap.match(/\[(?:5h|7d)\]/g)).toHaveLength(4);
 
   const pinnedMissing = stripVTControlCharacters(renderToString(
     <UsageBar
@@ -318,6 +313,12 @@ it("accounts for spacing between usage windows and provider groups, and names pe
     { columns: 80 },
   ));
   expect(pinnedMissing).toContain("1 pinned window unavailable");
+
+  const pinnedAllPresentWithMissing = resolveUsageLayout(
+    [{ agent: "codex", limits: { windows: [{ usedPercent: 10, windowDurationMins: 300 }] } }],
+    { width: 80, height: 6, display: { mode: "pinned", pinned: ["codex:default:300", "codex:default:999"] } },
+  );
+  expect(pinnedAllPresentWithMissing.estimatedRows).toBe(5);
 
   const loading = stripVTControlCharacters(renderToString(<UsageBar width={60} />, { columns: 60 }));
   expect(loading).toContain("Loading usage");

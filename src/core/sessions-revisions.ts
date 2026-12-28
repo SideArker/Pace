@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "../shared/config.js";
 
-export const keyedRecords = new Set(["attempts", "sideAnswers", "controlDecisions", "steeringRecords"]);
+export const keyedRecords = new Set(["attempts", "sideAnswers", "controlDecisions", "steeringRecords", "dispatchedOperations"]);
 
 export class SessionConflictError extends Error {
   constructor(readonly field: string) {
@@ -151,6 +151,53 @@ export function reapplyChanges(base: unknown, desired: unknown, latest: unknown,
   }
   if (/^attempts\.[^.]+\.observations$/.test(field) && Array.isArray(base) && Array.isArray(desired) && Array.isArray(latest))
     return mergeObservations(base, desired, latest, field);
+  if (field === "queuedPrompts" && (base === undefined || Array.isArray(base)) &&
+      Array.isArray(desired) && Array.isArray(latest)) {
+    const queueMap = (items: unknown[]): Map<string, Record<string, unknown>> | undefined => {
+      const map = new Map<string, Record<string, unknown>>();
+      for (const item of items) {
+        if (!isRecord(item) || typeof item.id !== "string" || map.has(item.id)) return undefined;
+        map.set(item.id, item);
+      }
+      return map;
+    };
+    const before = queueMap(base ?? []);
+    const after = queueMap(desired);
+    const current = queueMap(latest);
+    if (before && after && current) {
+      const beforeOrder = [...before.keys()].filter(id => after.has(id) && current.has(id));
+      const desiredOrder = [...after.keys()].filter(id => before.has(id) && current.has(id));
+      const latestOrder = [...current.keys()].filter(id => before.has(id) && after.has(id));
+      const desiredReordered = !isDeepStrictEqual(beforeOrder, desiredOrder);
+      const latestReordered = !isDeepStrictEqual(beforeOrder, latestOrder);
+      if (desiredReordered && latestReordered && !isDeepStrictEqual(desiredOrder, latestOrder)) {
+        throw new SessionConflictError(field);
+      }
+      const merged = new Map<string, Record<string, unknown>>();
+      for (const [id, item] of current) merged.set(id, structuredClone(item));
+      for (const id of new Set([...before.keys(), ...after.keys()])) {
+        if (isDeepStrictEqual(before.get(id), after.get(id))) continue;
+        const baseItem = before.get(id);
+        const desiredItem = after.get(id);
+        const latestItem = current.get(id);
+        if (!isDeepStrictEqual(baseItem, latestItem) && !isDeepStrictEqual(desiredItem, latestItem)) {
+          throw new SessionConflictError(`${field}.${id}`);
+        }
+        if (after.has(id)) merged.set(id, structuredClone(desiredItem!));
+        else merged.delete(id);
+      }
+      if (desiredReordered && !latestReordered) {
+        const result: Record<string, unknown>[] = [];
+        for (const id of after.keys()) {
+          const item = merged.get(id);
+          if (item) { result.push(item); merged.delete(id); }
+        }
+        for (const item of merged.values()) result.push(item);
+        return result;
+      }
+      return [...merged.values()];
+    }
+  }
   if (keyedRecords.has(field) && (base === undefined || Array.isArray(base)) &&
       Array.isArray(desired) && Array.isArray(latest)) {
     const records = (items: unknown[]): Map<string, unknown> => {

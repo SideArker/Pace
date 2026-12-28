@@ -25,7 +25,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     setOpenSessions, setShowConversationsTab, completionNotifier, editingQueueItem, setEditingQueueItem, setCompactDockOpen,
     setLiveStatusExpanded, setLiveStatusFocused, setLiveStatusTaskKey } = state;
   const { add, addFor, renderSessionTurns } = transcript;
-  const { promptQueue } = queue;
+  const { promptQueue, syncSessionQueue } = queue;
   const { sortedSessions, rememberSession } = conversations;
   const activateSession = async (chosen: Session) => {
     if (switchingSession.current) return;
@@ -51,7 +51,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
         if (!full) throw new Error("Saved conversation no longer exists");
         target = full;
       }
-      promptQueue.current.restore(target.id, target.queuedPrompts ?? []);
+      syncSessionQueue(target.id, target);
       completionNotifier.current.seedKeys(
         historicalCompletionKeys(target, { activeJobSession: jobs.current.has(target.id) }),
       );
@@ -77,6 +77,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       setPickerFocused(false);
       const targetIndex = sortedSessions.findIndex(item => item.id === target.id);
       setPickerIndex(targetIndex < 0 ? 0 : targetIndex);
+      state.setPickerSelectedId(target.id);
       setDraft(sessionDrafts.current.get(target.id) ?? "");
       setShowHeader(true);
       renderSessionTurns(target, { initialize: true });
@@ -163,6 +164,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     setHistory([]);
     setPickerFocused(false);
     setPickerIndex(0);
+    state.setPickerSelectedId(fresh.id);
     setLiveStatusExpanded(false);
     setLiveStatusFocused(false);
     setLiveStatusTaskKey(undefined);

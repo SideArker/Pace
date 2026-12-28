@@ -1,8 +1,9 @@
+import { memo } from "react";
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
 import { menuWindow } from "./conversation-menu-utils.js";
 
-export function QueuedMessages({
+export const QueuedMessages = memo(function QueuedMessages({
   prompts,
   width,
   maxItems = 5,
@@ -45,4 +46,4 @@ export function QueuedMessages({
       ) : null}
     </Box>
   );
-}
+});

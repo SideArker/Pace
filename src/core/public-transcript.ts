@@ -48,7 +48,7 @@ export function recordPublicProgress(session: Session, attempt: StageAttempt, ev
       event.respond(answers);
     } };
   }
-  const safe = publicSnapshot(session, event);
+  const safe = secrets.get(session.id)?.size ? publicSnapshot(session, event) : event;
   if (safe.kind === 'userMessage') upsertPublic(attempt, { id: `${attempt.id}:user:${safe.id}`, kind: 'user', text: safe.text, content: safe.content });
   if (safe.kind === 'message') upsertPublic(attempt, { id: `${attempt.id}:message:${safe.id ?? 'response'}`, kind: 'message', text: safe.text, content: safe.content, streaming: safe.completed === false });
   if (safe.kind === 'activity') upsertPublic(attempt, { id: `${attempt.id}:activity:${safe.id}`, kind: 'activity', text: safe.title, activity: { data: safe.data, category: safe.category, toolKind: safe.toolKind, text: safe.title, detail: safe.detail, outcome: safe.outcome }, streaming: !safe.completed });

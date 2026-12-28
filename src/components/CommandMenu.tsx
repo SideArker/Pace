@@ -3,6 +3,51 @@ import React from "react";
 import { Box, Text } from "ink";
 import { menuWindow, truncateWithEllipsis } from "./conversation-menu-utils.js";
 
+export const MAX_COMMAND_MENU_RESULTS = 8;
+
+function isSkillCommand(cmd: string, skillSet: ReadonlySet<string>): boolean {
+  return (cmd.startsWith("/skills auto ") && (skillSet.has(`/${cmd.slice("/skills auto ".length)}`) || skillSet.has(cmd.slice("/skills auto ".length)))) ||
+    cmd.startsWith("/@") ||
+    cmd.startsWith("@") ||
+    skillSet.has(cmd) ||
+    skillSet.has(cmd.replace(/^[/@]/, ""));
+}
+
+export function measureCommandMenuLayout({
+  matches,
+  selectedIndex,
+  maxHeight,
+  skillNames,
+}: {
+  matches: readonly string[];
+  selectedIndex: number;
+  maxHeight?: number;
+  skillNames?: ReadonlySet<string> | readonly string[];
+}): { start: number; end: number; maxVisible: number; rows: number; hasCommands: boolean; hasSkillDivider: boolean } {
+  if (!matches.length) {
+    return { start: 0, end: 0, maxVisible: 0, rows: 0, hasCommands: false, hasSkillDivider: false };
+  }
+  const skillSet = skillNames instanceof Set ? skillNames : new Set(skillNames ?? []);
+  const isSkill = (cmd: string) => isSkillCommand(cmd, skillSet);
+  const capacity = Math.min(MAX_COMMAND_MENU_RESULTS, matches.length);
+
+  const compute = (count: number) => {
+    const { start, end } = menuWindow(matches.length, selectedIndex, count);
+    const window = matches.slice(start, end);
+    const hasCommands = window.some(match => !isSkill(match));
+    const hasSkillDivider = hasCommands && window.some((match, offset) => isSkill(match) && offset > 0 && !isSkill(window[offset - 1]!));
+    const rows = 4 + window.length + (matches.length > window.length ? 1 : 0) + (hasSkillDivider ? 1 : 0);
+    return { start, end, maxVisible: count, rows, hasCommands, hasSkillDivider };
+  };
+
+  if (maxHeight === undefined) return compute(capacity);
+  for (let count = capacity; count >= 1; count--) {
+    const candidate = compute(count);
+    if (candidate.rows <= maxHeight) return candidate;
+  }
+  return compute(1);
+}
+
 export function CommandMenu({
   matches,
   descriptions = {},
@@ -24,12 +69,7 @@ export function CommandMenu({
 }) {
   const theme = useTheme();
   const skillSet = skillNames instanceof Set ? skillNames : new Set(skillNames ?? []);
-  const isSkill = (cmd: string) =>
-    (cmd.startsWith("/skills auto ") && (skillSet.has(`/${cmd.slice("/skills auto ".length)}`) || skillSet.has(cmd.slice("/skills auto ".length)))) ||
-    cmd.startsWith("/@") ||
-    cmd.startsWith("@") ||
-    skillSet.has(cmd) ||
-    skillSet.has(cmd.replace(/^[/@]/, ""));
+  const isSkill = (cmd: string) => isSkillCommand(cmd, skillSet);
 
   const termWidth = width ?? 80;
   const maxColWidth = Math.max(12, Math.min(32, Math.floor(termWidth * 0.4)));
@@ -39,22 +79,8 @@ export function CommandMenu({
   const commandColWidth = Math.max(12, Math.min(maxColWidth, maxMatchLength));
   const maxDescWidth = Math.max(15, termWidth - commandColWidth - 8);
 
-  const maxVisible = (() => {
-    if (maxHeight === undefined) return Math.min(8, matches.length);
-    const capacity = Math.min(8, matches.length);
-    for (let count = capacity; count >= 1; count--) {
-      const { start: windowStart, end: windowEnd } = menuWindow(matches.length, selectedIndex, count);
-      const window = matches.slice(windowStart, windowEnd);
-      const hasSkills = window.some(isSkill);
-      const hasCommands = window.some(match => !isSkill(match));
-      const rows = 4 + count + (matches.length > count ? 1 : 0) + (hasSkills && hasCommands ? 1 : 0);
-      if (rows <= maxHeight) return count;
-    }
-    return 1;
-  })();
-  const { start, end } = menuWindow(matches.length, selectedIndex, maxVisible);
-  const window = matches.slice(start, end);
-  const hasCommands = window.some(match => !isSkill(match));
+  const layout = measureCommandMenuLayout({ matches, selectedIndex, maxHeight, skillNames: skillSet });
+  const { start, end, hasCommands } = layout;
 
   const visibleMatches = matches.slice(start, end);
   const allVisibleAreSkills = visibleMatches.length > 0 && visibleMatches.every(isSkill);

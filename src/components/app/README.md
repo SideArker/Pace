@@ -13,7 +13,7 @@
 | `useAppLifecycle.ts` | Load configuration and sessions, connect services, poll usage and clean up on unmount. |
 | `interaction-actions.ts`, `useAppKeyboard.ts` | Manage pending approvals/questions and connect keyboard shortcuts to actions. |
 | `command-completion.ts`, `submit.ts` | Derive command suggestions and dispatch submitted input. |
-| `execution-actions.ts`, `planning-actions.ts`, `auxiliary-actions.ts` | Wire turn/shell execution, planning, and remote control. |
+| `execution-actions.ts`, `planning-actions.ts` | Wire turn/shell execution and planning. |
 | `useModelRouting.ts`, `routing-commands.ts` | Manage model menus and manual routing/workflow selections. |
 
 The controller preserves the order of lifecycle effects. Actions receive state, refs and callbacks explicitly; they do not create additional stores or execution clients. `AppView` imports the controller type only and shares the existing transcript-history ref across redraws and modal transitions.

@@ -2,7 +2,7 @@
 
 `npm test` runs deterministic core/UI suites plus process contracts. Fake runners and synthetic Ink input make state, failure, cancellation, rendering and keyboard regressions repeatable; they do not prove model behavior or a physical terminal's keyboard encoding.
 
-`tests/vex-contract.test.ts` starts the installed MCP process. Its decision test uses a loopback provider stub. It tests discovery, tool arguments and decision validation, without live credentials, routing-quality claims or model tool use. The benchmark driver smoke likewise substitutes inference.
+`tests/vex-contract.test.ts` starts the installed MCP process. Its decision test uses a loopback provider stub. It tests discovery, tool arguments and decision validation, without live credentials, routing-quality claims or model tool use.
 
 `tests/session-ownership.test.ts` uses real Node processes and IPC barriers before transactions. It checks revision serialization, foreign active attempts, conflicting admission, dead owners, surviving registered child processes and queue mutations. Linux additionally checks process start identity. Other platforms preserve a live or unverifiable PID rather than guessing that its lease expired; unsupported start identity does not disable serialization or dead-owner tests.
 
@@ -14,7 +14,7 @@
 
 ## Continuous integration
 
-The [CI workflow](../.github/workflows/ci.yml) runs `npm run release:check` (build, benchmark type check, and the full CLI test suite) on Linux with Node.js 22 and 24, and on macOS with Node.js 22. Linux jobs install Bubblewrap for the memory isolation tests; those Linux-only tests are skipped on macOS. Each job also checks CLI startup and the missing-prompt exit status. These checks use mocks, local stubs, and local process probes, without live model credentials.
+The [CI workflow](../.github/workflows/ci.yml) runs `npm run release:check` (build, architecture check, and the full CLI test suite) on Linux with Node.js 22 and 24, and on macOS with Node.js 22. Each job also checks CLI startup and the missing-prompt exit status. These checks use mocks, local stubs, and local process probes, without live model credentials.
 
 A separate CI job builds and tests the VS Code extension and packages its VSIX. The extension release workflow repeats its tests before packaging and publishing. Automated CLI coverage currently targets Linux (Node.js 22 and 24) and macOS (Node.js 22); no Windows CI job is configured.
 
@@ -32,7 +32,7 @@ npm run test:live -- --acp --agent=codex --features
 npm run test:live -- --acp --agent=agy --features
 ```
 
-Select one path per run. `--codex` now uses production `AcpRunner` with an isolated Codex profile and the configured Codex ACP model (`PACE_LIVE_MODEL` and `PACE_LIVE_EFFORT` may override it). It checks a tool-written fixture and question, reload/resume, cancellation, metadata and undo. Profiles live in disposable owner-only directories beneath `~/.pace/benchmark-profiles/`, because native helper aliases cannot be created beneath `/tmp`; profiles are removed on completion or setup failure. Deterministic native sandbox CLI probes check denied host/auth/symlink reads, denied network, workspace writes and read-only history before inference. No App Server is launched.
+Select one path per run. The `--codex` and Rules smoke paths require an isolated ACP profile and currently fail closed because agent-independent isolation is unavailable; they do not fall back to an unisolated process. No App Server is launched.
 
 The `--acp` paths exercise production `Orchestrator`/`PaceStore`/`AgentRuntime`/`AcpRunner` against the pinned `codex-acp` adapter or local `agy acp` binary (`--mode=<modeId>` can override the native mode). The default `--acp` run verifies a project file write and structured question, session reload and native resume without duplicate replay, and cancellation of an active command verified past its original deadline. `--imported` seeds a native Codex session through ACP, encodes the synthetic saved history in the legacy format, imports it on demand into v2, and verifies continuation through ACP with unchanged source bytes. It does not launch the removed backend. `--features` verifies PNG image input, mid-turn steering (`_session/steering` on Codex; concurrent prompt with incomplete accounting on AGY), and on Codex ACP native `/compact` lifecycle completion followed by marker recall. Missing authentication, quota or model access is unavailable evidence, not a pass.
 
@@ -49,14 +49,13 @@ Manual terminal checks should cover Ctrl+J and modified Enter, Ctrl+Left/Right q
 ## Agent contract, ACP runtime and persistence
 
 Codex ACP is the default backend; AGY ACP is available for manual and automatic routing. App Server remains only a historical backend label in compatibility data.
-For runner, ACP protocol/replay/ownership, remote host v2, persistence, older-conversation compatibility and workflow changes, run:
+For runner, ACP protocol/replay/ownership, persistence, older-conversation compatibility and workflow changes, run:
 
 ```bash
 npm run build
-npm run benchmark:check
 npm test -- tests/sessions.test.ts tests/session-revisions.test.ts tests/workflow-session.test.ts tests/durable-workflow.test.ts tests/conversation-metadata.test.ts tests/legacy-conversations.test.ts
 npm test -- tests/router.test.ts tests/routing-selection.test.ts tests/execution.test.ts tests/acp-progress.test.ts tests/acp-runner.test.ts tests/compact.test.ts tests/usage-attribution.test.ts tests/models.test.ts tests/agent-format.test.ts
-npm test -- tests/acp-runner.test.ts tests/acp-routing.test.ts tests/pace-memory-mcp.test.ts tests/functions-menu.test.tsx tests/exec-cli.test.ts tests/planning.test.ts tests/checkpoint.test.ts tests/compaction-accounting.test.ts tests/question-interactions.test.tsx tests/global-memory.test.ts tests/remote-domain.test.ts tests/remote-host.test.ts tests/remote-projection.test.ts tests/session-ownership.test.ts tests/routing-prompts.test.ts tests/manifest.test.ts
+npm test -- tests/acp-runner.test.ts tests/acp-routing.test.ts tests/pace-memory-mcp.test.ts tests/functions-menu.test.tsx tests/exec-cli.test.ts tests/planning.test.ts tests/checkpoint.test.ts tests/compaction-accounting.test.ts tests/question-interactions.test.tsx tests/global-memory.test.ts tests/session-ownership.test.ts tests/routing-prompts.test.ts tests/manifest.test.ts
 ```
 
 The format and metadata tests cover explicit delegation/native defaults, schema
@@ -77,7 +76,6 @@ npm pack --dry-run
 cd /home/SideArker/Projects/Pace
 export VEX_SERVER_PATH=/home/SideArker/Projects/Vex/dist/index.js
 npm run build
-npm run benchmark:check
 npm run test:live:check
 npm test
 rg -n 'AppServerRunner|CodexRunner|CodexRunError|app-server-|app-server' src scripts tests
@@ -95,7 +93,7 @@ Review account/workspace terms, enabled native tools and quota before invoking i
 
 Pace depends on `@sidearker/vex-mcp` `^0.1.4` (locked to `0.1.4`), so `tests/vex-contract.test.ts` verifies 2/13/24/64 routing choices directly against the installed package without `VEX_SERVER_PATH`. The local development gate does not publish to npm or prove registry tags. Release policy preserves Stable/`latest`, isolates Dev, and keeps Legacy installation available; publication and deprecation are separate tasks.
 
-Manager transitions (Themes, Remote, Rules/Memory and file review) retain a mounted terminal-history `Static` node at the root of AppView. Removing a parent containing Static can leave Ink referencing a freed Yoga node and cause invalid dimensions/OOM. The existing mounted composition and Remote tests exercise repeated open/close/resize transitions without excluding them from the full gate.
+Manager transitions (Themes, Rules/Memory and file review) retain a mounted terminal-history `Static` node at the root of AppView. Removing a parent containing Static can leave Ink referencing a freed Yoga node and cause invalid dimensions/OOM. Mounted composition tests exercise repeated open/close/resize transitions.
 
 ### ACP support coverage
 
@@ -126,7 +124,7 @@ These are deterministic protocol fixtures and local persistence checks, not live
 
 `acp-semantics.test.ts` checks the SDK v1 patch rules, shared main/child tool presentation, reusable child work states, interleaved session-message chunks and anonymous chunk boundaries. It also checks effective model configuration, cumulative session cost, all five prompt stop reasons, native JSON booleans, notice severity, account notifications and correlated URL elicitation completion. `streaming-transcript.test.ts` runs these events through the orchestrator and disk reload: plan priority/status, native user-message IDs, notice severity, cost and native cancellation survive; auth accounts remain ephemeral display data and are absent from stored conversations.
 
-The model and effort have dedicated route fields; other current config options synchronize generic route settings. Boolean options are discovered as On/Off choices, accept boolean route values (also textual `true`/`false`), and use JSON booleans for `session/set_config_option`, including remote route validation. Subagent `idle` finishes a work activity without deleting the child association; resumed work gets a new activity ID. `null` state clears confirmed activity. A URL elicitation must have a matching pending ID before `elicitation/complete` can complete it; unknown IDs produce diagnostics. URL requests are presented for user action and do not automatically launch a browser. Stop reasons are retained on attempts; limits and refusal remain unsuccessful task outcomes, while native cancellation remains cancellation even without a local abort signal. Refusal explains ACP's native history exclusion in the displayed error.
+The model and effort have dedicated route fields; other current config options synchronize generic route settings. Boolean options are discovered as On/Off choices, accept boolean route values (also textual `true`/`false`), and use JSON booleans for `session/set_config_option`. Subagent `idle` finishes a work activity without deleting the child association; resumed work gets a new activity ID. `null` state clears confirmed activity. A URL elicitation must have a matching pending ID before `elicitation/complete` can complete it; unknown IDs produce diagnostics. URL requests are presented for user action and do not automatically launch a browser. Stop reasons are retained on attempts; limits and refusal remain unsuccessful task outcomes, while native cancellation remains cancellation even without a local abort signal. Refusal explains ACP's native history exclusion in the displayed error.
 
 The cumulative `usage_update.cost` is stored with session context and keeps its reported currency; it is not added as a per-turn charge. Tests use deterministic local ACP fixtures, not live inference or a live OAuth provider.
 
@@ -144,4 +142,4 @@ The cumulative `usage_update.cost` is stored with session context and keeps its 
 | Auth accounts | Typed notification includes display fields; saved conversations exclude the account's test email. |
 | Elicitation completion | Matching URL request closes its question and activity, including request-scoped elicitation before session setup; unknown ID is diagnosed. |
 | User history | Distinct message IDs and cumulative chunks become user entries and reload as user lines. |
-| Boolean config | True/false reach the native setter as JSON booleans; catalog advertises both values; remote schema accepts them. |
+| Boolean config | True/false reach the native setter as JSON booleans; catalog advertises both values. |

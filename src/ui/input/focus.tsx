@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInput, useStdin } from "ink";
 import { parseRawFunctionKey, type KeybindingScope, type ScopedKey } from "./keybindings.js";
 
@@ -219,7 +219,8 @@ export function useIsModalTrapped(): boolean {
 export function useFocusScope(region: FocusRegion, active = true) {
   const id = useId();
   const actions = useContext(FocusActionsContext);
-  useEffect(() => {
+  // Sync focus scopes during commit so keys arriving right after a rendered transition hit the visible region.
+  useLayoutEffect(() => {
     if (!actions || !active) return;
     actions.pushScope(id, region);
     return () => {
@@ -246,7 +247,7 @@ export function useScopedInput(
   const priority = options.priority ?? SCOPE_DEFAULT_PRIORITY[scope];
   const trap = options.trap ?? false;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!actions) return;
     return actions.registerHandler({
       id,
@@ -258,7 +259,7 @@ export function useScopedInput(
     });
   }, [actions, id]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!actions) return;
     actions.updateHandler({
       id,

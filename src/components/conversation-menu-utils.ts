@@ -15,11 +15,17 @@ export type ConversationChoice = {
   updatedAt?: string;
 };
 
+const gitRepoCache = new Map<string, boolean>();
+
 export function resolveRepoTitle(
   projectPath: string,
   allProjectPaths: string[] = [],
 ): { title: string; isRepo: boolean } {
-  const isGit = existsSync(join(projectPath, ".git"));
+  let isGit = gitRepoCache.get(projectPath);
+  if (isGit === undefined) {
+    isGit = existsSync(join(projectPath, ".git"));
+    gitRepoCache.set(projectPath, isGit);
+  }
   const base = basename(projectPath);
   const duplicates = allProjectPaths.filter(
     (p) => p !== projectPath && basename(p) === base,
@@ -28,6 +34,20 @@ export function resolveRepoTitle(
     return { title: projectPath, isRepo: isGit };
   }
   return { title: base, isRepo: isGit };
+}
+
+/** Resolve index of a tracked conversation ID, falling back safely if that ID disappeared. */
+export function resolveConversationSelectionIndex(
+  choices: readonly Pick<ConversationChoice, "id">[],
+  selectedId: string | undefined,
+  fallbackIndex: number,
+): number {
+  if (!choices.length) return 0;
+  if (selectedId) {
+    const idx = choices.findIndex(choice => choice.id === selectedId);
+    if (idx >= 0) return idx;
+  }
+  return Math.max(0, Math.min(fallbackIndex, choices.length - 1));
 }
 
 export function sortConversations<T extends { state: "ready" | "running" | "approval" | "question" | "failed" | "interrupted" | "done"; updatedAt?: string }>(

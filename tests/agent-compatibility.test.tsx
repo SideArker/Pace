@@ -27,11 +27,6 @@ import * as usage from "../src/integrations/usage.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
 import { validateAcpCompatibility } from "../src/shared/agent-catalog.js";
 
-vi.mock("../src/benchmark/preferences.js", () => ({
-  loadPreferences: async () => undefined,
-  savePreferences: async () => {},
-  baselineChoices: async () => [],
-}));
 
 class Terminal extends Writable {
   isTTY = true;

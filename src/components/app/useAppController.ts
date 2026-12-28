@@ -8,7 +8,11 @@ import { buildSessionLiveTasks, extractPlanTasks, type LiveTaskItem } from "../.
 import { computeFullscreenLayoutBudget, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import { measureApprovalDialogHeight } from "../ApprovalPanel.js";
+import { measureApprovalModeMenuRows } from "../ConversationMenus.js";
 import { availableDockPanels } from "../BottomPanel.js";
+import { measureCommandMenuLayout } from "../CommandMenu.js";
+import { composerInputWidth, visibleInputRows } from "../composer-display.js";
+import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { resolveWorkingStatusView } from "../WorkingStatus.js";
 import { artifactPath } from "../../core/system/artifacts.js";
@@ -28,10 +32,8 @@ import { useSessionActions } from "./useSessionActions.js";
 import { createPlanningActions } from "./planning-actions.js";
 import { useAppKeyboard } from "./useAppKeyboard.js";
 import { createExecutionActions } from "./execution-actions.js";
-import { createAuxiliaryActions } from "./auxiliary-actions.js";
 import { approvalMenuItems as buildApprovalMenuItems } from "../approval-menu.js";
-import { confirmedAcpModeId, permissionStatusLabel } from "../../integrations/acp-permissions.js";
-import { useRemoteHost } from './useRemoteHost.js';
+import { confirmedAcpModeId, resolvePermissionStatus } from "../../integrations/acp-permissions.js";
 import { createSubmit } from "./submit.js";
 import { useDeferredTurns } from "./useDeferredTurns.js";
 import { store, project } from "./runtime.js";
@@ -112,23 +114,29 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one, or /artifacts view <id>.");
   };
   const foreground = foregroundPanel({ ...state, ...routing, token: completion.token });
-  const approvalMenuItems = buildApprovalMenuItems(state.approvalMenuStep, state.config, routing.agentSetups, routing.availableModels, state.session?.route);
-  const approvalLabel = (() => {
+  const approvalMenuItems = useMemo(
+    () => buildApprovalMenuItems(state.approvalMenuStep, state.config, routing.agentSetups, routing.availableModels, state.session?.route),
+    [state.approvalMenuStep, state.config, routing.agentSetups, routing.availableModels, state.session?.route],
+  );
+  const approvalStatus = (() => {
     const route = state.session?.route;
     if (!route || route.backend !== "acp") return undefined;
     const setup = routing.agentSetups.find(item => item.agent === route.agent);
     const modes = setup?.modes ?? [];
-    try {
-      const observedModeId = confirmedAcpModeId(
-        routing.sessionAgentState?.modes.currentModeId,
-        routing.sessionAgentState?.modes.source,
-        state.session ? state.connectionBySession[state.session.id]?.state : undefined,
-      );
-      return permissionStatusLabel(route, state.config?.approvalMode ?? "request-approval", state.config?.acpApprovalPolicy, modes, observedModeId);
-    } catch (error) {
-      return `Requested policy · native mode unavailable`;
-    }
+    const observedModeId = confirmedAcpModeId(
+      routing.sessionAgentState?.modes.currentModeId,
+      routing.sessionAgentState?.modes.source,
+      state.session ? state.connectionBySession[state.session.id]?.state : undefined,
+    );
+    return resolvePermissionStatus(route, state.config?.approvalMode ?? "request-approval", state.config?.acpApprovalPolicy, modes, {
+      observedModeId,
+      turnActive: state.busy,
+      routingMode: state.session?.routingMode,
+    });
   })();
+  const approvalLabel = approvalStatus?.label;
+  const approvalTone = approvalStatus?.tone;
+  const approvalSummaryLines = approvalStatus?.details ?? [];
   state.inputForeground.current = foreground;
   const activeConnection = state.session ? state.connectionBySession[state.session.id] : undefined;
   const sessionProcesses = useMemo(
@@ -147,8 +155,8 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     [state.session, sessionProcesses, state.lines, activeConnection?.state, state.busy],
   );
   const modalOrOverlayOpen = state.helpOpen || state.inlineDetailsOpen || state.diffOpen || state.mcpOpen || state.agentsOpen ||
-    !!state.planReaderTarget || state.benchmarkOpen || state.memoryOpen || state.rulesOpen ||
-    state.remoteOpen || state.themeOpen;
+    !!state.planReaderTarget || state.memoryOpen || state.rulesOpen ||
+    state.themeOpen;
   const statusLayoutRef = useRef<{ hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem }>({
     hasLiveStatus: false,
     expandedVisible: false,
@@ -190,9 +198,6 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
       (memoryStatus.enabled ? 1 : 0) +
       (editingQueueActive ? 1 : 0);
   const extraWorkingRows = (state.busy && state.session && state.liveUsage[state.session.id] ? 1 : 0) + (state.busy && workingTip ? 1 : 0);
-  const wrappedDraftRows = Math.max(1, state.draft.split("\n").reduce((rows, line) => rows + Math.max(1, Math.ceil((line.length + 3) / Math.max(12, chatWidth - 2))), 0));
-  const maxComposerRows = Math.max(1, Math.min(6, terminalRows - composerChromeRows - extraWorkingRows - (compact ? 3 : 5)));
-  const draftExtraRows = blocksComposer ? 0 : Math.max(0, Math.min(maxComposerRows, wrappedDraftRows) - 1);
   const hasLiveStatus = !blocksComposer && !compactPicker && (
     state.busy ||
     state.runningIds.length > 0 ||
@@ -232,6 +237,18 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     (keyboard.cancelArmed ? 1 : 0) +
     (state.session?.deferredTurn && !state.busy ? 1 : 0);
   const totalNoticeRows = effectiveLiveNotice ? 1 : 0;
+  const wrappedDraftRows = Math.max(
+    1,
+    visibleInputRows(state.draft, state.draft.length, composerInputWidth(chatWidth, state.shellMode), Number.MAX_SAFE_INTEGER).length,
+  );
+  const maxComposerRows = Math.max(
+    1,
+    Math.min(
+      10,
+      terminalRows - composerChromeRows - minStatusRows - extraWorkingRows - nonApprovalBannerRows - totalNoticeRows - (compact ? 3 : 5),
+    ),
+  );
+  const draftExtraRows = blocksComposer ? 0 : Math.max(0, Math.min(maxComposerRows, wrappedDraftRows) - 1);
   const preliminaryBodyHeight = isFullscreen
     ? Math.max(4, Math.min(terminalRows, Math.max(9, terminalRows - 1)) - (terminalRows >= 14 ? 2 : 1))
     : Math.max(4, terminalRows - 1);
@@ -243,10 +260,15 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     : undefined;
   const menuOverlayRows = foreground === "search"
     ? (completion.matches.length > 0
-        ? Math.min(commandMenuMaxHeight ?? 5, completion.matches.length + 5)
+        ? measureCommandMenuLayout({
+            matches: completion.matches,
+            selectedIndex: state.selection,
+            maxHeight: commandMenuMaxHeight,
+            skillNames: completion.skillCommands,
+          }).rows
         : 1)
     : foreground === "approvalMode"
-      ? Math.min(approvalMenuMaxHeight ?? 5, approvalMenuItems.length + 5)
+      ? measureApprovalModeMenuRows(approvalMenuItems.length, approvalSummaryLines.length, approvalMenuMaxHeight ?? 10)
     : !terminalTooSmall(terminalColumns, terminalRows) && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground)
       ? Math.min(10, Math.max(4, terminalRows - 10))
       : hasCompactDockOverlay
@@ -262,7 +284,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     : 0;
   const extraBannerRows = nonApprovalBannerRows + approvalRows;
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
-  const fullScreen = tooSmall || state.helpOpen || state.inlineDetailsOpen || state.themeOpen || state.remoteOpen || state.benchmarkOpen ||
+  const fullScreen = tooSmall || state.helpOpen || state.inlineDetailsOpen || state.themeOpen ||
     !!(state.session && (state.diffOpen || state.planReaderTarget || state.mcpOpen || state.agentsOpen || state.memoryOpen || state.rulesOpen));
   const layoutShowChat = isFullscreen ? showChat : (showChat && state.lines.length > 0);
   const layoutDockMode = isFullscreen ? dockMode : (dockMode === "right" ? "bottom" : dockMode);
@@ -396,13 +418,8 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     refreshUsage: usage.refreshUsage,
     getUsage,
   });
-  const remote = useRemoteHost({ state, promptQueue: queue.promptQueue,
-    rememberSession: conversations.rememberSession, add: transcript.add });
-  const auxiliary = createAuxiliaryActions({
-    handleRemote: remote.handleRemote,
-  });
   const { submit, submitReviewComment } = createSubmit({
-    state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear: modeClear, saveTheme, saveUsageDisplay,
+    state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear: modeClear, saveTheme, saveUsageDisplay,
     refreshUsage: usage.refreshUsage,
     usageProviders: usage.usageProviders,
   });
@@ -420,13 +437,16 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     state.setViewportRevision(v => v + 1);
   };
 
+  const resolvedPickerIndex = state.pickerSearch.trim()
+    ? state.pickerIndex
+    : resolveConversationSelectionIndex(conversations.pickerChoices, state.pickerSelectedId, state.pickerIndex);
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
-    ...remote, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
+    pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
     openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,
-    approvalMenuItems, approvalMenuMaxHeight, approvalLabel,
+    approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,
     hasVisibleActivity: activitySummary.hasActivity,
     hasActiveThinking: activitySummary.hasThinking,
   };

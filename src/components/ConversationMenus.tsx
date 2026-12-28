@@ -9,12 +9,26 @@ export { ConversationPicker } from "./ConversationPicker.js";
 export { CommandMenu } from "./CommandMenu.js";
 export { resolveRepoTitle, sortConversations, sectionConversations, menuWindow, truncateWithEllipsis, type ConversationChoice } from "./conversation-menu-utils.js";
 
-export function ApprovalModeMenu({ selectedIndex, items, title, width = 72, maxHeight = 10 }: { selectedIndex: number; items: readonly ApprovalMenuItem[]; title: string; width?: number; maxHeight?: number }) {
+export function measureApprovalModeMenuRows(itemCount: number, summaryCount: number, maxHeight = 10): number {
+  const visibleSummary = maxHeight >= 7 ? Math.min(summaryCount, Math.min(3, Math.max(0, maxHeight - 6))) : 0;
+  const chrome = 4 + visibleSummary;
+  const maxVisible = Math.max(1, maxHeight - (itemCount > Math.max(1, maxHeight - chrome) ? chrome + 1 : chrome));
+  const shown = Math.min(itemCount, maxVisible);
+  const pager = itemCount > shown ? 1 : 0;
+  return Math.min(maxHeight, chrome + shown + pager);
+}
+
+export function ApprovalModeMenu({ selectedIndex, items, title, summaryLines = [], width = 72, maxHeight = 10 }: { selectedIndex: number; items: readonly ApprovalMenuItem[]; title: string; summaryLines?: readonly string[]; width?: number; maxHeight?: number }) {
   const theme = useTheme();
-  const maxVisible = Math.max(1, maxHeight - (items.length > maxHeight - 4 ? 5 : 4));
+  const visibleSummary = maxHeight >= 7 ? summaryLines.slice(0, Math.min(3, Math.max(0, maxHeight - 6))) : [];
+  const chrome = 4 + visibleSummary.length;
+  const maxVisible = Math.max(1, maxHeight - (items.length > Math.max(1, maxHeight - chrome) ? chrome + 1 : chrome));
   const { start, end } = menuWindow(items.length, selectedIndex, maxVisible);
   return <Box flexDirection="column" borderStyle="round" borderColor={theme.warning} paddingX={1} width={width} maxHeight={maxHeight} overflowY="hidden">
     <Text color={theme.warning} bold wrap="truncate">{title}</Text>
+    {visibleSummary.map((line, index) => (
+      <Text key={index} color={theme.muted} wrap="truncate">{line}</Text>
+    ))}
     {items.slice(start, end).map((item, offset) => {
       const index = start + offset;
       const selected = index === selectedIndex;

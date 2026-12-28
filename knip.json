@@ -6,10 +6,6 @@
       "entry": [
         "src/entrypoints/cli-app.tsx",
         "src/entrypoints/startup-setup.tsx",
-        "src/entrypoints/benchmark-cli.tsx",
-        "src/benchmark/worker.ts",
-        "src/benchmark/drivers/fresh-completion.ts",
-        "src/benchmark/drivers/memory.ts",
         "scripts/acp-live-smoke.ts",
         "scripts/routing-live-smoke.ts",
         "scripts/rules-smoke.ts",

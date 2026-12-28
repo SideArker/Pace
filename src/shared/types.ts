@@ -202,6 +202,24 @@ export type QueuedOperation = {
   id: string; text: string; intent?: OperationIntent;
   sessionId: string; taskId?: string; role: AgentRole; sourceSideId?: string;
 };
+export type QueuedOperationLifecycleState =
+  | "waiting"
+  | "dispatched"
+  | "delivered"
+  | "completed"
+  | "interrupted";
+export type DispatchedOperationRecord = {
+  id: string;
+  operation: QueuedOperation;
+  state: QueuedOperationLifecycleState;
+  claimedAt: string;
+  dispatchedAt?: string;
+  deliveredAt?: string;
+  completedAt?: string;
+  attemptId?: string;
+  outcome?: "succeeded" | "failed" | "cancelled" | "deferred" | "uncertain";
+  error?: string;
+};
 export type WorkflowShape = "single" | "scout" | "plan" | "scout_plan";
 export type TaskAssessment = "closed" | "partial" | "unknown";
 export type WorkflowState = {
@@ -334,6 +352,7 @@ export type Session = {
   activeTask?: ActiveTask;
   deferredTurn?: { operation?: QueuedOperation; prompt: string; retryAt: string; attempt: number; reason?: "usage" | "network" | "capacity"; intent?: OperationIntent; displayPrompt?: string };
   queuedPrompts?: (string | QueuedOperation)[];
+  dispatchedOperations?: DispatchedOperationRecord[];
   skillOptions?: Record<string, string>;
   turns: TurnSummary[];
   undoneTurns?: TurnSummary[];

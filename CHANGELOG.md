@@ -8,6 +8,7 @@
 - Migrate executable v2 Codex routes while keeping historical authorship and imported source files unchanged.
 - Keep public handoff separate from raw saved sessions.
 - Separate Dev update checks from Stable; release tags and publication remain a separate task.
+- Retire Benchmark Center, dedicated performance harnesses and the legacy Pace Remote host. Existing result files and saved conversations are retained.
 
 ## 1.1.0
 

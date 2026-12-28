@@ -24,6 +24,21 @@ it('serializes two real processes from a barrier before the transaction and pres
   child.child.send('go'); await store.update(session, latest => { latest.pinned = true; }); await child.message('done');
   expect(await store.load(root, session.id)).toMatchObject({ title: 'child title', pinned: true, revision: 3 });
 });
+it('holds a queued operation claim across independent processes until completion', async () => {
+  const { root, store, session } = await setup();
+  const { operation } = await import('../src/core/operations.js');
+  const item = operation('run once', session.id);
+  await store.update(session, latest => { latest.queuedPrompts = [item]; }, false);
+  const child = worker(root, session.id, 'queue-claim'); await child.message('ready');
+  child.child.send('go'); await child.message('claimed');
+  let duplicate = false;
+  await expect(store.withQueuedOperation(session, item, async () => { duplicate = true; })).rejects.toThrow('owned');
+  expect(duplicate).toBe(false);
+  child.child.send('release'); await child.message('done');
+  const saved = await store.load(root, session.id);
+  expect(saved?.queuedPrompts).toEqual([]);
+  expect(saved?.dispatchedOperations).toContainEqual(expect.objectContaining({ id: item.id, state: 'completed', outcome: 'succeeded' }));
+});
 it('does not enter a second transaction callback while a child owns the write lock', async () => {
   const { root, store, session } = await setup(); const child = worker(root, session.id, 'hold'); await child.message('entered');
   let entered = false; const update = store.update(session, latest => { entered = true; expect(latest.pinned).toBe(true); latest.title = 'second'; });
@@ -63,6 +78,31 @@ it('protects an admitted attempt before its initial durable record is written', 
   try { await expect(store.withIdleSession(session, async () => {})).rejects.toThrow('owned'); }
   finally { await attempt.release(); }
   await store.withIdleSession(session, async () => {});
+});
+it('does not reuse execution ownership in an async task after its lease ends', async () => {
+  const { root, store, session } = await setup();
+  const other = new PaceStore(root);
+  let releaseTask!: () => void;
+  const gate = new Promise<void>(resolve => { releaseTask = resolve; });
+  let detached!: Promise<void>;
+  await store.withExecution(session, async () => {
+    detached = gate.then(() => store.withExecution(session, async () => {}));
+  });
+  let releaseOwner!: () => void, entered!: () => void;
+  const ownerGate = new Promise<void>(resolve => { releaseOwner = resolve; });
+  const ownerEntered = new Promise<void>(resolve => { entered = resolve; });
+  const owner = other.withExecution(session, async () => { entered(); await ownerGate; });
+  await ownerEntered;
+  const rejected = expect(detached).rejects.toThrow('owned');
+  releaseTask(); await rejected;
+  releaseOwner(); await owner;
+});
+it('allows reentry for the execution owner but not during an idle history change', async () => {
+  const { store, session } = await setup();
+  await store.withExecution(session, () => store.withExecution(session, async () => {}));
+  await store.withIdleSession(session, async () => {
+    await expect(store.withExecution(session, async () => {})).rejects.toThrow('owned');
+  });
 });
 it('keeps a surviving child and unknown remote owner protected, and detects PID reuse where available', async () => {
   const { root } = await setup(); const path = join(root, 'lease');

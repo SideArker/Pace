@@ -27,6 +27,94 @@ type CommandCompletionOptions = {
   rememberSession: (session: Session) => void;
 };
 
+type RegistryCacheEntry = {
+  config: AppState["config"];
+  skills: AppState["skills"];
+  agentCommands: readonly import("@agentclientprotocol/sdk/unstable").AvailableCommand[];
+  skillCommands: string[];
+  skillCommandSet: Set<string>;
+  selectableAutoSkills: ReturnType<typeof enabledSkills>;
+  nativeCommands: string[];
+  collidingAgentCommands: ReturnType<typeof resolveAgentCommands>["collisions"];
+  registeredCommands: string[];
+  commandDescriptionsWithSkills: Record<string, string>;
+  commandArgsWithSkills: Record<string, string>;
+  completionPool: string[];
+  autoSkillPool: string[];
+  autoSkillSet: Set<string>;
+};
+
+let lastRegistryCache: RegistryCacheEntry | undefined;
+const EMPTY_AGENT_COMMANDS: readonly import("@agentclientprotocol/sdk/unstable").AvailableCommand[] = [];
+
+function getRegistry(
+  config: AppState["config"],
+  skills: AppState["skills"],
+  agentCommands: readonly import("@agentclientprotocol/sdk/unstable").AvailableCommand[],
+): RegistryCacheEntry {
+  if (
+    lastRegistryCache &&
+    lastRegistryCache.config === config &&
+    lastRegistryCache.skills === skills &&
+    lastRegistryCache.agentCommands === agentCommands
+  ) {
+    return lastRegistryCache;
+  }
+  const activeSkills = config ? enabledSkills(skills, config) : [];
+  const skillCommands = activeSkills
+    .flatMap(skill => [`/${skill.name}`, `@${skill.name}`])
+    .filter(command => !commands.includes(command));
+  const selectableAutoSkills = activeSkills.filter(skill => validSkillName(skill.name));
+  const { usable: usableAgentCommands, collisions: collidingAgentCommands } = resolveAgentCommands(
+    agentCommands as import("@agentclientprotocol/sdk/unstable").AvailableCommand[],
+    [...commands, ...hiddenCommands],
+    skillCommands,
+  );
+  const nativeCommands = usableAgentCommands.map(command => command.name.startsWith("/") ? command.name : `/${command.name}`);
+  const registeredCommands = [...commands, ...hiddenCommands, ...skillCommands, ...nativeCommands];
+  const commandDescriptionsWithSkills = Object.fromEntries([
+    ...usableAgentCommands.map(command => [command.name.startsWith("/") ? command.name : `/${command.name}`, command.description]),
+    ...Object.entries(commandDescriptions),
+    ...skills.map(skill => [`/skills auto ${skill.name}`, skill.description]),
+    ["/skills auto off", "Clear ON-LAUNCH skills for this and future conversations"],
+    ...activeSkills.flatMap(skill => [
+      [`/${skill.name}`, skill.description],
+      [`@${skill.name}`, skill.description],
+    ] as [string, string][]),
+  ]);
+  const commandArgsWithSkills: Record<string, string> = {
+    ...Object.fromEntries(usableAgentCommands.map(command => [command.name.startsWith("/") ? command.name : `/${command.name}`, command.input?.hint ?? ""])),
+    ...commandArguments,
+    ...Object.fromEntries(
+      activeSkills.flatMap(skill => [
+        [`/${skill.name}`, skillArguments(skill.name)],
+        [`@${skill.name}`, skillArguments(skill.name)],
+      ]),
+    ),
+  };
+  const skillCommandSet = new Set(skillCommands);
+  const completionPool = [...commands, ...skillCommands, ...nativeCommands];
+  const autoSkillPool = [...selectableAutoSkills.map(skill => `/skills auto ${skill.name}`), "/skills auto off"];
+  const autoSkillSet = new Set([...skillCommandSet, ...selectableAutoSkills.map(skill => `/skills auto ${skill.name}`)]);
+  lastRegistryCache = {
+    config,
+    skills,
+    agentCommands,
+    skillCommands,
+    skillCommandSet,
+    selectableAutoSkills,
+    nativeCommands,
+    collidingAgentCommands,
+    registeredCommands,
+    commandDescriptionsWithSkills,
+    commandArgsWithSkills,
+    completionPool,
+    autoSkillPool,
+    autoSkillSet,
+  };
+  return lastRegistryCache;
+}
+
 export function createCommandCompletion({ state, transcript, rememberSession }: CommandCompletionOptions) {
   const {
     config,
@@ -41,44 +129,25 @@ export function createCommandCompletion({ state, transcript, rememberSession }: 
   } = state;
   const { add } = transcript;
 
-  const skillCommands = (config ? enabledSkills(skills, config) : [])
-    .flatMap(skill => [`/${skill.name}`, `@${skill.name}`])
-    .filter(command => !commands.includes(command));
-  const selectableAutoSkills = (config ? enabledSkills(skills, config) : []).filter(skill => validSkillName(skill.name));
-  const agentCommands = session?.threadId ? session.acpSessions?.[session.threadId]?.commands ?? [] : [];
-  const { usable: usableAgentCommands, collisions: collidingAgentCommands } = resolveAgentCommands(
-    agentCommands,
-    [...commands, ...hiddenCommands],
+  const agentCommands = session?.threadId ? session.acpSessions?.[session.threadId]?.commands ?? EMPTY_AGENT_COMMANDS : EMPTY_AGENT_COMMANDS;
+  const {
     skillCommands,
-  );
-  const nativeCommands = usableAgentCommands.map(command => command.name.startsWith("/") ? command.name : `/${command.name}`);
-  const registeredCommands = [...commands, ...hiddenCommands, ...skillCommands, ...nativeCommands];
-  const commandDescriptionsWithSkills = Object.fromEntries([
-    ...usableAgentCommands.map(command => [command.name.startsWith("/") ? command.name : `/${command.name}`, command.description]),
-    ...Object.entries(commandDescriptions),
-    ...skills.map(skill => [`/skills auto ${skill.name}`, skill.description]),
-    ["/skills auto off", "Clear ON-LAUNCH skills for this and future conversations"],
-    ...(config ? enabledSkills(skills, config).flatMap(skill => [
-      [`/${skill.name}`, skill.description],
-      [`@${skill.name}`, skill.description],
-    ] as [string, string][]) : []),
-  ]);
-  const commandArgsWithSkills: Record<string, string> = {
-    ...Object.fromEntries(usableAgentCommands.map(command => [command.name.startsWith("/") ? command.name : `/${command.name}`, command.input?.hint ?? ""])),
-    ...commandArguments,
-    ...(config ? Object.fromEntries(
-      enabledSkills(skills, config).flatMap(skill => [
-        [`/${skill.name}`, skillArguments(skill.name)],
-        [`@${skill.name}`, skillArguments(skill.name)],
-      ]),
-    ) : {}),
-  };
+    skillCommandSet,
+    selectableAutoSkills,
+    nativeCommands,
+    collidingAgentCommands,
+    registeredCommands,
+    commandDescriptionsWithSkills,
+    commandArgsWithSkills,
+    completionPool,
+    autoSkillPool,
+    autoSkillSet,
+  } = getRegistry(config, skills, agentCommands);
   const autoSkillInput = !shellMode && /^\/skills auto(?:\s+([a-z0-9_-]*))?$/i.exec(draft);
   const token = autoSkillInput ? { start: 0, prefix: draft } : shellMode ? undefined : commandToken(draft);
-  const skillCommandSet = new Set(skillCommands);
   const matches = autoSkillInput
-    ? orderCommandMatches([...selectableAutoSkills.map(skill => `/skills auto ${skill.name}`), "/skills auto off"].filter(command => command.startsWith(draft.endsWith(" ") ? draft : `${draft} `) || command === draft), new Set([...skillCommandSet, ...selectableAutoSkills.map(skill => `/skills auto ${skill.name}`)]))
-    : token ? orderCommandMatches([...commands, ...skillCommands, ...nativeCommands].filter(command => command.startsWith(token.prefix)), skillCommandSet) : [];
+    ? orderCommandMatches(autoSkillPool.filter(command => command.startsWith(draft.endsWith(" ") ? draft : `${draft} `) || command === draft), autoSkillSet)
+    : token ? orderCommandMatches(completionPool.filter(command => command.startsWith(token.prefix)), skillCommandSet) : [];
   const selectedAutoSkill = () => {
     const match = matches[selection];
     if (!match || (!skillCommands.includes(match) && !match.startsWith("/skills auto "))) return undefined;

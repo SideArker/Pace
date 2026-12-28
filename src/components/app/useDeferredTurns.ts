@@ -1,4 +1,5 @@
 import { retiredOperation } from "../../core/operations.js";
+import { hasUnresolvedInterruption, nonExecutableQueuedOperationReason } from "../queue-steering.js";
 import { useEffect } from "react";
 import { getSharedNetworkMonitor } from "../../core/network/index.js";
 import { transientRetryAt } from "../../core/usage-retry.js";
@@ -18,7 +19,7 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
 }) {
   const { config, openSessions, jobs, latestConfig, activeSessionId, sessionLines, setSession, vexState } = state;
   const { addFor, renderSessionTurns } = transcript;
-  const { promptQueue } = queue;
+  const { promptQueue, claimNextQueuedOperation } = queue;
   useEffect(() => {
     if (!config) return;
     let active = true;
@@ -28,18 +29,25 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
       for (const target of openSessions) {
         const pending = target.deferredTurn;
         if (!pending && !jobs.current.has(target.id) && !checking.has(target.id) && !target.turns.at(-1)?.failed &&
+          !hasUnresolvedInterruption(target) &&
           !target.attempts?.some(item => ["running", "awaiting_user"].includes(item.status))) {
-          const item = promptQueue.current.peekOperation(target.id);
-          if (item && !retiredOperation(item)) {
+          const item = promptQueue.current.operations(target.id).find(op => !nonExecutableQueuedOperationReason(op, target));
+          if (item) {
             checking.add(target.id);
             void (async () => {
               const full = await store.load(target.projectPath, target.id);
-              if (!active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
-              // Revalidate the live queue head after async load so reordered or deleted operations
-              // never dispatch ahead of the current head or revive removed work.
-              const latestHead = promptQueue.current.peekOperation(target.id);
-              if (!latestHead || retiredOperation(latestHead)) return;
-              await runTurn(latestHead.text, full, latestConfig.current ?? config, latestHead.intent, undefined, false, latestHead);
+              if (!active || !full || jobs.current.has(target.id) || full.deferredTurn || full.turns.at(-1)?.failed || hasUnresolvedInterruption(full) || full.attempts?.some(attempt => ["running", "awaiting_user"].includes(attempt.status))) return;
+              // Revalidate the live queue head after async load and atomically claim it before dispatch.
+              const latestHead = promptQueue.current.operations(target.id).find(op => !nonExecutableQueuedOperationReason(op, full));
+              if (!latestHead) return;
+              if (claimNextQueuedOperation) {
+                await claimNextQueuedOperation(target.id, full, { targetId: latestHead.id }, async (claimed, saved) => {
+                  // A durable claim owns dispatch even if this effect is cleaned up.
+                  return runTurn(claimed.text, saved, latestConfig.current ?? config, claimed.intent, undefined, false, claimed, true);
+                });
+              } else {
+                await runTurn(latestHead.text, full, latestConfig.current ?? config, latestHead.intent, undefined, false, latestHead);
+              }
             })().catch(error => addFor(target.id, "error", `Could not resume queued operation: ${String(error)}`)).finally(() => checking.delete(target.id));
           }
         }

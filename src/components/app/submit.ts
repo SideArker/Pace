@@ -16,13 +16,12 @@ import type { useModelRouting } from "./useModelRouting.js";
 import type { createCommandCompletion } from "./command-completion.js";
 import type { useSessionActions } from "./useSessionActions.js";
 import type { createPlanningActions } from "./planning-actions.js";
-import type { createAuxiliaryActions } from "./auxiliary-actions.js";
 import type { createExecutionActions } from "./execution-actions.js";
 import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 
-export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, auxiliary, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders }: {
+export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders }: {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
@@ -30,7 +29,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   completion: ReturnType<typeof createCommandCompletion>;
   sessions: ReturnType<typeof useSessionActions>;
   planning: ReturnType<typeof createPlanningActions>;
-  auxiliary: ReturnType<typeof createAuxiliaryActions>;
   execution: ReturnType<typeof createExecutionActions>;
   openPlanReader: (path?: string) => void;
   exit: () => void;
@@ -41,7 +39,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   usageProviders?: AgentUsage[];
 }) {
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
-    setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen, setBenchmarkOpen,
+    setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen,
     setApprovalMenu, setApprovalMenuStep, setConfig, latestConfig, setConvoMenu, vexState,
     setQueueMenu, activeSessionId, notify, editingQueueItem, setEditingQueueItem } = state;
   const { add, addFor } = transcript;
@@ -51,7 +49,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   const { registeredCommands, nativeCommands = [], changeAutoLaunch } = completion;
   const { startNewConversation, cancelRetry } = sessions;
   const { continueVerifier, startOrTogglePlanning, handleExecutePlan, handleVerifyPlan } = planning;
-  const { handleRemote } = auxiliary;
   const { runTurn, shell, compact } = execution;
   const { setSkills } = state;
   const commitQueueEdit = (raw: string): boolean => {
@@ -70,12 +67,12 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       ? queuedOperationBlockReason(targetOp, session, jobs.current.get(session.id))
       : "Original queued operation already started or was removed.";
     setEditingQueueItem(undefined);
-    if (blockedReason || idx < 0) {
+    if (blockedReason || !targetOp || idx < 0) {
       setDraft(raw);
       notify("info", `${blockedReason} Your edited text was kept in the composer; press Enter to send as a new prompt.`, session.id);
       return true;
     }
-    promptQueue.current.set(session.id, idx, text);
+    promptQueue.current.editById(session.id, targetOp.id, text);
     setQueueVersion(value => value + 1);
     setDraft(editingQueueItem.originalDraft);
     notify("success", `Updated queued prompt #${idx + 1} in place.`, session.id);
@@ -122,18 +119,13 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       shell(shellCommand);
       return;
     }
-    if (!isDebugBuild && /^\/(?:feedback|benchmark)(?:\s|$)/.test(text)) {
+    if (!isDebugBuild && /^\/feedback(?:\s|$)/.test(text)) {
       setDraft("");
       add("error", `${text.split(/\s/)[0]} is available only in a debug build of Pace.`);
       return;
     }
     if (/^\/memory(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/memory') add('error', 'Type /memory without arguments.'); else state.setMemoryOpen(true); return; }
     if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') add('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.'); else state.setRulesOpen(true); return; }
-    if (/^\/benchmark(?:\s|$)/.test(text)) { setDraft(""); if (text !== "/benchmark") add("error", "Type /benchmark without arguments."); else setBenchmarkOpen(true); return; }
-    if (text === "/remote" || text.startsWith("/remote ")) {
-      await handleRemote(text);
-      return;
-    }
     const retired = retiredOperation(text);
     if (retired) { setDraft(""); add("error", retired); return; }
     const commandOperation = operation(text, session.id, session.activeTask?.id);
@@ -148,7 +140,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setQueueVersion(value => value + 1); setDraft("");
       add("info", `Queued operation ${position}: ${text}`); return;
     }
-    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|remote|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
+    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
       if (isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!) && !skillCommand(text, enabledSkills(skills, config))) {
         add("info", "This conversation is working. Use /new or the conversation picker to switch conversations.");
         return;
@@ -157,7 +149,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setQueueVersion(value => value + 1);
       setDraft("");
       if (options?.steer) {
-        void steerQueuedPrompt(session.id, position - 1, jobs.current, promptQueue.current).then(prompt => {
+        void steerQueuedPrompt(session.id, commandOperation.id, jobs.current, promptQueue.current).then(prompt => {
           addFor(session.id, "you", `Steering: ${prompt}`);
           setQueueVersion(value => value + 1);
           if (activeSessionId.current === session.id) setQueueMenu(false);
@@ -295,19 +287,17 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           return;
         }
         const current = config.usageDisplay;
-        const maxBars = current?.maxBars;
         const pinned = current?.pinned?.length
           ? current.pinned
           : arg === "pinned"
             ? selectUsageBars(usageProviders, {
-                display: { mode: "smart", ...(maxBars !== undefined ? { maxBars } : {}) },
+                display: { mode: "smart" },
                 activeRoute: sessionUsageRoute(session),
               }).bars.map(bar => bar.key)
             : undefined;
         const next: UsageDisplayConfig = {
           mode: arg as UsageDisplayConfig["mode"],
           ...(pinned?.length ? { pinned } : {}),
-          ...(maxBars !== undefined ? { maxBars } : {}),
         };
         try {
           await saveUsageDisplay(next);
@@ -318,6 +308,22 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (command === "/approval" && session.route.backend === "acp" && parts[0] !== "bash") {
+        if (parts[0] === "status") {
+          const setup = routing.agentSetups.find(item => item.agent === session.route.agent);
+          const { confirmedAcpModeId, resolvePermissionStatus } = await import("../../integrations/acp-permissions.js");
+          const observedModeId = confirmedAcpModeId(
+            routing.sessionAgentState?.modes.currentModeId,
+            routing.sessionAgentState?.modes.source,
+            state.connectionBySession[session.id]?.state,
+          );
+          const status = resolvePermissionStatus(session.route, config.approvalMode ?? "request-approval", config.acpApprovalPolicy, setup?.modes ?? [], {
+            observedModeId,
+            turnActive: jobs.current.has(session.id),
+            routingMode: session.routingMode,
+          });
+          add("info", [`Approval status: ${status.label}`, ...status.details].join("\n"));
+          return;
+        }
         if (jobs.current.has(session.id)) { add("error", "Wait for the active turn before changing its mode."); return; }
         if (parts[0]) {
           const setup = routing.agentSetups.find(item => item.agent === session.route.agent);

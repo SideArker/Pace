@@ -142,16 +142,15 @@ export function selectUsageBars(
     return { mode, bars: [], allBars, hiddenCount: allBars.length, errors, target };
   }
 
-  // Without an explicit user limit, selection includes every real window. The
-  // renderer applies the terminal-height budget after prioritizing the bars.
-  const configuredLimit = display?.maxBars ?? allBars.length;
-  const limit = Math.max(1, options?.maxBars !== undefined ? Math.min(configuredLimit, options.maxBars) : configuredLimit);
+  // Usage bar count is derived from available dock space unless a caller
+  // (such as resolveUsageLayout) passes an explicit height-derived limit.
+  const limit = Math.max(1, options?.maxBars ?? allBars.length);
 
   if (mode === "pinned" && display?.pinned?.length) {
     const byKey = new Map(allBars.map(bar => [bar.key, bar]));
     const pinnedBars = display.pinned.map(key => byKey.get(key)).filter((bar): bar is UsageBarEntry => !!bar);
     if (pinnedBars.length) {
-      const bars = pinnedBars.slice(0, Math.min(pinnedBars.length, options?.maxBars ?? display?.maxBars ?? pinnedBars.length));
+      const bars = pinnedBars.slice(0, Math.min(pinnedBars.length, options?.maxBars ?? pinnedBars.length));
       return { mode, bars, allBars, hiddenCount: Math.max(0, allBars.length - bars.length), errors, target };
     }
   }
@@ -445,14 +444,57 @@ export async function readUsageLimits(agent: AcpAgent = 'codex', project = proce
   return parseAgyAcpUsage(await readAgyUsage(project, undefined, signal));
 }
 
-export async function readInstalledUsage(project = process.cwd(), signal?: AbortSignal): Promise<AgentUsage[]> {
-  const readings = await Promise.all((['codex', 'agy'] as const).map(async agent => {
-    const installation = await inspectAgentInstallation(agent, project, false, signal);
-    if (!installation.installed || signal?.aborted) return undefined;
-    try {
-      const limits = await readUsageLimits(agent, project, signal);
-      return { agent, limits, ...(!limits ? { error: 'Account limits unavailable' } : {}) };
-    } catch { return signal?.aborted ? undefined : { agent, error: 'Account limits unavailable; check /agents' }; }
+export type SingleAgentUsageResult = {
+  agent: AcpAgent;
+  installed: boolean;
+  reading?: AgentUsage;
+  workerBusy?: boolean;
+};
+
+export async function readAgentUsageReading(
+  agent: AcpAgent,
+  project = process.cwd(),
+  signal?: AbortSignal,
+): Promise<SingleAgentUsageResult> {
+  const installation = await inspectAgentInstallation(agent, project, false, signal);
+  if (!installation.installed || signal?.aborted) {
+    return { agent, installed: false };
+  }
+  try {
+    const limits = await readUsageLimits(agent, project, signal);
+    return {
+      agent,
+      installed: true,
+      reading: { agent, limits, ...(!limits ? { error: 'Account limits unavailable' } : {}) },
+    };
+  } catch (error) {
+    if (signal?.aborted) return { agent, installed: true };
+    const message = error instanceof Error ? error.message : String(error);
+    const workerBusy = /worker limit reached/i.test(message);
+    return {
+      agent,
+      installed: true,
+      workerBusy,
+      reading: { agent, error: workerBusy ? 'Usage busy; retrying…' : 'Account limits unavailable; check /agents' },
+    };
+  }
+}
+
+export async function readInstalledUsage(
+  project = process.cwd(),
+  signal?: AbortSignal,
+  options?: {
+    agents?: readonly AcpAgent[];
+    onReading?: (agent: AcpAgent, reading: AgentUsage | undefined, info: { installed: boolean; workerBusy?: boolean }) => void;
+  },
+): Promise<AgentUsage[]> {
+  const agents = options?.agents ?? (['codex', 'agy'] as const);
+  const readings = await Promise.all(agents.map(async agent => {
+    const result = await readAgentUsageReading(agent, project, signal);
+    if (!signal?.aborted) {
+      options?.onReading?.(agent, result.reading, { installed: result.installed, workerBusy: result.workerBusy });
+    }
+    return result.reading;
   }));
   return readings.filter((item): item is NonNullable<typeof item> => !!item);
 }

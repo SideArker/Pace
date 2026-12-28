@@ -320,16 +320,13 @@ function projectInto(
     tracking.blockStartIndexes[blockIndex] = indexes[0] ?? -1;
     for (const index of indexes) tracking.lineBlockIndexes[index] = blockIndex;
   };
-  const flushActivities = (afterMessage = false) => {
+  const flushActivities = () => {
     if (!pendingActivities.length) return;
+    const previous = blocks.at(-1);
+    const afterMessage = previous?.kind === "entry" && (previous.line.role === "codex" || previous.line.role === "side");
     append(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups, afterMessage), pendingActivityIndexes);
     pendingActivities = [];
     pendingActivityIndexes = [];
-  };
-
-  const appendEntryAndAssociatedActivities = (line: TranscriptLine, lineIndex: number) => {
-    append({ kind: "entry", key: lineStableKey(line), line }, [lineIndex]);
-    flushActivities(true);
   };
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -369,12 +366,8 @@ function projectInto(
       tracking.lastSystemTextAfter[absoluteIndex] = tracking.lastSystemText;
       continue;
     }
-    if (line.role === "codex" || line.role === "side") {
-      appendEntryAndAssociatedActivities(line, absoluteIndex);
-    } else {
-      flushActivities();
-      append({ kind: "entry", key: lineStableKey(line), line }, [absoluteIndex]);
-    }
+    flushActivities();
+    append({ kind: "entry", key: lineStableKey(line), line }, [absoluteIndex]);
     tracking.lastSystemTextAfter[absoluteIndex] = tracking.lastSystemText;
   }
   flushActivities();

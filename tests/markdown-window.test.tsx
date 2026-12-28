@@ -35,6 +35,21 @@ it('reuses unchanged layout and mounts only visible rows of a 10k-row block', ()
   expect(markdownRows(source + '\nnew row', 60, owner)).not.toBe(rows);
 });
 
+it('keeps links accessible and inline code understated while wrapping nested list text', () => {
+  const rows = markdownRows('  - Read `very_long_identifier_東京` and [documentation](https://example.com/long/path)', 20);
+  const runs = rows.flatMap(row => row.runs);
+  expect(runs.filter(run => run.code).every(run => run.color === 'accent')).toBe(true);
+  expect(runs.filter(run => run.url).every(run => run.color === 'accent' && !run.underline)).toBe(true);
+  expect(runs.find(run => run.url)?.url).toBe('https://example.com/long/path');
+  expect(rows.slice(1).every(row => row.runs.map(run => run.text).join('').startsWith('    '))).toBe(true);
+});
+
+it('separates headings at normal widths and remains compact at narrow widths', () => {
+  const source = 'Previous paragraph\n## Next section';
+  expect(markdownRows(source, 60).map(row => row.runs.map(run => run.text).join(''))).toEqual(['Previous paragraph', ' ', '◆ Next section']);
+  expect(markdownRows(source, 30).map(row => row.runs.map(run => run.text).join(''))).toEqual(['Previous paragraph', '◆ Next section']);
+});
+
 it.each(['codex', 'you', 'side', 'error', 'plan'] as const)('uses the same Markdown geometry in %s measurement and viewport rendering', role => {
   const text = fixtures[0]! + '\n' + fixtures[2]!;
   const blocks = projectTranscript([{ id: 1, role, text, spaceBefore: false }]);

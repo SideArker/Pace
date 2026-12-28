@@ -148,5 +148,7 @@ export function colorCapability(stream: { isTTY?: boolean; getColorDepth?: () =>
 }
 
 export function supportsAnimation(stream: { isTTY?: boolean }, env = process.env, scheme: ColorScheme = "default"): boolean {
+  const reducedMotion = env.PACE_REDUCED_MOTION?.toLowerCase();
+  if (reducedMotion === "1" || reducedMotion === "true" || env.REDUCE_MOTION === "1") return false;
   return !!stream.isTTY && env.NO_COLOR === undefined && env.FORCE_COLOR !== "0" && env.TERM !== "dumb" && scheme !== "mono";
 }

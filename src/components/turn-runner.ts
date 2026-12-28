@@ -3,7 +3,8 @@ import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AcpConnectionState, AgentAuthState } from "../shared/acp-contracts.js";
 import type { McpSessionAttachment } from "../core/mcp/types.js";
-import type { Config, NoticeDurability, Route, Session, SystemNoticeIntent, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
+import { nonExecutableQueuedOperationReason } from "./queue-steering.js";
+import type { Config, DispatchedOperationRecord, NoticeDurability, Route, Session, SystemNoticeIntent, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
 import { AgentRunError } from "../core/agent.js";
 import type { AgentRunner, Progress } from "../core/agent.js";
 import { Orchestrator, VexUnavailableError } from "../core/orchestrator.js";
@@ -55,7 +56,7 @@ export function createTurnRunner({
   turnSequence, activeSessionId, jobs, promptQueue, titleAborts, pendingApprovals, pendingQuestions, unreadCompletions,
   sessionLines,
   runner, orchestrator, store, rememberSession, onTurnStart, setRunningIds, addFor, activityFor, recordThoughtUsage, resetThoughtUsage, getTurnActivities, setStatusFor,
-  finishTurnActivities = () => {}, restoreTranscript,
+  finishTurnActivities = () => {}, restoreTranscript, claimNextQueuedOperation,
   showApproval, showQuestion, dismissQuestion, setSession, setVexState, refreshUsage, setQueueVersion, setProcesses, setLiveUsage, getConfig, getUsage,
   readLimits = readUsageLimits, onAuthUpdate, onConnectionUpdate, onMcpSessionUpdate, onCompletion,
 }: {
@@ -81,6 +82,12 @@ export function createTurnRunner({
   getTurnActivities: (sessionId: string, turnId: number) => TurnActivity[];
   finishTurnActivities?: (sessionId: string, turnId: number) => void;
   restoreTranscript?: (session: Session, options?: { initialize?: boolean }) => void;
+  claimNextQueuedOperation?: (
+    sessionId: string,
+    turnSession: Session,
+    options?: { targetId?: string },
+    dispatch?: (operation: QueuedOperation, session: Session) => Promise<unknown>,
+  ) => Promise<QueuedOperation | undefined>;
   setStatusFor: Status;
   showApproval: (request: Extract<Progress, { kind: "approval" }>, sessionId?: string, owner?: AbortController) => void;
   showQuestion: (request: Extract<Progress, { kind: "question" }>, sessionId?: string, owner?: AbortController) => void;
@@ -107,7 +114,8 @@ export function createTurnRunner({
     background: boolean;
   }) => void;
 }) {
-  const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation): Promise<boolean> => {
+  const lastAuthByAgent = new Map<string, { state: AgentAuthState; accountKey: string }>();
+  const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation, alreadyClaimed = false): Promise<boolean> => {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
     if (retired) { addFor(turnSession.id, "error", retired); return false; }
     const steering = turnSession.steeringRecords?.find(record => record.id === queuedOperation?.id);
@@ -115,6 +123,92 @@ export function createTurnRunner({
       addFor(turnSession.id, "error", `Queued operation is recorded as ${steering.state} steering. Review its delivery before explicitly submitting a new message.`);
       return false;
     }
+    if (queuedOperation && !alreadyClaimed && !automaticRetry) {
+      const priorDispatched = turnSession.dispatchedOperations?.find(record => record.id === queuedOperation.id && record.state !== "waiting");
+      if (priorDispatched) {
+        addFor(turnSession.id, "error", `Queued operation is already ${priorDispatched.state}${priorDispatched.outcome ? ` (${priorDispatched.outcome})` : ""} and will not run again automatically.`);
+        return false;
+      }
+      if (claimNextQueuedOperation && promptQueue.current.getOperationById(turnSession.id, queuedOperation.id)) {
+        let dispatched = false;
+        const claimed = await claimNextQueuedOperation(turnSession.id, turnSession, { targetId: queuedOperation.id }, async (operation, saved) => {
+          dispatched = await runTurn(operation.text, saved, turnConfig, operation.intent, displayPrompt, automaticRetry, operation, true);
+          return dispatched;
+        });
+        if (!claimed) {
+          addFor(turnSession.id, "error", "Queued operation is no longer available to dispatch.");
+        }
+        return !!claimed && dispatched;
+      }
+    }
+    let lifecycleSave: Promise<void> = Promise.resolve();
+    const lifecycleRank: Record<DispatchedOperationRecord["state"], number> = {
+      waiting: 0,
+      dispatched: 1,
+      delivered: 2,
+      completed: 3,
+      interrupted: 3,
+    };
+    const updateDispatchedRecord = (patch: Partial<DispatchedOperationRecord>): Promise<void> => {
+      if (!queuedOperation) return Promise.resolve();
+      const operationSnapshot = structuredClone(queuedOperation);
+      const run = async () => {
+        const merge = (prior: DispatchedOperationRecord | undefined): DispatchedOperationRecord | undefined => {
+          const nextState = patch.state ?? prior?.state ?? "dispatched";
+          const allowDeferReset = prior?.state === "dispatched" && nextState === "waiting" && patch.outcome === "deferred";
+          if (prior && !allowDeferReset && lifecycleRank[nextState] < lifecycleRank[prior.state]) {
+            return undefined;
+          }
+          if (prior && (prior.state === "completed" || prior.state === "interrupted") && nextState !== prior.state) {
+            return undefined;
+          }
+          return {
+            id: operationSnapshot.id,
+            operation: prior?.operation ?? operationSnapshot,
+            claimedAt: prior?.claimedAt ?? patch.claimedAt ?? new Date().toISOString(),
+            ...(prior?.dispatchedAt ?? patch.dispatchedAt ? { dispatchedAt: prior?.dispatchedAt ?? patch.dispatchedAt } : {}),
+            ...(prior?.deliveredAt ?? patch.deliveredAt ? { deliveredAt: prior?.deliveredAt ?? patch.deliveredAt } : {}),
+            ...(prior?.completedAt ?? patch.completedAt ? { completedAt: prior?.completedAt ?? patch.completedAt } : {}),
+            ...(patch.attemptId ?? prior?.attemptId ? { attemptId: patch.attemptId ?? prior?.attemptId } : {}),
+            ...(patch.outcome ?? prior?.outcome ? { outcome: patch.outcome ?? prior?.outcome } : {}),
+            ...(patch.error ?? prior?.error ? { error: patch.error ?? prior?.error } : {}),
+            state: nextState,
+          };
+        };
+        const localNext = merge(turnSession.dispatchedOperations?.find(entry => entry.id === operationSnapshot.id));
+        if (localNext) {
+          turnSession.dispatchedOperations = [...(turnSession.dispatchedOperations ?? []).filter(entry => entry.id !== operationSnapshot.id), localNext];
+        }
+        if (!turnSession.revision) return;
+        try {
+          const saved = await store.update(turnSession, latest => {
+            const persistedNext = merge(latest.dispatchedOperations?.find(entry => entry.id === operationSnapshot.id));
+            if (!persistedNext) return;
+            latest.queuedPrompts = (latest.queuedPrompts ?? []).filter(item => typeof item === "string" || item.id !== operationSnapshot.id);
+            latest.dispatchedOperations = [...(latest.dispatchedOperations ?? []).filter(entry => entry.id !== operationSnapshot.id), persistedNext];
+          }, () => activeSessionId.current === turnSession.id);
+          store.refreshQueue(turnSession, saved.queuedPrompts, saved.dispatchedOperations, true);
+        } catch {
+          // Keep the in-memory lifecycle transition; caller handles final state save.
+        }
+      };
+      const chained = lifecycleSave.then(run, run);
+      lifecycleSave = chained;
+      return chained;
+    };
+    const drainNext = (targetSession: Session) => {
+      if (claimNextQueuedOperation) {
+        void claimNextQueuedOperation(targetSession.id, targetSession, undefined, async (next, saved) => {
+          return runTurn(next.text, saved, getConfig(), next.intent, undefined, false, next, true);
+        }).catch(error => addFor(targetSession.id, "error", `Could not dispatch next queued operation: ${String(error)}`));
+        return;
+      }
+      const next = promptQueue.current.operations(targetSession.id).find(item => !nonExecutableQueuedOperationReason(item, targetSession));
+      if (next !== undefined) {
+        setQueueVersion(value => value + 1);
+        void runTurn(next.text, targetSession, getConfig(), next.intent, undefined, false, next);
+      }
+    };
     if (intent === "execute_plan" && !turnSession.executionSource && (turnSession.kind === "planning" || turnSession.plan || turnSession.planArtifact)) {
       const owner = new AbortController();
       jobs.current.set(turnSession.id, { session: turnSession, controller: owner, prompt: text, operationId: queuedOperation?.id });
@@ -124,12 +218,26 @@ export function createTurnRunner({
       const execution = await preparePlanExecution(store, turnSession, turnConfig, argument || undefined, queuedOperation?.id);
       if (activeSessionId.current === turnSession.id) { activeSessionId.current = execution.session.id; setSession(execution.session); }
       rememberSession(execution.session);
-      const success = execution.completed || await runTurn(execution.prompt, execution.session, turnConfig, intent, displayPrompt, automaticRetry, queuedOperation);
-      if (success && queuedOperation) promptQueue.current.acknowledge(turnSession.id, queuedOperation.id);
-      const next = success ? promptQueue.current.peekOperation(turnSession.id) : undefined;
-      if (next && !retiredOperation(next)) void runTurn(next.text, turnSession, getConfig(), next.intent, undefined, false, next);
+      const success = execution.completed || await runTurn(execution.prompt, execution.session, turnConfig, intent, displayPrompt, automaticRetry, queuedOperation, alreadyClaimed);
+      if (queuedOperation) {
+        promptQueue.current.acknowledge(turnSession.id, queuedOperation.id);
+        if (success) {
+          await updateDispatchedRecord({ state: "completed", outcome: "succeeded", completedAt: new Date().toISOString() });
+        } else {
+          const inner = execution.session.dispatchedOperations?.find(entry => entry.id === queuedOperation.id);
+          await updateDispatchedRecord(
+            inner && (inner.state === "interrupted" || inner.state === "completed" || inner.state === "waiting")
+              ? { state: inner.state, outcome: inner.outcome, ...(inner.completedAt ? { completedAt: inner.completedAt } : {}), ...(inner.error ? { error: inner.error } : {}) }
+              : { state: "completed", outcome: "failed", completedAt: new Date().toISOString() },
+          );
+        }
+      }
+      if (success && !alreadyClaimed) drainNext(turnSession);
       return success;
       } catch (error) {
+        if (queuedOperation) {
+          await updateDispatchedRecord({ state: "completed", outcome: "failed", completedAt: new Date().toISOString(), error: String(error) });
+        }
         addFor(turnSession.id, "error", String(error));
         onCompletion?.({
           dedupeKey: `${turnSession.id}:turn:${randomUUID()}`,
@@ -150,6 +258,7 @@ export function createTurnRunner({
     let deferredForRetry = false;
     let conflictRecovered = false;
     let failedForRetry = false;
+    let deliveredRecorded = false;
     let recoveredSession: Session | undefined;
     let activeRoute: Route = turnSession.route;
     const completedMessages = new Set<string>();
@@ -158,7 +267,15 @@ export function createTurnRunner({
     const turnId = ++turnSequence.current;
     const sessionId = turnSession.id;
     const previousTurn = turnSession.turns.at(-1);
-    // Queue/Remote work can start before this conversation has ever been opened.
+    const markDelivered = () => {
+      if (!queuedOperation || deliveredRecorded) return;
+      deliveredRecorded = true;
+      void updateDispatchedRecord({ state: "delivered", deliveredAt: new Date().toISOString() });
+    };
+    if (queuedOperation) {
+      void updateDispatchedRecord({ state: "dispatched", dispatchedAt: new Date().toISOString() });
+    }
+    // Queued work can start before this conversation has ever been opened.
     // Seed its display from saved history before appending the new turn.
     restoreTranscript?.(turnSession, { initialize: true });
     resetThoughtUsage(sessionId);
@@ -221,7 +338,15 @@ export function createTurnRunner({
           if (progress.kind === "auth") {
             const authState: AgentAuthState = progress.state === "authenticated" || progress.state === "unauthenticated" || progress.state === "not_required" ? progress.state : "unknown";
             onAuthUpdate?.(sessionId, { state: authState, accounts: progress.accounts });
-            setStatusFor(sessionId, `Agent authentication: ${authState}${progress.accounts.length ? ` — ${progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ")}` : ""}`);
+            const agentKey = progress.agent ?? activeRoute.agent;
+            const accountKey = progress.accounts.map(account => `${account.label}${account.active ? " (active)" : ""}`).join(", ");
+            const prev = lastAuthByAgent.get(agentKey);
+            lastAuthByAgent.set(agentKey, { state: authState, accountKey });
+            const recovered = prev?.state === "unauthenticated" && authState === "authenticated";
+            const accountChanged = !!prev && prev.accountKey !== accountKey && !!accountKey;
+            if (authState === "unauthenticated" || recovered || accountChanged) {
+              setStatusFor(sessionId, `Agent authentication: ${authState}${accountKey ? ` — ${accountKey}` : ""}`);
+            }
           }
           if (progress.kind === "mcpSession") {
             onMcpSessionUpdate?.(sessionId, progress.agent, {
@@ -268,6 +393,7 @@ export function createTurnRunner({
             }
           }
           if (progress.kind === "activity") {
+            markDelivered();
             activityFor(sessionId, { ...progress, id: `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id}`, owner: "acp_tool" });
             setStatusFor(sessionId, progress.category === "command" ? formatCommandStatus(progress.title) : progress.title);
           }
@@ -280,6 +406,7 @@ export function createTurnRunner({
           if (progress.kind === "questionResolved") dismissQuestion(progress.id, sessionId);
           if (progress.kind === "error") addFor(sessionId, "error", progress.text);
           if (progress.kind === "message") {
+            markDelivered();
             const sourceId = `turn-${turnId}-${progress.attemptId ?? "main"}-${progress.id ?? "response"}`;
             if (progress.completed === false) {
               setStatusFor(sessionId, "Responding…");
@@ -518,7 +645,14 @@ export function createTurnRunner({
       if (typeof performance !== "undefined" && typeof performance.clearMeasures === "function") {
         try { performance.clearMeasures(); } catch {}
       }
-      if (succeeded && queuedOperation) promptQueue.current.acknowledge(sessionId, queuedOperation.id);
+      if (queuedOperation && !conflictRecovered && !recoveredSession) {
+        promptQueue.current.acknowledge(sessionId, queuedOperation.id);
+        await updateDispatchedRecord({
+          state: ambiguousInterrupt ? "interrupted" : deferredForRetry ? "waiting" : "completed",
+          outcome: succeeded ? "succeeded" : deferredForRetry ? "deferred" : ambiguousInterrupt ? "uncertain" : cancelledTurn ? "cancelled" : "failed",
+          ...(deferredForRetry ? {} : { completedAt: new Date().toISOString() }),
+        });
+      }
       if (!deferredForRetry && !ambiguousInterrupt && !clarificationRequested && !conflictRecovered) {
         const addedTurn = !recoveredSession && turnSession.turns.at(-1) !== previousTurn ? turnSession.turns.at(-1) : undefined;
         const latestAttemptId = addedTurn?.attemptIds?.at(-1);
@@ -532,10 +666,8 @@ export function createTurnRunner({
           background: activeSessionId.current !== sessionId,
         });
       }
-      const next = !succeeded || deferredForRetry || failedForRetry || turnSession.deferredTurn ? undefined : promptQueue.current.peekOperation(sessionId);
-      if (next !== undefined && !retiredOperation(next)) {
-        setQueueVersion(value => value + 1);
-        void runTurn(next.text, turnSession, getConfig(), next.intent, undefined, false, next);
+      if (succeeded && !deferredForRetry && !failedForRetry && !turnSession.deferredTurn) {
+        if (!alreadyClaimed) drainNext(turnSession);
       }
     }
     return succeeded;

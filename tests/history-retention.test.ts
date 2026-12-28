@@ -7,7 +7,7 @@ import { newSession, PaceStore, SessionConflictError } from '../src/core/session
 import { changeConversationHistory } from '../src/core/file-history.js';
 import { linesFromSession } from '../src/components/session-transcript.js';
 import { retainedConversationPrompt } from '../src/core/orchestrator-helpers.js';
-import { transcriptRevision, activityPage } from '../src/remote/session-projection.js';
+import { unfinalizedPublic } from '../src/core/public-transcript.js';
 import { durableRunner } from '../src/core/task-execution.js';
 import type { AgentRunner } from "../src/core/agent.js";
 import type { Config } from '../src/shared/types.js';
@@ -84,22 +84,20 @@ it.each([false, true])('redacts distinct secret question/header/options/answer m
   expect(JSON.parse(recovered).recoveryDiagnostics).toMatchObject({ field: 'title', baseRevision: loaded.revision, latestRevision: loaded.revision });
   expect(JSON.stringify(linesFromSession(loaded, 1, p => p))).not.toContain(markers[4]);
 });
-it('persists an interrupted attempt transcript through the existing progress save and invalidates only public Remote changes', async () => {
+it('persists an interrupted attempt transcript through the existing progress save', async () => {
   const env = await fixture(); await env.store.save(env.session);
   let savedRevision = '';
   const runner: AgentRunner = { run: async (_p, _cwd, _r, _t, progress) => {
     await progress({ kind: 'message', id: 'partial', text: 'Recover this partial', completed: false });
-    savedRevision = transcriptRevision(env.session);
+    savedRevision = JSON.stringify(unfinalizedPublic(env.session));
     await env.store.saveChanges(env.session);
-    expect(transcriptRevision(env.session)).toBe(savedRevision);
+    expect(JSON.stringify(unfinalizedPublic(env.session))).toBe(savedRevision);
     await progress({ kind: 'message', id: 'partial', text: 'Recover this updated partial', completed: false });
-    expect(transcriptRevision(env.session)).not.toBe(savedRevision);
+    expect(JSON.stringify(unfinalizedPublic(env.session))).not.toBe(savedRevision);
     return { completed: true, result: 'Recover this updated partial' };
   } };
   await durableRunner(runner, env.store, env.session, 'main', 'final', false).run('work', env.project, { agent: "codex", backend: "acp" }, undefined, () => {});
   const loaded = (await env.store.load(env.project, env.session.id))!;
   expect(linesFromSession(loaded, 1, p => p).lines.map(line => line.text)).toContain('Recover this updated partial');
-  const publicBefore = transcriptRevision(loaded); loaded.attempts![0].observations.push({ kind: 'activity', text: 'private bookkeeping' });
-  expect(transcriptRevision(loaded)).toBe(publicBefore);
-  expect(activityPage(loaded).items.filter(item => item.kind === 'answer')).toHaveLength(1);
+  expect(linesFromSession(loaded, 1, p => p).lines.filter(line => line.text === 'Recover this updated partial')).toHaveLength(1);
 });

@@ -22,10 +22,8 @@ import { FileDiffPanel } from "../FileDiffPanel.js";
 import { PlanReaderPanel } from "../PlanReaderPanel.js";
 import { openLink } from "../../core/system/links.js";
 import { HeaderLogo, HeaderStatus } from "../Header.js";
-import { BenchmarkManager } from "../BenchmarkManager.js";
 import { McpManager } from "../McpManager.js";
 import { AgentManager } from "../AgentManager.js";
-import { RemoteManager } from '../RemoteManager.js';
 import { MemoryManager } from '../MemoryManager.js';
 import { RulesManager } from '../RulesManager.js';
 import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu, UsageMenu } from "../Menus.js";
@@ -109,11 +107,11 @@ export function AppView({ model }: { model: AppController }) {
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
   const overlayOpen = (model.helpOpen || model.inlineDetailsOpen) && !tooSmall;
-  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || model.remoteOpen || model.benchmarkOpen || agentsOpen ||
+  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || agentsOpen ||
     !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
   const inlineMenuOpen = !fullScreen && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground);
   const inlineReviewOpen = !fullScreen && (foreground === "approval" || foreground === "question");
-  const helpInitialScope = (model.themeOpen || model.remoteOpen || model.benchmarkOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
+  const helpInitialScope = (model.themeOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
     ? "manager"
     : pickerFocused
       ? "dock"
@@ -148,16 +146,6 @@ export function AppView({ model }: { model: AppController }) {
       model.setThemeOpen(false); onClear(); setTranscriptRevision(value => value + 1);
       model.notify("success", `Color scheme: ${scheme}.`, session?.id);
     }} />;
-
-  if (model.remoteOpen) return <RemoteManager width={terminalColumns} height={Math.max(1, terminalRows - 1)}
-    status={model.remoteStatus} logs={model.remoteLogs} pairing={model.remotePairing} conflict={model.remoteConflict} error={model.remoteError}
-    onStart={model.startRemote} onStop={model.stopRemote} onPair={model.renewRemotePairing}
-    onClose={() => { model.setRemoteOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
-
-  if (model.benchmarkOpen) return <BenchmarkManager width={terminalColumns} height={Math.max(1, terminalRows - 1)}
-    canStart={() => model.jobs.current.size || model.titleAborts.current.size || model.shells.current.size || model.remoteHost.current || model.remoteStatus === 'Starting…' || [...model.sessionRecords.current.values()].some(record => record.deferredTurn || record.queuedPrompts?.length || model.promptQueue.current.operations(record.id).length)
-      ? "Wait for main jobs, title jobs, shells, remote host and queued/deferred work to finish before Start. Results remain available." : undefined}
-    onClose={() => { model.setBenchmarkOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
 
   if (agentsOpen) return <AgentManager
     agents={model.agentSetups}
@@ -221,7 +209,7 @@ export function AppView({ model }: { model: AppController }) {
 
   const menusSlot = <>
     {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} agentCatalogStatus={model.agentCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
-    {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} items={approvalMenuItems} title={approvalMenuTitle(model.approvalMenuStep)} width={chatWidth} maxHeight={approvalMenuMaxHeight} /> : null}
+    {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} items={approvalMenuItems} title={approvalMenuTitle(model.approvalMenuStep)} summaryLines={model.approvalSummaryLines} width={chatWidth} maxHeight={approvalMenuMaxHeight} /> : null}
     {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
     {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
     {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
@@ -291,6 +279,7 @@ export function AppView({ model }: { model: AppController }) {
       shellCwd={model.shellDirectories.current.get(session?.id ?? "")?.cwd}
       approvalMode={config?.approvalMode}
       approvalLabel={model.approvalLabel}
+      approvalTone={model.approvalTone}
       memoryEnabled={model.memoryStatus.enabled}
       memoryUnavailable={model.memoryStatus.unavailable}
       editingQueueLabel={editingQueueLabel}
@@ -356,8 +345,15 @@ export function AppView({ model }: { model: AppController }) {
     </Box> : null}
   </>;
 
+  const workingStatusWithGap = hasLiveStatus ? (
+    <>
+      {layoutBudget.liveStatusGapRows > 0 ? <Box height={layoutBudget.liveStatusGapRows} flexShrink={0} /> : null}
+      {workingStatusSlot}
+    </>
+  ) : null;
+
   if (isFullscreen) {
-    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + layoutBudget.statusMaxHeight + extraBannerRows + layoutBudget.questionHeight + menuOverlayRows;
+    const bottomChromeRows = (blocksComposer ? 0 : composerChromeRows + draftExtraRows) + layoutBudget.statusMaxHeight + layoutBudget.liveStatusGapRows + extraBannerRows + layoutBudget.questionHeight + menuOverlayRows;
 
     return (
       <FullscreenShell
@@ -382,7 +378,7 @@ export function AppView({ model }: { model: AppController }) {
           <Text color={theme.muted}>Ask Pace anything, or type / for commands.</Text>
         }
         menusSlot={menusSlot}
-        workingStatusSlot={workingStatusSlot}
+        workingStatusSlot={workingStatusWithGap}
         bannerSlot={bannerSlot}
         composerSlot={composerSlot}
         bottomOverlaySlot={bottomOverlaySlot}
@@ -425,7 +421,7 @@ export function AppView({ model }: { model: AppController }) {
       </Box>
       <Box flexDirection="column" flexShrink={0} overflowY="hidden">
         {menusSlot}
-        {workingStatusSlot}
+        {workingStatusWithGap}
         <TransientNoticeBar notice={effectiveLiveNotice} width={contentWidth} />
         {bannerSlot}
       </Box>

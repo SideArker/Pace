@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { isolatedAcp } from '../src/benchmark/isolation.js';
+import { isolatedAcp } from './smoke-isolation.js';
 import { AcpRunner } from '../src/integrations/acp-runner.js';
 import { loadRules, saveRule } from '../src/core/rules.js';
 import { parseConfig } from '../src/shared/config.js';

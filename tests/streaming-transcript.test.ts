@@ -74,6 +74,11 @@ it("renders streamed assistant messages while preserving live activity and messa
   const loaded = (await env.store.load(env.root, env.session.id))!;
   expect(loaded.turns.at(-1)?.result).toBe("Finished.");
   expect(loaded.turns.at(-1)?.publicTranscript?.filter(entry => entry.kind === "activity").map(entry => entry.activity)).toMatchObject([{ detail: "All tests passed" }]);
+  for (const lines of [env.lines(), linesFromSession(loaded, 1, reference => reference).lines]) {
+    const rendered = renderToString(React.createElement(Transcript, { lines, outputsExpanded: false, detailsExpanded: false, width: 90 }), { columns: 90 });
+    expect(rendered.indexOf("Checked files.")).toBeLessThan(rendered.indexOf("npm test"));
+    expect(rendered.indexOf("npm test")).toBeLessThan(rendered.indexOf("Finished."));
+  }
 });
 
 it("settles an activity missing its completion event before the final answer enters history", async () => {

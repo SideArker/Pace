@@ -513,7 +513,7 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     category: "Modals & Menus",
   },
 
-  // Full-screen managers (Diff, Plan reader, Rules, Theme, MCP, Memory, Remote, Benchmark)
+  // Full-screen managers (Diff, Plan reader, Rules, Theme, MCP, Memory)
   {
     id: "manager.close",
     scope: "manager",

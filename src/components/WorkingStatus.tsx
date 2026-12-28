@@ -4,32 +4,42 @@ import { ColorSchemeContext, supportsAnimation, useTheme } from "../shared/color
 import type { AcpConnectionState } from "../shared/acp-contracts.js";
 import { sanitizeTerminalOutput, type LiveTaskItem } from "../ui/features/live-tasks.js";
 import { menuWindow } from "./conversation-menu-utils.js";
-import { useAnimationTick } from "./animation-tick.js";
+import { useAnimationClock } from "./animation-tick.js";
 
 const spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 export function WorkSpinner({ tick }: { tick?: number }) {
   const theme = useTheme();
-  const animationTick = useAnimationTick();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
-  return <Text color={theme.secondary}>{supportsAnimation(stdout, process.env, scheme) ? spinner[(tick ?? animationTick) % spinner.length] : "•"}</Text>;
+  const moving = supportsAnimation(stdout, process.env, scheme);
+  const clock = useAnimationClock(moving && tick === undefined);
+  const frame = tick !== undefined ? tick : clock.nowMs > 0 ? Math.floor(clock.nowMs / 80) : clock.tick;
+  return <Text color={theme.secondary}>{moving ? spinner[frame % spinner.length] : "•"}</Text>;
 }
 
 export function ColorSweep({ text, tick, animated }: { text: string; tick?: number; animated?: boolean }) {
   const theme = useTheme();
-  const animationTick = useAnimationTick();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
   const moving = animated ?? supportsAnimation(stdout, process.env, scheme);
+  const clock = useAnimationClock(moving && tick === undefined);
   if (!moving) return <Text bold>{text}</Text>;
   const letters = [...text];
   const positions = letters.flatMap((letter, index) => /\s/.test(letter) ? [] : [index]);
-  const step = (tick ?? animationTick) % (positions.length + 4);
+  const frame = tick !== undefined ? tick : clock.nowMs > 0 ? Math.floor(clock.nowMs / 45) : clock.tick;
+  const step = frame % (positions.length + 4);
   const primary = positions[step];
   const secondary = positions[step - 1];
   return <Text bold>{letters.map((letter, index) => <Text key={index}
     color={index === primary ? theme.primary : index === secondary ? theme.secondary : theme.dim}>{letter}</Text>)}</Text>;
+}
+
+function ElapsedText({ startMs, fallbackNowMs, live }: { startMs: number; fallbackNowMs: number; live: boolean }) {
+  const clock = useAnimationClock(live);
+  const nowMs = live && clock.nowMs > 0 ? clock.nowMs : fallbackNowMs;
+  const elapsedSeconds = Math.floor(Math.max(0, nowMs - startMs) / 1000);
+  return <>{formatElapsedSeconds(elapsedSeconds)}</>;
 }
 
 export function workLabel(status: string): string {
@@ -117,7 +127,11 @@ export function resolveWorkingStatusView({
           : recoveryText ?? "Ready";
   const actionable = /^(?:waiting\b|answer submitted\b|approval\b|question\b|failed\b|error\b|blocked\b)/i.test(action) || !!recoveryText;
   const moving = (busy || tasks.some(t => t.status === "running")) && !actionable;
-  const showAction = !busy || !hasActivity || actionable || tasks.length > 0 || expanded;
+  const showAction = liveTasks !== undefined
+    ? (busy || tasks.length > 0 || bgTurns > 0 || !!recoveryText)
+    : (!busy || !hasActivity || actionable || tasks.length > 0 || expanded);
+  const onlyShellTasks = tasks.length > 0 && tasks.every(task => task.entityKind === "pace_shell");
+  const showShellJobsSuffix = shellJobs > 0 && !(!busy && !expanded && onlyShellTasks);
   const startMs = primary?.startedAt ?? waitingSince;
   const elapsedSeconds = startMs === undefined ? undefined : Math.floor(Math.max(0, currentTime - startMs) / 1000);
   const elapsedLabel = elapsedSeconds === undefined ? "" : formatElapsedSeconds(elapsedSeconds);
@@ -212,6 +226,7 @@ export function resolveWorkingStatusView({
     actionable,
     moving,
     showAction,
+    showShellJobsSuffix,
     elapsedLabel,
     visibleAction,
     showDetailsToggle,
@@ -245,10 +260,11 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
     recoveryText,
     bgTurns,
     currentTime,
+    action,
     moving,
     showAction,
+    showShellJobsSuffix,
     elapsedLabel,
-    visibleAction,
     showDetailsToggle,
     showStatusSummary,
     rightSummary,
@@ -280,12 +296,22 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
                 </Box>
                 <Box flexShrink={1} minWidth={0}>
                   <Text wrap="truncate-end">
-                    <ColorSweep text={visibleAction} tick={tick} animated={moving ? undefined : false} />
+                    <ColorSweep text={action} tick={tick} animated={moving ? undefined : false} />
+                    {view.tasks[0]?.startedAt !== undefined || props.waitingSince !== undefined ? (
+                      <>
+                        {" · "}
+                        <ElapsedText
+                          startMs={(view.tasks[0]?.startedAt ?? props.waitingSince)!}
+                          fallbackNowMs={currentTime}
+                          live={moving && props.now === undefined}
+                        />
+                      </>
+                    ) : null}
                   </Text>
                 </Box>
               </>
             ) : null}
-            {shellJobs > 0 ? (
+            {showShellJobsSuffix ? (
               <Box flexShrink={1} minWidth={0}>
                 <Text color={theme.warning} wrap="truncate-end">{`· ⚡ ${shellJobs} Bash command${shellJobs === 1 ? "" : "s"} running`}</Text>
               </Box>

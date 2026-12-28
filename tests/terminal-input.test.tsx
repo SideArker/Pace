@@ -3,7 +3,7 @@ import { PassThrough, Writable } from "node:stream";
 import { render } from "ink";
 import { expect, it } from "vitest";
 import { HeaderLogo } from "../src/components/Header.js";
-import { interactiveInkOptions } from "../src/entrypoints/terminal-options.js";
+import { interactiveInkOptions, resolveInteractiveMaxFps } from "../src/entrypoints/terminal-options.js";
 
 it("renders the Linux logo without querying unsupported Kitty keyboard mode", async () => {
   class Output extends Writable {
@@ -36,6 +36,10 @@ it("renders the Linux logo without querying unsupported Kitty keyboard mode", as
   } finally { instance.unmount(); }
 });
 
-it("allows the terminal to render the shared 40 ms work clock at 25 FPS", () => {
-  expect(interactiveInkOptions.maxFps).toBe(25);
+it("caps interactive rendering at 60 FPS by default with bounded environment overrides", () => {
+  expect(resolveInteractiveMaxFps({})).toBe(60);
+  expect(resolveInteractiveMaxFps({ PACE_MAX_FPS: "25" })).toBe(25);
+  expect(resolveInteractiveMaxFps({ PACE_MAX_FPS: "0" })).toBe(10);
+  expect(resolveInteractiveMaxFps({ PACE_MAX_FPS: "200" })).toBe(120);
+  expect(resolveInteractiveMaxFps({ PACE_MAX_FPS: "invalid" })).toBe(60);
 });
