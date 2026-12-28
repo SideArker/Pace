@@ -1,4 +1,7 @@
 import React from "react";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import chalk from "chalk";
 import { PassThrough, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
@@ -129,6 +132,46 @@ describe("copyTextToClipboard extended backends", () => {
     });
     expect(tooBig.ok).toBe(false);
     expect(tooBig.reason).toContain("OSC 52 skipped");
+  });
+
+  it("returns immediately when a daemonizing clipboard backend (e.g. wl-copy) keeps stdio open in a child", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pace-clip-daemon-"));
+    const prevPath = process.env.PATH;
+    try {
+      const captured = join(dir, "captured.txt");
+      const fakeWlCopy = join(dir, "wl-copy");
+      await writeFile(
+        fakeWlCopy,
+        `#!${process.execPath}
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const chunks = [];
+process.stdin.on("data", chunk => chunks.push(chunk));
+process.stdin.on("end", () => {
+  writeFileSync(${JSON.stringify(captured)}, Buffer.concat(chunks));
+  const holder = spawn(process.execPath, ["-e", "setTimeout(()=>{}, 3500)"], { detached: true, stdio: "inherit" });
+  holder.unref();
+  process.exit(0);
+});
+`,
+      );
+      await chmod(fakeWlCopy, 0o755);
+      // Spawn resolves binaries from the live process PATH, so temporarily prepend our fake wl-copy.
+      process.env.PATH = `${dir}:${prevPath ?? ""}`;
+      const started = Date.now();
+      const result = await copyTextToClipboard("hello fast copy", {
+        platform: "linux",
+        env: { WAYLAND_DISPLAY: "wayland-test", PATH: process.env.PATH },
+      });
+      const elapsedMs = Date.now() - started;
+      expect(result).toEqual({ ok: true, backend: "wl-copy" });
+      expect(elapsedMs).toBeLessThan(1000);
+      expect(await readFile(captured, "utf8")).toBe("hello fast copy");
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

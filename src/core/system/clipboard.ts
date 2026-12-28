@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 
 export type ClipboardResult = {
   ok: boolean;
@@ -16,15 +16,31 @@ const MAX_OSC52_BYTES = 100_000;
 
 function defaultClipboardExec(command: string, args: readonly string[], input: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = execFile(
-      command,
-      [...args],
-      { timeout: 3000, windowsHide: true },
-      error => {
-        if (error) reject(error);
-        else resolve();
-      },
-    );
+    let settled = false;
+    const child = spawn(command, [...args], {
+      stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
+    });
+    const timer = setTimeout(() => {
+      finish(new Error(`${command} timed out.`));
+      child.kill();
+    }, 3000);
+    timer.unref?.();
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+    child.once("error", finish);
+    // Use "exit" with ignored stdout/stderr so daemonizing backends (wl-copy, xclip, xsel)
+    // return as soon as the parent hands off the selection instead of blocking on pipe EOF.
+    child.once("exit", (code, signal) => {
+      if (code === 0) finish();
+      else finish(new Error(signal ? `${command} killed by ${signal}.` : `${command} exited with code ${code}.`));
+    });
+    child.stdin?.on("error", () => {});
     child.stdin?.end(input);
   });
 }
