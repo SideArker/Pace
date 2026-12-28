@@ -50,6 +50,70 @@ export type PlanTaskSummary = {
   totalCount: number;
 };
 
+export type ActiveTaskCounts = {
+  shells: number;
+  acpTools: number;
+  subagents: number;
+  total: number;
+};
+
+export function activeLiveTaskCounts(liveTasks: readonly LiveTaskItem[] = []): ActiveTaskCounts {
+  let shells = 0;
+  let acpTools = 0;
+  let subagents = 0;
+  for (const task of liveTasks) {
+    if (task.entityKind === "pace_shell") shells++;
+    else if (task.entityKind === "acp_subagent") subagents++;
+    else acpTools++;
+  }
+  return { shells, acpTools, subagents, total: shells + acpTools + subagents };
+}
+
+/**
+ * Format `/tasks` output keeping plan entries, active runtime tasks, and subagent sessions distinct.
+ * Exposes only verified supported actions (never simulating unsupported cancellation).
+ */
+export function formatTasksOverview(
+  session: Pick<Session, "threadId" | "acpSessions" | "tasks">,
+  liveTasks: readonly LiveTaskItem[] = [],
+): string {
+  const plan = extractPlanTasks(session);
+  const shells = liveTasks.filter(item => item.entityKind === "pace_shell");
+  const acpTools = liveTasks.filter(item => item.entityKind === "acp_tool");
+  const subagents = liveTasks.filter(item => item.entityKind === "acp_subagent");
+  if (!plan && !liveTasks.length) {
+    return "Codex has not published a plan for this conversation.";
+  }
+  const sections: string[] = [];
+  if (plan) {
+    sections.push(
+      `Plan entries (${plan.doneCount}/${plan.totalCount}):`,
+      ...plan.items.map((item, idx) => {
+        const meta = [item.status, item.priority].filter(Boolean).join(", ");
+        return `${idx + 1}. ${item.completed ? "✓" : item.status === "in_progress" ? "◐" : "○"} ${item.text}${meta ? ` [${meta}]` : ""}`;
+      }),
+    );
+  }
+  if (shells.length || acpTools.length) {
+    if (sections.length) sections.push("");
+    sections.push("Active tasks:");
+    for (const task of shells) {
+      sections.push(`- [SHELL] ${task.title} (${task.status} · Pace-owned; F6 → Alt+X to stop)`);
+    }
+    for (const task of acpTools) {
+      sections.push(`- [ACP] ${task.title} (${task.status} · read-only; Esc×2 cancels turn)`);
+    }
+  }
+  if (subagents.length) {
+    if (sections.length) sections.push("");
+    sections.push("Subagent sessions:");
+    for (const sub of subagents) {
+      sections.push(`- [SUBAGENT] ${sub.title} (${sub.status} · read-only; Esc×2 cancels turn)`);
+    }
+  }
+  return sections.join("\n");
+}
+
 type ObservedLine = { sourceId?: string; activity?: { detail?: string } };
 type LineSourceIndex = { lines: readonly ObservedLine[]; indexes: ReadonlyMap<string, number> };
 

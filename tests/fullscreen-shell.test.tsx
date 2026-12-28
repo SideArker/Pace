@@ -588,7 +588,7 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(killShellB).not.toHaveBeenCalled();
 
     state.setProcesses(prev => [...prev, { id: "shell-b", sessionId: sessionA.id, owner: "pace_shell", command: "sleep 99", startedAt: shellB.startedAt }]);
-    await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(() => expect(ui.text()).toContain("sleep 99"));
     ui.stdin.write("\x1b[A"); // ↑ from sub-1 moves to shell-b
     await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-b"));
     ui.stdin.write("\x1bx");

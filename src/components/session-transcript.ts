@@ -1,4 +1,5 @@
 import { publicSnapshot, unfinalizedPublic } from "../core/public-transcript.js";
+import type { ArtifactCardMeta } from "../core/system/artifacts.js";
 import type { PublicEntry, Session, TurnSummary } from "../shared/types.js";
 import { formatTurnFooter, formatTurnFooterDetails } from "./turn-format.js";
 import type { Line } from "./Transcript.js";
@@ -26,7 +27,12 @@ function displayedResult(turn: TurnSummary): string {
 }
 
 /** Rebuild displayed history from the turns retained in the saved session. */
-export function linesFromSession(targetSession: Session, firstId: number, artifactPath: (reference: string) => string): {
+export function linesFromSession(
+  targetSession: Session,
+  firstId: number,
+  artifactPath: (reference: string) => string,
+  inspectArtifact?: (reference: string) => ArtifactCardMeta,
+): {
   lines: Line[];
   nextId: number;
 } {
@@ -122,8 +128,12 @@ export function linesFromSession(targetSession: Session, firstId: number, artifa
       detail: formatTurnFooterDetails(turn.route, turn.routeNote, turn.usage, turn.durationMs, turn.estimatedCostUsd),
       spaceBefore: false,
     });
-    for (const artifact of turn.artifacts ?? []) lines.push({
-      id: id++, role: "artifact", text: artifactPath(artifact), spaceBefore: false,
+    for (const artifact of new Set(turn.artifacts ?? [])) lines.push({
+      id: id++,
+      role: "artifact",
+      text: artifactPath(artifact),
+      ...(inspectArtifact ? { artifact: inspectArtifact(artifact) } : {}),
+      spaceBefore: false,
     });
     lines.push({ id: id++, role: "divider", text: "", spaceBefore: false });
   }

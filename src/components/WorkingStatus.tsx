@@ -138,7 +138,7 @@ export function resolveWorkingStatusView({
   const visibleAction = elapsedLabel ? `${action} · ${elapsedLabel}` : action;
   const showStatusSummary = liveTasks !== undefined && (tasks.length > 0 || busy || shellJobs > 0 || bgTurns > 0);
   const showDetailsToggle = liveTasks !== undefined && tasks.some(task =>
-    tasks.length > 1 || task.detailLines.length > 0 || task.capabilities.canStopTask,
+    tasks.length > 1 || task.detailLines.length > 0 || task.capabilities.canStopTask || task.entityKind === "acp_subagent",
   );
   const runningTaskCount = tasks.filter(t => t.status === "running").length;
   const nonRunningConnection =

@@ -1,6 +1,7 @@
 import { sanitizeTerminalOutput } from "../../core/prompt-trace.js";
 import { publicText } from "../../core/public-transcript.js";
 import type { ApprovalMode, DockMode, UsageDisplayConfig } from "../../shared/types.js";
+import { artifactActionsFor, type ArtifactActionKind, type ArtifactCardMeta } from "../../core/system/artifacts.js";
 import { availableDockPanels } from "../BottomPanel.js";
 import { extractPlanTasks, type LiveTaskItem } from "../../ui/features/live-tasks.js";
 import { selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
@@ -20,7 +21,7 @@ import type { useConversations } from "./useConversations.js";
 import { approvalMenuItems as buildApprovalMenuItems, type ApprovalMenuItem } from "../approval-menu.js";
 import { acpModelKey } from "../../integrations/acp-permissions.js";
 
-export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground, usageProviders, saveUsageDisplay, sessionLiveTasks, liveStatusFocused, statusLayoutRef }: {
+export function useAppKeyboard({ state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear, foreground, usageProviders, saveUsageDisplay, sessionLiveTasks, liveStatusFocused, statusLayoutRef, sessionArtifacts = [], onArtifactAction }: {
   foreground: ReturnType<typeof import("../foreground-panel.js").foregroundPanel>;
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
@@ -36,13 +37,18 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   sessionLiveTasks: readonly LiveTaskItem[];
   liveStatusFocused: boolean;
   statusLayoutRef: { current: { hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem } };
+  sessionArtifacts?: readonly ArtifactCardMeta[];
+  onArtifactAction?: (meta: ArtifactCardMeta, action: ArtifactActionKind) => void;
 }) {
   const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSelectedId, pickerSearch, setPickerSearch,
     approval, approvalDetailsOffset, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     setTranscriptRevision, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
-    transcriptFocused, setTranscriptFocused, inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded,
+    transcriptFocused, setTranscriptFocused,
+    inlineArtifactFocused, setInlineArtifactFocused, inlineArtifactIndex, setInlineArtifactIndex,
+    inlineArtifactActionIndex, setInlineArtifactActionIndex,
+    inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded,
     setLiveStatusFocused, liveStatusTaskKey, setLiveStatusTaskKey,
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
     dockQueueOpId, setDockQueueOpId, queueMenuOpId, setQueueMenuOpId,
@@ -140,13 +146,13 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   const cycleFocus = () => {
     if (overlayOpen) return false;
     if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
-    if (!liveStatusExpanded && !transcriptFocused && !pickerFocused && statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand) {
+    if (!liveStatusExpanded && !transcriptFocused && !inlineArtifactFocused && !pickerFocused && statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand) {
       setLiveStatusExpanded(true);
       setLiveStatusFocused(true);
       setLiveStatusTaskKey(sessionLiveTasks[0]?.key);
       return true;
     }
-    if (liveStatusExpanded && !liveStatusFocused && !transcriptFocused && !pickerFocused && statusLayoutRef.current.canExpand) {
+    if (liveStatusExpanded && !liveStatusFocused && !transcriptFocused && !inlineArtifactFocused && !pickerFocused && statusLayoutRef.current.canExpand) {
       setLiveStatusFocused(true);
       if (!liveStatusTaskKey && sessionLiveTasks.length) setLiveStatusTaskKey(sessionLiveTasks[0]!.key);
       return true;
@@ -155,6 +161,23 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       setLiveStatusFocused(false);
       setLiveStatusExpanded(false);
       setLiveStatusTaskKey(undefined);
+    }
+    if (uiMode === "inline" && sessionArtifacts.length > 0 && !inlineArtifactFocused && !pickerFocused) {
+      setInlineArtifactFocused(true);
+      setInlineArtifactIndex(sessionArtifacts.length - 1);
+      setInlineArtifactActionIndex(0);
+      return true;
+    }
+    if (inlineArtifactFocused) {
+      setInlineArtifactFocused(false);
+      if (dockPanels.length > 0 || sortedSessions.length > 0) {
+        const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
+        const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
+        setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
+        if (!dockPanels.includes(dockPanel)) setDockPanel(dockPanels[0] ?? "conversations");
+        setPickerFocused(true);
+      }
+      return true;
     }
     if (uiMode === "fullscreen") {
       if (!transcriptFocused && !pickerFocused) {
@@ -366,6 +389,32 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     onDismissNotice: state.dismissNotice,
     notify,
     onCycleFocus: cycleFocus,
+    inlineArtifactFocused: uiMode === "inline" && inlineArtifactFocused && sessionArtifacts.length > 0,
+    onCloseInlineArtifacts: () => setInlineArtifactFocused(false),
+    onNavigateInlineArtifact: (delta: -1 | 1) => {
+      if (!sessionArtifacts.length) return;
+      setInlineArtifactIndex(prev => (prev + delta + sessionArtifacts.length) % sessionArtifacts.length);
+      setInlineArtifactActionIndex(0);
+    },
+    onNavigateInlineArtifactAction: (delta: -1 | 1) => {
+      const meta = sessionArtifacts[Math.min(Math.max(0, inlineArtifactIndex), Math.max(0, sessionArtifacts.length - 1))];
+      const actions = meta ? artifactActionsFor(meta) : [];
+      if (actions.length > 1) {
+        setInlineArtifactActionIndex(prev => (prev + delta + actions.length) % actions.length);
+      }
+    },
+    onTriggerInlineArtifactAction: (explicit?: ArtifactActionKind) => {
+      const meta = sessionArtifacts[Math.min(Math.max(0, inlineArtifactIndex), Math.max(0, sessionArtifacts.length - 1))];
+      if (!meta || !onArtifactAction) return false;
+      const actions = artifactActionsFor(meta);
+      const action = explicit
+        ? (actions.includes(explicit) ? explicit : undefined)
+        : actions[Math.max(0, Math.min(inlineArtifactActionIndex, actions.length - 1))];
+      if (!action) return false;
+      setInlineArtifactFocused(false);
+      onArtifactAction(meta, action);
+      return true;
+    },
     inlineMode: uiMode === "inline",
     diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
   });

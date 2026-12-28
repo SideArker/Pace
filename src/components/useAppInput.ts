@@ -1,6 +1,7 @@
 import { foregroundPanel, consumePanelInput } from "./foreground-panel.js";
 import { matchesKeybinding, useScopedInput, type ScopedKey } from "../ui/input/index.js";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import type { ArtifactActionKind } from "../core/system/artifacts.js";
 import type { Progress } from "../core/agent.js";
 import type { Route, Session } from "../shared/types.js";
 import type { ApprovalMenuItem, ApprovalMenuStep } from "./approval-menu.js";
@@ -108,6 +109,11 @@ export function useAppInput(options: {
   onDismissNotice?: () => void;
   notify?: (severity: "info" | "success" | "warning" | "error", text: string, sessionId?: string) => void;
   onCycleFocus?: () => boolean;
+  inlineArtifactFocused?: boolean;
+  onCloseInlineArtifacts?: () => void;
+  onNavigateInlineArtifact?: (delta: -1 | 1) => void;
+  onNavigateInlineArtifactAction?: (delta: -1 | 1) => void;
+  onTriggerInlineArtifactAction?: (explicit?: ArtifactActionKind) => boolean;
   inlineMode?: boolean;
   diffOpen?: boolean;
   modalOpen?: boolean;
@@ -262,6 +268,33 @@ export function useAppInput(options: {
     if (matchesKeybinding("transcript.toggleOutputs", input, key)) {
       if (options.inlineMode !== false) redrawTranscript();
       setOutputsExpanded(value => !value);
+      return true;
+    }
+    if (options.inlineArtifactFocused && !pickerFocused && !approval && !question && !modelMenu && !approvalMenu && !usageMenu && !manualMenu && !resumeMenu && !convoMenu && !queueMenu) {
+      if (key.escape || key.tab) {
+        options.onCloseInlineArtifacts?.();
+        return true;
+      }
+      if (key.upArrow || key.downArrow) {
+        options.onNavigateInlineArtifact?.(key.upArrow ? -1 : 1);
+        return true;
+      }
+      if (key.leftArrow || key.rightArrow) {
+        options.onNavigateInlineArtifactAction?.(key.leftArrow ? -1 : 1);
+        return true;
+      }
+      if (key.return || input === " ") {
+        options.onTriggerInlineArtifactAction?.();
+        return true;
+      }
+      if (!key.ctrl && !key.meta) {
+        const quick: Record<string, ArtifactActionKind> = { v: "view", r: "review", e: "execute", o: "open" };
+        const action = quick[input.toLowerCase()];
+        if (action) {
+          options.onTriggerInlineArtifactAction?.(action);
+          return true;
+        }
+      }
       return true;
     }
     if (options.liveStatusExpanded && options.liveStatusFocused && (options.isLiveStatusVisible?.() ?? true) && !pickerFocused && !approval && !question && !modelMenu && !approvalMenu && !usageMenu && !manualMenu && !resumeMenu && !convoMenu && !queueMenu) {

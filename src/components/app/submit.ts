@@ -13,6 +13,7 @@ import { infoCommands, showCommandInfo } from "./info-commands.js";
 import { configureRouting } from "./routing-commands.js";
 import { configureCommand } from "./configuration-commands.js";
 import { store, installedVersion } from "./runtime.js";
+import type { LiveTaskItem } from "../../ui/features/live-tasks.js";
 import type { useModelRouting } from "./useModelRouting.js";
 import type { createCommandCompletion } from "./command-completion.js";
 import type { useSessionActions } from "./useSessionActions.js";
@@ -22,7 +23,7 @@ import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 
-export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders }: {
+export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders, liveTasks }: {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
@@ -38,6 +39,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
   refreshUsage: () => void;
   usageProviders?: AgentUsage[];
+  liveTasks?: readonly LiveTaskItem[];
 }) {
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
     setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen,
@@ -208,7 +210,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (infoCommands.includes(command)) {
-        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, add, notify });
+        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, liveTasks, add, notify });
         return;
       }
       if (command === "/auto" || command === "/workflow" || command === "/manual") {

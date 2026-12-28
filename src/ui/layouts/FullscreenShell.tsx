@@ -16,7 +16,8 @@ import { terminalLayout } from "../../components/layout.js";
 import { StatusBadge } from "../primitives/index.js";
 import { TransientNoticeBar, type TransientNotice } from "../features/TransientNoticeBar.js";
 import { TasksDockCard } from "../features/TasksDockCard.js";
-import type { PlanTaskSummary } from "../features/live-tasks.js";
+import type { ArtifactActionKind, ArtifactCardMeta } from "../../core/system/artifacts.js";
+import type { ActiveTaskCounts, PlanTaskSummary } from "../features/live-tasks.js";
 import { TranscriptViewport, type TranscriptViewportState } from "./TranscriptViewport.js";
 
 export type FullscreenShellProps = {
@@ -36,6 +37,7 @@ export type FullscreenShellProps = {
   viewportState: TranscriptViewportState;
   onViewportStateChange: (updater: (prev: TranscriptViewportState) => TranscriptViewportState) => void;
   onReturnToComposer: () => void;
+  onArtifactAction?: (meta: ArtifactCardMeta, action: ArtifactActionKind) => void;
   showChat: boolean;
   liveNotice?: TransientNotice;
   noticeQueueCount?: number;
@@ -66,6 +68,7 @@ export type FullscreenShellProps = {
       searchQuery?: string;
     };
     tasksSummary?: PlanTaskSummary;
+    activeTaskCounts?: ActiveTaskCounts;
     queuedPrompts: readonly string[];
     usageProviders?: AgentUsage[];
     usageDisplay?: UsageDisplayConfig;
@@ -132,6 +135,7 @@ export function computeFullscreenLayoutBudget({
   dockPanels,
   conversationCount,
   tasksCount,
+  hasActiveTasks = false,
   queuedCount,
   usageProviders,
   usageDisplay,
@@ -164,6 +168,7 @@ export function computeFullscreenLayoutBudget({
   dockPanels: readonly DockPanelKind[];
   conversationCount: number;
   tasksCount: number;
+  hasActiveTasks?: boolean;
   queuedCount: number;
   usageProviders?: readonly AgentUsage[];
   usageDisplay?: UsageDisplayConfig;
@@ -207,6 +212,7 @@ export function computeFullscreenLayoutBudget({
         panels: dockPanels,
         conversationCount,
         tasksCount,
+        hasActiveTasks,
         queuedCount,
         usageProviders,
         usageDisplay,
@@ -265,6 +271,7 @@ export function FullscreenShell({
   viewportState,
   onViewportStateChange,
   onReturnToComposer,
+  onArtifactAction,
   showChat,
   liveNotice,
   noticeQueueCount = 0,
@@ -316,6 +323,7 @@ export function FullscreenShell({
         panels: dockPanels,
         conversationCount: sidebar.conversations.choices.length,
         tasksCount: sidebar.tasksSummary?.items.length ?? 0,
+        hasActiveTasks: (sidebar.activeTaskCounts?.total ?? 0) > 0,
         queuedCount: sidebar.queuedPrompts.length,
         usageProviders: sidebar.usageProviders,
         usageDisplay: sidebar.usageDisplay,
@@ -337,6 +345,7 @@ export function FullscreenShell({
   );
   const footerMaxHeight = Math.max(0, bodyHeight - viewportHeight);
   const rightTasksCount = sidebar.tasksSummary?.items.length ?? 0;
+  const rightHasActiveTasks = (sidebar.activeTaskCounts?.total ?? 0) > 0;
   const rightQueuedCount = sidebar.queuedPrompts.length;
   const rightHasUsage = sidebar.usageDisplay?.mode !== "off";
   const rightCardCount = (sidebar.showConversations ? 1 : 0)
@@ -346,7 +355,7 @@ export function FullscreenShell({
   const rightTight = rightCardCount * 5 > bodyHeight;
   const rightGapRows = 0;
   const rightTasksMaxItems = rightTight ? 1 : 4;
-  const rightTasksRows = rightTasksCount ? 3 + Math.min(rightTasksMaxItems, rightTasksCount) + (rightTasksCount > rightTasksMaxItems ? 1 : 0) : 0;
+  const rightTasksRows = rightTasksCount ? 3 + Math.min(rightTasksMaxItems, rightTasksCount) + (rightTasksCount > rightTasksMaxItems ? 1 : 0) + (rightHasActiveTasks ? 1 : 0) : 0;
   const rightQueuedMaxItems = rightTight ? 1 : 3;
   const rightQueuedRows = rightQueuedCount > 0 ? 3 + Math.min(rightQueuedMaxItems, rightQueuedCount) + (rightQueuedCount > rightQueuedMaxItems ? 1 : 0) : 0;
   const rightConversationReserve = sidebar.showConversations ? 5 : 0;
@@ -415,6 +424,7 @@ export function FullscreenShell({
                 state={viewportState}
                 onStateChange={onViewportStateChange}
                 onReturnToComposer={onReturnToComposer}
+                onArtifactAction={onArtifactAction}
                 emptyState={emptyState}
               />
             </Box>
@@ -446,6 +456,7 @@ export function FullscreenShell({
                   conversations={sidebar.conversations}
                   showConversations={sidebar.showConversations}
                   tasksSummary={sidebar.tasksSummary}
+                  activeTaskCounts={sidebar.activeTaskCounts}
                   queuedPrompts={sidebar.queuedPrompts}
                   usageProviders={sidebar.usageProviders}
                   usageDisplay={sidebar.usageDisplay}
@@ -472,6 +483,7 @@ export function FullscreenShell({
                 conversations={sidebar.conversations}
                 showConversations={sidebar.showConversations}
                 tasksSummary={sidebar.tasksSummary}
+                activeTaskCounts={sidebar.activeTaskCounts}
                 queuedPrompts={sidebar.queuedPrompts}
                 usageProviders={sidebar.usageProviders}
                 usageDisplay={sidebar.usageDisplay}
@@ -494,6 +506,7 @@ export function FullscreenShell({
                   <TasksDockCard
                     key={panel}
                     summary={sidebar.tasksSummary}
+                    activeCounts={sidebar.activeTaskCounts}
                     width={sidebarWidth}
                     maxItems={rightTasksMaxItems}
                     focused={dockFocused && activeDockPanel === panel}

@@ -2,7 +2,16 @@ import { memo } from "react";
 import { Box, Text } from "ink";
 import { menuWindow } from "../../components/conversation-menu-utils.js";
 import { useTheme } from "../theme/tokens.js";
-import type { PlanTaskSummary } from "./live-tasks.js";
+import type { ActiveTaskCounts, PlanTaskSummary } from "./live-tasks.js";
+
+function formatActiveSummary(counts?: ActiveTaskCounts): string | undefined {
+  if (!counts || counts.total === 0) return undefined;
+  const parts: string[] = [];
+  if (counts.subagents > 0) parts.push(`${counts.subagents} subagent${counts.subagents === 1 ? "" : "s"}`);
+  if (counts.shells > 0) parts.push(`${counts.shells} shell${counts.shells === 1 ? "" : "s"}`);
+  if (counts.acpTools > 0) parts.push(`${counts.acpTools} ACP`);
+  return `${parts.join(" · ")} · F6`;
+}
 
 /**
  * Contextual ACP plan progress card matching the P06 Tasks mockup.
@@ -10,12 +19,14 @@ import type { PlanTaskSummary } from "./live-tasks.js";
  */
 export const TasksDockCard = memo(function TasksDockCard({
   summary,
+  activeCounts,
   width,
   maxItems = 5,
   focused = false,
   selectedIndex = 0,
 }: {
   summary?: PlanTaskSummary;
+  activeCounts?: ActiveTaskCounts;
   width?: number;
   maxItems?: number;
   focused?: boolean;
@@ -28,6 +39,7 @@ export const TasksDockCard = memo(function TasksDockCard({
   const { start, end } = menuWindow(summary.items.length, focused ? clampedIndex : 0, Math.max(1, maxItems));
   const visible = summary.items.slice(start, end);
   const hiddenCount = Math.max(0, summary.items.length - visible.length);
+  const activeSummary = formatActiveSummary(activeCounts);
 
   return (
     <Box
@@ -68,6 +80,11 @@ export const TasksDockCard = memo(function TasksDockCard({
       {hiddenCount > 0 ? (
         <Text color={theme.dim} wrap="truncate">
           {focused ? `${start + 1}–${end} of ${summary.items.length} · /tasks` : `+${hiddenCount} more tasks · /tasks`}
+        </Text>
+      ) : null}
+      {activeSummary ? (
+        <Text color={theme.accent} wrap="truncate">
+          {activeSummary}
         </Text>
       ) : null}
     </Box>

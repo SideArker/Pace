@@ -8,7 +8,7 @@ import type { Config, DispatchedOperationRecord, NoticeDurability, Route, Sessio
 import { AgentRunError } from "../core/agent.js";
 import type { AgentRunner, Progress } from "../core/agent.js";
 import { Orchestrator, VexUnavailableError } from "../core/orchestrator.js";
-import { artifactLabel } from "../core/system/artifacts.js";
+import { artifactLabel, inspectArtifactSync } from "../core/system/artifacts.js";
 import { PaceStore, SessionConflictError } from "../core/sessions.js";
 import { preparePlanExecution, retiredOperation } from "../core/operations.js";
 import { sanitizeTerminalOutput } from "../core/prompt-trace.js";
@@ -42,7 +42,7 @@ type TurnJob = {
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
 type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
-type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content" | "detail"> & {
+type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content" | "detail" | "artifact"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;
   noticeType?: "routing";
@@ -473,7 +473,12 @@ export function createTurnRunner({
           ),
         },
       );
-      for (const artifact of outcome.artifacts) addFor(sessionId, "artifact", artifactLabel(store, outcome.session, artifact));
+      for (const artifact of new Set(outcome.artifacts)) addFor(
+        sessionId,
+        "artifact",
+        artifactLabel(store, outcome.session, artifact),
+        { artifact: inspectArtifactSync(store, outcome.session, artifact) },
+      );
       addFor(sessionId, "divider", "");
       if (!turnSession.deferredTurn && outcome.role !== "verifier" && intent !== "verify_plan" && intent !== "continue_verify" && outcome.session.id === sessionId && checkpointDue(turnSession)) {
         try {

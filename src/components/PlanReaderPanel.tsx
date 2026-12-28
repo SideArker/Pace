@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
 import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { StatusBadge } from "../ui/primitives/index.js";
+import { copyTextToClipboard, type ClipboardResult } from "../core/system/clipboard.js";
 import { useTheme, type ThemePalette } from "../shared/colors.js";
 import type { SessionKind } from "../shared/types.js";
 import { Composer } from "./Composer.js";
@@ -31,7 +33,7 @@ function actionColor(theme: ThemePalette, action?: FileChangeAction): string | u
 
 export function PlanReaderPanel({
   filePath, fallbackContent, sessionKind, active = false, width, height,
-  onClose, onComment, onExecute, onVerify, onOpenExternal,
+  onClose, onComment, onExecute, onVerify, onOpenExternal, onCopy,
 }: {
   filePath?: string;
   fallbackContent?: string;
@@ -44,9 +46,12 @@ export function PlanReaderPanel({
   onExecute: () => void;
   onVerify: () => void;
   onOpenExternal?: (path: string) => Promise<void>;
+  onCopy?: (text: string) => Promise<ClipboardResult>;
 }) {
   const theme = useTheme(sessionKind);
   const [content, setContent] = useState<string | undefined>(fallbackContent);
+  const [missingFile, setMissingFile] = useState(false);
+  const [readIssue, setReadIssue] = useState<"missing" | "error">();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,12 +80,23 @@ export function PlanReaderPanel({
         const text = await readFile(filePath, "utf8");
         if (current) {
           setContent(previous => (previous === text ? previous : text));
+          setMissingFile(false);
+          setReadIssue(undefined);
           setError(undefined);
         }
       } catch (err) {
         if (current) {
-          if (fallbackContent) setContent(fallbackContent);
-          else setError(`Could not read plan: ${String(err)}`);
+          const isMissing = (err as NodeJS.ErrnoException).code === "ENOENT";
+          if (fallbackContent) {
+            setContent(fallbackContent);
+            setMissingFile(true);
+            setReadIssue(isMissing ? "missing" : "error");
+            setError(isMissing ? undefined : `Could not refresh plan: ${String(err)}`);
+          } else {
+            setMissingFile(isMissing);
+            setReadIssue(isMissing ? "missing" : "error");
+            setError(isMissing ? "Plan file missing on disk." : `Could not read plan: ${String(err)}`);
+          }
         }
       } finally {
         if (current && active) timer = setTimeout(() => { void load(); }, 2000);
@@ -95,13 +111,18 @@ export function PlanReaderPanel({
     () => parsed.rows.flatMap((row, index) => (row.kind !== "blank" && row.kind !== "rule" ? [index] : [])),
     [parsed.rows],
   );
+  const taskCounts = useMemo(() => {
+    const tasks = parsed.rows.filter(row => row.kind === "task" && !row.continuation);
+    return { done: tasks.filter(row => row.checked).length, total: tasks.length };
+  }, [parsed.rows]);
+  const effectiveBodyFocused = bodyFocused || sidebarWidth === 0 || !parsed.sections.length;
 
   useEffect(() => {
-    if (content !== undefined && !parsed.sections.length) setBodyFocused(true);
+    if (content !== undefined && (!parsed.sections.length || sidebarWidth === 0)) setBodyFocused(true);
     setSectionIndex(index => Math.max(0, Math.min(index, Math.max(0, parsed.sections.length - 1))));
     setRowIndex(index => Math.max(0, Math.min(index, Math.max(0, parsed.rows.length - 1))));
     setOffset(value => Math.max(0, Math.min(value, Math.max(0, parsed.rows.length - bodyRows))));
-  }, [content, parsed.rows.length, parsed.sections.length, bodyRows]);
+  }, [content, parsed.rows.length, parsed.sections.length, bodyRows, sidebarWidth]);
 
   const syncSectionForRow = (index: number) => {
     let activeSection = 0;
@@ -140,7 +161,7 @@ export function PlanReaderPanel({
   const startComment = () => {
     setError(undefined);
     if (!parsed.rows.length) return;
-    if (!bodyFocused && sidebarWidth > 0) {
+    if (!effectiveBodyFocused && sidebarWidth > 0) {
       focusBody();
       setNotice("Select a line with ↑/↓, then press c or Enter to comment.");
       return;
@@ -173,6 +194,20 @@ export function PlanReaderPanel({
     }
   };
 
+  const copySelection = async () => {
+    const text = effectiveBodyFocused && parsed.rows[rowIndex]?.quote?.trim()
+      ? parsed.rows[rowIndex]!.quote!.trim()
+      : (content ?? "").trim();
+    if (!text) { setNotice("Nothing to copy."); return; }
+    try {
+      const result = await (onCopy ? onCopy(text) : copyTextToClipboard(text));
+      if (result.ok) setNotice(effectiveBodyFocused ? "Copied selected line." : "Copied plan Markdown.");
+      else setError(result.reason ?? "Clipboard unavailable.");
+    } catch (err) {
+      setError(`Could not copy plan: ${String(err)}`);
+    }
+  };
+
   useFocusScope("manager");
   useScopedInput((input, key) => {
     if (sending.current) return false;
@@ -184,22 +219,26 @@ export function PlanReaderPanel({
       onClose();
       return true;
     }
-    if (bodyFocused && sidebarWidth > 0 && parsed.sections.length > 0 && (key.leftArrow || key.tab)) {
+    if (effectiveBodyFocused && sidebarWidth > 0 && parsed.sections.length > 0 && (key.leftArrow || key.tab)) {
       setBodyFocused(false);
       return true;
     }
-    if (!bodyFocused && (key.return || input === " ")) {
+    if (!effectiveBodyFocused && sidebarWidth > 0 && parsed.sections.length > 0 && key.tab) {
       focusBody();
       return true;
     }
-    if (bodyFocused && key.return) {
+    if (!effectiveBodyFocused && (key.return || input === " ")) {
+      focusBody();
+      return true;
+    }
+    if (effectiveBodyFocused && key.return) {
       startComment();
       return true;
     }
-    if (key.upArrow || key.downArrow || key.tab || key.pageDown || key.pageUp || (bodyFocused && input === " ")) {
+    if (key.upArrow || key.downArrow || key.pageDown || key.pageUp || (effectiveBodyFocused && input === " ")) {
       const page = key.pageDown || key.pageUp || input === " ";
-      const direction = key.upArrow || key.pageUp || (key.tab && key.shift) ? -1 : 1;
-      if (bodyFocused && selectableRows.length) {
+      const direction = key.upArrow || key.pageUp ? -1 : 1;
+      if (effectiveBodyFocused && selectableRows.length) {
         const position = Math.max(0, selectableRows.indexOf(rowIndex));
         const step = page ? Math.max(1, bodyRows - 1) : 1;
         const next = Math.max(0, Math.min(selectableRows.length - 1, position + direction * step));
@@ -213,9 +252,16 @@ export function PlanReaderPanel({
     }
     if (key.ctrl || key.meta) return false;
     if (matchesKeybinding("manager.comment", input, key)) { startComment(); return true; }
-    if (matchesKeybinding("manager.planExecute", input, key)) { onClose(); onExecute(); return true; }
-    if (matchesKeybinding("manager.planVerify", input, key)) { onClose(); onVerify(); return true; }
-    if (input.toLowerCase() === "o" && filePath && onOpenExternal) {
+    if (input === "y") { void copySelection(); return true; }
+    if (matchesKeybinding("manager.planExecute", input, key)) {
+      if (missingFile && !content) { setError("Cannot execute: plan file is missing on disk."); return true; }
+      onClose(); onExecute(); return true;
+    }
+    if (matchesKeybinding("manager.planVerify", input, key)) {
+      if (missingFile && !content) { setError("Cannot verify: plan file is missing on disk."); return true; }
+      onClose(); onVerify(); return true;
+    }
+    if (input.toLowerCase() === "o" && filePath && onOpenExternal && !(readIssue === "missing" && !content)) {
       void onOpenExternal(filePath)
         .then(() => setNotice(`Opened ${basename(filePath)} externally.`))
         .catch(err => setError(`Could not open externally: ${String(err)}`));
@@ -225,7 +271,7 @@ export function PlanReaderPanel({
   }, { scope: commenting ? "composer" : "manager", priority: 60 });
 
   const renderRow = (row: PlanRow, index: number) => {
-    const selected = bodyFocused && index === rowIndex;
+    const selected = effectiveBodyFocused && index === rowIndex;
     const marker = selected ? "❯ " : "  ";
     const bg = selected ? theme.badgeBg : undefined;
 
@@ -317,12 +363,24 @@ export function PlanReaderPanel({
   const tocStart = Math.max(0, Math.min(sectionIndex - Math.floor(bodyRows / 2), Math.max(0, parsed.sections.length - bodyRows)));
   const fileLabel = filePath ? basename(filePath) : "Unsaved plan";
   const lineCount = content ? content.split("\n").length : 0;
+  const scrollStatus = parsed.rows.length > bodyRows
+    ? ` · ${offset + 1}–${Math.min(parsed.rows.length, offset + bodyRows)}/${parsed.rows.length}`
+    : "";
 
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={Math.max(8, height)} overflowY="hidden">
-      <Text bold color={theme.primary} wrap="truncate-end">◈ Plan reader · {parsed.title}</Text>
+      <Box flexDirection="row" justifyContent="space-between" gap={1} width={Math.max(1, width - 2)}>
+        <Text bold color={theme.primary} wrap="truncate-end">◈ Plan reader · {parsed.title}</Text>
+        <Box flexShrink={0} flexDirection="row">
+          {readIssue && content ? <><StatusBadge label="snapshot" tone="warning" /><Text>{"  "}</Text></> : null}
+          {active ? <><StatusBadge label="live" tone="success" /><Text>{"  "}</Text></> : null}
+          <Text color={theme.muted}>Esc Back</Text>
+        </Box>
+      </Box>
       <Text color={theme.muted} wrap="truncate-end">
-        {fileLabel} · {lineCount} lines · {parsed.sections.length} sections{active ? " · live" : ""}
+        {width < 60
+          ? `${fileLabel}${taskCounts.total > 0 ? ` · ${taskCounts.done}/${taskCounts.total} tasks` : ` · ${lineCount}L`}${readIssue === "missing" && content ? " · missing" : readIssue === "error" && content ? " · read err" : ""}${scrollStatus}`
+          : `${fileLabel} · ${lineCount} lines · ${parsed.sections.length} sections${taskCounts.total > 0 ? ` · ${taskCounts.done}/${taskCounts.total} tasks` : ""}${readIssue === "missing" && content ? " · file missing on disk" : readIssue === "error" && content ? " · read error" : ""}${scrollStatus}`}
       </Text>
       <Box flexDirection="row" height={bodyRows + 1} flexShrink={0}>
         {sidebarWidth > 0 ? (
@@ -336,9 +394,9 @@ export function PlanReaderPanel({
             borderTop={false}
             borderBottom={false}
             borderLeft={false}
-            borderColor={bodyFocused ? theme.border : theme.primary}
+            borderColor={effectiveBodyFocused ? theme.border : theme.primary}
           >
-            <Text bold color={bodyFocused ? theme.muted : theme.primary}>Sections</Text>
+            <Text bold color={effectiveBodyFocused ? theme.muted : theme.primary}>Sections</Text>
             {parsed.sections.slice(tocStart, tocStart + bodyRows).map((sec, idx) => {
               const absolute = tocStart + idx;
               const isSelected = absolute === sectionIndex;
@@ -348,7 +406,7 @@ export function PlanReaderPanel({
                   key={`${sec.rowIndex}-${sec.label}`}
                   bold={isSelected || sec.level <= 2}
                   color={accentColor(theme, sec.accent) ?? (sec.level === 3 ? theme.muted : undefined)}
-                  backgroundColor={!bodyFocused && isSelected ? theme.badgeBg : undefined}
+                  backgroundColor={!effectiveBodyFocused && isSelected ? theme.badgeBg : undefined}
                   wrap="truncate-end"
                 >
                   {isSelected ? "❯" : " "} {indent}{sec.label}
@@ -358,7 +416,7 @@ export function PlanReaderPanel({
           </Box>
         ) : null}
         <Box flexDirection="column" width={Math.max(1, width - 2 - sidebarWidth)} flexShrink={0} paddingLeft={sidebarWidth ? 1 : 0} overflowY="hidden">
-          <Text bold color={bodyFocused ? theme.primary : theme.muted} wrap="truncate-end">
+          <Text bold color={effectiveBodyFocused ? theme.primary : theme.muted} wrap="truncate-end">
             {parsed.rows[rowIndex]?.section || "Plan"}
           </Text>
           {parsed.rows.length
@@ -390,9 +448,9 @@ export function PlanReaderPanel({
       <Text color={theme.muted} wrap="truncate-end">
         {commenting
           ? "Enter send · Esc back · Shift+Enter newline"
-          : bodyFocused
-            ? `↑/↓ line · c/Enter comment · ${sidebarWidth && parsed.sections.length ? "←/Tab sections · " : ""}e execute · v verify${filePath && onOpenExternal ? " · o open" : ""} · →/Esc chat`
-            : `↑/↓ section · Enter/Space read · c comment · e execute · v verify${filePath && onOpenExternal ? " · o open" : ""} · →/Esc chat`}
+          : effectiveBodyFocused
+            ? `↑/↓ line · c/Enter comment · y copy · ${sidebarWidth && parsed.sections.length ? "←/Tab sections · " : ""}e execute · v verify${filePath && onOpenExternal && !(readIssue === "missing" && !content) ? " · o open" : ""} · →/Esc chat`
+            : `↑/↓ section · Enter/Tab read · c comment · y copy · e execute · v verify${filePath && onOpenExternal && !(readIssue === "missing" && !content) ? " · o open" : ""} · →/Esc chat`}
       </Text>
     </Box>
   );

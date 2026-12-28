@@ -7,9 +7,9 @@ import { isDebugBuild } from "../../core/build-mode.js";
 import type { Dispatch, SetStateAction } from "react";
 import type { Session } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
-import { taskSummary } from "../../core/tasks.js";
+import { formatTasksOverview, type LiveTaskItem } from "../../ui/features/live-tasks.js";
 import { taskAccounting } from "../../core/task-execution.js";
-import { artifactDirectory, artifactId, resolveArtifactId, artifactPath, artifactSnapshot, legacyArtifactDirectory } from "../../core/system/artifacts.js";
+import { artifactDirectory, artifactPath, artifactSnapshot, formatArtifactSize, legacyArtifactDirectory, listConversationArtifacts, resolveArtifactId } from "../../core/system/artifacts.js";
 import { formatMcpListText, listAllMcpViews } from "../../integrations/mcp-service.js";
 import { contextPercent, measuredContext } from "../../core/context.js";
 import { currentManifestSource, newerPaceVersion, refreshVersionManifest } from "../../core/routing/pricing.js";
@@ -27,12 +27,13 @@ type InfoOptions = {
   refreshModelCatalog: (forceManifest?: boolean) => void;
   setKnownModels: Dispatch<SetStateAction<string[]>>;
   openPlanReader?: (path?: string) => void;
+  liveTasks?: readonly LiveTaskItem[];
   add: (role: Line["role"], text: string) => void;
   notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
 };
 
 export async function showCommandInfo(command: string, parts: string[], {
-  session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, add, notify,
+  session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, liveTasks, add, notify,
 }: InfoOptions) {
   const showToast = (severity: TransientNotice["severity"], text: string) => {
     if (notify) notify(severity, text, session.id);
@@ -81,7 +82,7 @@ export async function showCommandInfo(command: string, parts: string[], {
   }
   if (command === "/tasks") {
     if (parts.length) { add("error", "Type /tasks without arguments."); return; }
-    add("info", taskSummary(session.tasks));
+    add("info", formatTasksOverview(session, liveTasks));
     return;
   }
   if (command === "/mcp") {
@@ -137,13 +138,13 @@ export async function showCommandInfo(command: string, parts: string[], {
         } else add("error", "Use /artifacts, /artifacts view <id>, /artifacts open <id>, or /artifacts folder.");
         return;
       }
-      const files = await artifactSnapshot(artifactDirectory(store, session));
+      const items = await listConversationArtifacts(store, session);
       const legacy = await artifactSnapshot(legacyArtifactDirectory(session.projectPath));
       add(
         "info",
-        files.size || legacy.size
+        items.length || legacy.size
           ? [
-              ...[...files.keys()].sort().map(name => `[${artifactId(session.id, name)}] ${artifactPath(store, session, `artifacts/${name}`)}`),
+              ...items.map(item => `[${item.id}]${item.isPlan ? " [plan]" : ""} ${item.path} (${formatArtifactSize(item.sizeBytes)})`),
               ...[...legacy.keys()].sort().map(name => `[legacy] ${artifactPath(store, session, `.pace/artifacts/${name}`)}`),
               "Use /execute <id> to run, /artifacts view <id> to read in Pace, /artifacts open <id> to open externally, /artifacts folder to browse.",
             ].join("\n")

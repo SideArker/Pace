@@ -14,6 +14,7 @@ import { Box, Text } from "ink";
 import { join } from "node:path";
 import { ApprovalPanel } from "../ApprovalPanel.js";
 import { availableDockPanels, BottomPanel } from "../BottomPanel.js";
+import { ArtifactCard } from "../../ui/features/ArtifactCard.js";
 import { TasksDockCard } from "../../ui/features/TasksDockCard.js";
 import { Composer } from "../Composer.js";
 import { ComposerFrame } from "../ComposerFrame.js";
@@ -362,6 +363,22 @@ export function AppView({ model }: { model: AppController }) {
       ? "Original queued item was removed · Enter sends as new prompt · Esc restores draft"
       : undefined;
 
+  const activeInlineArtifact = !isFullscreen && model.inlineArtifactFocused && model.sessionArtifacts.length > 0
+    ? model.sessionArtifacts[Math.min(Math.max(0, model.inlineArtifactIndex), model.sessionArtifacts.length - 1)]
+    : undefined;
+  const inlineArtifactStrip = activeInlineArtifact ? (
+    <Box flexDirection="column" flexShrink={0} width={chatWidth}>
+      <ArtifactCard
+        meta={activeInlineArtifact}
+        width={chatWidth}
+        focused
+        focusedActionIndex={model.inlineArtifactActionIndex}
+      />
+      <Text color={theme.muted} wrap="truncate-end">
+        {`Artifact ${Math.min(model.inlineArtifactIndex, model.sessionArtifacts.length - 1) + 1}/${model.sessionArtifacts.length} · ↑/↓ switch · ←/→ action · Enter open · Esc chat`}
+      </Text>
+    </Box>
+  ) : null;
   const composerSlot = !blocksComposer ? (
     <ComposerFrame
       compact={compact}
@@ -379,7 +396,7 @@ export function AppView({ model }: { model: AppController }) {
       transcriptScrolled={!model.viewportState.autoFollow}
       routingOverride={pendingRoutePreview && pendingRoutePreview.sessionId === session?.id && pendingRoutePreview.sessionId === model.activeSessionId.current ? pendingRoutePreview : undefined}
     >
-      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
+      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !model.inlineArtifactFocused && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
         onImagePaste={async () => {
           try {
             const targetDir = session ? store.conversationDir(session.projectPath, session.id) : join(store.sessionDir(project), "pasted-images");
@@ -391,7 +408,7 @@ export function AppView({ model }: { model: AppController }) {
             return undefined;
           }
         }}
-        disabled={!session || !config || historyChanging || model.transcriptFocused || effectiveLiveStatusFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
+        disabled={!session || !config || historyChanging || model.transcriptFocused || model.inlineArtifactFocused || effectiveLiveStatusFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
         completion={matches[selection] ? (commandArgsWithSkills[matches[selection]!] ? `${matches[selection]} ` : matches[selection]) : matches[0] ? (commandArgsWithSkills[matches[0]!] ? `${matches[0]} ` : matches[0]) : undefined} completionStart={token?.start}
         onComplete={() => {
           const chosen = matches[selection] ?? matches[0];
@@ -428,7 +445,7 @@ export function AppView({ model }: { model: AppController }) {
     ) : null}
     {foreground === "search" && !matches.length ? <Text dimColor>No matching commands or skills.</Text> : null}
     {hasCompactDockOverlay ? (
-      <TasksDockCard summary={planTasksSummary} width={chatWidth} maxItems={Math.max(2, terminalRows - 7)} focused selectedIndex={model.dockTaskIndex} />
+      <TasksDockCard summary={planTasksSummary} activeCounts={model.activeTaskCounts} width={chatWidth} maxItems={Math.max(2, terminalRows - 7)} focused selectedIndex={model.dockTaskIndex} />
     ) : foreground === "resume" || (foreground === "picker" && dockPanel === "conversations" && !dockShowsConversationPicker) ? <Box flexDirection="column">
       <ConversationPicker choices={foreground === "resume" ? model.resumeChoices.map(item => ({ state: "done" as const, id: item.id, projectPath: item.projectPath, title: item.title, prompt: item.turns[0]?.prompt ?? "", updatedAt: item.updatedAt })) : pickerChoices}
         activeId={activeSessionId.current} selectedIndex={foreground === "resume" ? menuIndex : pickerIndex} focused width={chatWidth}
@@ -464,6 +481,7 @@ export function AppView({ model }: { model: AppController }) {
         viewportState={model.viewportState}
         onViewportStateChange={model.updateViewportState}
         onReturnToComposer={() => model.setTranscriptFocused(false)}
+        onArtifactAction={model.handleArtifactAction}
         showChat={showChat}
         liveNotice={effectiveLiveNotice}
         noticeQueueCount={model.noticeQueueCount}
@@ -495,6 +513,7 @@ export function AppView({ model }: { model: AppController }) {
             searchQuery: pickerSearch,
           },
           tasksSummary: planTasksSummary,
+          activeTaskCounts: model.activeTaskCounts,
           queuedPrompts: queued,
           usageProviders,
           usageDisplay: config?.usageDisplay,
@@ -519,6 +538,7 @@ export function AppView({ model }: { model: AppController }) {
         {bannerSlot}
       </Box>
       <Box flexDirection="column" flexShrink={0}>
+        {inlineArtifactStrip}
         {composerSlot}
         {bottomOverlaySlot}
         {(passive || (foreground === "picker" && !compactPicker && model.compactDockOpen !== "tasks")) && hasSidebarCards ? (
@@ -545,6 +565,7 @@ export function AppView({ model }: { model: AppController }) {
               }}
               showConversations
               tasksSummary={planTasksSummary}
+              activeTaskCounts={model.activeTaskCounts}
               queuedPrompts={queued}
               usageProviders={usageProviders}
               usageDisplay={config?.usageDisplay}
