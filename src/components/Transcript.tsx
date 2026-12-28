@@ -23,6 +23,13 @@ import {
   type TranscriptBlock,
   type TranscriptLine,
 } from "../ui/features/transcript-projection.js";
+import {
+  extractBlockSelectableRows,
+  sliceGraphemesByColumns,
+  type NormalizedSelection,
+  type SelectableOptions,
+} from "../ui/features/transcript-selection.js";
+import stringWidth from "string-width";
 import { Header, HeaderLogo, letterGradients } from "./Header.js";
 export { Header, letterGradients };
 
@@ -749,6 +756,63 @@ const EntryRow = memo(function EntryRow({
   previous.rowWindow?.rows === next.rowWindow?.rows &&
   previous.rowWindow?.totalRows === next.rowWindow?.totalRows);
 
+const SelectedBlockRows = memo(function SelectedBlockRows({
+  block,
+  width,
+  blockIndex,
+  norm,
+  options,
+  rowWindow,
+}: {
+  block: TranscriptBlock;
+  width: number;
+  blockIndex: number;
+  norm: NormalizedSelection;
+  options: SelectableOptions;
+  rowWindow?: { offset: number; rows: number; totalRows: number };
+}) {
+  const theme = useTheme();
+  const rows = extractBlockSelectableRows(block, width, options);
+  const offset = rowWindow?.offset ?? 0;
+  const visibleCount = rowWindow?.rows ?? rows.length;
+  const slice = rows.slice(offset, offset + visibleCount);
+  const highlightBg = theme.focus ?? theme.primary;
+  return (
+    <Box flexDirection="column" width={width} height={Math.max(1, visibleCount)} overflowY="hidden">
+      {slice.map(row => {
+        const isAfterStart = blockIndex > norm.startBlockIndex || row.blockRow >= norm.start.blockRow;
+        const isBeforeEnd = blockIndex < norm.endBlockIndex || row.blockRow <= norm.end.blockRow;
+        if (!isAfterStart || !isBeforeEnd) {
+          return (
+            <Text key={row.blockRow} wrap="truncate">
+              {row.displayPrefix}{row.content || " "}
+            </Text>
+          );
+        }
+        const rowWidth = stringWidth(row.content);
+        const startCol = blockIndex === norm.startBlockIndex && row.blockRow === norm.start.blockRow ? norm.start.col : 0;
+        const endCol = blockIndex === norm.endBlockIndex && row.blockRow === norm.end.blockRow ? norm.end.col : rowWidth;
+        if (endCol <= startCol) {
+          return (
+            <Text key={row.blockRow} wrap="truncate">
+              {row.displayPrefix}{row.content || " "}
+            </Text>
+          );
+        }
+        const { before, selected, after } = sliceGraphemesByColumns(row.content, startCol, endCol);
+        return (
+          <Text key={row.blockRow} wrap="truncate">
+            {row.displayPrefix}
+            {before}
+            <Text inverse color={highlightBg}>{selected}</Text>
+            {after}
+          </Text>
+        );
+      })}
+    </Box>
+  );
+});
+
 export function TranscriptBlocksView({
   blocks,
   outputsExpanded,
@@ -762,6 +826,7 @@ export function TranscriptBlocksView({
   highlightedBlockKeys,
   activitySpacingRows = 1,
   rowWindows,
+  selectionView,
 }: {
   blocks: readonly TranscriptBlock[];
   outputsExpanded: boolean;
@@ -781,6 +846,11 @@ export function TranscriptBlocksView({
     activityItems?: readonly ActivityItemRowWindow[];
     activityToggleVisible?: boolean;
   }>;
+  selectionView?: {
+    order: ReadonlyMap<string, number>;
+    norm: NormalizedSelection;
+    options: SelectableOptions;
+  };
 }) {
   const expanded = outputsExpanded || detailsExpanded;
   const preview = livePreview && !expanded;
@@ -789,6 +859,20 @@ export function TranscriptBlocksView({
     <Box flexDirection="column" width={width}>
       {blocks.map((block, index) => {
         const rowWindow = rowWindows?.get(block.key);
+        const selIdx = selectionView?.order.get(block.key);
+        if (selectionView && selIdx !== undefined && selIdx >= selectionView.norm.startBlockIndex && selIdx <= selectionView.norm.endBlockIndex) {
+          return (
+            <SelectedBlockRows
+              key={block.key}
+              block={block}
+              width={width}
+              blockIndex={selIdx}
+              norm={selectionView.norm}
+              options={selectionView.options}
+              rowWindow={rowWindow}
+            />
+          );
+        }
         const child = block.kind === "header" ? (
           <Box key={block.key} flexDirection="column" marginBottom={1}>
             <HeaderLogo width={width} />

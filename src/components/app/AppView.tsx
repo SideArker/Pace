@@ -494,6 +494,18 @@ export function AppView({ model }: { model: AppController }) {
         onViewportStateChange={model.updateViewportState}
         onReturnToComposer={() => model.setTranscriptFocused(false)}
         onArtifactAction={model.handleArtifactAction}
+        copyOnSelect={config?.transcript?.copyOnSelect ?? true}
+        onCopyResult={(result, text) => {
+          if (result.ok) {
+            const linesCount = text ? text.split("\n").length : 0;
+            const summary = result.backend === "osc52"
+              ? `Sent ${text.length} chars to terminal clipboard (OSC 52).`
+              : `Copied ${linesCount} line${linesCount === 1 ? "" : "s"}.`;
+            model.notify("success", summary, session?.id);
+          } else {
+            model.notify("error", result.reason ?? "Clipboard unavailable.", session?.id);
+          }
+        }}
         showChat={showChat}
         liveNotice={effectiveLiveNotice}
         noticeQueueCount={model.noticeQueueCount}

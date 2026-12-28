@@ -172,7 +172,7 @@ else if (args[0] === "doctor") {
       await instance.waitUntilExit();
     } catch (error) {
       if (launch.alternateScreen && process.stdout.isTTY) {
-        process.stdout.write("\x1b[?1049l\x1b[?25h");
+        process.stdout.write("\u001b[?1006l\u001b[?1002l\u001b[?1000l\x1b[?1049l\x1b[?25h");
       }
       throw error;
     }

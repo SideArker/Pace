@@ -95,6 +95,8 @@ export type NotificationConfig = {
 };
 export type TranscriptConfig = {
   expandOutputs?: boolean;
+  copyOnSelect?: boolean;
+  imagePreview?: "auto" | "text";
 };
 export type SystemNoticeIntent = "routing" | "diagnostic" | "notice" | "memory" | "mcp" | "auth" | "session" | "transient";
 export type NoticeDurability = "durable" | "transient";

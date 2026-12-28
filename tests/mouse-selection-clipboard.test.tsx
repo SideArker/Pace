@@ -1,0 +1,301 @@
+import React from "react";
+import { PassThrough, Writable } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
+import { render } from "ink";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { copyTextToClipboard } from "../src/core/system/clipboard.js";
+import {
+  FULLSCREEN_MOUSE_DISABLE,
+  FULLSCREEN_MOUSE_ENABLE,
+  FocusProvider,
+  parseSgrMouseEvents,
+  stripSgrMouseSequences,
+} from "../src/ui/input/index.js";
+import { projectTranscript } from "../src/ui/features/transcript-projection.js";
+import {
+  extractBlockCopyText,
+  extractSelectionText,
+  sliceGraphemesByColumns,
+} from "../src/ui/features/transcript-selection.js";
+import {
+  createTranscriptViewportState,
+  TranscriptViewport,
+} from "../src/ui/layouts/TranscriptViewport.js";
+import type { Line } from "../src/components/Transcript.js";
+
+class Output extends Writable {
+  isTTY = true;
+  columns = 80;
+  rows = 24;
+  writes: string[] = [];
+  override _write(chunk: Buffer, _encoding: BufferEncoding, done: () => void) {
+    this.writes.push(chunk.toString());
+    done();
+  }
+}
+
+const instances: Array<ReturnType<typeof render>> = [];
+afterEach(() => {
+  for (const instance of instances.splice(0)) instance.unmount();
+  vi.restoreAllMocks();
+});
+
+function mountViewport(element: React.ReactElement, columns = 80, rows = 20) {
+  const stdout = Object.assign(new Output(), { columns, rows });
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => {},
+    ref: () => {},
+    unref: () => {},
+  });
+  const instance = render(element, {
+    stdin,
+    stdout,
+    stderr: new PassThrough(),
+    interactive: true,
+    exitOnCtrlC: false,
+    patchConsole: false,
+    alternateScreen: false,
+    maxFps: 1000,
+  });
+  instances.push(instance);
+  return {
+    stdout,
+    stdin,
+    instance,
+    raw: () => stdout.writes.join(""),
+    frame: () => stripVTControlCharacters(stdout.writes.join("")),
+    async send(seq: string) {
+      stdout.writes.length = 0;
+      stdin.write(seq);
+      await new Promise(resolve => setImmediate(resolve));
+      await instance.waitUntilRenderFlush();
+    },
+  };
+}
+
+describe("SGR mouse event parser", () => {
+  it("distinguishes wheel, press, button-motion drag, release, and strips mouse escapes", () => {
+    const chunk = "\x1b[<64;5;3M\x1b[<65;5;3M\x1b[<0;4;6M\x1b[<32;12;6M\x1b[<0;12;6m\x1b[<2;8;8M";
+    const events = parseSgrMouseEvents(chunk);
+    expect(events).toEqual([
+      expect.objectContaining({ kind: "wheel", delta: -3, col: 5, row: 3 }),
+      expect.objectContaining({ kind: "wheel", delta: 3, col: 5, row: 3 }),
+      expect.objectContaining({ kind: "press", button: "left", col: 4, row: 6 }),
+      expect.objectContaining({ kind: "drag", button: "left", col: 12, row: 6 }),
+      expect.objectContaining({ kind: "release", button: "left", col: 12, row: 6 }),
+      expect.objectContaining({ kind: "press", button: "right", col: 8, row: 8 }),
+    ]);
+    expect(stripSgrMouseSequences(`hi\x1b[<32;12;6Mthere`)).toBe("hithere");
+  });
+});
+
+describe("copyTextToClipboard extended backends", () => {
+  it("falls back to xsel on X11, supports WSL powershell, and gates OSC 52 by environment and size", async () => {
+    const exec = vi.fn(async (cmd: string) => {
+      if (cmd === "xclip") throw new Error("xclip missing");
+    });
+    const xsel = await copyTextToClipboard("a | b", {
+      platform: "linux",
+      env: { DISPLAY: ":0" },
+      exec,
+    });
+    expect(xsel).toEqual({ ok: true, backend: "xsel" });
+    expect(exec).toHaveBeenCalledWith("xsel", ["--clipboard", "--input"], "a | b");
+
+    const wslExec = vi.fn(async () => {});
+    const wsl = await copyTextToClipboard("wsl text", {
+      platform: "linux",
+      env: { WSL_DISTRO_NAME: "Ubuntu" },
+      exec: wslExec,
+    });
+    expect(wsl).toEqual({ ok: true, backend: "powershell" });
+
+    const oscWrites: string[] = [];
+    const ssh = await copyTextToClipboard("hello ąę", {
+      platform: "linux",
+      env: { SSH_CONNECTION: "1 2 3 4", TMUX: "/tmp/tmux" },
+      exec,
+      osc52Write: seq => oscWrites.push(seq),
+    });
+    expect(ssh).toEqual({ ok: true, backend: "osc52" });
+    expect(oscWrites[0]).toMatch(/^\x1bPtmux;\x1b\x1b\]52;c;[A-Za-z0-9+/=]+\x07\x1b\\$/);
+
+    const tooBig = await copyTextToClipboard("x".repeat(120_000), {
+      platform: "linux",
+      env: { SSH_TTY: "/dev/pts/0" },
+      osc52Write: () => {},
+    });
+    expect(tooBig.ok).toBe(false);
+    expect(tooBig.reason).toContain("OSC 52 skipped");
+  });
+});
+
+describe("transcript-selection extraction", () => {
+  it("preserves literal pipes, Unicode wide graphemes, blank lines, and rejoins soft wraps without ANSI or gutters", () => {
+    const code = "```sh\necho a | grep b\n\n日本語テスト\n```";
+    const lines: Line[] = [
+      { id: 1, role: "codex", text: `${code}\nThis is a single long paragraph that wraps cleanly across a narrow terminal width.`, spaceBefore: false },
+      { id: 2, role: "you", text: "raw\tindented\n  value | ok", spaceBefore: true },
+    ];
+    const blocks = projectTranscript(lines, { outputsExpanded: false });
+    const order = new Map(blocks.map((b, i) => [b.key, i]));
+
+    // Select whole code block (block 0) across top/bottom padding
+    const codeSel = extractSelectionText(
+      blocks,
+      order,
+      {
+        anchor: { blockKey: blocks[0]!.key, blockRow: 0, col: 0 },
+        focus: { blockKey: blocks[0]!.key, blockRow: 4, col: 40 },
+      },
+      40,
+    );
+    expect(codeSel).toBe("echo a | grep b\n\n日本語テスト");
+    expect(codeSel).not.toContain("\x1b");
+
+    // Soft-wrapped paragraph rejoins without artificial newline
+    const wrapSel = extractSelectionText(
+      blocks,
+      order,
+      {
+        anchor: { blockKey: blocks[0]!.key, blockRow: 5, col: 0 },
+        focus: { blockKey: blocks[0]!.key, blockRow: 9, col: 40 },
+      },
+      30,
+    );
+    expect(wrapSel).not.toContain("\n");
+    expect(wrapSel).toBe("This is a single long paragraph that wraps cleanly across a narrow terminal width.");
+
+    // Wide grapheme slicing never splits a CJK char
+    expect(sliceGraphemesByColumns("a日本b", 1, 3)).toEqual({ before: "a", selected: "日", after: "本b" });
+
+    // Keyboard single-block copy preserves original tabs verbatim
+    expect(extractBlockCopyText(blocks[1])).toBe("raw\tindented\n  value | ok");
+  });
+});
+
+describe("TranscriptViewport simultaneous wheel scrolling and drag selection", () => {
+  it("enables button-motion SGR tracking, supports drag-copy + wheel scroll, and cleans up on unmount", async () => {
+    const onCopy = vi.fn(async () => ({ ok: true, backend: "wl-copy" as const }));
+    const onCopyResult = vi.fn();
+    const onArtifactAction = vi.fn();
+    const lines: Line[] = Array.from({ length: 18 }, (_, i) => ({
+      id: i + 1,
+      role: i % 2 === 0 ? "you" : "codex",
+      text: `Line ${i + 1}: alpha | beta`,
+      spaceBefore: false,
+    }));
+
+    function Harness({ copyOnSelect }: { copyOnSelect: boolean }) {
+      const [vp, setVp] = React.useState(() => createTranscriptViewportState());
+      return (
+        <FocusProvider initialRegion="transcript">
+          <TranscriptViewport
+            lines={lines}
+            width={60}
+            height={10}
+            outputsExpanded={false}
+            focused
+            inputActive
+            state={vp}
+            onStateChange={setVp}
+            onReturnToComposer={() => {}}
+            onArtifactAction={onArtifactAction}
+            showLogo={false}
+            originCol={1}
+            originRow={1}
+            copyOnSelect={copyOnSelect}
+            onCopy={onCopy}
+            onCopyResult={onCopyResult}
+          />
+        </FocusProvider>
+      );
+    }
+
+    const ui = mountViewport(<Harness copyOnSelect />, 60, 10);
+    await vi.waitFor(() => expect(ui.raw()).toContain(FULLSCREEN_MOUSE_ENABLE));
+    expect(ui.frame()).toContain("Line 18");
+
+    // Drag across "Line 18: alpha | beta" on row 10 (originCol=1, originRow=1, label "◆ Pace " = 7 cols)
+    await ui.send("\x1b[<0;8;10M\x1b[<32;29;10M\x1b[<0;29;10m");
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledTimes(1));
+    expect(onCopy.mock.calls[0]![0]).toBe("Line 18: alpha | beta");
+    expect(onCopyResult).toHaveBeenCalledWith({ ok: true, backend: "wl-copy" }, "Line 18: alpha | beta");
+    expect(onArtifactAction).not.toHaveBeenCalled();
+
+    // Wheel scroll up while selection exists moves viewport immediately without losing selection
+    await ui.send("\x1b[<64;10;5M\x1b[<64;10;5M");
+    await vi.waitFor(() => expect(ui.frame()).toContain("Line 12"));
+
+    // Simple click without drag clears selection and does NOT copy again
+    await ui.send("\x1b[<0;10;5M\x1b[<0;10;5m");
+    expect(onCopy).toHaveBeenCalledTimes(1);
+
+    // Unmount emits exact SGR mouse disable sequence
+    ui.stdout.writes.length = 0;
+    ui.instance.unmount();
+    expect(ui.raw()).toContain(FULLSCREEN_MOUSE_DISABLE);
+  });
+
+  it("supports copyOnSelect=false with explicit Ctrl+C/y copy, Esc clearing, and zero SGR leak into search", async () => {
+    const onCopy = vi.fn(async () => ({ ok: true, backend: "wl-copy" as const }));
+    const onReturnToComposer = vi.fn();
+    const lines: Line[] = [
+      { id: 1, role: "codex", text: "Hello\tWorld | ąę", spaceBefore: false },
+    ];
+
+    function Harness() {
+      const [vp, setVp] = React.useState(() => createTranscriptViewportState());
+      return (
+        <FocusProvider initialRegion="transcript">
+          <TranscriptViewport
+            lines={lines}
+            width={50}
+            height={8}
+            outputsExpanded={false}
+            focused
+            inputActive
+            state={vp}
+            onStateChange={setVp}
+            onReturnToComposer={onReturnToComposer}
+            showLogo={false}
+            originCol={1}
+            originRow={1}
+            copyOnSelect={false}
+            onCopy={onCopy}
+          />
+        </FocusProvider>
+      );
+    }
+
+    const ui = mountViewport(<Harness />, 50, 8);
+    await vi.waitFor(() => expect(ui.frame()).toContain("Hello"));
+
+    // Drag without auto-copy
+    await ui.send("\x1b[<0;8;1M\x1b[<32;24;1M\x1b[<0;24;1m");
+    expect(onCopy).not.toHaveBeenCalled();
+
+    // Esc clears selection before returning to composer
+    await ui.send("\x1b");
+    expect(onReturnToComposer).not.toHaveBeenCalled();
+    await new Promise(resolve => setTimeout(resolve, 60));
+
+    // Keyboard y copies clean original block text preserving tab
+    await ui.send("y");
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith("Hello\tWorld | ąę"));
+
+    // Ctrl+F search does not receive SGR mouse escape sequences
+    await ui.send("\x06");
+    await ui.send("\x1b[<64;10;5M");
+    expect(ui.frame()).not.toContain("[<64");
+
+    // Closing search returns to transcript
+    await ui.send("\x1b");
+    await new Promise(resolve => setTimeout(resolve, 60));
+    // Drag + Ctrl+C copies selection instead of exiting
+    await ui.send("\x1b[<0;8;1M\x1b[<32;24;1M\x1b[<0;24;1m");
+    await ui.send("\x03");
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledTimes(2));
+  });
+});

@@ -85,7 +85,18 @@ function Runs({ runs, color, bold = false }: { runs: MarkdownRun[]; color?: stri
   const theme = useTheme();
   return <Text color={color} bold={bold}>{runs.map((run, index) => <Text key={index} color={run.color ? theme[run.color] : color} bold={bold || run.bold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{run.url ? terminalLink(run.text, run.url) : run.text}</Text>)}</Text>;
 }
-type MarkdownRow = { runs: MarkdownRun[]; rule?: number; codeBlock?: boolean };
+export type MarkdownRow = {
+  runs: MarkdownRun[];
+  rule?: number;
+  codeBlock?: boolean;
+  /** Sanitized plain text without leading decorative gutter (for clean copy/selection). */
+  rawText?: string;
+  gutterWidth?: number;
+  hardBreak?: boolean;
+  /** True when a soft wrap dropped whitespace between words (rejoin with a space). */
+  wrapSpace?: boolean;
+  visualPad?: boolean;
+};
 const layouts = new WeakMap<object, { source: string; width: number; rows: MarkdownRow[] }>();
 
 /** Parse before windowing, so fences, links and table geometry survive scrolling. */
@@ -95,15 +106,31 @@ export function markdownRows(source: string, width: number, owner?: object): rea
   const cached = owner ? layouts.get(owner) : undefined;
   if (cached?.source === source && cached.width === width) return cached.rows;
   const rows: MarkdownRow[] = [];
-  const push = (runs: MarkdownRun[]) => rows.push({ runs });
-  const inline = (text: string, indent = 0, prefix: MarkdownRun[] = [], style: Partial<MarkdownRun> = {}, repeat = false) => {
+  const push = (runs: MarkdownRun[], meta?: Pick<MarkdownRow, "rawText" | "gutterWidth" | "hardBreak" | "visualPad">) =>
+    rows.push({ runs, ...meta });
+  const inline = (text: string, indent = 0, prefix: MarkdownRun[] = [], style: Partial<MarkdownRun> = {}, repeat = false, stripPrefix = false) => {
     const prefixWidth = stringWidth(prefix.map(run => run.text).join(''));
     const wrapped = wrapDisplayRuns(markdownRuns(text.replace(/\t/g, '  ')).map(run => ({ ...style, ...run })), Math.max(1, width - indent - prefixWidth), { allowOverflow: true });
-    wrapped.forEach((runs, i) => push([
-      { text: ' '.repeat(indent) },
-      ...(i === 0 || repeat ? prefix : [{ text: ' '.repeat(prefixWidth) }]),
-      ...(runs.length ? runs : [{ text: ' ' }]),
-    ]));
+    wrapped.forEach((runs, i) => {
+      const lead = ' '.repeat(indent);
+      const shownPrefix = i === 0 || repeat ? prefix : [{ text: ' '.repeat(prefixWidth) }];
+      const bodyRuns = runs.length ? runs : [{ text: ' ' }];
+      const bodyText = runs.map(run => run.text).join('');
+      const prefixText = shownPrefix.map(run => run.text).join('');
+      const isLast = i === wrapped.length - 1;
+      const nextText = isLast ? '' : wrapped[i + 1]!.map(run => run.text).join('');
+      const wrapSpace = !isLast && !/\s$/.test(bodyText) && !/^\s/.test(nextText)
+        && text.includes(`${bodyText.slice(-1)} ${nextText.slice(0, 1)}`);
+      push(
+        [{ text: lead }, ...shownPrefix, ...bodyRuns],
+        {
+          rawText: stripPrefix ? `${lead}${bodyText}` : `${lead}${prefixText}${bodyText}`,
+          gutterWidth: stripPrefix ? indent + prefixWidth : 0,
+          hardBreak: isLast,
+          ...(wrapSpace ? { wrapSpace: true } : {}),
+        },
+      );
+    });
   };
   const lines = source.split('\n');
   for (let i = 0; i < lines.length; i++) {
@@ -126,23 +153,30 @@ export function markdownRows(source: string, width: number, owner?: object): rea
         for (const cells of table.rows.length ? table.rows : [table.header.map(() => '')]) {
           table.header.forEach((heading, index) => {
             const runs = [...markdownRuns(heading).map(run => ({ ...run, bold: true, color: 'secondary' as const })), { text: table.rows.length ? ': ' : '' }, ...markdownRuns(cells[index] ?? '')];
-            for (const row of wrapDisplayRuns(runs, Math.max(2, width - 2))) push([{ text: '│ ', color: 'dim' }, ...row]);
+            const wrappedRuns = wrapDisplayRuns(runs, Math.max(2, width - 2));
+            wrappedRuns.forEach((row, rowIdx) => push(
+              [{ text: '│ ', color: 'dim' }, ...row],
+              { rawText: row.map(r => r.text).join(''), gutterWidth: 2, hardBreak: rowIdx === wrappedRuns.length - 1 },
+            ));
           });
         }
       } else {
-        const border = (left: string, middle: string, right: string) => push([{ text: left + widths.map(size => '─'.repeat(size + 2)).join(middle) + right, color: 'dim' }]);
+        const border = (left: string, middle: string, right: string) =>
+          push([{ text: left + widths.map(size => '─'.repeat(size + 2)).join(middle) + right, color: 'dim' }], { rawText: "", gutterWidth: 0, hardBreak: true, visualPad: true });
         border('┌', '┬', '┐');
         wrapped.forEach((cells, rowIndex) => {
           if (rowIndex) border('├', '┼', '┤');
           for (let y = 0; y < Math.max(...cells.map(cell => cell.length)); y++) {
             const row: MarkdownRun[] = [{ text: '│ ', color: 'dim' }];
+            const plainCells: string[] = [];
             widths.forEach((size, index) => {
               const runs = cells[index]?.[y] ?? [];
+              plainCells.push(runs.map(run => run.text).join(''));
               const padding = Math.max(0, size - stringWidth(runs.map(run => run.text).join('')));
               const left = table.align[index] === 'right' ? padding : table.align[index] === 'center' ? Math.floor(padding / 2) : 0;
               row.push({ text: ' '.repeat(left) }, ...runs.map(run => rowIndex === 0 ? { ...run, bold: true, color: run.color ?? 'secondary' as const } : run), { text: ' '.repeat(padding - left) }, { text: index === widths.length - 1 ? ' │' : ' │ ', color: 'dim' });
             });
-            push(row);
+            push(row, { rawText: plainCells.join('\t'), gutterWidth: 2, hardBreak: true });
           }
         });
         border('└', '┴', '┘');
@@ -151,15 +185,15 @@ export function markdownRows(source: string, width: number, owner?: object): rea
       continue;
     }
     if (/^ {0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line)) {
-      rows.push({ runs: [], rule: Math.max(3, Math.min(width, 56)) });
+      rows.push({ runs: [], rule: Math.max(3, Math.min(width, 56)), rawText: "", gutterWidth: 0, hardBreak: true, visualPad: true });
       continue;
     }
     const heading = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/.exec(line);
     if (heading) {
       const level = heading[1]!.length;
-      if (width >= 40 && i > 0 && lines[i - 1]?.trim()) push([{ text: ' ' }]);
+      if (width >= 40 && i > 0 && lines[i - 1]?.trim()) push([{ text: ' ' }], { rawText: "", gutterWidth: 0, hardBreak: true });
       const color = level <= 3 ? 'secondary' : 'muted';
-      inline(heading[2]!, 0, [{ text: level === 3 ? '▎ ' : level < 3 ? '◆ ' : '• ', color, bold: true }], { color, bold: true });
+      inline(heading[2]!, 0, [{ text: level === 3 ? '▎ ' : level < 3 ? '◆ ' : '• ', color, bold: true }], { color, bold: true }, false, true);
       continue;
     }
     const list = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
@@ -171,7 +205,7 @@ export function markdownRows(source: string, width: number, owner?: object): rea
       continue;
     }
     const quote = /^ {0,3}>\s?(.*)$/.exec(line);
-    if (quote) { inline(quote[1]!, 0, [{ text: '│ ', color: 'dim' }], { color: 'muted' }, true); continue; }
+    if (quote) { inline(quote[1]!, 0, [{ text: '│ ', color: 'dim' }], { color: 'muted' }, true, true); continue; }
     const expanded = line.replace(/\t/g, '  ');
     const leading = expanded.trim() ? /^ */.exec(expanded)![0].length : 0;
     const indent = leading >= 2 ? Math.min(12, leading, Math.max(0, width - 4)) : 0;
