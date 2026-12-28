@@ -133,6 +133,8 @@ export async function steerQueuedPrompt(
   if (job.session.deferredTurn?.operation?.id === item.id) throw new Error("This queued prompt is owned by a scheduled automatic retry.");
   if (item.intent || item.role !== "main" || item.text.trimStart().startsWith("/"))
     throw new Error("Only regular prompts can steer a turn. Queued commands keep their original action.");
+  if (item.attachments?.length)
+    throw new Error("Steering prompts with image attachments is not supported yet. The prompt remains queued.");
   validateOperationTarget(job.session, item);
   if (!job.persistSteering) throw new Error("Steering persistence is unavailable. The prompt remains queued.");
   const text = item.text;

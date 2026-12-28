@@ -235,3 +235,55 @@ it("transitions a deferred queued operation through waiting -> dispatched -> int
   expect(saved.deferredTurn).toBeUndefined();
   expect(saved.dispatchedOperations).toContainEqual(expect.objectContaining({ id: queued.id, state: "interrupted", outcome: "uncertain" }));
 });
+
+it("preserves image attachment references across usage-limit and network retries for ordinary and queued prompts", async () => {
+  dir = await mkdtemp(join(tmpdir(), "pace-retry-img-"));
+  const store = new PaceStore(dir);
+  const { conversationMetadata } = await import("../src/core/session-record.js");
+  const img = { id: "img-retry-1", kind: "image" as const, number: 1, path: join(dir, "sample.png"), mimeType: "image/png" as const };
+  const session = newSession(dir, "manual");
+  session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
+  const config: Config = { schemaVersion: 2, routingMode: "manual", defaultRoute: session.route, models: [{ agent: "codex", backend: "acp", model: "gpt-6-sol", efforts: ["high"] }] };
+  const seenAttachments: (readonly unknown[] | undefined)[] = [];
+  const runner: AgentRunner = {
+    async run(_prompt, _project, _route, _threadId, _onProgress, _signal, _mode, _roots, _approvalMode, _artifactDir, _memory, _approvalPolicy, attachments) {
+      seenAttachments.push(attachments);
+      if (seenAttachments.length === 1) throw new Error("You've hit your usage limit. Try again at 8:21 PM.");
+      if (seenAttachments.length === 2 || seenAttachments.length === 4) throw new Error("internet connection down");
+      return { threadId: "t-img", result: "Saw image", completed: true };
+    },
+  };
+  const runTurn = createTurnRunner({
+    turnSequence: { current: 0 }, activeSessionId: { current: session.id }, jobs: { current: new Map() }, sessionLines: { current: new Map() },
+    promptQueue: { current: new PromptQueue() }, titleAborts: { current: new Map() }, pendingApprovals: { current: new Map() },
+    pendingQuestions: { current: new Map() }, unreadCompletions: { current: new Set() }, runner,
+    orchestrator: new Orchestrator(store, runner, singleVex("0:high")), store, rememberSession: () => {}, onTurnStart: () => {},
+    setRunningIds: () => {}, addFor: () => {}, activityFor: () => {},
+    recordThoughtUsage: () => {}, resetThoughtUsage: () => {}, getTurnActivities: () => [], setStatusFor: () => {},
+    showApproval: () => {}, showQuestion: () => {}, dismissQuestion: () => {}, setSession: () => {},
+    setVexState: () => {}, refreshUsage: () => {}, setQueueVersion: () => {}, setProcesses: () => {},
+    setLiveUsage: () => {}, getConfig: () => config, readLimits: async () => { throw new Error("no usage"); },
+  });
+
+  // Ordinary (non-queued) image prompt hits usage limit -> network error -> success
+  await runTurn("Inspect [Image #1]", session, config, undefined, undefined, false, undefined, false, [img]);
+  let reloaded = (await store.load(dir, session.id))!;
+  expect(reloaded.deferredTurn?.attachments).toEqual([img]);
+  expect(conversationMetadata(reloaded).deferredTurn?.attachments).toEqual([img]);
+
+  await runTurn(reloaded.deferredTurn!.prompt, reloaded, config, reloaded.deferredTurn!.intent, reloaded.deferredTurn!.displayPrompt, true, reloaded.deferredTurn!.operation, false, reloaded.deferredTurn!.attachments);
+  reloaded = (await store.load(dir, session.id))!;
+  expect(reloaded.deferredTurn?.reason).toBe("network");
+  expect(reloaded.deferredTurn?.attachments).toEqual([img]);
+
+  await runTurn(retryableTurn(reloaded)!.prompt, reloaded, config, undefined, undefined, false, undefined, false, retryableTurn(reloaded)!.attachments);
+  expect(seenAttachments).toEqual([[img], [img], [img]]);
+  expect(reloaded.turns.at(-1)?.attachments).toEqual([img]);
+
+  // Queued image prompt hits network retry -> preserves original attachment refs
+  const queued = operation("Queued [Image #1]", session.id, undefined, [img]);
+  await runTurn(queued.text, reloaded, config, queued.intent, undefined, false, queued, true, queued.attachments);
+  const afterQueued = (await store.load(dir, session.id))!;
+  expect(afterQueued.deferredTurn?.attachments).toEqual([img]);
+  expect(afterQueued.deferredTurn?.operation?.attachments).toEqual([img]);
+});

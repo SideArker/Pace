@@ -18,9 +18,14 @@ export function applyQueueMutation(prompts: readonly (string | QueuedOperation)[
     }
     return [...ordered, ...extras];
   }
-  return prompts.map(item => typeof item !== "string" && item.id === change.id
-    ? { ...item, text: change.text, ...(change.attachments !== undefined ? { attachments: change.attachments.length ? change.attachments.map(att => ({ ...att })) : undefined } : {}) }
-    : item);
+  return prompts.map(item => {
+    if (typeof item === "string" || item.id !== change.id) return item;
+    if (change.attachments === undefined) return { ...item, text: change.text };
+    const { attachments: _removed, ...rest } = item;
+    return change.attachments.length
+      ? { ...rest, text: change.text, attachments: change.attachments.map(att => ({ ...att })) }
+      : { ...rest, text: change.text };
+  });
 }
 /** Durable operations waiting for the active turn in each conversation. */
 export class PromptQueue {
@@ -64,8 +69,17 @@ export class PromptQueue {
     const item = this.prompts.get(sessionId)?.find(entry => entry.id === id);
     if (!item) return false;
     item.text = text;
-    if (attachments !== undefined) item.attachments = attachments.length ? attachments.map(att => ({ ...att })) : undefined;
-    this.changed(sessionId, { kind: "edit", id: item.id, text, ...(attachments !== undefined ? { attachments: item.attachments } : {}) });
+    if (attachments !== undefined) {
+      if (attachments.length) item.attachments = attachments.map(att => ({ ...att }));
+      else delete item.attachments;
+    }
+    this.changed(sessionId, {
+      kind: "edit",
+      id: item.id,
+      text,
+      // Keep [] distinct from undefined so downstream mutations clear persisted attachments instead of treating it as unchanged.
+      ...(attachments !== undefined ? { attachments: attachments.map(att => ({ ...att })) } : {}),
+    });
     return true;
   }
   set(sessionId: string, index: number, text: string): boolean {

@@ -518,6 +518,7 @@ export function conversationMetadata(value: Session): Session {
           ...(value.deferredTurn.reason === "usage" || value.deferredTurn.reason === "network" || value.deferredTurn.reason === "capacity" ? { reason: value.deferredTurn.reason as "usage" | "network" | "capacity" } : {}),
           ...(isIntent(value.deferredTurn.intent) ? { intent: value.deferredTurn.intent } : {}),
           ...(typeof value.deferredTurn.displayPrompt === "string" ? { displayPrompt: value.deferredTurn.displayPrompt } : {}),
+          ...(Array.isArray(value.deferredTurn.attachments) && value.deferredTurn.attachments.every(validImageAttachment) ? { attachments: structuredClone(value.deferredTurn.attachments) } : {}),
           ...(validOperation(value.deferredTurn.operation) ? { operation: structuredClone(value.deferredTurn.operation) } : {}),
         }
       : undefined;

@@ -207,7 +207,7 @@ export function createTurnRunner({
       const next = promptQueue.current.operations(targetSession.id).find(item => !nonExecutableQueuedOperationReason(item, targetSession));
       if (next !== undefined) {
         setQueueVersion(value => value + 1);
-        void runTurn(next.text, targetSession, getConfig(), next.intent, undefined, false, next);
+        void runTurn(next.text, targetSession, getConfig(), next.intent, undefined, false, next, false, next.attachments);
       }
     };
     if (intent === "execute_plan" && !turnSession.executionSource && (turnSession.kind === "planning" || turnSession.plan || turnSession.planArtifact)) {
@@ -219,7 +219,7 @@ export function createTurnRunner({
       const execution = await preparePlanExecution(store, turnSession, turnConfig, argument || undefined, queuedOperation?.id);
       if (activeSessionId.current === turnSession.id) { activeSessionId.current = execution.session.id; setSession(execution.session); }
       rememberSession(execution.session);
-      const success = execution.completed || await runTurn(execution.prompt, execution.session, turnConfig, intent, displayPrompt, automaticRetry, queuedOperation, alreadyClaimed);
+      const success = execution.completed || await runTurn(execution.prompt, execution.session, turnConfig, intent, displayPrompt, automaticRetry, queuedOperation, alreadyClaimed, effectiveAttachments);
       if (queuedOperation) {
         promptQueue.current.acknowledge(turnSession.id, queuedOperation.id);
         if (success) {
@@ -550,7 +550,16 @@ export function createTurnRunner({
         const retryAt = reason === "usage"
           ? usageRetryAt(error, limits)
           : transientRetryAt(reason, attempt);
-        turnSession.deferredTurn = { prompt: text, retryAt: retryAt.toISOString(), attempt, reason, intent, displayPrompt, ...(queuedOperation ? { operation: queuedOperation } : {}) };
+        turnSession.deferredTurn = {
+          prompt: text,
+          retryAt: retryAt.toISOString(),
+          attempt,
+          reason,
+          intent,
+          displayPrompt,
+          ...(effectiveAttachments?.length ? { attachments: effectiveAttachments.map(item => ({ ...item })) } : {}),
+          ...(queuedOperation ? { operation: queuedOperation } : {}),
+        };
         try {
           await store.saveChanges(turnSession, () => activeSessionId.current === sessionId);
           deferredForRetry = true;
