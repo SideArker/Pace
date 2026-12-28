@@ -901,7 +901,7 @@ export function SettingsManager({
         }
         footer={
           layout.contentWidth < 56
-            ? "↑/↓ Nav · Enter Edit · Ctrl+S Save · Esc Back"
+            ? "↑↓ Nav · Enter · ^S Save · Esc"
             : "↑/↓ Navigate · Tab Focus · ←/→/Enter Change · / Search · Ctrl+S Save · Esc Back"
         }
       />

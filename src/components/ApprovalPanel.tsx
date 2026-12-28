@@ -95,12 +95,14 @@ export function layoutApprovalPanel(
   }
 
   const operation = displayCommand(approval.command);
+  const operationLines = wrapDisplayText(operation, innerWidth, { allowOverflow: true });
   const allDetails = [
-    fitConcise(`Operation: ${operation}`, innerWidth),
-    ...wrapDisplayText(operation, innerWidth, { allowOverflow: true }),
+    ...(operationLines.length === 1 && `Operation: ${operation}`.length <= innerWidth
+      ? [`Operation: ${operation}`]
+      : [fitConcise(`Operation: ${operation}`, innerWidth), ...operationLines]),
     ...(approval.cwd?.trim() ? wrapDisplayText(`in ${approval.cwd}`, innerWidth, { allowOverflow: true }) : []),
     ...(approval.reason?.trim() ? approval.reason.split(/\r?\n/).flatMap(line => wrapDisplayText(line, innerWidth, { allowOverflow: true })) : []),
-    ...(options.length ? ["Available choices:", ...options.flatMap((option, index) =>
+    ...(options.length && truncateOptions ? ["Available choices:", ...options.flatMap((option, index) =>
       wrapDisplayText(`${index + 1} ${option.name} · ${option.kind}`, innerWidth, { allowOverflow: true }),
     )] : []),
   ];
