@@ -279,7 +279,7 @@ export function SettingsManager({
     Object.keys(draft.acpApprovalPolicy?.byModel ?? {}).length;
 
   const requestOpenManager = (target: SettingsManagerTarget) => {
-    if (!onOpenManager) return;
+    if (!onOpenManager || pendingSave.current) return;
     if (dirty) {
       setPendingNavigate({ target, choice: "cancel" });
       return;
@@ -290,6 +290,7 @@ export function SettingsManager({
   const rows: SettingsRow[] = useMemo(() => {
     if (!activeCategory) return [];
     const stagePatch = (next: SettingsDraftPatch) => {
+      if (pendingSave.current) return;
       setPatch(prev => ({ ...prev, ...next }));
       setError(undefined);
       setStatusMessage(undefined);
@@ -702,6 +703,7 @@ export function SettingsManager({
 
   useFocusScope("manager");
   useScopedInput((input, key) => {
+    if (pendingSave.current || saving) return true;
     if (confirmDiscard) return false;
     if (pendingNavigate) {
       const order: readonly ("cancel" | "save" | "discard")[] = ["cancel", "save", "discard"];

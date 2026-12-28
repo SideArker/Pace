@@ -277,7 +277,54 @@ describe("ApprovalPanel safe default and compact visibility", () => {
       />,
       { columns: 40 },
     ));
-    expect(rendered).toContain("›8");
+    expect(rendered).toContain("› 8 Choice8 · reject_once");
+    for (const line of rendered.split("\n")) {
+      expect(line.length).toBeLessThanOrEqual(38);
+    }
+  });
+
+  it("falls back to a full-width scrolling option window when too many choices cannot fit side-by-side", () => {
+    const options = Array.from({ length: 12 }, (_, idx) => ({
+      optionId: `opt-${idx + 1}`,
+      name: idx === 9 ? "Reject this command" : `Permission choice ${idx + 1}`,
+      kind: idx === 9 ? "reject_once" : "allow_once",
+    }));
+    const rendered = stripVTControlCharacters(renderToString(
+      <ApprovalPanel
+        approval={{
+          kind: "approval",
+          id: "a-many",
+          command: "npm run release",
+          options,
+          respond: () => {},
+        }}
+        width={38}
+        maxHeight={8}
+        selectedOptionIndex={9}
+      />,
+      { columns: 40 },
+    ));
+    expect(rendered).toContain("› 10 Reject this command");
+    expect(rendered).toContain("reject");
+    for (const line of rendered.split("\n")) {
+      expect(line.length).toBeLessThanOrEqual(38);
+    }
+    const wider = stripVTControlCharacters(renderToString(
+      <ApprovalPanel
+        approval={{
+          kind: "approval",
+          id: "a-many-wide",
+          command: "npm run release",
+          options,
+          respond: () => {},
+        }}
+        width={48}
+        maxHeight={8}
+        selectedOptionIndex={9}
+      />,
+      { columns: 50 },
+    ));
+    expect(wider).toContain("› 10 Reject this command · reject_once");
   });
 });
 
@@ -393,6 +440,47 @@ describe("SettingsManager & ModelsManager", () => {
       expect.objectContaining({ categoryId: "appearance" }),
       {},
     ));
+  });
+
+  it("blocks edits and navigation while an asynchronous settings save is in flight", async () => {
+    let resolveSave!: () => void;
+    const onSave = vi.fn(() => new Promise<void>(resolve => { resolveSave = resolve; }));
+    const onClose = vi.fn();
+    const ui = createInteractive(
+      <SettingsManager
+        config={baseConfig}
+        project="/project"
+        baseDir="/store"
+        activeAgent="codex"
+        width={100}
+        height={24}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+      100,
+      24,
+    );
+    await ui.settle();
+    await ui.send("\t"); // Focus Appearance detail
+    await ui.send("\r"); // Cycle colorScheme: default -> next
+    expect(ui.frame()).toContain("Unsaved changes");
+    await ui.send("\x13"); // Start async save
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(ui.frame()).toContain("Saving settings…"));
+
+    const savedArg = (onSave.mock.calls[0] as unknown as [Config, Record<string, unknown>])[0];
+    // Attempt edits and exit while save is still running.
+    await ui.send("\r");
+    await ui.send("\x1b[B");
+    await ui.send("\x1b");
+    await ui.settle();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(ui.frame()).toContain("Saving settings…");
+
+    resolveSave();
+    await vi.waitFor(() => expect(ui.frame()).toContain("Settings saved."));
+    expect(ui.frame()).toContain("Saved");
+    expect(ui.frame()).toContain(savedArg.colorScheme);
   });
 
   it("shows all supported efforts (including disabled ones) and applies Use native defaults in ModelsManager", async () => {

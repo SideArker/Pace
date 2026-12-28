@@ -96,40 +96,55 @@ export function layoutApprovalPanel(
       truncateOptions = true;
       const optionRowBudget = Math.max(1, optionBudget);
       const perRow = Math.max(2, Math.ceil(options.length / optionRowBudget));
-      const allChunkRows: { rowText: string; segments: ApprovalOptionSegment[]; containsActive: boolean }[] = [];
-      const slotWidth = Math.max(6, Math.floor((innerWidth - (perRow - 1) * 3) / perRow));
-      for (let i = 0; i < options.length; i += perRow) {
-        const chunk = options.slice(i, i + perRow).map((option, offset) => {
-          const optIdx = i + offset;
-          const marker = optIdx === activeOption ? "›" : "";
-          return {
-            text: fitConcise(`${marker}${optIdx + 1} ${option.name}`, slotWidth),
-            optionIndex: optIdx,
-          };
-        });
-        const joined: ApprovalOptionSegment[] = [];
-        chunk.forEach((seg, idx) => {
-          if (idx > 0) joined.push({ text: " · ", optionIndex: -1 });
-          joined.push(seg);
-        });
-        allChunkRows.push({
-          rowText: fitConcise(chunk.map(seg => seg.text).join(" · "), innerWidth),
-          segments: joined,
-          containsActive: chunk.some(seg => seg.optionIndex === activeOption),
-        });
-      }
-      // Keep the row containing the active option visible even in ultra-compact terminals.
-      let startRow = 0;
-      if (allChunkRows.length > optionRowBudget) {
-        const activeRow = allChunkRows.findIndex(r => r.containsActive);
-        if (activeRow >= 0) {
-          startRow = Math.max(0, Math.min(activeRow - Math.floor(optionRowBudget / 2), allChunkRows.length - optionRowBudget));
+      const slotWidth = Math.floor((innerWidth - (perRow - 1) * 3) / perRow);
+      const minReadableSlotWidth = 12;
+      if (slotWidth >= minReadableSlotWidth) {
+        const allChunkRows: { rowText: string; segments: ApprovalOptionSegment[]; containsActive: boolean }[] = [];
+        for (let i = 0; i < options.length; i += perRow) {
+          const chunk = options.slice(i, i + perRow).map((option, offset) => {
+            const optIdx = i + offset;
+            const marker = optIdx === activeOption ? "›" : "";
+            return {
+              text: fitConcise(`${marker}${optIdx + 1} ${option.name}`, slotWidth),
+              optionIndex: optIdx,
+            };
+          });
+          const joined: ApprovalOptionSegment[] = [];
+          chunk.forEach((seg, idx) => {
+            if (idx > 0) joined.push({ text: " · ", optionIndex: -1 });
+            joined.push(seg);
+          });
+          allChunkRows.push({
+            rowText: fitConcise(chunk.map(seg => seg.text).join(" · "), innerWidth),
+            segments: joined,
+            containsActive: chunk.some(seg => seg.optionIndex === activeOption),
+          });
         }
+        // Keep the row containing the active option visible even in ultra-compact terminals.
+        let startRow = 0;
+        if (allChunkRows.length > optionRowBudget) {
+          const activeRow = allChunkRows.findIndex(r => r.containsActive);
+          if (activeRow >= 0) {
+            startRow = Math.max(0, Math.min(activeRow - Math.floor(optionRowBudget / 2), allChunkRows.length - optionRowBudget));
+          }
+        }
+        const visibleChunks = allChunkRows.slice(startRow, startRow + optionRowBudget);
+        optionRows = visibleChunks.map(r => r.rowText);
+        optionRowIndexes = visibleChunks.map(r => (r.segments.find(s => s.optionIndex === activeOption)?.optionIndex ?? -1));
+        optionSegments = visibleChunks.map(r => r.segments);
+      } else {
+        // Fallback when packed chunks cannot fit cleanly: show a scrolling window of full-width option rows centered on the selected option.
+        const focusIdx = activeOption >= 0 ? activeOption : 0;
+        const startIdx = Math.max(0, Math.min(focusIdx - Math.floor(optionRowBudget / 2), Math.max(0, options.length - optionRowBudget)));
+        const slice = options.slice(startIdx, startIdx + optionRowBudget);
+        const rowWidth = Math.max(4, innerWidth - 2);
+        optionRows = slice.map((option, offset) => {
+          const optIdx = startIdx + offset;
+          return fitConcise(`${optIdx + 1} ${option.name} · ${option.kind}`, rowWidth);
+        });
+        optionRowIndexes = slice.map((_, offset) => startIdx + offset);
+        optionSegments = optionRows.map((line, offset) => [{ text: line, optionIndex: startIdx + offset }]);
       }
-      const visibleChunks = allChunkRows.slice(startRow, startRow + optionRowBudget);
-      optionRows = visibleChunks.map(r => r.rowText);
-      optionRowIndexes = visibleChunks.map(r => (r.segments.find(s => s.optionIndex === activeOption)?.optionIndex ?? -1));
-      optionSegments = visibleChunks.map(r => r.segments);
     }
   }
 

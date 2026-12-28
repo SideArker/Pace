@@ -1094,10 +1094,13 @@ describe("fullscreen shell and bounded viewport", () => {
       .at(-1) ?? "";
     expect(latestApprovalFrame.split("\n").length).toBeLessThanOrEqual(rows);
     expect(latestApprovalFrame).toContain("deploy-production");
-    expect(latestApprovalFrame).toContain("1 Allow once");
-    expect(latestApprovalFrame).toContain("2 Allow always");
-    expect(latestApprovalFrame).toContain("3 Deny this re");
-    expect(latestApprovalFrame).toContain("4 Deny forever");
+    expect(latestApprovalFrame).toMatch(/1 Allow once/);
+    expect(latestApprovalFrame).toMatch(/2 Allow always/);
+    // Option 3 (reject_once) is safely preselected and visibly marked with ›, which consumes 1 char in 40×10 packed rows.
+    expect(latestApprovalFrame).toMatch(/›\s?3 Deny this r/);
+    expect(latestApprovalFrame).toMatch(/4 Deny forever/);
+    expect(latestApprovalFrame).not.toMatch(/›\s?1 Allow once/);
+    expect(latestApprovalFrame).not.toMatch(/›\s?2 Allow always/);
 
     // A numeric choice is staged first and requires Enter to confirm it.
     ui.stdin.write("4");
