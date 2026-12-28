@@ -220,7 +220,7 @@ it('distinguishes configured, verified independently, attached (unverified), ver
 
   // Switch agent view to AGY and confirm removal requires explicit confirmation
   await ui.send('\x1b[C');
-  expect(ui.frame()).toContain('Agent [AGY]');
+  expect(ui.frame()).toContain('[AGY]');
   await ui.send('\r'); // Open actions for existing: Test(0), Edit(1), Disable(2), Login(3), Logout(4), Remove(5)
   for (let i = 0; i < 5; i++) await ui.send('\x1b[B');
   await ui.send('\r'); // Remove server

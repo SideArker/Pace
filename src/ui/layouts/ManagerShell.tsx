@@ -26,7 +26,7 @@ export type ManagerShellLayout = {
 export function computeManagerShellLayout(
   width: number,
   height: number,
-  options?: { navRatio?: number; hasHeaderRow?: boolean; hasActions?: boolean; forceSinglePane?: boolean },
+  options?: { navRatio?: number; maxNavWidth?: number; headerRows?: number; hasHeaderRow?: boolean; hasActions?: boolean; forceSinglePane?: boolean },
 ): ManagerShellLayout {
   const safeWidth = Math.max(20, width);
   const safeHeight = Math.max(6, height);
@@ -34,12 +34,14 @@ export function computeManagerShellLayout(
   const compact = safeHeight < 20;
   const split = !options?.forceSinglePane && safeWidth >= TWO_COLUMN_MIN_WIDTH;
   const ratio = options?.navRatio ?? 0.28;
+  const maxNav = options?.maxNavWidth ?? 38;
   const navWidth = split
-    ? Math.min(34, Math.max(20, Math.floor(contentWidth * ratio)))
+    ? Math.min(maxNav, Math.max(20, Math.floor(contentWidth * ratio)))
     : contentWidth;
   // 1 column for the vertical divider + 1 column gap on each side inside split mode
   const detailWidth = split ? Math.max(1, contentWidth - navWidth - 3) : contentWidth;
-  const chromeRows = 3 + (options?.hasHeaderRow ? 1 : 0) + (options?.hasActions ? 2 : 0);
+  const headerCount = options?.headerRows ?? (options?.hasHeaderRow ? 1 : 0);
+  const chromeRows = 3 + headerCount + (options?.hasActions ? 2 : 0);
   const bodyHeight = Math.max(1, safeHeight - chromeRows);
   return { contentWidth, split, navWidth, detailWidth, bodyHeight, compact };
 }
@@ -51,12 +53,14 @@ export function ManagerShell({
   width,
   height,
   headerRow,
+  headerRows,
   navTitle,
   nav,
   detail,
   pane = "nav",
   focusPane = "nav",
   navRatio,
+  maxNavWidth,
   forceSinglePane = false,
   loading,
   error,
@@ -70,6 +74,7 @@ export function ManagerShell({
   width: number;
   height: number;
   headerRow?: React.ReactNode;
+  headerRows?: number;
   navTitle?: string;
   nav: React.ReactNode;
   detail: React.ReactNode;
@@ -78,6 +83,7 @@ export function ManagerShell({
   /** Visual focus indicator when both panes are shown. */
   focusPane?: "nav" | "detail";
   navRatio?: number;
+  maxNavWidth?: number;
   forceSinglePane?: boolean;
   loading?: string;
   error?: string;
@@ -89,6 +95,8 @@ export function ManagerShell({
   const hasActions = Boolean(actions || error);
   const layout = computeManagerShellLayout(width, height, {
     navRatio,
+    maxNavWidth,
+    headerRows,
     hasHeaderRow: Boolean(headerRow),
     hasActions,
     forceSinglePane,
@@ -103,14 +111,14 @@ export function ManagerShell({
       {empty}
     </Box>
   ) : layout.split ? (
-    <Box flexDirection="row" flexGrow={1} minHeight={0} width={layout.contentWidth} overflowY="hidden">
-      <Box flexDirection="column" width={layout.navWidth} flexShrink={0} paddingRight={1} overflowY="hidden">
+    <Box flexDirection="row" flexGrow={1} minHeight={0} width={layout.contentWidth} overflowX="hidden" overflowY="hidden">
+      <Box flexDirection="column" width={layout.navWidth} flexShrink={0} paddingRight={1} overflowX="hidden" overflowY="hidden">
         {navTitle ? (
           <Text color={focusPane === "nav" ? theme.secondary : theme.muted} bold wrap="truncate-end">
             {navTitle}
           </Text>
         ) : null}
-        <Box flexDirection="column" flexGrow={1} minHeight={0} overflowY="hidden">
+        <Box flexDirection="column" flexGrow={1} minHeight={0} overflowX="hidden" overflowY="hidden">
           {nav}
         </Box>
       </Box>
@@ -122,7 +130,7 @@ export function ManagerShell({
       >
         <Text color={theme.border}>{"│\n".repeat(Math.max(1, layout.bodyHeight)).trimEnd()}</Text>
       </Box>
-      <Box flexDirection="column" width={layout.detailWidth + 2} flexGrow={1} minWidth={0} minHeight={0} paddingLeft={1} overflowY="hidden">
+      <Box flexDirection="column" width={layout.detailWidth + 2} flexGrow={1} minWidth={0} minHeight={0} paddingLeft={1} overflowX="hidden" overflowY="hidden">
         {detail}
       </Box>
     </Box>
@@ -209,23 +217,25 @@ export function ManagerList({
   const visible = items.slice(start, start + capacity);
   const safeWidth = Math.max(6, width);
   return (
-    <Box flexDirection="column" width={safeWidth} overflowY="hidden">
+    <Box flexDirection="column" width={safeWidth} overflowX="hidden" overflowY="hidden">
       {visible.map((item, offset) => {
         const index = start + offset;
         const selected = index === clamped;
         const prevSection = index > 0 ? items[index - 1]?.section : undefined;
         const showSection = Boolean(item.section && item.section !== prevSection && offset > 0);
         return (
-          <Box key={item.id} flexDirection="column" width={safeWidth}>
+          <Box key={item.id} flexDirection="column" width={safeWidth} overflowX="hidden">
             {showSection ? <Text color={theme.dim} wrap="truncate-end">{item.section}</Text> : null}
-            <Box flexDirection="row" justifyContent="space-between" width={safeWidth}>
-              <Text
-                color={selected ? (focused ? theme.primary : theme.accent) : item.disabled ? theme.dim : theme.foreground}
-                bold={selected}
-                wrap="truncate-end"
-              >
-                {selected ? "› " : "  "}{item.label}
-              </Text>
+            <Box flexDirection="row" justifyContent="space-between" width={safeWidth} overflowX="hidden">
+              <Box flexGrow={1} flexShrink={1} minWidth={0} overflowX="hidden">
+                <Text
+                  color={selected ? (focused ? theme.primary : theme.accent) : item.disabled ? theme.dim : theme.foreground}
+                  bold={selected}
+                  wrap="truncate-end"
+                >
+                  {selected ? "› " : "  "}{item.label}
+                </Text>
+              </Box>
               {item.badge ? (
                 <Box flexShrink={0} marginLeft={1}>
                   <StatusBadge label={item.badge} tone={item.badgeTone ?? "muted"} />
