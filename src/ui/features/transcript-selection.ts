@@ -48,6 +48,39 @@ export type NormalizedSelection = {
   endBlockIndex: number;
 };
 
+import {
+  sameBlockSelection,
+  selectionSpanForRow,
+  sliceGraphemesByColumns,
+  type BlockSelection,
+  type RowSelectionSpan,
+} from "./selection-range.js";
+export { sameBlockSelection, selectionSpanForRow, sliceGraphemesByColumns, type BlockSelection, type RowSelectionSpan };
+
+export function blockSelectionFor(
+  selectionView: { order: ReadonlyMap<string, number>; norm: NormalizedSelection } | undefined,
+  blockKey: string,
+): BlockSelection | undefined {
+  if (!selectionView) return undefined;
+  const blockIndex = selectionView.order.get(blockKey);
+  if (
+    blockIndex === undefined ||
+    blockIndex < selectionView.norm.startBlockIndex ||
+    blockIndex > selectionView.norm.endBlockIndex
+  ) {
+    return undefined;
+  }
+  return {
+    blockIndex,
+    startBlockIndex: selectionView.norm.startBlockIndex,
+    endBlockIndex: selectionView.norm.endBlockIndex,
+    startRow: selectionView.norm.start.blockRow,
+    startCol: selectionView.norm.start.col,
+    endRow: selectionView.norm.end.blockRow,
+    endCol: selectionView.norm.end.col,
+  };
+}
+
 export type SelectionSnapshotEnv = {
   sessionKey?: string;
   width: number;
@@ -477,30 +510,6 @@ export function snapColumnToGrapheme(text: string, targetCol: number): number {
     col += w;
   }
   return col;
-}
-
-/** Split `text` into before/selected/after spans by display columns without splitting wide graphemes. */
-export function sliceGraphemesByColumns(
-  text: string,
-  startCol: number,
-  endCol: number,
-): { before: string; selected: string; after: string } {
-  const start = Math.max(0, startCol);
-  const end = Math.max(start, endCol);
-  if (end <= start) return { before: text, selected: "", after: "" };
-  let col = 0;
-  let before = "";
-  let selected = "";
-  let after = "";
-  for (const { segment } of segmenter.segment(text)) {
-    const w = stringWidth(segment);
-    const nextCol = col + w;
-    if (nextCol <= start) before += segment;
-    else if (col >= end) after += segment;
-    else selected += segment;
-    col = nextCol;
-  }
-  return { before, selected, after };
 }
 
 /** Map a 0-based viewport `(x, y)` coordinate onto a stable `(blockKey, blockRow, col)` point. */

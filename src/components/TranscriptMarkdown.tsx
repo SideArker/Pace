@@ -5,6 +5,12 @@ import { terminalLink } from "../core/system/links.js";
 import stringWidth from "string-width";
 import { wrapDisplayRuns } from "./display-wrap.js";
 import { codeBlockRows, isCodeFenceClose, matchCodeFence } from "./markdown/code-block.js";
+import {
+  selectionSpanForRow,
+  sliceGraphemesByColumns,
+  type BlockSelection,
+  type RowSelectionSpan,
+} from "../ui/features/selection-range.js";
 
 type MarkdownRun = { text: string; color?: keyof ThemePalette; bold?: boolean; italic?: boolean; underline?: boolean; dimColor?: boolean; code?: boolean; url?: string };
 
@@ -81,9 +87,58 @@ function columnWidths(table: Table, available: number): number[] {
   return widths;
 }
 
-function Runs({ runs, color, bold = false }: { runs: MarkdownRun[]; color?: string; bold?: boolean }) {
+function Runs({
+  runs,
+  color,
+  bold = false,
+  gutterWidth = 0,
+  selectionSpan,
+  highlightColor,
+}: {
+  runs: MarkdownRun[];
+  color?: string;
+  bold?: boolean;
+  gutterWidth?: number;
+  selectionSpan?: RowSelectionSpan;
+  highlightColor?: string;
+}) {
   const theme = useTheme();
-  return <Text color={color} bold={bold}>{runs.map((run, index) => <Text key={index} color={run.color ? theme[run.color] : color} bold={bold || run.bold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{run.url ? terminalLink(run.text, run.url) : run.text}</Text>)}</Text>;
+  if (!selectionSpan) {
+    return <Text color={color} bold={bold}>{runs.map((run, index) => <Text key={index} color={run.color ? theme[run.color] : color} bold={bold || run.bold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{run.url ? terminalLink(run.text, run.url) : run.text}</Text>)}</Text>;
+  }
+  const selStart = gutterWidth + selectionSpan.startCol;
+  const selEnd = selectionSpan.endCol === Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : gutterWidth + selectionSpan.endCol;
+  const activeHighlight = highlightColor ?? theme.focus ?? theme.primary;
+  let col = 0;
+  return (
+    <Text color={color} bold={bold}>
+      {runs.map((run, index) => {
+        const runColor = run.color ? theme[run.color] : color;
+        const runBold = bold || run.bold;
+        const runWidth = stringWidth(run.text);
+        const runStart = col;
+        const runEnd = col + runWidth;
+        col = runEnd;
+        const overlapStart = Math.max(runStart, selStart);
+        const overlapEnd = Math.min(runEnd, selEnd);
+        if (overlapEnd <= overlapStart) {
+          return (
+            <Text key={index} color={runColor} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>
+              {run.url ? terminalLink(run.text, run.url) : run.text}
+            </Text>
+          );
+        }
+        const { before, selected, after } = sliceGraphemesByColumns(run.text, overlapStart - runStart, overlapEnd - runStart);
+        return (
+          <Text key={index}>
+            {before ? <Text color={runColor} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{before}</Text> : null}
+            {selected ? <Text inverse color={activeHighlight} bold={runBold} italic={run.italic} underline={run.underline}>{selected}</Text> : null}
+            {after ? <Text color={runColor} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{after}</Text> : null}
+          </Text>
+        );
+      })}
+    </Text>
+  );
 }
 export type MarkdownRow = {
   runs: MarkdownRun[];
@@ -215,20 +270,88 @@ export function markdownRows(source: string, width: number, owner?: object): rea
   return rows;
 }
 
-function CodeRow({ runs, width, color }: { runs: MarkdownRun[]; width: number; color?: string }) {
+function CodeRow({
+  runs,
+  width,
+  color,
+  gutterWidth = 0,
+  selectionSpan,
+  highlightColor,
+}: {
+  runs: MarkdownRun[];
+  width: number;
+  color?: string;
+  gutterWidth?: number;
+  selectionSpan?: RowSelectionSpan;
+  highlightColor?: string;
+}) {
   const theme = useTheme();
-  return <Box width={width} backgroundColor={theme.codeBg}><Runs runs={runs} color={theme.foreground ?? color} /></Box>;
+  return (
+    <Box width={width} backgroundColor={theme.codeBg}>
+      <Runs
+        runs={runs}
+        color={theme.foreground ?? color}
+        gutterWidth={gutterWidth}
+        selectionSpan={selectionSpan}
+        highlightColor={highlightColor}
+      />
+    </Box>
+  );
 }
 
-export function MarkdownText({ source, color, width = 72, rowWindow, owner }: {
-  source: string; color?: string; width?: number; rowWindow?: { offset: number; rows: number }; owner?: object;
+export function MarkdownText({
+  source,
+  color,
+  width = 72,
+  rowWindow,
+  owner,
+  selection,
+  selectionRowOffset = 0,
+}: {
+  source: string;
+  color?: string;
+  width?: number;
+  rowWindow?: { offset: number; rows: number };
+  owner?: object;
+  selection?: BlockSelection;
+  selectionRowOffset?: number;
 }) {
+  const theme = useTheme();
   const rows = markdownRows(source, width, owner);
   const offset = rowWindow?.offset ?? 0;
   const visible = rowWindow ? rows.slice(offset, offset + rowWindow.rows) : rows;
-  return <Box flexDirection="column">{visible.map((row, i) => row.rule
-    ? <ThemedRule key={offset + i} width={row.rule} />
-    : row.codeBlock
-      ? <CodeRow key={offset + i} width={width} runs={row.runs} color={color} />
-      : <Runs key={offset + i} runs={row.runs} color={color} />)}</Box>;
+  return (
+    <Box flexDirection="column">
+      {visible.map((row, i) => {
+        const absoluteRow = offset + i;
+        const selectionSpan = row.visualPad || row.rule
+          ? undefined
+          : selectionSpanForRow(selection, selectionRowOffset + absoluteRow);
+        return row.rule
+          ? <ThemedRule key={absoluteRow} width={row.rule} />
+          : row.codeBlock
+            ? (
+              <CodeRow
+                key={absoluteRow}
+                width={width}
+                runs={row.runs}
+                color={color}
+                gutterWidth={row.gutterWidth ?? 0}
+                selectionSpan={selectionSpan}
+                highlightColor={theme.focus}
+              />
+            )
+            : (
+              <Runs
+                key={absoluteRow}
+                runs={row.runs}
+                color={color}
+                gutterWidth={row.gutterWidth ?? 0}
+                selectionSpan={selectionSpan}
+                highlightColor={theme.focus}
+              />
+            );
+      })}
+    </Box>
+  );
 }

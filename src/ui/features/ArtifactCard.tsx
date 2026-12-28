@@ -59,18 +59,20 @@ export const ArtifactCard = memo(function ArtifactCard({
   meta,
   width,
   focused = false,
+  selected = false,
   focusedActionIndex = 0,
 }: {
   meta: ArtifactCardMeta;
   width?: number;
   focused?: boolean;
+  selected?: boolean;
   focusedActionIndex?: number;
 }) {
   const theme = useTheme();
   const actions = artifactActionsFor(meta);
   const clampedAction = actions.length ? Math.max(0, Math.min(focusedActionIndex, actions.length - 1)) : 0;
   const maxWidth = width ? Math.max(20, Math.min(width, 64)) : undefined;
-  const borderColor = focused
+  const borderColor = focused || selected
     ? theme.focus
     : meta.status === "unsafe"
       ? theme.error
@@ -119,8 +121,8 @@ export const ArtifactCard = memo(function ArtifactCard({
     >
       <Box justifyContent="space-between" gap={1} width="100%">
         <Box gap={1} flexShrink={1} minWidth={0}>
-          <Text color={focused ? theme.focus : meta.isPlan ? theme.accent : theme.primary} bold>▤</Text>
-          <Text color={theme.foreground} bold>{titleText}</Text>
+          <Text color={focused || selected ? theme.focus : meta.isPlan ? theme.accent : theme.primary} bold>▤</Text>
+          <Text color={selected ? theme.focus : theme.foreground} inverse={selected} bold>{titleText}</Text>
         </Box>
         <Box gap={1} flexShrink={0}>
           {meta.id ? <Text color={theme.dim}>[{meta.id}]</Text> : null}

@@ -657,6 +657,7 @@ type ActivityItemMeasurement = {
 
 export type ActivityItemRowWindow = {
   item: ProjectedActivityItem;
+  startRow: number;
   offset: number;
   rows: number;
   totalRows: number;
@@ -1034,7 +1035,7 @@ export function buildViewportSlice(
         if (activity.startRow >= visibleEnd) break;
         const offset = Math.max(0, rowOffset - activity.startRow);
         const rows = Math.max(0, Math.min(activity.rowCount - offset, visibleEnd - activity.startRow - offset));
-        visibleActivityItems.push({ item: activity.item, offset, rows, totalRows: activity.rowCount });
+        visibleActivityItems.push({ item: activity.item, startRow: activity.startRow, offset, rows, totalRows: activity.rowCount });
       }
     }
     const activityToggleVisible = item.activityToggleOffset !== undefined &&

@@ -1,4 +1,5 @@
 import React from "react";
+import chalk from "chalk";
 import { PassThrough, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
@@ -402,5 +403,101 @@ describe("TranscriptViewport simultaneous wheel scrolling and drag selection", (
     await ui.send("\x03");
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(onCopy).not.toHaveBeenCalled();
+  });
+
+  it("styles selection inline on canonical syntax-highlighted code blocks and artifact cards without replacing layout", async () => {
+    const onCopy = vi.fn(async () => ({ ok: true, backend: "wl-copy" as const }));
+    const lines: Line[] = [
+      { id: 1, role: "codex", text: "```ts\nconst answer = 42;\n```", spaceBefore: false },
+      {
+        id: 2,
+        role: "artifact",
+        text: "/tmp/plan.pace-plan.md",
+        artifact: {
+          reference: "plan.pace-plan.md",
+          name: "plan.pace-plan.md",
+          id: "a1",
+          isPlan: true,
+          legacy: false,
+          status: "ready",
+        },
+        spaceBefore: false,
+      },
+    ];
+
+    function Harness() {
+      const [vp, setVp] = React.useState(() => createTranscriptViewportState());
+      return (
+        <FocusProvider initialRegion="transcript">
+          <TranscriptViewport
+            lines={lines}
+            sessionKey="inline-style-test"
+            width={60}
+            height={12}
+            outputsExpanded={false}
+            focused
+            inputActive
+            state={vp}
+            onStateChange={setVp}
+            onReturnToComposer={() => {}}
+            showLogo={false}
+            originCol={1}
+            originRow={1}
+            copyOnSelect
+            onCopy={onCopy}
+          />
+        </FocusProvider>
+      );
+    }
+
+    const prevChalkLevel = chalk.level;
+    chalk.level = 3;
+    try {
+    const ui = mountViewport(<Harness />, 60, 12);
+    await vi.waitFor(() => expect(ui.frame()).toContain("const answer = 42;"));
+    // Both syntax-highlighted code and rounded artifact card are present before selection.
+    expect(ui.frame()).toContain("╭");
+    expect(ui.frame()).toContain("plan.pace-plan.md");
+    expect(ui.frame()).toContain("View");
+
+    // Find the actual rendered row index of "const answer = 42;".
+    const renderedRows = ui.frame().split("\n");
+    const codeRowIdx = renderedRows.findIndex(r => r.includes("const answer = 42;"));
+    expect(codeRowIdx).toBeGreaterThanOrEqual(0);
+    const codeRow1Based = codeRowIdx + 1;
+    const constCol1Based = renderedRows[codeRowIdx]!.indexOf("const") + 1;
+    const answerEndCol1Based = constCol1Based + "const".length;
+
+    // Drag only over "const" — selection highlights inline with inverse SGR and preserves "= 42;" + artifact card.
+    const initialRaw = ui.raw();
+    expect(initialRaw).toContain("42");
+    ui.stdout.writes.length = 0;
+    await ui.send(`\x1b[<0;${constCol1Based};${codeRow1Based}M\x1b[<32;${answerEndCol1Based};${codeRow1Based}M\x1b[<0;${answerEndCol1Based};${codeRow1Based}m`);
+    await vi.waitFor(() => {
+      expect(onCopy).toHaveBeenCalledWith("const");
+      expect(ui.raw()).toContain("\x1b[7m");
+    });
+    const rawAfterSelect = ui.raw();
+    expect(rawAfterSelect).toContain("const");
+    // Unselected trailing syntax-highlighted code stays on the line with ANSI color codes (not downgraded to plain text).
+    expect(rawAfterSelect).toContain("42");
+    expect(rawAfterSelect).toMatch(/\x1b\[(?:3[0-7]|9[0-7]|38;)/);
+    // Artifact card structure stays intact (not replaced by plain "[a1] plan.pace-plan.md").
+    expect(ui.frame()).toContain("╭");
+    expect(ui.frame()).toContain("View");
+
+    // Drag across the artifact card keeps its rounded box and action labels intact.
+    const artRowIdx = renderedRows.findIndex(r => r.includes("plan.pace-plan.md"));
+    expect(artRowIdx).toBeGreaterThanOrEqual(0);
+    await ui.send(`\x1b[<0;3;${artRowIdx + 1}M\x1b[<32;20;${artRowIdx + 1}M\x1b[<0;20;${artRowIdx + 1}m`);
+    await vi.waitFor(() => {
+      expect(ui.raw()).toContain("\x1b[7m");
+      expect(ui.frame()).toContain("╭");
+    });
+    expect(ui.frame()).toContain("View");
+    expect(ui.frame()).toContain("Review");
+    } finally {
+      chalk.level = prevChalkLevel;
+    }
   });
 });

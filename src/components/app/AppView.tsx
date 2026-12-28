@@ -620,8 +620,10 @@ export function AppView({ model }: { model: AppController }) {
           if (result.ok) {
             const linesCount = text ? text.split("\n").length : 0;
             const summary = result.backend === "osc52"
-              ? `Sent ${text.length} chars to terminal clipboard (OSC 52).`
-              : `Copied ${linesCount} line${linesCount === 1 ? "" : "s"}.`;
+              ? `Sent ${text.length} char${text.length === 1 ? "" : "s"} to terminal clipboard (OSC 52)`
+              : linesCount > 1
+                ? `Copied ${linesCount} lines to clipboard`
+                : `Copied ${text.length} char${text.length === 1 ? "" : "s"} to clipboard`;
             model.notify("success", summary, session?.id);
           } else {
             model.notify("error", result.reason ?? "Clipboard unavailable.", session?.id);

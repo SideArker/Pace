@@ -658,8 +658,8 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
     if (!isSelectionSnapshotValid(selectionSnapshotRef.current, blocks, blockOrder, snapshotEnv)) return undefined;
     const norm = normalizeSelection(selection, blockOrder);
     if (!norm) return undefined;
-    return { order: blockOrder, norm, options: selectableOptions };
-  }, [selection, blocks, blockOrder, snapshotEnv, selectableOptions]);
+    return { order: blockOrder, norm };
+  }, [selection, blocks, blockOrder, snapshotEnv]);
 
   return (
     <Box flexDirection="column" width={width} height={height} overflowY="hidden">
