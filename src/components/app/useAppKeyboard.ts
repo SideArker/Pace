@@ -92,6 +92,11 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
           ...(current?.pinned?.length ? { pinned: current.pinned } : {}),
         });
         setUsageMenu(false);
+        if (state.settingsReturnPendingRef.current) {
+          state.settingsReturnPendingRef.current = false;
+          state.setSettingsOpen(true);
+          if (uiMode === "inline") { onClear(); setTranscriptRevision(v => v + 1); }
+        }
         notify(
           "info",
           item.mode === "off"
@@ -190,7 +195,15 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
     modelMenu, setModelMenu, menuModels, menuEfforts, nativeModes: routing.nativeModes, selectNativeMode: routing.selectNativeMode,
-    approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, approvalMenuItems: approvalItems,
+    approvalMenu, setApprovalMenu: (value) => {
+      const next = typeof value === "function" ? value(approvalMenu) : value;
+      setApprovalMenu(next);
+      if (!next && state.settingsReturnPendingRef.current) {
+        state.settingsReturnPendingRef.current = false;
+        state.setSettingsOpen(true);
+        if (uiMode === "inline") { onClear(); setTranscriptRevision(v => v + 1); }
+      }
+    }, approvalMenuStep, setApprovalMenuStep, approvalMenuItems: approvalItems,
     selectApprovalMenuItem: async (item: ApprovalMenuItem) => {
       const current = latestConfig.current;
       if (!current) return;
@@ -232,7 +245,15 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         notify("success", notice, session?.id);
       } catch (error) { add("error", `Could not save approval policy: ${String(error)}`); }
     },
-    usageMenu, setUsageMenu, usageMenuLength: usageItems.length, selectUsageMenuItem,
+    usageMenu, setUsageMenu: (value) => {
+      const next = typeof value === "function" ? value(usageMenu) : value;
+      setUsageMenu(next);
+      if (!next && state.settingsReturnPendingRef.current) {
+        state.settingsReturnPendingRef.current = false;
+        state.setSettingsOpen(true);
+        if (uiMode === "inline") { onClear(); setTranscriptRevision(v => v + 1); }
+      }
+    }, usageMenuLength: usageItems.length, selectUsageMenuItem,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,
     menuIndex, setMenuIndex, setMenuModel, toggleModel, toggleEffort,
     resumeMenu, setResumeMenu, resumeChoices, missingProjectPaths, add,
@@ -273,6 +294,10 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       if (uiMode === "inline") onClear();
       state.setHelpOpen(prev => {
         if (prev && uiMode === "inline") setTranscriptRevision(value => value + 1);
+        if (prev && state.settingsReturnPendingRef.current) {
+          state.settingsReturnPendingRef.current = false;
+          state.setSettingsOpen(true);
+        }
         return !prev;
       });
     },

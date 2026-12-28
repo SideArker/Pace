@@ -37,6 +37,7 @@ import { confirmedAcpModeId, resolvePermissionStatus } from "../../integrations/
 import { createSubmit } from "./submit.js";
 import { useDeferredTurns } from "./useDeferredTurns.js";
 import { isAnyOverlayOpen, isFullscreenManagerActive } from "./overlay-state.js";
+import { applySettingsPatch, type SettingsDraftPatch } from "../SettingsManager.js";
 import { store, project } from "./runtime.js";
 
 export function useAppController(onClear: () => void, uiMode: UiMode = "inline") {
@@ -58,12 +59,14 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     state.latestConfig.current = updated;
     state.setConfig(updated);
   };
-  const saveConfig = async (updated: Config) => {
-    await store.saveConfig(updated);
-    state.latestConfig.current = updated;
-    state.setConfig(updated);
-    if (updated.transcript?.expandOutputs !== undefined) {
-      state.setOutputsExpanded(updated.transcript.expandOutputs);
+  const saveConfig = async (updated: Config, patch?: SettingsDraftPatch) => {
+    const base = state.latestConfig.current ?? updated;
+    const merged = patch ? applySettingsPatch(base, patch) : updated;
+    await store.saveConfig(merged);
+    state.latestConfig.current = merged;
+    state.setConfig(merged);
+    if (merged.transcript?.expandOutputs !== undefined) {
+      state.setOutputsExpanded(merged.transcript.expandOutputs);
     }
   };
   const terminalDimensions = useTerminalDimensions(() => {
@@ -301,7 +304,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     ? Math.max(5, preliminaryBodyHeight - nonApprovalBannerRows - totalNoticeRows - menuOverlayRows)
     : undefined;
   const approvalRows = foreground === "approval" && state.approval
-    ? measureApprovalDialogHeight(state.approval, chatWidth, approvalMaxHeight)
+    ? measureApprovalDialogHeight(state.approval, chatWidth, approvalMaxHeight, state.approvalSelectedIndex)
     : 0;
   const extraBannerRows = nonApprovalBannerRows + approvalRows;
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);

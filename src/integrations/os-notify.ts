@@ -115,7 +115,6 @@ export function shouldSendOsNotification(
 ): boolean {
   const mode = config?.mode ?? "off";
   if (mode === "off") return false;
-  if (mode === "background" && !context.background) return false;
   if (kind === "attention") {
     return context.background && (config?.notifyOnAttention ?? true);
   }

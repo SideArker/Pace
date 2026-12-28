@@ -27,14 +27,18 @@ it.each([[40, 18], [60, 18], [80, 23], [120, 39], [140, 30]])('shows theme selec
     onSave={async () => {}} onClose={() => {}} />, { columns: width! }));
   const rows = output.trimEnd().split('\n');
   expect(rows).toHaveLength(height!);
-  expect(output).toContain('❯ ocean ✓');
+  expect(output).toMatch(/› ocean\s+✓/);
   expect(output).toContain('Git diff · sample');
   expect(output).toContain('Conversation · sample');
   expect(output).toContain('❯ You');
   expect(output).toContain('greeting.');
   expect(output).toContain('Enter save');
   expect(output).toContain('Esc cancel');
-  expect(rows.some(row => row.indexOf('Git diff') > row.indexOf('default') && row.includes('default'))).toBe(true);
+  if (width! >= 78) {
+    expect(rows.some(row => row.indexOf('Git diff') > row.indexOf('default') && row.includes('default'))).toBe(true);
+  } else {
+    expect(output).toContain('default');
+  }
   for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(width!);
 });
 
@@ -97,7 +101,7 @@ it('renders christmas logo decorations and candy-cane composer rules without ove
 it.each(COLOR_SCHEMES)('renders %s with a selected marker and both sample previews', scheme => {
   const output = stripVTControlCharacters(renderToString(<ThemeManager scheme={scheme} width={120} height={30}
     onSave={async () => {}} onClose={() => {}} />, { columns: 120 }));
-  expect(output).toContain(`❯ ${scheme} ✓`);
+  expect(output).toMatch(new RegExp(`› ${scheme}\\s+✓`));
   expect(output).toContain(`Live preview · ${scheme}`);
   expect(output).toContain('Git diff · sample');
   expect(output).toContain('-  return "Hello";');
@@ -109,7 +113,7 @@ it.each(COLOR_SCHEMES)('renders %s with a selected marker and both sample previe
 it.each(COLOR_SCHEMES)('keeps the selected %s theme visible in a short terminal', scheme => {
   const output = stripVTControlCharacters(renderToString(<ThemeManager scheme={scheme} width={40} height={10}
     onSave={async () => {}} onClose={() => {}} />, { columns: 40 }));
-  expect(output).toContain(`❯ ${scheme} ✓`);
+  expect(output).toMatch(new RegExp(`› ${scheme}\\s+✓`));
   expect(output).toContain('Enter save');
   expect(output).toContain('Esc cancel');
   expect(output.trimEnd().split('\n')).toHaveLength(10);

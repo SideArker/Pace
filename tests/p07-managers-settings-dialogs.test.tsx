@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { PassThrough, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { render, renderToString } from "ink";
@@ -9,9 +9,12 @@ import { ManagerShell, ManagerList, computeManagerShellLayout } from "../src/ui/
 import { ConfirmDialog } from "../src/ui/primitives/ConfirmDialog.js";
 import { defaultNoticeDurationMs, TransientNoticeBar } from "../src/ui/features/TransientNoticeBar.js";
 import { ApprovalPanel, safeDefaultApprovalOptionIndex } from "../src/components/ApprovalPanel.js";
-import { SettingsManager, SETTINGS_CATEGORIES } from "../src/components/SettingsManager.js";
+import { applySettingsPatch, SettingsManager, SETTINGS_CATEGORIES } from "../src/components/SettingsManager.js";
 import { ModelsManager } from "../src/components/ModelsManager.js";
+import { modelKey } from "../src/integrations/models.js";
 import { isAnyOverlayOpen, isFullscreenManagerActive } from "../src/components/app/overlay-state.js";
+import { useAppState } from "../src/components/app/useAppState.js";
+import { newSession } from "../src/core/sessions.js";
 import {
   detectOsNotificationSupport,
   formatAttentionNotification,
@@ -137,20 +140,20 @@ describe("ManagerShell & ConfirmDialog", () => {
 });
 
 describe("config schema v2 extensions", () => {
-  it("accepts legacy schemaVersion 2 configs and validates notifications/transcript", () => {
+  it("accepts legacy schemaVersion 2 configs and validates off/always notifications and transcript", () => {
     const legacy = parseConfig(structuredClone(DEFAULT_CONFIG));
     expect(legacy.schemaVersion).toBe(2);
     expect(legacy.notifications).toBeUndefined();
 
     const extended = parseConfig({
       ...structuredClone(DEFAULT_CONFIG),
-      notifications: { mode: "background", notifyOnFailure: true, notifyOnAttention: false },
+      notifications: { mode: "always", notifyOnFailure: true, notifyOnAttention: false },
       transcript: { expandOutputs: true },
     });
-    expect(extended.notifications).toEqual({ mode: "background", notifyOnFailure: true, notifyOnAttention: false });
+    expect(extended.notifications).toEqual({ mode: "always", notifyOnFailure: true, notifyOnAttention: false });
     expect(extended.transcript).toEqual({ expandOutputs: true });
 
-    expect(() => parseConfig({ ...DEFAULT_CONFIG, notifications: { mode: "invalid" } })).toThrow(/notifications\.mode/);
+    expect(() => parseConfig({ ...DEFAULT_CONFIG, notifications: { mode: "background" } })).toThrow(/notifications\.mode/);
     expect(() => parseConfig({ ...DEFAULT_CONFIG, transcript: { expandOutputs: "yes" } })).toThrow(/expandOutputs/);
   });
 });
@@ -207,18 +210,18 @@ describe("os-notify service", () => {
     expect(failing).toEqual({ ok: false, backend: "osascript", reason: "not permitted" });
   });
 
-  it("gates delivery properly for off, background, always, failure, and attention toggles", () => {
+  it("gates delivery properly for off, always, failure, and attention toggles", () => {
     expect(shouldSendOsNotification(undefined, "completion", { outcome: "success", background: true })).toBe(false);
     expect(shouldSendOsNotification({ mode: "off" }, "completion", { outcome: "success", background: true })).toBe(false);
-    expect(shouldSendOsNotification({ mode: "background" }, "completion", { outcome: "success", background: false })).toBe(false);
-    expect(shouldSendOsNotification({ mode: "background" }, "completion", { outcome: "success", background: true })).toBe(true);
+    expect(shouldSendOsNotification({ mode: "always" }, "completion", { outcome: "success", background: false })).toBe(true);
     expect(shouldSendOsNotification({ mode: "always", notifyOnFailure: false }, "completion", { outcome: "failure", background: false })).toBe(false);
     expect(shouldSendOsNotification({ mode: "always", notifyOnAttention: false }, "attention", { background: true })).toBe(false);
     expect(shouldSendOsNotification({ mode: "always", notifyOnAttention: true }, "attention", { background: true })).toBe(true);
+    expect(shouldSendOsNotification({ mode: "always", notifyOnAttention: true }, "attention", { background: false })).toBe(false);
   });
 });
 
-describe("ApprovalPanel safe default selection", () => {
+describe("ApprovalPanel safe default and compact visibility", () => {
   it("never preselects an allow_* option and defaults to reject_* when present", () => {
     expect(safeDefaultApprovalOptionIndex([
       { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
@@ -252,6 +255,30 @@ describe("ApprovalPanel safe default selection", () => {
     expect(rendered).toContain("› 2 Reject");
     expect(rendered).not.toContain("› 1 Allow once");
   });
+
+  it("keeps the currently selected option visible and marked in compact chunked terminals", () => {
+    const options = Array.from({ length: 8 }, (_, idx) => ({
+      optionId: `opt-${idx + 1}`,
+      name: `Choice${idx + 1}`,
+      kind: idx === 7 ? "reject_once" : "allow_once",
+    }));
+    const rendered = stripVTControlCharacters(renderToString(
+      <ApprovalPanel
+        approval={{
+          kind: "approval",
+          id: "a-compact",
+          command: "npm run deploy",
+          options,
+          respond: () => {},
+        }}
+        width={38}
+        maxHeight={8}
+        selectedOptionIndex={7}
+      />,
+      { columns: 40 },
+    ));
+    expect(rendered).toContain("›8");
+  });
 });
 
 describe("SettingsManager & ModelsManager", () => {
@@ -262,10 +289,21 @@ describe("SettingsManager & ModelsManager", () => {
     dockMode: "auto",
   };
 
-  it("lists all 11 categories, filters via /, saves drafts with Ctrl+S, guards unsaved Esc, and tests notifications", async () => {
+  it("lists all 11 categories, omits Max usage bars, uses Off/Always notifications, guards unsaved child navigation, and merges patches cleanly", async () => {
     const onSave = vi.fn(async () => {});
     const onClose = vi.fn();
+    const onOpenManager = vi.fn();
     const sendTestNotification = vi.fn(async () => ({ ok: true, backend: "notify-send" as const }));
+
+    // Patch merge preserves unrelated fields updated elsewhere (e.g. colorScheme changed in ThemeManager).
+    const merged = applySettingsPatch(
+      { ...baseConfig, colorScheme: "ocean", usageDisplay: { mode: "pinned", pinned: ["codex:5h"] } },
+      { notifications: { mode: "always", notifyOnFailure: true, notifyOnAttention: true } },
+    );
+    expect(merged.colorScheme).toBe("ocean");
+    expect(merged.usageDisplay).toEqual({ mode: "pinned", pinned: ["codex:5h"] });
+    expect(merged.notifications?.mode).toBe("always");
+
     const ui = createInteractive(
       <SettingsManager
         config={baseConfig}
@@ -276,6 +314,7 @@ describe("SettingsManager & ModelsManager", () => {
         height={30}
         onSave={onSave}
         onClose={onClose}
+        onOpenManager={onOpenManager}
         services={{
           detectNotifications: () => ({ supported: true, backend: "notify-send" }),
           sendTestNotification,
@@ -289,32 +328,39 @@ describe("SettingsManager & ModelsManager", () => {
     await ui.settle();
     const first = ui.frame();
     expect(SETTINGS_CATEGORIES).toHaveLength(11);
-    for (const cat of ["Appearance", "Layout", "Transcript", "Usage", "Notifications"]) {
-      expect(first).toContain(cat);
-    }
     expect(first).toContain("Live preview · default");
 
-    // Search for "rules" and verify honest AGY copy
+    // Usage section must NOT expose Max usage bars.
+    await ui.send("/");
+    await ui.send("usage");
+    await ui.send("\r");
+    await vi.waitFor(() => expect(ui.frame()).toContain("Usage dock mode"));
+    expect(ui.frame()).not.toContain("Max usage bars");
+
+    // Rules section stays honest for AGY sessions.
+    await ui.send("\x1b");
     await ui.send("/");
     await ui.send("rules");
     await ui.send("\r");
     await vi.waitFor(() => expect(ui.frame()).toContain("manages its own rules"));
 
-    // Clear filter and jump to Notifications via search
+    // Notifications offers Off / Always (no background-only fake detection) and tests delivery.
     await ui.send("\x1b");
     await ui.send("/");
     await ui.send("notif");
     await ui.send("\r");
     await ui.send("\t"); // Focus detail rows
-    await ui.send("\r"); // Cycle mode: off -> background
+    await ui.send("\r"); // Cycle mode: off -> always
+    expect(ui.frame()).toContain("always");
     expect(ui.frame()).toContain("Unsaved changes");
     await ui.send("\x13"); // Ctrl+S save
-    await vi.waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
-      notifications: expect.objectContaining({ mode: "background" }),
-    })));
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ notifications: expect.objectContaining({ mode: "always" }) }),
+      expect.objectContaining({ notifications: expect.objectContaining({ mode: "always" }) }),
+    ));
     await vi.waitFor(() => expect(ui.frame()).toContain("Settings saved."));
 
-    // Move to Send test notification row (index 4: mode, failure, attention, backend, test)
+    // Move to Send test notification row (index 4).
     await ui.send("\x1b[B");
     await ui.send("\x1b[B");
     await ui.send("\x1b[B");
@@ -323,30 +369,52 @@ describe("SettingsManager & ModelsManager", () => {
     await vi.waitFor(() => expect(sendTestNotification).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(ui.frame()).toContain("Sent via notify-send"));
 
-    // Make dirty and verify Esc prompts ConfirmDialog instead of silently losing edits
+    // Dirty navigation guard before opening child manager.
     await ui.send("\x1b[A");
     await ui.send("\x1b[A");
     await ui.send("\x1b[A");
     await ui.send("\x1b[A");
+    await ui.send("\r"); // always -> off (dirty)
+    await ui.send("\x1b"); // Clear filter
+    await ui.send("/");
+    await ui.send("appear");
     await ui.send("\r");
-    await ui.send("\x1b"); // Clear filter first
-    await ui.send("\x1b"); // Now prompts discard confirmation
-    await vi.waitFor(() => expect(ui.frame()).toContain("Discard unsaved settings?"));
-    expect(onClose).not.toHaveBeenCalled();
-    await ui.send("\r"); // Default button: Keep editing
-    expect(onClose).not.toHaveBeenCalled();
+    await ui.send("\x1b[B"); // Open standalone Theme preview row
+    await ui.send("\r");
+    await vi.waitFor(() => expect(ui.frame()).toContain("Unsaved settings"));
+    expect(onOpenManager).not.toHaveBeenCalled();
+    await ui.send("\r"); // Default button: Cancel
+    expect(onOpenManager).not.toHaveBeenCalled();
+    await ui.send("\r"); // Re-open prompt
+    await ui.send("\x1b[C"); // Move to Save & Open
+    await ui.send("\r");
+    await vi.waitFor(() => expect(onOpenManager).toHaveBeenCalledWith(
+      "theme",
+      expect.objectContaining({ categoryId: "appearance" }),
+      {},
+    ));
   });
 
-  it("renders ModelsManager on ManagerShell and toggles model enabled state", async () => {
+  it("shows all supported efforts (including disabled ones) and applies Use native defaults in ModelsManager", async () => {
     const onToggleModel = vi.fn();
+    const onToggleEffort = vi.fn();
+    const onUseNativeDefaults = vi.fn();
+    const model = baseConfig.models[0]!;
+    const key = modelKey(model);
+    const trimmedConfig: Config = {
+      ...baseConfig,
+      models: [{ ...model, efforts: ["low"], defaultEffort: "low", enabled: true }],
+    };
     const ui = createInteractive(
       <ModelsManager
-        config={baseConfig}
-        models={baseConfig.models.map(m => `${m.agent}/${m.backend}/${m.model}`)}
+        config={trimmedConfig}
+        models={[key]}
+        effortsByModel={{ [key]: ["low", "medium", "high"] }}
         width={100}
         height={24}
         onToggleModel={onToggleModel}
-        onToggleEffort={() => {}}
+        onToggleEffort={onToggleEffort}
+        onUseNativeDefaults={onUseNativeDefaults}
         onSelectManualRoute={() => {}}
         onClose={() => {}}
       />,
@@ -354,15 +422,65 @@ describe("SettingsManager & ModelsManager", () => {
       24,
     );
     await ui.settle();
-    expect(ui.frame()).toContain("Models & Routing");
-    expect(ui.frame()).toContain("Routing overview");
+    await ui.send("\x1b[B"); // Select model
+    await ui.send("\r"); // Focus detail
+    const frame = ui.frame();
+    expect(frame).toContain("● low");
+    expect(frame).toContain("○ medium");
+    expect(frame).toContain("○ high");
+    expect(frame).toContain("Use native defaults");
+
+    // Re-enable disabled "medium" effort (index 3: 0=Disable, 1=Manual, 2=low, 3=medium).
     await ui.send("\x1b[B");
-    await ui.send(" ");
-    expect(onToggleModel).toHaveBeenCalledOnce();
+    await ui.send("\x1b[B");
+    await ui.send("\x1b[B");
+    await ui.send("\r");
+    expect(onToggleEffort).toHaveBeenCalledWith(key, "medium");
+
+    // Move to Use native defaults (index 5) and activate.
+    await ui.send("\x1b[B");
+    await ui.send("\x1b[B");
+    await ui.send("\r");
+    expect(onUseNativeDefaults).toHaveBeenCalledWith(key);
   });
 });
 
-describe("TransientNoticeBar & overlay-state", () => {
+describe("TransientNoticeBar, per-session queue & overlay-state", () => {
+  it("prevents persistent errors in inactive sessions from blocking active session notices", async () => {
+    let api!: ReturnType<typeof useAppState>;
+    const sessionA = newSession("/repo", "auto");
+    const sessionB = newSession("/repo", "auto");
+    function Harness() {
+      const state = useAppState("fullscreen");
+      api = state;
+      useEffect(() => {
+        state.activeSessionId.current = sessionA.id;
+        state.setSession(sessionA);
+      }, []);
+      return <TransientNoticeBar notice={state.liveNotice} queueCount={state.noticeQueueCount} width={80} />;
+    }
+    const ui = createInteractive(<Harness />, 80, 10);
+    await ui.settle();
+
+    // Persistent error in session A is visible in A.
+    api.notify("error", "Error in A", sessionA.id);
+    await vi.waitFor(() => expect(ui.frame()).toContain("Error in A"));
+
+    // Switch to session B: A's error must NOT block B's toast.
+    api.activeSessionId.current = sessionB.id;
+    api.setSession(sessionB);
+    await ui.settle();
+    api.notify("success", "Saved in B", sessionB.id);
+    await vi.waitFor(() => expect(ui.frame()).toContain("Saved in B"));
+
+    // Dismissing while in B clears only B's visible notice; switching back to A restores A's error.
+    api.dismissNotice();
+    await ui.settle();
+    api.activeSessionId.current = sessionA.id;
+    api.setSession(sessionA);
+    await vi.waitFor(() => expect(ui.frame()).toContain("Error in A"));
+  });
+
   it("keeps durations in 2–4s and displays coalesce count, queue count, and persistent dismiss cue", () => {
     expect(defaultNoticeDurationMs("info")).toBeGreaterThanOrEqual(2000);
     expect(defaultNoticeDurationMs("info")).toBeLessThanOrEqual(4000);

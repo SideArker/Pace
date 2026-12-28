@@ -28,27 +28,31 @@ export function ThemePreview({
   return (
     <ColorSchemeContext value={scheme}>
       <Box flexDirection="column" width={safeWidth} minHeight={0} overflowY="hidden">
-        <Text color={theme.accent} bold wrap="truncate-end">Live preview · {scheme}</Text>
-        <Text color={theme.secondary} bold>Git diff · sample</Text>
-        {!compact ? <Text color={theme.muted} wrap="truncate-end">src/greet.ts · Modified</Text> : null}
+        <Box flexShrink={0}><Text color={theme.accent} bold wrap="truncate-end">Live preview · {scheme}</Text></Box>
+        <Box flexShrink={0}><Text color={theme.secondary} bold>Git diff · sample</Text></Box>
+        {!compact ? <Box flexShrink={0}><Text color={theme.muted} wrap="truncate-end">src/greet.ts · Modified</Text></Box> : null}
         {SAMPLE_PATCH.map((row, position) => (
-          <Text key={position} wrap="truncate-end">
-            <Text color={theme.dim}>{String(row.oldLine ?? "").padStart(2)} {String(row.newLine ?? "").padStart(2)} │ </Text>
-            <Text color={row.kind === "addition" ? theme.success : row.kind === "deletion" ? theme.error : row.kind === "hunk" ? theme.accent : undefined}>
-              {row.text}
+          <Box key={position} flexShrink={0}>
+            <Text wrap="truncate-end">
+              <Text color={theme.dim}>{String(row.oldLine ?? "").padStart(2)} {String(row.newLine ?? "").padStart(2)} │ </Text>
+              <Text color={row.kind === "addition" ? theme.success : row.kind === "deletion" ? theme.error : row.kind === "hunk" ? theme.accent : undefined}>
+                {row.text}
+              </Text>
             </Text>
-          </Text>
+          </Box>
         ))}
         <Box marginTop={compact ? 0 : 1} flexDirection="column" minHeight={0} flexShrink={1} overflowY="hidden">
-          <Text color={theme.secondary} bold>Conversation · sample</Text>
-          <Transcript
-            lines={compact ? SAMPLE_CONVERSATION.slice(0, 2).map(line => ({ ...line, spaceBefore: false })) : SAMPLE_CONVERSATION}
-            outputsExpanded={false}
-            detailsExpanded={false}
-            width={safeWidth}
-          />
+          <Box flexShrink={0}><Text color={theme.secondary} bold>Conversation · sample</Text></Box>
+          <Box flexShrink={0} flexDirection="column">
+            <Transcript
+              lines={compact ? SAMPLE_CONVERSATION.slice(0, 2).map(line => ({ ...line, spaceBefore: false })) : SAMPLE_CONVERSATION}
+              outputsExpanded={false}
+              detailsExpanded={false}
+              width={safeWidth}
+            />
+          </Box>
           {!compact ? (
-            <Box borderStyle="round" borderColor={theme.border} paddingX={1} width={safeWidth}>
+            <Box flexShrink={0} borderStyle="round" borderColor={theme.border} paddingX={1} width={safeWidth}>
               <Text color={theme.primary} wrap="truncate-end">› <Text color={theme.muted}>Ask Pace or type /</Text></Text>
             </Box>
           ) : null}

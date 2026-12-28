@@ -219,18 +219,29 @@ describe("application keyboard input", () => {
     expect(secondRespond).not.toHaveBeenCalled();
   });
 
-  it("keeps arrow keys on approval details and uses Tab to focus another conversation", async () => {
+  it("navigates approval options with arrows, scrolls details with PgDn, and uses Tab to focus another conversation", async () => {
     const { options, events, session } = fixture();
-    options.approval = { kind: "approval", options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }] } as Options["approval"];
+    const setApprovalSelectedIndex = vi.fn();
+    options.setApprovalSelectedIndex = setApprovalSelectedIndex;
+    options.approval = { kind: "approval", options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } as Options["approval"];
     options.pendingApprovals.current.set(session.id, { respond: vi.fn() } as never);
     const ui = await mount(options);
 
     await ui.key("", { downArrow: true });
-    expect(events.setApprovalDetailsOffset).toHaveBeenCalledTimes(1);
+    expect(setApprovalSelectedIndex).toHaveBeenCalledTimes(1);
     expect(events.focusPicker).not.toHaveBeenCalled();
+
+    await ui.key("", { pageDown: true });
+    expect(events.setApprovalDetailsOffset).toHaveBeenCalledTimes(1);
 
     await ui.key("", { tab: true });
     expect(events.focusPicker).toHaveBeenCalledWith(true);
+
+    // Without structured ACP options, arrows still scroll approval details directly.
+    const plain = fixture({ approval: { kind: "approval" } as Options["approval"] });
+    const plainUi = await mount(plain.options);
+    await plainUi.key("", { downArrow: true });
+    expect(plain.events.setApprovalDetailsOffset).toHaveBeenCalledTimes(1);
   });
 
   it("never answers a background conversation's approval", async () => {

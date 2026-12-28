@@ -987,11 +987,11 @@ it('shows one command activity and advances its spinner and text color on the sa
   vi.stubEnv('NO_COLOR', undefined);
   vi.stubEnv('FORCE_COLOR', '3');
   vi.stubEnv('TERM', 'xterm-256color');
+  let fakeNow = 800;
+  vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
   const ui = await mount();
   chalk.level = 3;
   const realInterval = globalThis.setInterval;
-  let fakeNow = 800;
-  vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
   const intervals = vi.spyOn(globalThis, 'setInterval').mockImplementation((callback, delay, ...args) =>
     realInterval(callback, delay === 17 ? 60_000 : delay, ...args));
   let finish!: () => void;

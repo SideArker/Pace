@@ -87,7 +87,7 @@ export type UsageDisplayConfig = {
 };
 export type UiMode = "fullscreen" | "inline";
 export type DockMode = "auto" | "right" | "bottom" | "hidden";
-export type NotificationMode = "off" | "always" | "background";
+export type NotificationMode = "off" | "always";
 export type NotificationConfig = {
   mode: NotificationMode;
   notifyOnFailure?: boolean;

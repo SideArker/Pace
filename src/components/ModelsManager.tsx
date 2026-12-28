@@ -4,7 +4,7 @@ import { agentLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import { sameAgent } from "../shared/config.js";
 import type { Config, Route } from "../shared/types.js";
-import { modelKey, modelLabel, type AgentSetup } from "../integrations/models.js";
+import { modelFromKey, modelKey, modelLabel, type AgentSetup } from "../integrations/models.js";
 import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { Divider, StatusBadge } from "../ui/primitives/index.js";
 import { computeManagerShellLayout, ManagerList, ManagerShell, type ManagerNavItem } from "../ui/layouts/ManagerShell.js";
@@ -17,11 +17,13 @@ export function ModelsManager({
   agentSetups = [],
   agentCatalogStatus,
   availableModelKeys = [],
+  effortsByModel,
   models,
   width,
   height,
   onToggleModel,
   onToggleEffort,
+  onUseNativeDefaults,
   onSelectManualRoute,
   onOpenAgents,
   onClose,
@@ -32,11 +34,13 @@ export function ModelsManager({
   agentSetups?: readonly AgentSetup[];
   agentCatalogStatus?: Readonly<Record<string, "loading" | "ready" | "stale" | "unavailable">>;
   availableModelKeys?: readonly string[];
+  effortsByModel?: Readonly<Record<string, readonly string[]>>;
   models: readonly string[];
   width: number;
   height: number;
   onToggleModel: (key: string) => void;
   onToggleEffort: (modelKey: string, effort: string) => void;
+  onUseNativeDefaults?: (modelKey: string) => void;
   onSelectManualRoute: (route: Route) => void;
   onOpenAgents?: () => void;
   onClose: () => void;
@@ -61,9 +65,9 @@ export function ModelsManager({
     ];
     for (const key of models) {
       const configured = config.models.find(item => modelKey(item) === key);
-      const parsed = key.split("/");
-      const agent = parsed[0] ?? "codex";
-      const modelId = parsed.slice(2).join("/") || key;
+      const parsed = modelFromKey(key);
+      const agent = parsed?.agent ?? "codex";
+      const modelId = parsed?.model ?? key;
       const enabled = !!configured && configured.enabled !== false;
       const label = configured ? modelLabel(configured) : modelId;
       if (q && !label.toLowerCase().includes(q) && !agent.toLowerCase().includes(q) && !key.toLowerCase().includes(q)) {
@@ -88,9 +92,12 @@ export function ModelsManager({
   const activeConfigured = activeModel ? config.models.find(item => modelKey(item) === activeModel) : undefined;
   const activeEfforts = useMemo(() => {
     if (!activeModel) return [] as string[];
-    const list = new Set<string>(activeConfigured?.efforts ?? []);
+    const list = new Set<string>([
+      ...(effortsByModel?.[activeModel] ?? []),
+      ...(activeConfigured?.efforts ?? []),
+    ]);
     return [...list, "Use native defaults"];
-  }, [activeModel, activeConfigured]);
+  }, [activeModel, activeConfigured, effortsByModel]);
 
   const layout = computeManagerShellLayout(width, height, { hasHeaderRow: true });
 
@@ -162,7 +169,11 @@ export function ModelsManager({
         });
       } else {
         const effort = activeEfforts[detailIndex - 2];
-        if (effort) onToggleEffort(activeModel, effort);
+        if (effort === "Use native defaults") {
+          onUseNativeDefaults?.(activeModel);
+        } else if (effort) {
+          onToggleEffort(activeModel, effort);
+        }
       }
       return true;
     }
@@ -179,7 +190,8 @@ export function ModelsManager({
   }));
 
   const detailWidth = Math.max(12, layout.detailWidth);
-  const activeSetup = activeModel ? agentSetups.find(setup => setup.agent === activeModel.split("/")[0]) : undefined;
+  const activeParsed = activeModel ? modelFromKey(activeModel) : undefined;
+  const activeSetup = activeParsed ? agentSetups.find(setup => setup.agent === activeParsed.agent) : undefined;
   const activeIsCurrent = !!(activeConfigured && currentRoute && sameAgent(activeConfigured, currentRoute) && activeConfigured.model === currentRoute.model);
 
   const detail = active?.kind === "overview" ? (
@@ -213,7 +225,9 @@ export function ModelsManager({
       </Box>
       <Divider width={detailWidth} />
       <Text color={theme.muted} wrap="truncate-end">
-        {activeSetup ? `${agentLabel(activeSetup.agent)} · ACP · ${agentCatalogStatus?.[activeSetup.agent] ?? activeSetup.status}` : activeModel}
+        {activeSetup
+          ? `${agentLabel(activeSetup.agent)} · ACP · ${agentCatalogStatus?.[activeSetup.agent] ?? activeSetup.status}`
+          : activeParsed ? `${agentLabel(activeParsed.agent)} · ${activeParsed.backend} · ${activeParsed.model}` : activeModel}
         {activeIsCurrent ? " · current session route" : ""}
       </Text>
       {availableModelKeys.length > 0 && !availableModelKeys.includes(activeModel) ? (
@@ -231,10 +245,16 @@ export function ModelsManager({
         <Text color={theme.secondary} bold>Reasoning / effort settings</Text>
         {activeEfforts.map((effort, idx) => {
           const selected = focusPane === "detail" && detailIndex === idx + 2;
-          const on = effort === "Use native defaults" || !!activeConfigured?.efforts.includes(effort);
+          const isNativeDefault = effort === "Use native defaults";
+          const on = isNativeDefault
+            ? Boolean(activeIsCurrent && currentRoute?.effort === undefined)
+            : !!activeConfigured?.efforts.includes(effort);
+          const suffix = isNativeDefault
+            ? (onUseNativeDefaults ? " (no effort override)" : " (informational)")
+            : "";
           return (
             <Text key={effort} color={selected ? theme.primary : on ? theme.foreground : theme.muted} bold={selected} wrap="truncate-end">
-              {selected ? "› " : "  "}{on ? "● " : "○ "}{effort}
+              {selected ? "› " : "  "}{on ? "● " : "○ "}{effort}{suffix}
             </Text>
           );
         })}

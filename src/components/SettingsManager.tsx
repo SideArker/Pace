@@ -14,7 +14,7 @@ import {
 import { listAllMcpViews } from "../integrations/mcp-service.js";
 import { memorySetupService } from "../core/memory/setup.js";
 import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
-import { ConfirmDialog, Divider, StatusBadge } from "../ui/primitives/index.js";
+import { ConfirmDialog, Dialog, Divider, StatusBadge } from "../ui/primitives/index.js";
 import { computeManagerShellLayout, ManagerList, ManagerShell, type ManagerNavItem } from "../ui/layouts/ManagerShell.js";
 import { ThemePreview } from "./ThemePreview.js";
 
@@ -30,6 +30,58 @@ export type SettingsCategoryId =
   | "mcp"
   | "rules"
   | "notifications";
+
+export type SettingsManagerTarget =
+  | "theme"
+  | "agents"
+  | "models"
+  | "mcp"
+  | "memory"
+  | "rules"
+  | "usage"
+  | "approval"
+  | "help";
+
+export type SettingsDraftPatch = {
+  colorScheme?: Config["colorScheme"];
+  uiMode?: Config["uiMode"];
+  dockMode?: Config["dockMode"];
+  expandOutputs?: boolean;
+  usageMode?: UsageDisplayMode;
+  routingMode?: Config["routingMode"];
+  defaultRoute?: Config["defaultRoute"];
+  approvalMode?: ApprovalMode;
+  notifications?: Config["notifications"];
+};
+
+export type SettingsViewSnapshot = {
+  categoryId: SettingsCategoryId;
+  rowIndex: number;
+  focusPane: "nav" | "detail";
+  pane: "nav" | "detail";
+  query: string;
+};
+
+/** Merge only explicitly edited Settings fields onto the latest persisted config so unrelated keys stay intact. */
+export function applySettingsPatch(base: Config, patch: SettingsDraftPatch): Config {
+  const next: Config = { ...base };
+  if (patch.colorScheme !== undefined) next.colorScheme = patch.colorScheme;
+  if (patch.uiMode !== undefined) next.uiMode = patch.uiMode;
+  if (patch.dockMode !== undefined) next.dockMode = patch.dockMode;
+  if (patch.expandOutputs !== undefined) {
+    next.transcript = { ...base.transcript, expandOutputs: patch.expandOutputs };
+  }
+  if (patch.usageMode !== undefined) {
+    next.usageDisplay = { ...base.usageDisplay, mode: patch.usageMode };
+  }
+  if (patch.routingMode !== undefined) next.routingMode = patch.routingMode;
+  if (patch.defaultRoute !== undefined) next.defaultRoute = { ...patch.defaultRoute };
+  if (patch.approvalMode !== undefined) next.approvalMode = patch.approvalMode;
+  if (patch.notifications !== undefined) {
+    next.notifications = { ...patch.notifications };
+  }
+  return next;
+}
 
 type SettingsRow = {
   id: string;
@@ -56,7 +108,7 @@ export const SETTINGS_CATEGORIES: readonly CategoryMeta[] = [
   { id: "layout", label: "Layout", subtitle: "UI mode & dock", keywords: "fullscreen inline dock sidebar bottom hidden", hasDefaults: true },
   { id: "transcript", label: "Transcript", subtitle: "Output expansion", keywords: "transcript output collapsed expanded details", hasDefaults: true },
   { id: "input", label: "Input & Clipboard", subtitle: "Shortcuts & paste", keywords: "keyboard shortcut clipboard paste bash queue keybindings" },
-  { id: "usage", label: "Usage", subtitle: "Quota dock display", keywords: "usage quota bars smart pinned off max", hasDefaults: true },
+  { id: "usage", label: "Usage", subtitle: "Quota dock display", keywords: "usage quota bars smart pinned off", hasDefaults: true },
   { id: "agents", label: "Agents & Routing", subtitle: "Defaults & links", keywords: "agents routing auto manual model default codex agy", hasDefaults: true },
   { id: "permissions", label: "Permissions", subtitle: "Approval defaults", keywords: "permissions approval mode bash acp policy safety", hasDefaults: true },
   { id: "memory", label: "Memory", subtitle: "Project & global", keywords: "memory basic-memory notes preferences" },
@@ -99,46 +151,24 @@ function cycleValue<T>(list: readonly T[], current: T, direction: -1 | 1): T {
   return list[(start + direction + list.length) % list.length]!;
 }
 
-function stableConfigKey(config: Config): string {
-  return JSON.stringify({
-    colorScheme: config.colorScheme ?? "christmas",
-    uiMode: config.uiMode ?? "fullscreen",
-    dockMode: config.dockMode ?? "auto",
-    transcript: { expandOutputs: config.transcript?.expandOutputs ?? false },
-    usageDisplay: {
-      mode: config.usageDisplay?.mode ?? "smart",
-      pinned: config.usageDisplay?.pinned ?? [],
-      maxBars: config.usageDisplay?.maxBars ?? 6,
-    },
-    routingMode: config.routingMode,
-    defaultRoute: config.defaultRoute,
-    approvalMode: config.approvalMode ?? "request-approval",
-    notifications: {
-      mode: config.notifications?.mode ?? "off",
-      notifyOnFailure: config.notifications?.notifyOnFailure ?? true,
-      notifyOnAttention: config.notifications?.notifyOnAttention ?? true,
-    },
-  });
-}
-
-function resetCategoryDefaults(draft: Config, category: SettingsCategoryId): Config {
+function defaultsPatchForCategory(category: SettingsCategoryId): SettingsDraftPatch {
   switch (category) {
     case "appearance":
-      return { ...draft, colorScheme: DEFAULT_CONFIG.colorScheme ?? "christmas" };
+      return { colorScheme: DEFAULT_CONFIG.colorScheme ?? "christmas" };
     case "layout":
-      return { ...draft, uiMode: "fullscreen", dockMode: "auto" };
+      return { uiMode: "fullscreen", dockMode: "auto" };
     case "transcript":
-      return { ...draft, transcript: { expandOutputs: false } };
+      return { expandOutputs: false };
     case "usage":
-      return { ...draft, usageDisplay: { mode: "smart" } };
+      return { usageMode: "smart" };
     case "agents":
-      return { ...draft, routingMode: DEFAULT_CONFIG.routingMode, defaultRoute: { ...DEFAULT_CONFIG.defaultRoute } };
+      return { routingMode: DEFAULT_CONFIG.routingMode, defaultRoute: { ...DEFAULT_CONFIG.defaultRoute } };
     case "permissions":
-      return { ...draft, approvalMode: DEFAULT_CONFIG.approvalMode ?? "request-approval" };
+      return { approvalMode: DEFAULT_CONFIG.approvalMode ?? "request-approval" };
     case "notifications":
-      return { ...draft, notifications: { mode: "off", notifyOnFailure: true, notifyOnAttention: true } };
+      return { notifications: { mode: "off", notifyOnFailure: true, notifyOnAttention: true } };
     default:
-      return draft;
+      return {};
   }
 }
 
@@ -149,6 +179,8 @@ export function SettingsManager({
   activeAgent,
   agentSetups = [],
   initialCategory = "appearance",
+  initialSnapshot,
+  initialPatch,
   width,
   height,
   onSave,
@@ -162,26 +194,28 @@ export function SettingsManager({
   activeAgent?: string;
   agentSetups?: readonly AgentSetup[];
   initialCategory?: SettingsCategoryId;
+  initialSnapshot?: SettingsViewSnapshot;
+  initialPatch?: SettingsDraftPatch;
   width: number;
   height: number;
-  onSave: (updated: Config) => Promise<void>;
+  onSave: (updated: Config, patch: SettingsDraftPatch) => Promise<void>;
   onClose: () => void;
-  onOpenManager?: (target: "theme" | "agents" | "models" | "mcp" | "memory" | "rules" | "usage" | "approval" | "help") => void;
+  onOpenManager?: (target: SettingsManagerTarget, snapshot: SettingsViewSnapshot, pendingPatch: SettingsDraftPatch) => void;
   services?: SettingsManagerServices;
 }) {
   const svc = { ...defaultServices, ...services };
-  const [draft, setDraft] = useState<Config>(() => structuredClone(config));
-  const [savedSnapshot, setSavedSnapshot] = useState(() => stableConfigKey(config));
-  const [categoryId, setCategoryId] = useState<SettingsCategoryId>(initialCategory);
-  const [rowIndex, setRowIndex] = useState(0);
-  const [focusPane, setFocusPane] = useState<"nav" | "detail">("nav");
-  const [pane, setPane] = useState<"nav" | "detail">("nav");
+  const [patch, setPatch] = useState<SettingsDraftPatch>(() => (initialPatch ? structuredClone(initialPatch) : {}));
+  const [categoryId, setCategoryId] = useState<SettingsCategoryId>(initialSnapshot?.categoryId ?? initialCategory);
+  const [rowIndex, setRowIndex] = useState(initialSnapshot?.rowIndex ?? 0);
+  const [focusPane, setFocusPane] = useState<"nav" | "detail">(initialSnapshot?.focusPane ?? "nav");
+  const [pane, setPane] = useState<"nav" | "detail">(initialSnapshot?.pane ?? "nav");
   const [searching, setSearching] = useState(false);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialSnapshot?.query ?? "");
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string>();
   const [error, setError] = useState<string>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [pendingNavigate, setPendingNavigate] = useState<{ target: SettingsManagerTarget; choice: "cancel" | "save" | "discard" } | undefined>(undefined);
   const [memorySummary, setMemorySummary] = useState("Loading…");
   const [mcpSummary, setMcpSummary] = useState("Loading…");
   const [notifyResult, setNotifyResult] = useState<string>();
@@ -206,9 +240,18 @@ export function SettingsManager({
   }, [project, baseDir]);
 
   const notifySupport = useMemo(() => svc.detectNotifications(), []);
-  const dirty = stableConfigKey(draft) !== savedSnapshot;
+  const draft = useMemo(() => applySettingsPatch(config, patch), [config, patch]);
+  const dirty = Object.keys(patch).length > 0;
   const previewScheme: ColorScheme = draft.colorScheme ?? "default";
   const theme = getTheme(undefined, previewScheme);
+
+  const snapshot = (): SettingsViewSnapshot => ({
+    categoryId,
+    rowIndex: clampedRowIndex,
+    focusPane,
+    pane,
+    query,
+  });
 
   const filteredCategories = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -235,10 +278,19 @@ export function SettingsManager({
     Object.keys(draft.acpApprovalPolicy?.byAgent ?? {}).length +
     Object.keys(draft.acpApprovalPolicy?.byModel ?? {}).length;
 
+  const requestOpenManager = (target: SettingsManagerTarget) => {
+    if (!onOpenManager) return;
+    if (dirty) {
+      setPendingNavigate({ target, choice: "cancel" });
+      return;
+    }
+    onOpenManager(target, snapshot(), {});
+  };
+
   const rows: SettingsRow[] = useMemo(() => {
     if (!activeCategory) return [];
-    const update = (patch: Partial<Config>) => {
-      setDraft(prev => ({ ...prev, ...patch }));
+    const stagePatch = (next: SettingsDraftPatch) => {
+      setPatch(prev => ({ ...prev, ...next }));
       setError(undefined);
       setStatusMessage(undefined);
     };
@@ -248,7 +300,7 @@ export function SettingsManager({
       description: "Stages default values in the draft until saved.",
       kind: "action",
       onActivate: () => {
-        setDraft(prev => resetCategoryDefaults(prev, activeCategory.id));
+        stagePatch(defaultsPatchForCategory(activeCategory.id));
         setStatusMessage(`Staged defaults for ${activeCategory.label}. Press Ctrl+S to save.`);
       },
     }] : [];
@@ -263,14 +315,14 @@ export function SettingsManager({
             description: "Live preview updates below; Ctrl+S persists.",
             scope: "Global",
             kind: "cycle",
-            onActivate: dir => update({ colorScheme: cycleValue(COLOR_SCHEMES, draft.colorScheme ?? "default", dir) }),
+            onActivate: dir => stagePatch({ colorScheme: cycleValue(COLOR_SCHEMES, draft.colorScheme ?? "default", dir) }),
           },
           ...(onOpenManager ? [{
             id: "open-theme",
             label: "Open standalone Theme preview",
             description: "Switch to /theme full preview panel.",
             kind: "action" as const,
-            onActivate: () => onOpenManager("theme"),
+            onActivate: () => requestOpenManager("theme"),
           }] : []),
           ...restoreRow,
         ];
@@ -284,7 +336,7 @@ export function SettingsManager({
             scope: "Global",
             restart: true,
             kind: "cycle",
-            onActivate: dir => update({ uiMode: cycleValue<UiMode>(["fullscreen", "inline"], draft.uiMode ?? "fullscreen", dir) }),
+            onActivate: dir => stagePatch({ uiMode: cycleValue<UiMode>(["fullscreen", "inline"], draft.uiMode ?? "fullscreen", dir) }),
           },
           {
             id: "dockMode",
@@ -293,7 +345,7 @@ export function SettingsManager({
             description: "Auto switches between right sidebar and bottom dock.",
             scope: "Global",
             kind: "cycle",
-            onActivate: dir => update({ dockMode: cycleValue<DockMode>(["auto", "right", "bottom", "hidden"], draft.dockMode ?? "auto", dir) }),
+            onActivate: dir => stagePatch({ dockMode: cycleValue<DockMode>(["auto", "right", "bottom", "hidden"], draft.dockMode ?? "auto", dir) }),
           },
           ...restoreRow,
         ];
@@ -306,7 +358,7 @@ export function SettingsManager({
             description: "Initial state on launch. Toggle live anytime with Ctrl+O.",
             scope: "Global",
             kind: "toggle",
-            onActivate: () => update({ transcript: { ...draft.transcript, expandOutputs: !draft.transcript?.expandOutputs } }),
+            onActivate: () => stagePatch({ expandOutputs: !draft.transcript?.expandOutputs }),
           },
           {
             id: "detailsHint",
@@ -357,42 +409,27 @@ export function SettingsManager({
             label: "Open keyboard shortcuts",
             description: "Browse and search active shortcuts (F1).",
             kind: "action" as const,
-            onActivate: () => onOpenManager("help"),
+            onActivate: () => requestOpenManager("help"),
           }] : []),
         ];
       case "usage": {
         const usageMode = draft.usageDisplay?.mode ?? "smart";
-        const maxBars = draft.usageDisplay?.maxBars ?? 6;
         return [
           {
             id: "usageMode",
             label: "Usage dock mode",
             value: usageMode,
-            description: "Smart follows active convo + low quotas; Pinned shows selected bars; Off hides dock.",
+            description: "Smart fits available space dynamically; Pinned shows selected bars; Off hides dock.",
             scope: "Global",
             kind: "cycle",
-            onActivate: dir => update({
-              usageDisplay: { ...draft.usageDisplay, mode: cycleValue<UsageDisplayMode>(["smart", "pinned", "off"], usageMode, dir) },
-            }),
-          },
-          {
-            id: "usageMaxBars",
-            label: "Max usage bars",
-            value: String(maxBars),
-            description: "Upper limit for dock usage bars (1–12).",
-            scope: "Global",
-            kind: "cycle",
-            onActivate: dir => {
-              const next = ((maxBars - 1 + dir + 12) % 12) + 1;
-              update({ usageDisplay: { ...draft.usageDisplay, mode: usageMode, maxBars: next } });
-            },
+            onActivate: dir => stagePatch({ usageMode: cycleValue<UsageDisplayMode>(["smart", "pinned", "off"], usageMode, dir) }),
           },
           ...(onOpenManager ? [{
             id: "open-usage",
             label: "Open Usage selector",
             description: "Inspect live quotas and pin specific bars (/usage).",
             kind: "action" as const,
-            onActivate: () => onOpenManager("usage"),
+            onActivate: () => requestOpenManager("usage"),
           }] : []),
           ...restoreRow,
         ];
@@ -412,7 +449,7 @@ export function SettingsManager({
             description: "Auto lets Vex select models; Manual uses the default route.",
             scope: "Global",
             kind: "cycle",
-            onActivate: dir => update({ routingMode: cycleValue(["auto", "manual"] as const, draft.routingMode, dir) }),
+            onActivate: dir => stagePatch({ routingMode: cycleValue(["auto", "manual"] as const, draft.routingMode, dir) }),
           },
           {
             id: "defaultRoute",
@@ -427,7 +464,7 @@ export function SettingsManager({
               const currentIdx = enabledModels.findIndex(item => sameAgent(item, draft.defaultRoute) && item.model === draft.defaultRoute.model);
               const nextIdx = (Math.max(0, currentIdx) + dir + enabledModels.length) % enabledModels.length;
               const next = enabledModels[nextIdx]!;
-              update({
+              stagePatch({
                 defaultRoute: {
                   agent: next.agent,
                   backend: next.backend,
@@ -451,14 +488,14 @@ export function SettingsManager({
               label: "Open Agents manager",
               description: "Install, verify, sign in/out, and inspect ACP capabilities (/agents).",
               kind: "action" as const,
-              onActivate: () => onOpenManager("agents"),
+              onActivate: () => requestOpenManager("agents"),
             },
             {
               id: "open-models",
               label: "Open Models & Routing manager",
               description: "Enable/disable models, reasoning efforts, and workflow defaults.",
               kind: "action" as const,
-              onActivate: () => onOpenManager("models"),
+              onActivate: () => requestOpenManager("models"),
             },
           ] : []),
           ...restoreRow,
@@ -473,7 +510,7 @@ export function SettingsManager({
             description: "Controls Pace Bash and default approval intent. Native ACP modes vary by agent.",
             scope: "Global",
             kind: "cycle",
-            onActivate: dir => update({
+            onActivate: dir => stagePatch({
               approvalMode: cycleValue<ApprovalMode>(["request-approval", "limited", "full-access"], draft.approvalMode ?? "request-approval", dir),
             }),
           },
@@ -490,7 +527,7 @@ export function SettingsManager({
             label: "Open Approval policy menu",
             description: "Inspect and update per-agent/per-model ACP native modes (/approval).",
             kind: "action" as const,
-            onActivate: () => onOpenManager("approval"),
+            onActivate: () => requestOpenManager("approval"),
           }] : []),
           ...restoreRow,
         ];
@@ -509,7 +546,7 @@ export function SettingsManager({
             label: "Open Memory manager",
             description: "Set up, repair, toggle project memory, or edit global preferences (/memory).",
             kind: "action" as const,
-            onActivate: () => onOpenManager("memory"),
+            onActivate: () => requestOpenManager("memory"),
           }] : []),
         ];
       case "mcp":
@@ -527,7 +564,7 @@ export function SettingsManager({
             label: "Open MCP manager",
             description: "Add, edit, test, authenticate, enable/disable, or migrate servers (/mcp).",
             kind: "action" as const,
-            onActivate: () => onOpenManager("mcp"),
+            onActivate: () => requestOpenManager("mcp"),
           }] : []),
         ];
       case "rules": {
@@ -547,7 +584,7 @@ export function SettingsManager({
             description: isCodex ? "Edit global and repository AGENTS.md files (/rules)." : "Switch to a Codex session to edit AGENTS.md rules.",
             kind: "action" as const,
             disabled: !isCodex,
-            onActivate: () => { if (isCodex) onOpenManager("rules"); },
+            onActivate: () => { if (isCodex) requestOpenManager("rules"); },
           }] : []),
         ];
       }
@@ -559,13 +596,13 @@ export function SettingsManager({
           {
             id: "notifyMode",
             label: "Host OS notifications",
-            value: notifMode === "background" ? "background conversations" : notifMode,
-            description: "Off, Always, or Background Pace conversations only (OS window focus detection is unavailable).",
+            value: notifMode,
+            description: "Off or Always. Terminal focus detection is not implemented; background-only delivery is deferred.",
             scope: "Global",
             kind: "cycle",
-            onActivate: dir => update({
+            onActivate: dir => stagePatch({
               notifications: {
-                mode: cycleValue<NotificationMode>(["off", "background", "always"], notifMode, dir),
+                mode: cycleValue<NotificationMode>(["off", "always"], notifMode, dir),
                 notifyOnFailure: onFailure,
                 notifyOnAttention: onAttention,
               },
@@ -578,7 +615,7 @@ export function SettingsManager({
             description: "Privacy-safe generic message; never includes prompts or outputs.",
             scope: "Global",
             kind: "toggle",
-            onActivate: () => update({
+            onActivate: () => stagePatch({
               notifications: { mode: notifMode, notifyOnFailure: !onFailure, notifyOnAttention: onAttention },
             }),
           },
@@ -586,10 +623,10 @@ export function SettingsManager({
             id: "notifyOnAttention",
             label: "Notify on background approvals/questions",
             value: onAttention ? "On" : "Off",
-            description: "Alerts when a background conversation waits for your input.",
+            description: "Alerts when an inactive Pace conversation waits for your input.",
             scope: "Global",
             kind: "toggle",
-            onActivate: () => update({
+            onActivate: () => stagePatch({
               notifications: { mode: notifMode, notifyOnFailure: onFailure, notifyOnAttention: !onAttention },
             }),
           },
@@ -632,23 +669,26 @@ export function SettingsManager({
         ];
       }
     }
-  }, [activeCategory, draft, enabledModels, acpOverrideCount, agentSetups, memorySummary, mcpSummary, activeAgent, notifySupport, notifyBusy, notifyResult, onOpenManager]);
+  }, [activeCategory, draft, enabledModels, acpOverrideCount, agentSetups, memorySummary, mcpSummary, activeAgent, notifySupport, notifyBusy, notifyResult, onOpenManager, dirty, categoryId, focusPane, pane, query]);
 
   const clampedRowIndex = Math.max(0, Math.min(rowIndex, Math.max(0, rows.length - 1)));
 
-  const saveDraft = async () => {
-    if (pendingSave.current) return;
+  const saveDraft = async (): Promise<boolean> => {
+    if (pendingSave.current) return false;
     pendingSave.current = true;
     setSaving(true);
     setError(undefined);
+    const appliedPatch = { ...patch };
     try {
-      await onSave(draft);
+      await onSave(draft, appliedPatch);
       if (mounted.current) {
-        setSavedSnapshot(stableConfigKey(draft));
+        setPatch({});
         setStatusMessage("Settings saved.");
       }
+      return true;
     } catch (failure) {
       if (mounted.current) setError(`Could not save settings: ${String(failure)}`);
+      return false;
     } finally {
       pendingSave.current = false;
       if (mounted.current) setSaving(false);
@@ -663,12 +703,41 @@ export function SettingsManager({
   useFocusScope("manager");
   useScopedInput((input, key) => {
     if (confirmDiscard) return false;
-    if (searching) {
-      if (key.escape) {
-        setSearching(false);
+    if (pendingNavigate) {
+      const order: readonly ("cancel" | "save" | "discard")[] = ["cancel", "save", "discard"];
+      if (key.escape || (key.ctrl && input === "c")) {
+        setPendingNavigate(undefined);
+        return true;
+      }
+      if (key.leftArrow || key.rightArrow || key.tab) {
+        const delta = key.leftArrow || (key.tab && key.shift) ? -1 : 1;
+        const idx = order.indexOf(pendingNavigate.choice);
+        setPendingNavigate({ ...pendingNavigate, choice: order[(idx + delta + order.length) % order.length]! });
         return true;
       }
       if (key.return) {
+        const { target, choice } = pendingNavigate;
+        if (choice === "cancel") {
+          setPendingNavigate(undefined);
+          return true;
+        }
+        if (choice === "discard") {
+          setPendingNavigate(undefined);
+          setPatch({});
+          onOpenManager?.(target, snapshot(), {});
+          return true;
+        }
+        void saveDraft().then(ok => {
+          if (!mounted.current) return;
+          setPendingNavigate(undefined);
+          if (ok) onOpenManager?.(target, snapshot(), {});
+        });
+        return true;
+      }
+      return true;
+    }
+    if (searching) {
+      if (key.escape || key.return) {
         setSearching(false);
         return true;
       }
@@ -769,7 +838,7 @@ export function SettingsManager({
       return true;
     }
     if (input.toLowerCase() === "r" && activeCategory?.hasDefaults) {
-      setDraft(prev => resetCategoryDefaults(prev, activeCategory.id));
+      setPatch(prev => ({ ...prev, ...defaultsPatchForCategory(activeCategory.id) }));
       setStatusMessage(`Staged defaults for ${activeCategory.label}. Press Ctrl+S to save.`);
       return true;
     }
@@ -821,14 +890,24 @@ export function SettingsManager({
                 >
                   {selected ? "› " : "  "}{row.label}
                 </Text>
-                <Box flexDirection="row" gap={1} flexShrink={0} marginLeft={1}>
+                <Box flexDirection="row" flexShrink={0} marginLeft={1}>
                   {row.value ? (
                     <Text color={selected ? theme.secondary : theme.accent} wrap="truncate-end">
                       {row.value}
                     </Text>
                   ) : null}
-                  {row.restart ? <StatusBadge label="Next launch" tone="warning" /> : null}
-                  {row.scope && !layout.compact ? <StatusBadge label={row.scope} tone="muted" /> : null}
+                  {row.restart ? (
+                    <>
+                      {row.value ? <Text>{" "}</Text> : null}
+                      <StatusBadge label="Next launch" tone="warning" />
+                    </>
+                  ) : null}
+                  {row.scope && !layout.compact ? (
+                    <>
+                      {row.value || row.restart ? <Text>{" "}</Text> : null}
+                      <StatusBadge label={row.scope} tone="muted" />
+                    </>
+                  ) : null}
                 </Box>
               </Box>
               {row.description && (!layout.compact || selected) ? (
@@ -840,7 +919,7 @@ export function SettingsManager({
       </Box>
       {showAppearancePreview ? (
         <Box flexDirection="column" marginTop={1} flexGrow={1} minHeight={0} overflowY="hidden">
-          <ThemePreview scheme={previewScheme} width={detailWidth} compact={layout.bodyHeight < 18} />
+          <ThemePreview scheme={previewScheme} width={detailWidth} compact={layout.bodyHeight < 27} />
         </Box>
       ) : null}
     </Box>
@@ -863,6 +942,55 @@ export function SettingsManager({
             onConfirm={onClose}
             onCancel={() => setConfirmDiscard(false)}
           />
+        </Box>
+      </ColorSchemeContext>
+    );
+  }
+
+  if (pendingNavigate) {
+    const buttons: Array<{ id: "cancel" | "save" | "discard"; label: string }> = [
+      { id: "cancel", label: "Cancel" },
+      { id: "save", label: "Save & Open" },
+      { id: "discard", label: "Discard & Open" },
+    ];
+    return (
+      <ColorSchemeContext value={previewScheme}>
+        <Box width={width} height={height} alignItems="center" justifyContent="center">
+          <Dialog
+            title="Unsaved settings"
+            tone="warning"
+            width={Math.min(width - 2, 66)}
+            showClose
+            divider={width - 2 >= 24}
+            footer="←/→ Navigate · Enter Select · Esc Cancel"
+          >
+            <Box flexDirection="column" paddingY={1} gap={1}>
+              <Text wrap="wrap">You have unsaved changes before opening {pendingNavigate.target}.</Text>
+              <Box flexDirection="row" flexWrap="wrap" gap={1}>
+                {buttons.map(button => {
+                  const selected = pendingNavigate.choice === button.id;
+                  const bg = button.id === "discard" ? theme.error : theme.primary;
+                  const fg = theme.panel ?? theme.background;
+                  return (
+                    <Box
+                      key={button.id}
+                      borderStyle="round"
+                      borderColor={selected ? (button.id === "cancel" ? theme.borderFocus : bg) : theme.border}
+                      paddingX={1}
+                    >
+                      <Text
+                        backgroundColor={selected && button.id !== "cancel" ? bg : undefined}
+                        color={selected ? (button.id === "cancel" ? theme.foreground : fg) : theme.muted}
+                        bold={selected}
+                      >
+                        {button.label}
+                      </Text>
+                    </Box>
+                  );
+                })}
+              </Box>
+            </Box>
+          </Dialog>
         </Box>
       </ColorSchemeContext>
     );

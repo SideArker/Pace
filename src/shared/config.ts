@@ -173,8 +173,8 @@ export function parseConfig(value: unknown): Config {
   if (value.notifications !== undefined) {
     if (!isRecord(value.notifications)) throw new Error("notifications must be an object");
     const mode = value.notifications.mode;
-    if (mode !== "off" && mode !== "always" && mode !== "background")
-      throw new Error("notifications.mode must be off, always, or background");
+    if (mode !== "off" && mode !== "always")
+      throw new Error("notifications.mode must be off or always");
     if (value.notifications.notifyOnFailure !== undefined && typeof value.notifications.notifyOnFailure !== "boolean")
       throw new Error("notifications.notifyOnFailure must be a boolean");
     if (value.notifications.notifyOnAttention !== undefined && typeof value.notifications.notifyOnAttention !== "boolean")

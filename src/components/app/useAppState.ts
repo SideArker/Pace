@@ -18,7 +18,7 @@ import {
   type NotifyOptions,
   type TransientNotice,
 } from "../../ui/features/TransientNoticeBar.js";
-import type { SettingsCategoryId } from "../SettingsManager.js";
+import type { SettingsCategoryId, SettingsDraftPatch, SettingsViewSnapshot } from "../SettingsManager.js";
 import { CompletionNotifier } from "../../core/completion-events.js";
 import type { DockPanelKind } from "../BottomPanel.js";
 
@@ -64,6 +64,9 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [planReaderTarget, setPlanReaderTarget] = useState<{ path?: string; fallback?: string }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>("appearance");
+  const settingsSnapshotRef = useRef<SettingsViewSnapshot | undefined>(undefined);
+  const settingsReturnPendingRef = useRef(false);
+  const settingsPatchRef = useRef<SettingsDraftPatch | undefined>(undefined);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
@@ -142,89 +145,109 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [compactDockOpen, setCompactDockOpen] = useState<DockPanelKind | undefined>(undefined);
   const [editingQueueItem, setEditingQueueItem] = useState<{ sessionId: string; operationId: string; originalDraft: string } | undefined>(undefined);
   const [transcriptFocused, setTranscriptFocused] = useState(false);
-  const [liveNotice, setLiveNotice] = useState<TransientNotice | undefined>(undefined);
-  const [noticeQueueCount, setNoticeQueueCount] = useState(0);
-  const noticeQueueRef = useRef<TransientNotice[]>([]);
+  const [noticeView, setNoticeView] = useState<{ notice?: TransientNotice; queueCount: number }>({ queueCount: 0 });
+  const liveNotice = noticeView.notice;
+  const noticeQueueCount = noticeView.queueCount;
+  const noticesRef = useRef<TransientNotice[]>([]);
   const notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const notifyTimerNoticeId = useRef<number | undefined>(undefined);
   const nextNoticeId = useRef(1);
-  const scheduleHeadTimer = useCallback((head: TransientNotice | undefined, durationMs?: number) => {
-    if (notifyTimer.current) {
-      clearTimeout(notifyTimer.current);
-      notifyTimer.current = undefined;
+  const pickVisible = (list: readonly TransientNotice[], sid: string | undefined) => {
+    const eligible = list.filter(item => !item.sessionId || item.sessionId === sid);
+    if (!eligible.length) return { notice: undefined, queueCount: 0 };
+    const head = eligible.find(item => item.persistent) ?? eligible[0]!;
+    return { notice: head, queueCount: Math.max(0, eligible.length - 1) };
+  };
+  const syncVisibleNotice = useCallback((sidOverride?: string, durationOverride?: number, resetTimer = false) => {
+    const sid = sidOverride ?? sessionRef.current?.id ?? activeSessionId.current;
+    const picked = pickVisible(noticesRef.current, sid);
+    setNoticeView(prev => {
+      if (prev.notice?.id === picked.notice?.id && prev.notice?.count === picked.notice?.count && prev.notice?.text === picked.notice?.text && prev.queueCount === picked.queueCount) {
+        return prev;
+      }
+      return picked;
+    });
+    const head = picked.notice;
+    if (!head || head.persistent) {
+      if (notifyTimer.current) {
+        clearTimeout(notifyTimer.current);
+        notifyTimer.current = undefined;
+        notifyTimerNoticeId.current = undefined;
+      }
+      return;
     }
-    if (!head || head.persistent) return;
-    const ms = durationMs ?? defaultNoticeDurationMs(head.severity);
-    notifyTimer.current = setTimeout(() => {
-      const next = noticeQueueRef.current.shift();
-      setNoticeQueueCount(noticeQueueRef.current.length);
-      setLiveNotice(next);
-      scheduleHeadTimer(next);
-    }, ms);
+    if (resetTimer || notifyTimerNoticeId.current !== head.id || !notifyTimer.current) {
+      if (notifyTimer.current) clearTimeout(notifyTimer.current);
+      notifyTimerNoticeId.current = head.id;
+      const ms = durationOverride ?? defaultNoticeDurationMs(head.severity);
+      notifyTimer.current = setTimeout(() => {
+        notifyTimer.current = undefined;
+        notifyTimerNoticeId.current = undefined;
+        noticesRef.current = noticesRef.current.filter(item => item.id !== head.id);
+        syncVisibleNotice();
+      }, ms);
+    }
   }, []);
-  const dismissNotice = useCallback(() => {
-    if (notifyTimer.current) {
-      clearTimeout(notifyTimer.current);
-      notifyTimer.current = undefined;
+  const setLiveNotice = useCallback((action: SetStateAction<TransientNotice | undefined>) => {
+    const sid = sessionRef.current?.id ?? activeSessionId.current;
+    const current = pickVisible(noticesRef.current, sid).notice;
+    const next = typeof action === "function" ? action(current) : action;
+    if (!next) {
+      if (current) noticesRef.current = noticesRef.current.filter(item => item.id !== current.id);
+    } else {
+      noticesRef.current = [next, ...noticesRef.current.filter(item => item.id !== next.id)];
     }
-    const next = noticeQueueRef.current.shift();
-    setNoticeQueueCount(noticeQueueRef.current.length);
-    setLiveNotice(next);
-    scheduleHeadTimer(next);
-  }, [scheduleHeadTimer]);
+    syncVisibleNotice(sid, undefined, true);
+  }, [syncVisibleNotice]);
+  const dismissNotice = useCallback((sidOverride?: string) => {
+    const sid = sidOverride ?? sessionRef.current?.id ?? activeSessionId.current;
+    const current = pickVisible(noticesRef.current, sid).notice;
+    if (!current) return;
+    noticesRef.current = noticesRef.current.filter(item => item.id !== current.id);
+    syncVisibleNotice(sid, undefined, true);
+  }, [syncVisibleNotice]);
   const notify = useCallback((severity: TransientNotice["severity"], text: string, sessionId?: string, options?: NotifyOptions) => {
     const key = options?.dedupeKey ?? `${sessionId ?? ""}:${severity}:${text}`;
     const persistent = options?.persistent ?? (severity === "error" && options?.durationMs === undefined);
-    setLiveNotice(current => {
-      if (current && (current.dedupeKey ?? `${current.sessionId ?? ""}:${current.severity}:${current.text}`) === key) {
-        const coalesced: TransientNotice = { ...current, text, persistent, count: (current.count ?? 1) + 1 };
-        scheduleHeadTimer(coalesced, options?.durationMs);
-        return coalesced;
-      }
-      const queuedMatch = noticeQueueRef.current.find(
-        item => (item.dedupeKey ?? `${item.sessionId ?? ""}:${item.severity}:${item.text}`) === key,
-      );
-      if (queuedMatch) {
-        queuedMatch.text = text;
-        queuedMatch.persistent = persistent;
-        queuedMatch.count = (queuedMatch.count ?? 1) + 1;
-        return current;
-      }
-      const nextNotice: TransientNotice = {
-        id: nextNoticeId.current++,
-        severity,
-        text,
-        sessionId,
-        dedupeKey: key,
-        count: 1,
-        persistent,
-      };
-      if (!current) {
-        scheduleHeadTimer(nextNotice, options?.durationMs);
-        return nextNotice;
-      }
-      // Persistent errors preempt lower-priority transient info/success toasts.
-      if (persistent && !current.persistent) {
-        noticeQueueRef.current.unshift(current);
-        if (noticeQueueRef.current.length > MAX_TRANSIENT_NOTICE_QUEUE) noticeQueueRef.current.pop();
-        setNoticeQueueCount(noticeQueueRef.current.length);
-        scheduleHeadTimer(nextNotice, options?.durationMs);
-        return nextNotice;
-      }
-      // Newer transient feedback replaces an older non-persistent toast immediately so actions stay responsive.
-      if (!persistent && !current.persistent) {
-        scheduleHeadTimer(nextNotice, options?.durationMs);
-        return nextNotice;
-      }
-      if (noticeQueueRef.current.length >= MAX_TRANSIENT_NOTICE_QUEUE) {
-        const dropIdx = noticeQueueRef.current.findIndex(item => !item.persistent);
-        if (dropIdx >= 0) noticeQueueRef.current.splice(dropIdx, 1);
-        else noticeQueueRef.current.shift();
-      }
-      noticeQueueRef.current.push(nextNotice);
-      setNoticeQueueCount(noticeQueueRef.current.length);
-      return current;
-    });
-  }, [scheduleHeadTimer]);
+    const list = noticesRef.current;
+    const existing = list.find(item => (item.dedupeKey ?? `${item.sessionId ?? ""}:${item.severity}:${item.text}`) === key);
+    if (existing) {
+      const updated: TransientNotice = { ...existing, text, persistent, count: (existing.count ?? 1) + 1 };
+      noticesRef.current = list.map(item => (item.id === existing.id ? updated : item));
+      syncVisibleNotice(undefined, options?.durationMs, true);
+      return;
+    }
+    // Newer transient feedback replaces an older non-persistent toast for the same scope immediately.
+    const nextList = persistent
+      ? [...list]
+      : list.filter(item => !(item.sessionId === sessionId && !item.persistent));
+    const nextNotice: TransientNotice = {
+      id: nextNoticeId.current++,
+      severity,
+      text,
+      sessionId,
+      dedupeKey: key,
+      count: 1,
+      persistent,
+    };
+    nextList.push(nextNotice);
+    // Bound per-scope queue size (max 5) and overall storage (max 15).
+    const sameScope = nextList.filter(item => item.sessionId === sessionId);
+    if (sameScope.length > MAX_TRANSIENT_NOTICE_QUEUE) {
+      const victim = sameScope.find(item => !item.persistent) ?? sameScope[0]!;
+      const dropIdx = nextList.indexOf(victim);
+      if (dropIdx >= 0) nextList.splice(dropIdx, 1);
+    }
+    while (nextList.length > 15) {
+      const dropIdx = nextList.findIndex(item => !item.persistent);
+      nextList.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+    }
+    noticesRef.current = nextList;
+    syncVisibleNotice(undefined, options?.durationMs, nextNotice.id === pickVisible(nextList, sessionRef.current?.id ?? activeSessionId.current).notice?.id);
+  }, [syncVisibleNotice]);
+  useEffect(() => {
+    syncVisibleNotice(session?.id);
+  }, [session?.id, syncVisibleNotice]);
   useEffect(() => () => { if (notifyTimer.current) clearTimeout(notifyTimer.current); }, []);
   const sessionViewports = useRef(new Map<string, TranscriptViewportState>());
   const [, setViewportRevision] = useState(0);
@@ -239,7 +262,8 @@ export function useAppState(uiMode: UiMode = "inline") {
     setPickerIndex, pickerSelectedId, setPickerSelectedId, pickerSearch, setPickerSearch, lines, setLines,
     status, setStatus, runningIds, setRunningIds, draft, setDraft, history, setHistory,
     outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget,
-    settingsOpen, setSettingsOpen, settingsCategory, setSettingsCategory, modelsOpen, setModelsOpen,
+    settingsOpen, setSettingsOpen, settingsCategory, setSettingsCategory,
+    settingsSnapshotRef, settingsReturnPendingRef, settingsPatchRef, modelsOpen, setModelsOpen,
     themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, agentsOpen, setAgentsOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
     memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen,
