@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
 import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { StatusBadge } from "../ui/primitives/index.js";
+import { copyTextToClipboard, type ClipboardResult } from "../core/system/clipboard.js";
 import { useTheme, type ThemePalette } from "../shared/colors.js";
 import type { SessionKind } from "../shared/types.js";
 import { Composer } from "./Composer.js";
@@ -31,7 +33,7 @@ function actionColor(theme: ThemePalette, action?: FileChangeAction): string | u
 
 export function PlanReaderPanel({
   filePath, fallbackContent, sessionKind, active = false, width, height,
-  onClose, onComment, onExecute, onVerify, onOpenExternal,
+  onClose, onComment, onExecute, onVerify, onOpenExternal, onCopy,
 }: {
   filePath?: string;
   fallbackContent?: string;
@@ -44,9 +46,11 @@ export function PlanReaderPanel({
   onExecute: () => void;
   onVerify: () => void;
   onOpenExternal?: (path: string) => Promise<void>;
+  onCopy?: (text: string) => Promise<ClipboardResult>;
 }) {
   const theme = useTheme(sessionKind);
   const [content, setContent] = useState<string | undefined>(fallbackContent);
+  const [missingFile, setMissingFile] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,12 +79,19 @@ export function PlanReaderPanel({
         const text = await readFile(filePath, "utf8");
         if (current) {
           setContent(previous => (previous === text ? previous : text));
+          setMissingFile(false);
           setError(undefined);
         }
       } catch (err) {
         if (current) {
-          if (fallbackContent) setContent(fallbackContent);
-          else setError(`Could not read plan: ${String(err)}`);
+          if (fallbackContent) {
+            setContent(fallbackContent);
+            setMissingFile(true);
+            setError(undefined);
+          } else {
+            setMissingFile(true);
+            setError(`Could not read plan: ${String(err)}`);
+          }
         }
       } finally {
         if (current && active) timer = setTimeout(() => { void load(); }, 2000);
@@ -95,6 +106,10 @@ export function PlanReaderPanel({
     () => parsed.rows.flatMap((row, index) => (row.kind !== "blank" && row.kind !== "rule" ? [index] : [])),
     [parsed.rows],
   );
+  const taskCounts = useMemo(() => {
+    const tasks = parsed.rows.filter(row => row.kind === "task");
+    return { done: tasks.filter(row => row.checked).length, total: tasks.length };
+  }, [parsed.rows]);
 
   useEffect(() => {
     if (content !== undefined && !parsed.sections.length) setBodyFocused(true);
@@ -173,6 +188,20 @@ export function PlanReaderPanel({
     }
   };
 
+  const copySelection = async () => {
+    const text = bodyFocused && parsed.rows[rowIndex]?.quote?.trim()
+      ? parsed.rows[rowIndex]!.quote!.trim()
+      : (content ?? "").trim();
+    if (!text) { setNotice("Nothing to copy."); return; }
+    try {
+      const result = await (onCopy ? onCopy(text) : copyTextToClipboard(text));
+      if (result.ok) setNotice(bodyFocused ? "Copied selected line." : "Copied plan Markdown.");
+      else setError(result.reason ?? "Clipboard unavailable.");
+    } catch (err) {
+      setError(`Could not copy plan: ${String(err)}`);
+    }
+  };
+
   useFocusScope("manager");
   useScopedInput((input, key) => {
     if (sending.current) return false;
@@ -213,6 +242,7 @@ export function PlanReaderPanel({
     }
     if (key.ctrl || key.meta) return false;
     if (matchesKeybinding("manager.comment", input, key)) { startComment(); return true; }
+    if (input === "y") { void copySelection(); return true; }
     if (matchesKeybinding("manager.planExecute", input, key)) { onClose(); onExecute(); return true; }
     if (matchesKeybinding("manager.planVerify", input, key)) { onClose(); onVerify(); return true; }
     if (input.toLowerCase() === "o" && filePath && onOpenExternal) {
@@ -317,12 +347,25 @@ export function PlanReaderPanel({
   const tocStart = Math.max(0, Math.min(sectionIndex - Math.floor(bodyRows / 2), Math.max(0, parsed.sections.length - bodyRows)));
   const fileLabel = filePath ? basename(filePath) : "Unsaved plan";
   const lineCount = content ? content.split("\n").length : 0;
+  const scrollStatus = parsed.rows.length > bodyRows
+    ? ` · ${offset + 1}–${Math.min(parsed.rows.length, offset + bodyRows)}/${parsed.rows.length}`
+    : "";
 
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={Math.max(8, height)} overflowY="hidden">
-      <Text bold color={theme.primary} wrap="truncate-end">◈ Plan reader · {parsed.title}</Text>
+      <Box flexDirection="row" justifyContent="space-between" width={Math.max(1, width - 2)}>
+        <Text bold color={theme.primary} wrap="truncate-end">◈ Plan reader · {parsed.title}</Text>
+        <Box flexShrink={0} flexDirection="row">
+          {missingFile && content ? <><StatusBadge label="snapshot" tone="warning" /><Text>{"  "}</Text></> : null}
+          {active ? <><StatusBadge label="live" tone="success" /><Text>{"  "}</Text></> : null}
+          <Text color={theme.muted}>Esc Back</Text>
+        </Box>
+      </Box>
       <Text color={theme.muted} wrap="truncate-end">
-        {fileLabel} · {lineCount} lines · {parsed.sections.length} sections{active ? " · live" : ""}
+        {fileLabel} · {lineCount} lines · {parsed.sections.length} sections
+        {taskCounts.total > 0 ? ` · ${taskCounts.done}/${taskCounts.total} tasks` : ""}
+        {missingFile && content ? " · file missing on disk" : ""}
+        {scrollStatus}
       </Text>
       <Box flexDirection="row" height={bodyRows + 1} flexShrink={0}>
         {sidebarWidth > 0 ? (
@@ -391,8 +434,8 @@ export function PlanReaderPanel({
         {commenting
           ? "Enter send · Esc back · Shift+Enter newline"
           : bodyFocused
-            ? `↑/↓ line · c/Enter comment · ${sidebarWidth && parsed.sections.length ? "←/Tab sections · " : ""}e execute · v verify${filePath && onOpenExternal ? " · o open" : ""} · →/Esc chat`
-            : `↑/↓ section · Enter/Space read · c comment · e execute · v verify${filePath && onOpenExternal ? " · o open" : ""} · →/Esc chat`}
+            ? `↑/↓ line · c/Enter comment · y copy · ${sidebarWidth && parsed.sections.length ? "←/Tab sections · " : ""}e execute · v verify${filePath && onOpenExternal ? " · o open" : ""} · →/Esc chat`
+            : `↑/↓ section · Enter/Space read · c comment · y copy · e execute · v verify${filePath && onOpenExternal ? " · o open" : ""} · →/Esc chat`}
       </Text>
     </Box>
   );

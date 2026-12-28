@@ -1,26 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
 import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
+import { StatusBadge } from "../ui/primitives/index.js";
 import { FileEdits, fileTurnActive, type ConversationEdits, type ConversationFileEdit } from "../core/file-edits.js";
 import { reviewFileHistory, undoFileReview } from "../core/file-history.js";
+import { copyTextToClipboard, type ClipboardResult } from "../core/system/clipboard.js";
 import type { PaceStore } from "../core/sessions.js";
 import type { Session } from "../shared/types.js";
 import { useTheme } from "../shared/colors.js";
 import { Composer } from "./Composer.js";
-import { parseDiffRows, type DiffRow } from "./diff-rows.js";
+import { cleanCodeFromDiffRows, diffStats, hunkRowIndexes, parseDiffRows, toSideBySideRows, type DiffRow } from "./diff-rows.js";
 export { parseDiffRows } from "./diff-rows.js";
 
 type Decision = "accepted" | "rejected";
+type CommentEntry = { label: string; snippet?: string; text: string };
 
 function status(edit: ConversationFileEdit) {
   return edit.previousPath ? "Moved" : !edit.before ? "Created" : !edit.after ? "Deleted" : "Modified";
 }
 
-export function FileDiffPanel({ store, session, width, height, onClose, onChange, isActive, onComment, onBusyChange }: {
+function fitText(text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return "";
+  if (text.length <= maxWidth) return text;
+  if (maxWidth <= 1) return text.slice(0, maxWidth);
+  return `${text.slice(0, maxWidth - 1)}…`;
+}
+
+export function FileDiffPanel({ store, session, width, height, onClose, onChange, isActive, onComment, onBusyChange, onCopy }: {
   store: PaceStore; session: Session; width: number; height: number;
   onClose: () => void; onChange: (session: Session) => void;
   isActive: () => boolean; onComment: (text: string) => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
+  onCopy?: (text: string) => Promise<ClipboardResult>;
 }) {
   const theme = useTheme(session.kind);
   const statusColors = { Created: theme.success, Deleted: theme.error, Moved: theme.primary, Modified: theme.warning };
@@ -31,11 +42,13 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
   const [offset, setOffset] = useState(0);
   const [lineIndex, setLineIndex] = useState(0);
   const [diffFocused, setDiffFocused] = useState(false);
+  const [viewMode, setViewMode] = useState<"unified" | "side-by-side">("unified");
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<Decision>();
-  const [commentTarget, setCommentTarget] = useState<{ label: string; snippet?: string }>();
+  const [commentTarget, setCommentTarget] = useState<{ label: string; snippet?: string; queueMode?: boolean }>();
+  const [queuedComments, setQueuedComments] = useState<CommentEntry[]>([]);
   const commenting = !!commentTarget;
   const [comment, setComment] = useState("");
   const [notice, setNotice] = useState("");
@@ -46,14 +59,32 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
   selectedPath.current = file?.path;
   const patchKey = JSON.stringify(file && [file.path, file.previousPath, file.before, file.after]) ?? "";
   const rows = loadedPatch?.key === patchKey ? loadedPatch.rows : [];
+  const stats = useMemo(() => diffStats(rows), [rows]);
+  const hunks = useMemo(() => hunkRowIndexes(rows), [rows]);
+  const sideBySideRows = useMemo(() => toSideBySideRows(rows), [rows]);
   const numberedRows = useMemo(() => rows.flatMap((row, index) => row.oldLine !== undefined || row.newLine !== undefined ? [index] : []), [rows]);
   const digits = Math.max(3, String(rows.reduce((max, row) => Math.max(max, row.oldLine ?? 0, row.newLine ?? 0), 0)).length);
   const patchRows = Math.max(1, height - 10 - (commenting ? 3 : 0));
+  const split = width >= 50;
+  const sidebarWidth = split ? Math.max(1, Math.floor((width - 2) * 0.18)) : 0;
+  const detailWidth = Math.max(1, width - 2 - sidebarWidth);
+  const canSideBySide = detailWidth >= 72;
+  const showSideBySide = viewMode === "side-by-side" && canSideBySide;
   const active = isActive() || fileTurnActive(session.projectPath);
   const locked = () => isActive() || fileTurnActive(session.projectPath) || !!record?.overlapped;
   const captureWarning = record && !record.changes.length && snapshotIds === "[]" && !active
     ? session.turns.flatMap(turn => turn.systemMessages ?? []).filter(message => message.startsWith("File undo unavailable:")).at(-1)
     : undefined;
+
+  const activeHunkPosition = useMemo(() => {
+    if (!hunks.length) return 0;
+    let current = 1;
+    for (let i = 0; i < hunks.length; i++) {
+      if (hunks[i]! <= lineIndex) current = i + 1;
+      else break;
+    }
+    return current;
+  }, [hunks, lineIndex]);
 
   useEffect(() => {
     setError(undefined); setConfirmation(undefined);
@@ -107,6 +138,20 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     setLineIndex(index);
     setOffset(value => index < value ? index : index >= value + patchRows ? Math.max(0, index - patchRows + 1) : value);
   };
+  const jumpHunk = (delta: -1 | 1) => {
+    if (!hunks.length) {
+      setNotice("No hunks in this file.");
+      return;
+    }
+    const targetHunkPos = (activeHunkPosition - 1 + delta + hunks.length) % hunks.length;
+    const hunkIdx = hunks[targetHunkPos]!;
+    const firstChanged = rows.findIndex((row, idx) => idx > hunkIdx && (row.kind === "addition" || row.kind === "deletion"));
+    const targetLine = firstChanged >= 0 ? firstChanged : hunkIdx;
+    setDiffFocused(true);
+    setLineIndex(targetLine);
+    setOffset(Math.max(0, Math.min(Math.max(0, rows.length - patchRows), hunkIdx)));
+    setNotice(`Hunk ${targetHunkPos + 1}/${hunks.length}`);
+  };
   const focusDiff = () => {
     if (!file || loadedPatch?.key !== patchKey) return;
     setDiffFocused(true);
@@ -114,7 +159,21 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
       : numberedRows.find(index => index >= offset) ?? numberedRows.at(-1) ?? 0;
     selectLine(selected);
   };
-  const startComment = () => {
+  const copyCleanCode = async () => {
+    if (!rows.length) { setNotice("No diff loaded to copy."); return; }
+    const text = diffFocused
+      ? cleanCodeFromDiffRows(rows, lineIndex) || cleanCodeFromDiffRows(rows)
+      : cleanCodeFromDiffRows(rows);
+    if (!text) { setNotice("No code lines to copy."); return; }
+    try {
+      const result = await (onCopy ? onCopy(text) : copyTextToClipboard(text));
+      if (result.ok) setNotice(diffFocused ? "Copied clean line without gutters." : "Copied clean file code without gutters.");
+      else setError(result.reason ?? "Clipboard unavailable.");
+    } catch (err) {
+      setError(`Could not copy code: ${String(err)}`);
+    }
+  };
+  const startComment = (queueMode = false) => {
     setError(undefined);
     if (file && loadedPatch?.key !== patchKey) { setNotice("Wait for the diff to load."); return; }
     if (file && numberedRows.length && !diffFocused) {
@@ -123,15 +182,38 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     const row = diffFocused ? rows[lineIndex] : undefined;
     const numbered = row && (row.oldLine !== undefined || row.newLine !== undefined);
     const label = file ? `Review comment for conversation, file ${file.path}${file.previousPath ? `, moved from ${file.previousPath}` : ""}${numbered && row.oldLine !== undefined ? `, old line ${row.oldLine}` : ""}${numbered && row.newLine !== undefined ? `, new line ${row.newLine}` : ""}` : "Review comment";
-    setCommentTarget({ label, snippet: numbered ? row.text : undefined });
+    setCommentTarget({ label, snippet: numbered ? row.text : undefined, queueMode });
     setError(undefined);
   };
+  const formatCommentEntry = (entry: CommentEntry) =>
+    `${entry.label}:\n${entry.snippet === undefined ? "" : `Code: ${entry.snippet}\n\n`}${entry.text}`;
   const sendComment = async (text: string) => {
     if (changing.current || !text.trim() || !commentTarget) return;
+    const trimmed = text.trim();
+    if (commentTarget.queueMode) {
+      setQueuedComments(prev => [...prev, { label: commentTarget.label, snippet: commentTarget.snippet, text: trimmed }]);
+      setComment("");
+      setCommentTarget(undefined);
+      setNotice(`Queued comment (${queuedComments.length + 1} total). Press Shift+S to send all.`);
+      return;
+    }
     changing.current = true; setBusy(true); setError(undefined);
     try {
-      await onComment(`${commentTarget.label}:\n${commentTarget.snippet === undefined ? "" : `Code: ${commentTarget.snippet}\n\n`}${text.trim()}`);
+      await onComment(formatCommentEntry({ label: commentTarget.label, snippet: commentTarget.snippet, text: trimmed }));
       setComment(""); setCommentTarget(undefined); setNotice("Comment sent to the agent.");
+    } catch (error) { setError(String(error)); }
+    finally { changing.current = false; setBusy(false); }
+  };
+  const sendQueuedComments = async () => {
+    if (changing.current || !queuedComments.length) return;
+    changing.current = true; setBusy(true); setError(undefined);
+    try {
+      const payload = queuedComments.length === 1
+        ? formatCommentEntry(queuedComments[0]!)
+        : queuedComments.map((entry, idx) => `${idx + 1}. ${formatCommentEntry(entry)}`).join("\n\n");
+      await onComment(payload);
+      setQueuedComments([]);
+      setNotice(`Sent ${queuedComments.length} review comment${queuedComments.length === 1 ? "" : "s"}.`);
     } catch (error) { setError(String(error)); }
     finally { changing.current = false; setBusy(false); }
   };
@@ -151,16 +233,17 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     if (matchesKeybinding("manager.close", input, key)) { onClose(); return true; }
     if (diffFocused && (key.leftArrow || key.tab)) { setDiffFocused(false); return true; }
     if (!diffFocused && (key.return || input === " ")) { focusDiff(); return true; }
-    if (diffFocused && key.return) { startComment(); return true; }
+    if (diffFocused && key.return) { startComment(false); return true; }
     if (key.upArrow || key.downArrow || key.tab || key.pageDown || key.pageUp || (diffFocused && input === " ")) {
       const page = key.pageDown || key.pageUp || input === " ";
       const direction = key.upArrow || key.pageUp || (key.tab && key.shift) ? -1 : 1;
-      if (diffFocused && numberedRows.length) {
+      if (diffFocused && !showSideBySide && numberedRows.length) {
         const position = Math.max(0, numberedRows.indexOf(lineIndex));
         const next = Math.max(0, Math.min(numberedRows.length - 1, position + direction * (page ? patchRows : 1)));
         selectLine(numberedRows[next]!);
       } else if (page || diffFocused) {
-        setOffset(value => Math.max(0, Math.min(Math.max(0, rows.length - patchRows), value + direction * (page ? patchRows : 1))));
+        const total = showSideBySide ? sideBySideRows.length : rows.length;
+        setOffset(value => Math.max(0, Math.min(Math.max(0, total - patchRows), value + direction * (page ? patchRows : 1))));
       } else {
         const count = record?.changes.length ?? 0;
         if (count) setFileIndex(value => (value + direction + count) % count);
@@ -168,7 +251,20 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
       return true;
     }
     if (key.ctrl || key.meta) return false;
-    if (matchesKeybinding("manager.comment", input, key)) { startComment(); return true; }
+    if (input === "C") { startComment(true); return true; }
+    if (input === "S" && queuedComments.length) { void sendQueuedComments(); return true; }
+    if (input === "n" || input === "]") { jumpHunk(1); return true; }
+    if (input === "p" || input === "[") { jumpHunk(-1); return true; }
+    if (input === "s") {
+      if (!canSideBySide) setNotice("Side-by-side diff requires a wider terminal.");
+      else {
+        setViewMode(prev => (prev === "unified" ? "side-by-side" : "unified"));
+        setOffset(0);
+      }
+      return true;
+    }
+    if (input === "y") { void copyCleanCode(); return true; }
+    if (matchesKeybinding("manager.comment", input, key)) { startComment(false); return true; }
     if (matchesKeybinding("manager.diffUndo", input, key)) { void change("undo"); return true; }
     if (matchesKeybinding("manager.diffAcceptAll", input, key)) {
       if (file && !locked()) setConfirmation("accepted");
@@ -186,22 +282,45 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
   }, { scope: commenting ? "composer" : "manager", priority: 60 });
 
   const start = Math.max(0, Math.min(fileIndex - Math.floor(patchRows / 2), (record?.changes.length ?? 0) - patchRows));
-  const sidebarWidth = Math.max(1, Math.floor((width - 2) * 0.18));
   const row = rows[lineIndex];
-  return <Box flexDirection="column" paddingX={1} width={width} height={Math.max(8, height)} overflowY="hidden">
-    <Text bold color={theme.primary}>File review · Conversation changes</Text>
-    <Text color={record?.overlapped ? theme.warning : theme.muted} wrap="truncate-end">{!record ? "Loading conversation changes…" : record.overlapped ? "Workspace changes · overlapping conversations; attribution unavailable." : record.changes.length ? "All file changes in this conversation so far." : snapshotIds === "[]" && !active ? "No saved file edits. Run a new agent turn to record changes." : "No file changes in this conversation."}</Text>
-    <Text color={theme.muted} wrap="truncate-end">{file ? <>{fileIndex + 1}/{record!.changes.length} files · {file.previousPath ? `${file.previousPath} → ${file.path}` : file.path} · <Text color={statusColors[status(file)]}>{status(file)}</Text>{diffFocused && row ? ` · ${row.oldLine === undefined ? "" : `old ${row.oldLine}`}${row.oldLine !== undefined && row.newLine !== undefined ? " / " : ""}${row.newLine === undefined ? "" : `new ${row.newLine}`}` : ""}</> : !record && !error ? "Loading…" : " "}</Text>
-    <Box flexDirection="row" height={patchRows + 1} flexShrink={0}>
-      <Box flexDirection="column" width={sidebarWidth} flexShrink={0} paddingRight={1} overflowY="hidden"
-        borderStyle="single" borderTop={false} borderBottom={false} borderLeft={false} borderColor={diffFocused ? theme.border : theme.primary}>
-        <Text bold color={diffFocused ? theme.muted : theme.primary}>Files</Text>
-        {record?.changes.slice(start, start + patchRows).map((edit, index) => <Text key={edit.path} bold={start + index === fileIndex}
-          color={statusColors[status(edit)]} backgroundColor={!diffFocused && start + index === fileIndex ? theme.badgeBg : undefined} wrap="truncate-middle">
-          {start + index === fileIndex ? "❯" : " "} {edit.path}
-        </Text>)}
-      </Box>
-      <Box flexDirection="column" width={Math.max(1, width - 2 - sidebarWidth)} flexShrink={0} paddingLeft={1} overflowY="hidden">
+  const halfCol = Math.max(8, Math.floor((detailWidth - 4) / 2));
+  const sbsDigits = Math.max(2, digits);
+
+  const renderDiffPane = () => {
+    const paneWidth = split ? detailWidth : Math.max(1, width - 2);
+    if (showSideBySide) {
+      return (
+        <Box flexDirection="column" width={paneWidth} flexShrink={0} paddingLeft={split ? 1 : 0} overflowY="hidden">
+          <Text bold color={diffFocused ? theme.primary : theme.muted} wrap="truncate-end">
+            Side-by-side Diff · {file ? `Hunk ${activeHunkPosition || 0}/${hunks.length}` : ""}
+          </Text>
+          {sideBySideRows.slice(offset, offset + patchRows).map((entry, idx) => {
+            if (entry.kind === "hunk" || entry.kind === "meta") {
+              return (
+                <Text key={offset + idx} color={entry.kind === "hunk" ? theme.accent : theme.muted} wrap="truncate-end">
+                  {entry.text || " "}
+                </Text>
+              );
+            }
+            const leftText = entry.left
+              ? fitText(`${String(entry.left.oldLine ?? "").padStart(sbsDigits)} ${entry.left.text}`, halfCol)
+              : "";
+            const rightText = entry.right
+              ? fitText(`${String(entry.right.newLine ?? "").padStart(sbsDigits)} ${entry.right.text}`, halfCol)
+              : "";
+            return (
+              <Text key={offset + idx} wrap="truncate-end">
+                <Text color={entry.left?.kind === "deletion" ? theme.error : undefined}>{leftText.padEnd(halfCol)}</Text>
+                <Text color={theme.border}> │ </Text>
+                <Text color={entry.right?.kind === "addition" ? theme.success : undefined}>{rightText}</Text>
+              </Text>
+            );
+          })}
+        </Box>
+      );
+    }
+    return (
+      <Box flexDirection="column" width={paneWidth} flexShrink={0} paddingLeft={split ? 1 : 0} overflowY="hidden">
         <Text bold color={diffFocused ? theme.primary : theme.muted}>  {"Old".padStart(digits)} {"New".padStart(digits)} │ Diff</Text>
         {rows.slice(offset, offset + patchRows).map((line, index) => {
           const selected = diffFocused && offset + index === lineIndex;
@@ -211,16 +330,45 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
           </Text>;
         })}
       </Box>
+    );
+  };
+
+  return <Box flexDirection="column" paddingX={1} width={width} height={Math.max(8, height)} overflowY="hidden">
+    <Box flexDirection="row" justifyContent="space-between" width={Math.max(1, width - 2)}>
+      <Text bold color={theme.primary} wrap="truncate-end">File review · Conversation changes</Text>
+      <Box flexShrink={0} flexDirection="row">
+        {queuedComments.length > 0 ? <><StatusBadge label={`${queuedComments.length} queued`} tone="accent" /><Text>{"  "}</Text></> : null}
+        <Text color={theme.muted}>Esc Back</Text>
+      </Box>
+    </Box>
+    <Text color={record?.overlapped ? theme.warning : theme.muted} wrap="truncate-end">{!record ? "Loading conversation changes…" : record.overlapped ? "Workspace changes · overlapping conversations; attribution unavailable." : record.changes.length ? "All file changes in this conversation so far." : snapshotIds === "[]" && !active ? "No saved file edits. Run a new agent turn to record changes." : "No file changes in this conversation."}</Text>
+    <Text color={theme.muted} wrap="truncate-end">{file ? <>{fileIndex + 1}/{record!.changes.length} files · {file.previousPath ? `${file.previousPath} → ${file.path}` : file.path} · <Text color={statusColors[status(file)]}>{status(file)}</Text>{rows.length ? <> · <Text color={theme.success}>+{stats.added}</Text> <Text color={theme.error}>-{stats.removed}</Text></> : null}{hunks.length ? ` · Hunk ${activeHunkPosition}/${hunks.length}` : ""}{diffFocused && row ? ` · ${row.oldLine === undefined ? "" : `old ${row.oldLine}`}${row.oldLine !== undefined && row.newLine !== undefined ? " / " : ""}${row.newLine === undefined ? "" : `new ${row.newLine}`}` : ""}</> : !record && !error ? "Loading…" : " "}</Text>
+    <Box flexDirection="row" height={patchRows + 1} flexShrink={0}>
+      {split || !diffFocused ? (
+        <Box flexDirection="column" width={split ? sidebarWidth : Math.max(1, width - 2)} flexShrink={0} paddingRight={split ? 1 : 0} overflowY="hidden"
+          borderStyle={split ? "single" : undefined} borderTop={false} borderBottom={false} borderLeft={false} borderColor={diffFocused ? theme.border : theme.primary}>
+          <Text bold color={diffFocused ? theme.muted : theme.primary}>Files</Text>
+          {record?.changes.slice(start, start + patchRows).map((edit, index) => <Text key={edit.path} bold={start + index === fileIndex}
+            color={statusColors[status(edit)]} backgroundColor={!diffFocused && start + index === fileIndex ? theme.badgeBg : undefined} wrap="truncate-middle">
+            {start + index === fileIndex ? "❯" : " "} {edit.path}
+          </Text>)}
+        </Box>
+      ) : null}
+      {split || diffFocused ? renderDiffPane() : null}
     </Box>
     {commenting ? <Box flexDirection="column" height={3}>
-      <Text color={theme.accent} wrap="truncate-end">Comment to agent · {commentTarget.label.replace("Review comment for conversation, ", "")}{commentTarget.snippet === undefined ? "" : ` · ${commentTarget.snippet}`}</Text>
+      <Text color={theme.accent} wrap="truncate-end">{commentTarget.queueMode ? "Queue comment" : "Comment to agent"} · {commentTarget.label.replace("Review comment for conversation, ", "")}{commentTarget.snippet === undefined ? "" : ` · ${commentTarget.snippet}`}</Text>
       <Composer value={comment} onChange={setComment} onSubmit={text => { void sendComment(text); }} history={[]} disabled={busy}
-        shellMode={false} placeholder="Comment on this line" onComplete={() => {}} width={width - 2} maxRows={2} />
+        shellMode={false} placeholder={commentTarget.queueMode ? "Queue comment on this line" : "Comment on this line"} onComplete={() => {}} width={width - 2} maxRows={2} />
     </Box> : null}
     {confirmation ? <Text color={theme.warning}>{confirmation === "accepted" ? "Accept" : "Reject"} all {record?.changes.length} files in this conversation? Y confirm · N/Esc cancel</Text>
       : error ? <Text color={theme.error} wrap="truncate-end">{error}</Text> : captureWarning ? <Text color={theme.warning} wrap="truncate-end">{captureWarning}</Text> : <Text color={theme.muted} wrap="truncate-end">{busy ? "Saving…" : notice || " "}</Text>}
-    <Text color={theme.muted} wrap="truncate-end">{commenting ? "Enter send · Esc back · Shift+Enter newline" : record?.overlapped ? "Overlapping conversations · Accept/Reject/Undo disabled" : locked() ? "Agent working · Accept/Reject/Undo disabled" : "a accept file · r reject file · u undo · Shift+A/R all"}</Text>
-    <Text color={theme.muted} wrap="truncate-end">{diffFocused ? "↑/↓ line · c/Enter comment · ← files · →/Esc chat" : "↑/↓ file · Enter/Space diff · c comment · →/Esc chat"}</Text>
+    <Text color={theme.muted} wrap="truncate-end">{commenting ? "Enter send · Esc back · Shift+Enter newline" : record?.overlapped ? "Overlapping conversations · Accept/Reject/Undo disabled" : locked() ? "Agent working · Accept/Reject/Undo disabled" : `a accept file · r reject file · u undo · Shift+A/R all${queuedComments.length ? " · Shift+S send queued" : ""}`}</Text>
+    <Text color={theme.muted} wrap="truncate-end">{
+      diffFocused
+        ? (width < 92 ? "↑/↓ line · n/p · c · y · ← files · →/Esc chat" : "↑/↓ line · n/p hunk · c/Enter comment · C queue · y copy · s split · ← files · →/Esc chat")
+        : (width < 84 ? "↑/↓ file · Enter diff · n/p · c · y · →/Esc chat" : "↑/↓ file · Enter/Space diff · n/p hunk · c comment · y copy · s split · →/Esc chat")
+    }</Text>
     <Text wrap="truncate-end"><Text color={statusColors.Created}>Created</Text> · <Text color={statusColors.Deleted}>Deleted</Text> · <Text color={statusColors.Moved}>Moved</Text> · <Text color={statusColors.Modified}>Modified</Text><Text color={theme.muted}> · PgUp/PgDn scroll</Text></Text>
   </Box>;
 }

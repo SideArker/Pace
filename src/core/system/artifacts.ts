@@ -33,6 +33,57 @@ export function artifactPrompt(prompt: string, directory?: string): string {
   return `Pace artifact storage for this conversation: ${directory}. When asked to create or update an artifact, write a descriptive Markdown file there, read existing artifacts there when relevant, and include its absolute path in your final response. Keep the user's request authoritative.\n\nUser request:\n${prompt}`;
 }
 
+export type ConversationArtifact = {
+  id: string;
+  name: string;
+  reference: string;
+  path: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  isPlan: boolean;
+};
+
+export function formatArtifactSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "? B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** List Markdown artifacts strictly confined within this conversation directory (skips symlinks escaping it). */
+export async function listConversationArtifacts(store: PaceStore, session: Session): Promise<ConversationArtifact[]> {
+  const directory = artifactDirectory(store, session);
+  let entries;
+  try { entries = await readdir(directory, { withFileTypes: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  const realDir = await realpath(directory);
+  const results: ConversationArtifact[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const candidate = join(directory, entry.name);
+    try {
+      const resolved = await realpath(candidate);
+      if (dirname(resolved) !== realDir) continue;
+      const info = await stat(resolved);
+      results.push({
+        id: artifactId(session.id, entry.name),
+        name: entry.name,
+        reference: `artifacts/${entry.name}`,
+        path: candidate,
+        sizeBytes: info.size,
+        mtimeMs: info.mtimeMs,
+        isPlan: entry.name.endsWith(".pace-plan.md"),
+      });
+    } catch {
+      // Skip unreadable or vanished entries safely.
+    }
+  }
+  return results.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export async function artifactSnapshot(directory: string): Promise<Map<string, number>> {
   let entries;
   try { entries = await readdir(directory, { withFileTypes: true }); }

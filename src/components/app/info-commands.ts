@@ -9,7 +9,7 @@ import type { Session } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
 import { taskSummary } from "../../core/tasks.js";
 import { taskAccounting } from "../../core/task-execution.js";
-import { artifactDirectory, artifactId, resolveArtifactId, artifactPath, artifactSnapshot, legacyArtifactDirectory } from "../../core/system/artifacts.js";
+import { artifactDirectory, artifactPath, artifactSnapshot, formatArtifactSize, legacyArtifactDirectory, listConversationArtifacts, resolveArtifactId } from "../../core/system/artifacts.js";
 import { formatMcpListText, listAllMcpViews } from "../../integrations/mcp-service.js";
 import { contextPercent, measuredContext } from "../../core/context.js";
 import { currentManifestSource, newerPaceVersion, refreshVersionManifest } from "../../core/routing/pricing.js";
@@ -137,13 +137,13 @@ export async function showCommandInfo(command: string, parts: string[], {
         } else add("error", "Use /artifacts, /artifacts view <id>, /artifacts open <id>, or /artifacts folder.");
         return;
       }
-      const files = await artifactSnapshot(artifactDirectory(store, session));
+      const items = await listConversationArtifacts(store, session);
       const legacy = await artifactSnapshot(legacyArtifactDirectory(session.projectPath));
       add(
         "info",
-        files.size || legacy.size
+        items.length || legacy.size
           ? [
-              ...[...files.keys()].sort().map(name => `[${artifactId(session.id, name)}] ${artifactPath(store, session, `artifacts/${name}`)}`),
+              ...items.map(item => `[${item.id}]${item.isPlan ? " [plan]" : ""} ${item.path} (${formatArtifactSize(item.sizeBytes)})`),
               ...[...legacy.keys()].sort().map(name => `[legacy] ${artifactPath(store, session, `.pace/artifacts/${name}`)}`),
               "Use /execute <id> to run, /artifacts view <id> to read in Pace, /artifacts open <id> to open externally, /artifacts folder to browse.",
             ].join("\n")
