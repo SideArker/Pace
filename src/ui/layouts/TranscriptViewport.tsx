@@ -338,9 +338,16 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
         const clampedY = Math.max(0, Math.min(bodyHeight - 1, localY));
         const focus = resolveVisibleSelectionPoint(slice.blocks, clampedY, clampedX, width, selectableOptions);
         if (!focus || sameSelectionPoint(focus, pendingFocusRef.current)) continue;
-        pendingFocusRef.current = focus;
-        if (!sameSelectionPoint(focus, dragAnchorRef.current)) movedDuringDragRef.current = true;
         const nextAnchor = dragAnchorRef.current;
+        const nextDragSnapshot = captureSelectionSnapshot(blocks, blockOrder, { anchor: nextAnchor, focus }, snapshotEnv);
+        if (!nextDragSnapshot) {
+          cancelDrag();
+          clearSelection();
+          continue;
+        }
+        pendingFocusRef.current = focus;
+        dragSnapshotRef.current = nextDragSnapshot;
+        if (!sameSelectionPoint(focus, nextAnchor)) movedDuringDragRef.current = true;
         if (!dragTimerRef.current) {
           dragTimerRef.current = setTimeout(() => {
             dragTimerRef.current = undefined;

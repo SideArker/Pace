@@ -403,6 +403,46 @@ describe("TranscriptViewport simultaneous wheel scrolling and drag selection", (
     await ui.send("\x03");
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(onCopy).not.toHaveBeenCalled();
+
+    // 6. Mid-drag mutation on the pending endpoint block (not anchor) cancels drag and copies nothing
+    const twoBlockLines: Line[] = [
+      { id: 10, role: "codex", text: "Anchor block line", spaceBefore: false },
+      { id: 11, role: "codex", text: "Endpoint original", spaceBefore: false },
+    ];
+    ui.instance.rerender(<DynamicHarness lines={twoBlockLines} width={60} sessionKey="sess-c" />);
+    await vi.waitFor(() => expect(ui.frame()).toContain("Endpoint original"));
+    await ui.send("\x1b[<0;8;1M\x1b[<32;25;2M");
+    ui.instance.rerender(
+      <DynamicHarness
+        lines={[
+          twoBlockLines[0]!,
+          { id: 11, role: "codex", text: "Endpoint MUTATED!", spaceBefore: false },
+        ]}
+        width={60}
+        sessionKey="sess-c"
+      />,
+    );
+    await ui.instance.waitUntilRenderFlush();
+    await ui.send("\x1b[<0;25;2m");
+    await ui.send("\x03");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(onCopy).not.toHaveBeenCalled();
+
+    // 7. Unrelated append outside the pending drag range preserves drag and copies exact text
+    ui.instance.rerender(<DynamicHarness lines={twoBlockLines} width={60} sessionKey="sess-d" />);
+    await vi.waitFor(() => expect(ui.frame()).toContain("Endpoint original"));
+    await ui.send("\x1b[<0;8;1M\x1b[<32;25;2M");
+    ui.instance.rerender(
+      <DynamicHarness
+        lines={[...twoBlockLines, { id: 12, role: "codex", text: "Unrelated tail", spaceBefore: false }]}
+        width={60}
+        sessionKey="sess-d"
+      />,
+    );
+    await ui.instance.waitUntilRenderFlush();
+    await ui.send("\x1b[<0;25;2m");
+    await ui.send("\x03");
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith("Anchor block line\nEndpoint original"));
   });
 
   it("styles selection inline on canonical syntax-highlighted code blocks and artifact cards without replacing layout", async () => {
