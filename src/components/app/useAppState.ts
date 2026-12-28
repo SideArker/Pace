@@ -59,8 +59,11 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [draftAttachments, setDraftAttachments] = useState<ImageAttachment[]>([]);
+  const draftAttachmentsRef = useRef<ImageAttachment[]>(draftAttachments);
+  draftAttachmentsRef.current = draftAttachments;
   const sessionAttachments = useRef(new Map<string, ImageAttachment[]>());
   const nextImageSeq = useRef(new Map<string, number>());
+  const draftVersion = useRef(0);
   const [attachmentsFocused, setAttachmentsFocused] = useState(false);
   const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [previewAttachment, setPreviewAttachment] = useState<ImageAttachment | undefined>(undefined);
@@ -149,7 +152,9 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [dockQueueOpId, setDockQueueOpId] = useState<string | undefined>(undefined);
   const [queueMenuOpId, setQueueMenuOpId] = useState<string | undefined>(undefined);
   const [compactDockOpen, setCompactDockOpen] = useState<DockPanelKind | undefined>(undefined);
-  const [editingQueueItem, setEditingQueueItem] = useState<{ sessionId: string; operationId: string; originalDraft: string } | undefined>(undefined);
+  const [editingQueueItem, setEditingQueueItem] = useState<{ sessionId: string; operationId: string; originalDraft: string; originalAttachments?: ImageAttachment[] } | undefined>(undefined);
+  const editingQueueItemRef = useRef(editingQueueItem);
+  editingQueueItemRef.current = editingQueueItem;
   const [transcriptFocused, setTranscriptFocused] = useState(false);
   const [inlineArtifactFocused, setInlineArtifactFocused] = useState(false);
   const [inlineArtifactIndex, setInlineArtifactIndex] = useState(0);
@@ -270,7 +275,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     setOpenSessions, thisPaceIds, pickerFocused, setPickerFocused, pickerIndex,
     setPickerIndex, pickerSelectedId, setPickerSelectedId, pickerSearch, setPickerSearch, lines, setLines,
     status, setStatus, runningIds, setRunningIds, draft, setDraft,
-    draftAttachments, setDraftAttachments, sessionAttachments, nextImageSeq,
+    draftAttachments, setDraftAttachments, draftAttachmentsRef, sessionAttachments, nextImageSeq, draftVersion,
     attachmentsFocused, setAttachmentsFocused, attachmentIndex, setAttachmentIndex,
     previewAttachment, setPreviewAttachment,
     history, setHistory,
@@ -297,7 +302,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, liveStatusFocused, setLiveStatusFocused, liveStatusTaskKey, setLiveStatusTaskKey,
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
     dockQueueOpId, setDockQueueOpId, queueMenuOpId, setQueueMenuOpId,
-    compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem, transcriptFocused, setTranscriptFocused,
+    compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem, editingQueueItemRef, transcriptFocused, setTranscriptFocused,
     inlineArtifactFocused, setInlineArtifactFocused, inlineArtifactIndex, setInlineArtifactIndex,
     inlineArtifactActionIndex, setInlineArtifactActionIndex,
     liveNotice, setLiveNotice, noticeQueueCount, dismissNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,

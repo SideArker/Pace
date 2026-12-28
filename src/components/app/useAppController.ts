@@ -229,21 +229,6 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     hasSession: Boolean(state.session),
   };
   const modalOrOverlayOpen = isAnyOverlayOpen(overlayFlags);
-  const prevSessionIdForAttachments = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    const nextId = state.session?.id;
-    const prevId = prevSessionIdForAttachments.current;
-    if (prevId === nextId) return;
-    if (prevId) {
-      state.sessionAttachments.current.set(prevId, state.draftAttachments);
-    }
-    prevSessionIdForAttachments.current = nextId;
-    const restored = nextId ? (state.sessionAttachments.current.get(nextId) ?? []) : [];
-    state.setDraftAttachments(restored);
-    state.setAttachmentsFocused(false);
-    state.setAttachmentIndex(0);
-    state.setPreviewAttachment(undefined);
-  }, [state.session?.id]);
   useEffect(() => {
     if (!state.draftAttachments.length && state.attachmentsFocused) {
       state.setAttachmentsFocused(false);

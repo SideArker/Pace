@@ -135,8 +135,14 @@ export function useAppInput(options: {
   setCompactDockOpen?: Dispatch<SetStateAction<DockPanelKind | undefined>>;
   onOpenQueueFromDock?: (index: number) => void;
   onOpenUsageFromDock?: () => void;
-  editingQueueItem?: { sessionId: string; operationId: string; originalDraft: string };
-  setEditingQueueItem?: Dispatch<SetStateAction<{ sessionId: string; operationId: string; originalDraft: string } | undefined>>;
+  editingQueueItem?: { sessionId: string; operationId: string; originalDraft: string; originalAttachments?: import("../shared/types.js").ImageAttachment[] };
+  setEditingQueueItem?: Dispatch<SetStateAction<{ sessionId: string; operationId: string; originalDraft: string; originalAttachments?: import("../shared/types.js").ImageAttachment[] } | undefined>>;
+  draftAttachments?: readonly import("../shared/types.js").ImageAttachment[];
+  setDraftAttachments?: Dispatch<SetStateAction<import("../shared/types.js").ImageAttachment[]>>;
+  sessionAttachments?: MutableRefObject<Map<string, import("../shared/types.js").ImageAttachment[]>>;
+  draftAttachmentsRef?: MutableRefObject<import("../shared/types.js").ImageAttachment[]>;
+  setAttachmentsFocused?: Dispatch<SetStateAction<boolean>>;
+  draftVersion?: MutableRefObject<number>;
 }) {
   const {
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex,
@@ -226,7 +232,16 @@ export function useAppInput(options: {
     else if (pickerFocused || modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu) clearEscape();
     if (matchesKeybinding("app.interrupt", input, key)) {
       if (options.editingQueueItem && options.editingQueueItem.sessionId === activeSessionId.current) {
+        const restoredAttachments = options.editingQueueItem.originalAttachments?.map(att => ({ ...att })) ?? [];
         setDraft(options.editingQueueItem.originalDraft);
+        if (options.draftAttachmentsRef) options.draftAttachmentsRef.current = restoredAttachments;
+        options.setDraftAttachments?.(restoredAttachments);
+        if (options.sessionAttachments) {
+          if (restoredAttachments.length) options.sessionAttachments.current.set(options.editingQueueItem.sessionId, restoredAttachments);
+          else options.sessionAttachments.current.delete(options.editingQueueItem.sessionId);
+        }
+        options.setAttachmentsFocused?.(false);
+        if (options.draftVersion) options.draftVersion.current += 1;
         options.setEditingQueueItem?.(undefined);
         showTransient("info", "Cancelled queued edit; original item preserved.");
         return true;
@@ -493,7 +508,16 @@ export function useAppInput(options: {
     }
     if (key.escape && !modelMenu && !approvalMenu && !usageMenu && !resumeMenu && !convoMenu && !queueMenu && !manualMenu && !pickerFocused) {
       if (options.editingQueueItem) {
+        const restoredAttachments = options.editingQueueItem.originalAttachments?.map(att => ({ ...att })) ?? [];
         setDraft(options.editingQueueItem.originalDraft);
+        if (options.draftAttachmentsRef) options.draftAttachmentsRef.current = restoredAttachments;
+        options.setDraftAttachments?.(restoredAttachments);
+        if (options.sessionAttachments) {
+          if (restoredAttachments.length) options.sessionAttachments.current.set(options.editingQueueItem.sessionId, restoredAttachments);
+          else options.sessionAttachments.current.delete(options.editingQueueItem.sessionId);
+        }
+        options.setAttachmentsFocused?.(false);
+        if (options.draftVersion) options.draftVersion.current += 1;
         options.setEditingQueueItem?.(undefined);
         showTransient("info", "Cancelled queued edit; original item preserved.");
         return true;
@@ -719,7 +743,22 @@ export function useAppInput(options: {
           return true;
         }
         setQueueMenu(false);
-        options.setEditingQueueItem?.({ sessionId, operationId: targetOp.id, originalDraft: draft ?? "" });
+        const currentAttachments = options.draftAttachmentsRef?.current ?? options.draftAttachments ?? [];
+        const queuedAttachments = targetOp.attachments?.map(att => ({ ...att })) ?? [];
+        options.setEditingQueueItem?.({
+          sessionId,
+          operationId: targetOp.id,
+          originalDraft: draft ?? "",
+          ...(currentAttachments.length ? { originalAttachments: currentAttachments.map(att => ({ ...att })) } : {}),
+        });
+        if (options.draftAttachmentsRef) options.draftAttachmentsRef.current = queuedAttachments;
+        options.setDraftAttachments?.(queuedAttachments);
+        if (options.sessionAttachments) {
+          if (queuedAttachments.length) options.sessionAttachments.current.set(sessionId, queuedAttachments);
+          else options.sessionAttachments.current.delete(sessionId);
+        }
+        options.setAttachmentsFocused?.(false);
+        if (options.draftVersion) options.draftVersion.current += 1;
         setDraft(targetOp.text);
         showTransient("info", `Editing queued message ${currentQueueIndex + 1} in place. Press Enter to save or Esc to cancel.`, sessionId);
         return true;

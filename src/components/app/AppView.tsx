@@ -12,6 +12,7 @@ import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
 import { Box, Text } from "ink";
 import { join } from "node:path";
+import { unlink } from "node:fs/promises";
 import { ApprovalPanel } from "../ApprovalPanel.js";
 import { availableDockPanels, BottomPanel } from "../BottomPanel.js";
 import { ArtifactCard } from "../../ui/features/ArtifactCard.js";
@@ -155,11 +156,15 @@ export function AppView({ model }: { model: AppController }) {
       || undefined)
     : undefined;
   const removeAttachment = (attId: string) => {
-    const remaining = model.draftAttachments.filter(item => item.id !== attId);
-    const blocks = syncImageBlocksFromText(draft, model.draftAttachments, []);
+    const remaining = model.draftAttachmentsRef.current.filter(item => item.id !== attId);
+    const blocks = syncImageBlocksFromText(draft, model.draftAttachmentsRef.current, []);
     const nextDraft = removeImageBlockByAttachmentId(draft, draft.length, attId, blocks);
+    model.draftAttachmentsRef.current = remaining;
     model.setDraftAttachments(remaining);
-    if (session) model.sessionAttachments.current.set(session.id, remaining);
+    if (session && model.activeSessionId.current === session.id) {
+      if (remaining.length) model.sessionAttachments.current.set(session.id, remaining);
+      else model.sessionAttachments.current.delete(session.id);
+    }
     if (nextDraft.removed) setDraft(nextDraft.value);
     if (!remaining.length) model.setAttachmentsFocused(false);
     else model.setAttachmentIndex(idx => Math.max(0, Math.min(idx, remaining.length - 1)));
@@ -461,9 +466,14 @@ export function AppView({ model }: { model: AppController }) {
         attachments={shellMode ? undefined : model.draftAttachments}
         onAttachmentsRemoved={removedIds => {
           const drop = new Set(removedIds);
+          const ownerSessionId = session?.id;
           model.setDraftAttachments(prev => {
             const remaining = prev.filter(item => !drop.has(item.id));
-            if (session) model.sessionAttachments.current.set(session.id, remaining);
+            model.draftAttachmentsRef.current = remaining;
+            if (ownerSessionId && model.activeSessionId.current === ownerSessionId) {
+              if (remaining.length) model.sessionAttachments.current.set(ownerSessionId, remaining);
+              else model.sessionAttachments.current.delete(ownerSessionId);
+            }
             return remaining;
           });
         }}
@@ -474,27 +484,59 @@ export function AppView({ model }: { model: AppController }) {
           return true;
         }}
         onImagePaste={async () => {
+          const originSession = session;
+          const originSessionId = originSession?.id;
+          const originDraftVersion = model.draftVersion.current;
+          const originEditingOpId = model.editingQueueItemRef.current?.operationId;
+          const seqKey = originSessionId ?? "__default__";
+          const priorNum = Math.max(
+            model.nextImageSeq.current.get(seqKey) ?? 0,
+            ...model.draftAttachmentsRef.current.map(item => item.number),
+            ...(originSession?.turns.flatMap(turn => turn.attachments?.map(item => item.number) ?? []) ?? []),
+            ...(originSession?.queuedPrompts?.flatMap(item => typeof item === "string" ? [] : (item.attachments?.map(att => att.number) ?? [])) ?? []),
+            ...model.promptQueue.current.operations(seqKey).flatMap(op => op.attachments?.map(att => att.number) ?? []),
+          );
+          const reservedNumber = nextImageNumber([{ number: priorNum }]);
+          model.nextImageSeq.current.set(seqKey, reservedNumber);
+          const stillOwnsDraft = () =>
+            model.activeSessionId.current === originSessionId &&
+            model.sessionRef.current?.id === originSessionId &&
+            model.draftVersion.current === originDraftVersion &&
+            model.editingQueueItemRef.current?.operationId === originEditingOpId;
           try {
-            const targetDir = session ? store.conversationDir(session.projectPath, session.id) : join(store.sessionDir(project), "pasted-images");
-            const seqKey = session?.id ?? "__default__";
-            const priorNum = Math.max(
-              model.nextImageSeq.current.get(seqKey) ?? 0,
-              ...model.draftAttachments.map(item => item.number),
-              ...(session?.turns.flatMap(turn => turn.attachments?.map(item => item.number) ?? []) ?? []),
-            );
-            const attachment = await saveClipboardImageAttachment(targetDir, nextImageNumber([{ number: priorNum }]));
+            const targetDir = originSession
+              ? store.conversationDir(originSession.projectPath, originSession.id)
+              : join(store.sessionDir(project), "pasted-images");
+            const attachment = await saveClipboardImageAttachment(targetDir, reservedNumber);
             if (attachment) {
-              model.nextImageSeq.current.set(seqKey, attachment.number);
+              if (!stillOwnsDraft()) {
+                void unlink(attachment.path).catch(() => {});
+                model.notify("info", "Ignored pasted image after changing conversations or draft.", originSessionId);
+                return undefined;
+              }
               model.setDraftAttachments(prev => {
+                if (prev.some(item => item.id === attachment.id || item.number === attachment.number)) return prev;
                 const updated = [...prev, attachment];
-                if (session) model.sessionAttachments.current.set(session.id, updated);
+                model.draftAttachmentsRef.current = updated;
+                if (originSessionId && model.activeSessionId.current === originSessionId) {
+                  model.sessionAttachments.current.set(originSessionId, updated);
+                }
                 return updated;
               });
               return attachment;
             }
-            return await readClipboardText();
+            if (model.nextImageSeq.current.get(seqKey) === reservedNumber) {
+              model.nextImageSeq.current.set(seqKey, priorNum);
+            }
+            const pastedText = await readClipboardText();
+            if (!stillOwnsDraft()) return undefined;
+            return pastedText;
           } catch (error) {
-            add("error", `Could not paste: ${String(error)}`);
+            if (model.nextImageSeq.current.get(seqKey) === reservedNumber) {
+              model.nextImageSeq.current.set(seqKey, priorNum);
+            }
+            if (stillOwnsDraft()) add("error", `Could not paste: ${String(error)}`);
+            else model.notify("error", `Could not paste: ${String(error)}`, originSessionId);
             return undefined;
           }
         }}
@@ -565,6 +607,7 @@ export function AppView({ model }: { model: AppController }) {
         lines={lines}
         linesRevision={lineRevision}
         linesChangedFrom={lineChangedFrom}
+        sessionKey={session?.id}
         outputsExpanded={outputsExpanded}
         transcriptFocused={model.transcriptFocused && !pickerFocused && !fullScreen}
         transcriptInputActive={passive && !fullScreen && !inlineMenuOpen && !inlineReviewOpen}

@@ -37,7 +37,13 @@ export function useSessionActions({ state, transcript, queue, conversations, set
         previousId,
         editingQueueItem && editingQueueItem.sessionId === previousId ? editingQueueItem.originalDraft : draft,
       );
+      const savedAttachments = editingQueueItem && editingQueueItem.sessionId === previousId
+        ? (editingQueueItem.originalAttachments?.map(att => ({ ...att })) ?? [])
+        : state.draftAttachmentsRef.current.map(att => ({ ...att }));
+      if (savedAttachments.length) state.sessionAttachments.current.set(previousId, savedAttachments);
+      else state.sessionAttachments.current.delete(previousId);
     }
+    state.draftVersion.current += 1;
     if (editingQueueItem) setEditingQueueItem(undefined);
     setLiveStatusExpanded(false);
     setLiveStatusFocused(false);
@@ -79,6 +85,13 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       setPickerIndex(targetIndex < 0 ? 0 : targetIndex);
       state.setPickerSelectedId(target.id);
       setDraft(sessionDrafts.current.get(target.id) ?? "");
+      const restoredAttachments = state.sessionAttachments.current.get(target.id)?.map(att => ({ ...att })) ?? [];
+      state.draftAttachmentsRef.current = restoredAttachments;
+      state.setDraftAttachments(restoredAttachments);
+      state.setAttachmentsFocused(false);
+      state.setAttachmentIndex(0);
+      state.setPreviewAttachment(undefined);
+      state.draftVersion.current += 1;
       setShowHeader(true);
       renderSessionTurns(target, { initialize: true });
       setLines([...sessionLines.current.get(target.id)!]);
@@ -161,6 +174,12 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     setShowConversationsTab(true);
     setLines([]);
     setDraft("");
+    state.draftAttachmentsRef.current = [];
+    state.setDraftAttachments([]);
+    state.setAttachmentsFocused(false);
+    state.setAttachmentIndex(0);
+    state.setPreviewAttachment(undefined);
+    state.draftVersion.current += 1;
     setHistory([]);
     setPickerFocused(false);
     setPickerIndex(0);
@@ -182,11 +201,13 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     const previousId = activeSessionId.current;
     if (previousId) {
       sessionDrafts.current.set(previousId, "");
+      state.sessionAttachments.current.delete(previousId);
       if (session) {
         session.updatedAt = new Date().toISOString();
         void store.saveChanges(session).catch(() => { });
       }
     }
+    state.draftVersion.current += 1;
     if (editingQueueItem) setEditingQueueItem(undefined);
     activeSessionId.current = fresh.id;
     try {

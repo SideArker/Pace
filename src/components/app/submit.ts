@@ -1,4 +1,5 @@
 import { COLOR_SCHEMES, type ColorScheme } from "../../shared/colors.js";
+import { imageToken } from "../../shared/attachments.js";
 import type { ApprovalMode, DockMode, UiMode, UsageDisplayConfig } from "../../shared/types.js";
 import { selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { retryableTurn } from "../../core/sessions.js";
@@ -45,7 +46,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen,
     setApprovalMenu, setApprovalMenuStep, setConfig, latestConfig, setConvoMenu, vexState,
     setQueueMenu, activeSessionId, notify, editingQueueItem, setEditingQueueItem,
-    draftAttachments, setDraftAttachments, sessionAttachments, setAttachmentsFocused } = state;
+    draftAttachments, draftAttachmentsRef, setDraftAttachments, sessionAttachments, setAttachmentsFocused, draftVersion } = state;
   const { add, addFor } = transcript;
   const { promptQueue } = queue;
   const { setKnownModels, enabledModels, availableWorkflows, saveRouting, saveWorkflow,
@@ -58,8 +59,20 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   const commitQueueEdit = (raw: string): boolean => {
     if (!session || !editingQueueItem || editingQueueItem.sessionId !== session.id) return false;
     const text = shellMode ? raw.trim() : normalizeNewCommand(raw);
-    if (!text) {
+    const restoreOriginalDraft = () => {
+      const restored = editingQueueItem.originalAttachments?.map(att => ({ ...att })) ?? [];
       setDraft(editingQueueItem.originalDraft);
+      if (draftAttachmentsRef) draftAttachmentsRef.current = restored;
+      setDraftAttachments?.(restored);
+      if (sessionAttachments) {
+        if (restored.length) sessionAttachments.current.set(session.id, restored);
+        else sessionAttachments.current.delete(session.id);
+      }
+      setAttachmentsFocused?.(false);
+      if (draftVersion) draftVersion.current += 1;
+    };
+    if (!text) {
+      restoreOriginalDraft();
       setEditingQueueItem(undefined);
       notify("info", "Cancelled queued edit; original item preserved.", session.id);
       return true;
@@ -71,14 +84,22 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       ? queuedOperationBlockReason(targetOp, session, jobs.current.get(session.id))
       : "Original queued operation already started or was removed.";
     setEditingQueueItem(undefined);
+    if (draftVersion) draftVersion.current += 1;
     if (blockedReason || !targetOp || idx < 0) {
       setDraft(raw);
       notify("info", `${blockedReason} Your edited text was kept in the composer; press Enter to send as a new prompt.`, session.id);
       return true;
     }
-    promptQueue.current.editById(session.id, targetOp.id, text);
+    const currentAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
+    const updatedAttachments = currentAttachments
+      .filter(att => {
+        const tok = imageToken(att.number);
+        return !targetOp.text.includes(tok) || text.includes(tok);
+      })
+      .map(att => ({ ...att }));
+    promptQueue.current.editById(session.id, targetOp.id, text, updatedAttachments);
     setQueueVersion(value => value + 1);
-    setDraft(editingQueueItem.originalDraft);
+    restoreOriginalDraft();
     notify("success", `Updated queued prompt #${idx + 1} in place.`, session.id);
     return true;
   };
@@ -132,7 +153,8 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') notify('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.', session.id); else state.setRulesOpen(true); return; }
     const retired = retiredOperation(text);
     if (retired) { setDraft(""); add("error", retired); return; }
-    const commandOperation = operation(text, session.id, session.activeTask?.id, !shellMode && draftAttachments.length ? draftAttachments : undefined);
+    const activeAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
+    const commandOperation = operation(text, session.id, session.activeTask?.id, !shellMode && activeAttachments.length ? activeAttachments : undefined);
     const submitAttachments = commandOperation.attachments;
     const isOrdinaryPrompt = !shellMode && !(text.startsWith("/") && isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!));
     if (submitAttachments?.length && isOrdinaryPrompt && session.route.backend === "acp") {
@@ -144,10 +166,12 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       }
     }
     const clearDraftAttachments = () => {
-      if (draftAttachments.length) {
-        setDraftAttachments([]);
-        sessionAttachments.current.delete(session.id);
-        setAttachmentsFocused(false);
+      if (draftVersion) draftVersion.current += 1;
+      if ((draftAttachmentsRef?.current ?? draftAttachments ?? []).length) {
+        if (draftAttachmentsRef) draftAttachmentsRef.current = [];
+        setDraftAttachments?.([]);
+        sessionAttachments?.current.delete(session.id);
+        setAttachmentsFocused?.(false);
       }
     };
     const queuedCommand = /^\/(verify|execute|run-plan)(?:\s+([\s\S]*))?$/.exec(text);
@@ -426,13 +450,22 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         const failed = pending ? undefined : retryableTurn(session);
         if (!pending && !failed) { notify("info", "No failed request to retry.", session.id); return; }
         add("meta", "Retrying saved request. Existing file changes remain in place.");
+        const retryOperation = pending?.operation ?? failed?.operation;
+        const retryAttachments = pending?.attachments?.length
+          ? pending.attachments
+          : failed?.attachments?.length
+            ? failed.attachments
+            : retryOperation?.attachments;
         void runTurn(
           pending?.prompt ?? failed!.prompt,
           session,
           config,
           pending?.intent ?? failed?.intent,
           pending?.displayPrompt ?? failed?.displayPrompt,
-          false, pending?.operation ?? failed?.operation,
+          false,
+          retryOperation,
+          false,
+          retryAttachments,
         );
         return;
       }
