@@ -12,7 +12,12 @@ import type { RunningShell, ShellDirectory } from "../shell-runner.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import { safeDefaultApprovalOptionIndex } from "../ApprovalPanel.js";
 import type { ApprovalMenuStep } from "../approval-menu.js";
-import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
+import {
+  defaultNoticeDurationMs,
+  MAX_TRANSIENT_NOTICE_QUEUE,
+  type NotifyOptions,
+  type TransientNotice,
+} from "../../ui/features/TransientNoticeBar.js";
 import type { SettingsCategoryId } from "../SettingsManager.js";
 import { CompletionNotifier } from "../../core/completion-events.js";
 import type { DockPanelKind } from "../BottomPanel.js";
@@ -138,16 +143,88 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [editingQueueItem, setEditingQueueItem] = useState<{ sessionId: string; operationId: string; originalDraft: string } | undefined>(undefined);
   const [transcriptFocused, setTranscriptFocused] = useState(false);
   const [liveNotice, setLiveNotice] = useState<TransientNotice | undefined>(undefined);
+  const [noticeQueueCount, setNoticeQueueCount] = useState(0);
+  const noticeQueueRef = useRef<TransientNotice[]>([]);
   const notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const nextNoticeId = useRef(1);
-  const notify = useCallback((severity: TransientNotice["severity"], text: string, sessionId?: string) => {
-    if (notifyTimer.current) clearTimeout(notifyTimer.current);
-    const id = nextNoticeId.current++;
-    setLiveNotice({ id, severity, text, sessionId });
+  const scheduleHeadTimer = useCallback((head: TransientNotice | undefined, durationMs?: number) => {
+    if (notifyTimer.current) {
+      clearTimeout(notifyTimer.current);
+      notifyTimer.current = undefined;
+    }
+    if (!head || head.persistent) return;
+    const ms = durationMs ?? defaultNoticeDurationMs(head.severity);
     notifyTimer.current = setTimeout(() => {
-      setLiveNotice(prev => (prev?.id === id ? undefined : prev));
-    }, 5000);
+      const next = noticeQueueRef.current.shift();
+      setNoticeQueueCount(noticeQueueRef.current.length);
+      setLiveNotice(next);
+      scheduleHeadTimer(next);
+    }, ms);
   }, []);
+  const dismissNotice = useCallback(() => {
+    if (notifyTimer.current) {
+      clearTimeout(notifyTimer.current);
+      notifyTimer.current = undefined;
+    }
+    const next = noticeQueueRef.current.shift();
+    setNoticeQueueCount(noticeQueueRef.current.length);
+    setLiveNotice(next);
+    scheduleHeadTimer(next);
+  }, [scheduleHeadTimer]);
+  const notify = useCallback((severity: TransientNotice["severity"], text: string, sessionId?: string, options?: NotifyOptions) => {
+    const key = options?.dedupeKey ?? `${sessionId ?? ""}:${severity}:${text}`;
+    const persistent = options?.persistent ?? (severity === "error" && options?.durationMs === undefined);
+    setLiveNotice(current => {
+      if (current && (current.dedupeKey ?? `${current.sessionId ?? ""}:${current.severity}:${current.text}`) === key) {
+        const coalesced: TransientNotice = { ...current, text, persistent, count: (current.count ?? 1) + 1 };
+        scheduleHeadTimer(coalesced, options?.durationMs);
+        return coalesced;
+      }
+      const queuedMatch = noticeQueueRef.current.find(
+        item => (item.dedupeKey ?? `${item.sessionId ?? ""}:${item.severity}:${item.text}`) === key,
+      );
+      if (queuedMatch) {
+        queuedMatch.text = text;
+        queuedMatch.persistent = persistent;
+        queuedMatch.count = (queuedMatch.count ?? 1) + 1;
+        return current;
+      }
+      const nextNotice: TransientNotice = {
+        id: nextNoticeId.current++,
+        severity,
+        text,
+        sessionId,
+        dedupeKey: key,
+        count: 1,
+        persistent,
+      };
+      if (!current) {
+        scheduleHeadTimer(nextNotice, options?.durationMs);
+        return nextNotice;
+      }
+      // Persistent errors preempt lower-priority transient info/success toasts.
+      if (persistent && !current.persistent) {
+        noticeQueueRef.current.unshift(current);
+        if (noticeQueueRef.current.length > MAX_TRANSIENT_NOTICE_QUEUE) noticeQueueRef.current.pop();
+        setNoticeQueueCount(noticeQueueRef.current.length);
+        scheduleHeadTimer(nextNotice, options?.durationMs);
+        return nextNotice;
+      }
+      // Newer transient feedback replaces an older non-persistent toast immediately so actions stay responsive.
+      if (!persistent && !current.persistent) {
+        scheduleHeadTimer(nextNotice, options?.durationMs);
+        return nextNotice;
+      }
+      if (noticeQueueRef.current.length >= MAX_TRANSIENT_NOTICE_QUEUE) {
+        const dropIdx = noticeQueueRef.current.findIndex(item => !item.persistent);
+        if (dropIdx >= 0) noticeQueueRef.current.splice(dropIdx, 1);
+        else noticeQueueRef.current.shift();
+      }
+      noticeQueueRef.current.push(nextNotice);
+      setNoticeQueueCount(noticeQueueRef.current.length);
+      return current;
+    });
+  }, [scheduleHeadTimer]);
   useEffect(() => () => { if (notifyTimer.current) clearTimeout(notifyTimer.current); }, []);
   const sessionViewports = useRef(new Map<string, TranscriptViewportState>());
   const [, setViewportRevision] = useState(0);
@@ -184,7 +261,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
     dockQueueOpId, setDockQueueOpId, queueMenuOpId, setQueueMenuOpId,
     compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem, transcriptFocused, setTranscriptFocused,
-    liveNotice, setLiveNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,
+    liveNotice, setLiveNotice, noticeQueueCount, dismissNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,
     composerCursorRef,
   };
 }

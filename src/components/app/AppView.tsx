@@ -437,6 +437,7 @@ export function AppView({ model }: { model: AppController }) {
         onReturnToComposer={() => model.setTranscriptFocused(false)}
         showChat={showChat}
         liveNotice={effectiveLiveNotice}
+        noticeQueueCount={model.noticeQueueCount}
         emptyState={
           <Text color={theme.muted}>Ask Pace anything, or type / for commands.</Text>
         }
@@ -485,7 +486,7 @@ export function AppView({ model }: { model: AppController }) {
       <Box flexDirection="column" flexShrink={0} overflowY="hidden">
         {menusSlot}
         {workingStatusWithGap}
-        <TransientNoticeBar notice={effectiveLiveNotice} width={contentWidth} />
+        <TransientNoticeBar notice={effectiveLiveNotice} queueCount={model.noticeQueueCount} width={contentWidth} />
         {bannerSlot}
       </Box>
       <Box flexDirection="column" flexShrink={0}>

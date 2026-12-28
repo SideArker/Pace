@@ -105,6 +105,8 @@ export function useAppInput(options: {
   onNavigateLiveStatus?: (delta: -1 | 1) => void;
   onStopShellJob?: () => boolean;
   onCycleDockMode?: () => void;
+  onDismissNotice?: () => void;
+  notify?: (severity: "info" | "success" | "warning" | "error", text: string, sessionId?: string) => void;
   onCycleFocus?: () => boolean;
   inlineMode?: boolean;
   diffOpen?: boolean;
@@ -191,6 +193,10 @@ export function useAppInput(options: {
     }
     return true;
   };
+  const showTransient = (severity: "info" | "success" | "warning" | "error", text: string, sid?: string) => {
+    if (options.notify) options.notify(severity, text, sid ?? activeSessionId.current);
+    else add(severity === "error" ? "error" : "info", text);
+  };
   const historyWrite = useRef(false);
   useScopedInput((input, key: ScopedKey) => {
     if (options.inputConsumed?.current) return;
@@ -216,7 +222,7 @@ export function useAppInput(options: {
       if (options.editingQueueItem && options.editingQueueItem.sessionId === activeSessionId.current) {
         setDraft(options.editingQueueItem.originalDraft);
         options.setEditingQueueItem?.(undefined);
-        add("info", "Cancelled queued edit; original item preserved.");
+        showTransient("info", "Cancelled queued edit; original item preserved.");
         return true;
       }
       if (draft) {
@@ -236,6 +242,14 @@ export function useAppInput(options: {
       if (options.liveStatusExpanded && options.liveStatusFocused && (options.isLiveStatusVisible?.() ?? true)) {
         consumePanelInput(options.inputConsumed);
         options.onStopShellJob?.();
+        return true;
+      }
+      return false;
+    }
+    if (matchesKeybinding("notice.dismiss", input, key)) {
+      if (options.onDismissNotice) {
+        consumePanelInput(options.inputConsumed);
+        options.onDismissNotice();
         return true;
       }
       return false;
@@ -448,7 +462,7 @@ export function useAppInput(options: {
       if (options.editingQueueItem) {
         setDraft(options.editingQueueItem.originalDraft);
         options.setEditingQueueItem?.(undefined);
-        add("info", "Cancelled queued edit; original item preserved.");
+        showTransient("info", "Cancelled queued edit; original item preserved.");
         return true;
       }
       if (options.liveStatusExpanded && options.onCloseLiveStatus) {
@@ -571,7 +585,7 @@ export function useAppInput(options: {
           setDraft(targetTurn.prompt);
           setHistory(session.turns.map((t) => t.prompt));
           setConvoMenu(false);
-          add("info", `Rewound to turn ${menuIndex + 1}. Prompt loaded into composer.`);
+          showTransient("info", `Rewound to turn ${menuIndex + 1}. Prompt loaded into composer.`);
         }).catch(error => add("error", `Could not save history: ${String(error)}`)).finally(() => {
           historyWrite.current = false;
           if (options.historyBusy) options.historyBusy.current = false;
@@ -595,7 +609,7 @@ export function useAppInput(options: {
           setHistory(session.turns.map((t) => t.prompt));
           if (session.turns.length === 0) setConvoMenu(false);
           else setMenuIndex(Math.min(menuIndex, session.turns.length - 1));
-          add("info", `Deleted turn ${menuIndex + 1}.`);
+          showTransient("info", `Deleted turn ${menuIndex + 1}.`);
         }).catch(error => add("error", `Could not save history: ${String(error)}`)).finally(() => {
           historyWrite.current = false;
           if (options.historyBusy) options.historyBusy.current = false;
@@ -674,7 +688,7 @@ export function useAppInput(options: {
         setQueueMenu(false);
         options.setEditingQueueItem?.({ sessionId, operationId: targetOp.id, originalDraft: draft ?? "" });
         setDraft(targetOp.text);
-        add("info", `Editing queued message ${currentQueueIndex + 1} in place. Press Enter to save or Esc to cancel.`);
+        showTransient("info", `Editing queued message ${currentQueueIndex + 1} in place. Press Enter to save or Esc to cancel.`, sessionId);
         return true;
       }
       if (matchesKeybinding("queue.delete", input, key) || isAltDeleteKey(input, key)) {
@@ -700,7 +714,7 @@ export function useAppInput(options: {
           options.setQueueMenuOpId?.(remaining[nextIdx]?.id);
         }
         if (removed) {
-          add("info", `Deleted queued message ${currentQueueIndex + 1}.`);
+          showTransient("info", `Deleted queued message ${currentQueueIndex + 1}.`, sessionId);
         }
         return true;
       }
@@ -714,7 +728,7 @@ export function useAppInput(options: {
           options.onQueueSteer?.(sessionId, firstOp.id);
           return true;
         }
-        add("info", "No queued message to steer.");
+        showTransient("info", "No queued message to steer.");
         return true;
       }
       return false;

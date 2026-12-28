@@ -112,6 +112,15 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     allowInTextInput: true,
   },
   {
+    id: "notice.dismiss",
+    scope: "global",
+    chords: [{ key: "n", meta: true, label: "Alt+N" }],
+    label: "Alt+N",
+    description: "Dismiss active toast or persistent error banner",
+    category: "Session",
+    allowInTextInput: true,
+  },
+  {
     id: "dock.cycleMode",
     scope: "global",
     chords: [{ key: "d", meta: true, label: "Alt+D" }],

@@ -88,7 +88,7 @@ export function createExecutionActions({ state, transcript, queue, interactions,
     const controller = new AbortController();
     jobs.current.set(sessionId, { session: target, controller, prompt: "/compact" });
     setRunningIds([...jobs.current.keys()]);
-    addFor(sessionId, "info", "Compacting Codex context…");
+    state.notify("info", "Compacting Codex context…", sessionId);
     void (async () => {
       let completed = false;
       try {

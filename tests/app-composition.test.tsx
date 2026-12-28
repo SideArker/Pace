@@ -768,7 +768,7 @@ it('changes themes through the mounted command route and keeps the previous sche
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ colorScheme: 'ocean' })));
   expect(ui.onClear).toHaveBeenCalledOnce();
   await ui.submit('/theme');
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('❯ ocean ✓'));
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(/› ocean\s+✓/));
   ui.stdin.write('\x1b'); await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(ui.onClear).toHaveBeenCalledTimes(3));
   await ui.submit('/theme invalid');
@@ -778,7 +778,7 @@ it('changes themes through the mounted command route and keeps the previous sche
   await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Could not save color scheme: Error: disk full'));
   ui.stdout.writes.length = 0;
   await ui.submit('/theme');
-  expect(ui.stdout.writes.join('')).toContain('❯ ocean ✓');
+  expect(ui.stdout.writes.join('')).toMatch(/› ocean\s+✓/);
   expect(ui.onClear).toHaveBeenCalledTimes(4);
 });
 
@@ -788,7 +788,7 @@ it.each(['forest', 'rose', 'violet', 'amber', 'slate', 'christmas'])('saves %s t
   await ui.submit(`/theme ${scheme}`);
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ colorScheme: scheme })));
   await ui.submit('/theme');
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain(`❯ ${scheme} ✓`));
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(new RegExp(`› ${scheme}\\s+✓`)));
 });
 
 it('scrolls through every theme in a short terminal and saves a new palette from the picker', async () => {
@@ -800,7 +800,7 @@ it('scrolls through every theme in a short terminal and saves a new palette from
       ui.stdout.writes.length = 0;
       ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush();
     }
-    expect(ui.stdout.writes.join('')).toContain(`❯ ${scheme}`);
+    expect(ui.stdout.writes.join('')).toContain(`› ${scheme}`);
     expect(ui.stdout.writes.join('')).toContain('Enter save');
     expect(ui.stdout.writes.join('')).toContain('Esc cancel');
   }
@@ -832,7 +832,7 @@ it('previews themes without saving and applies the selected palette from the ded
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ colorScheme: 'ocean' })));
   await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Color scheme: ocean.'));
   await ui.submit('/theme');
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('❯ ocean ✓'));
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(/› ocean\s+✓/));
 });
 
 it('cancels theme previews and retains the saved palette when saving fails, with retry available', async () => {
@@ -846,14 +846,14 @@ it('cancels theme previews and retains the saved palette when saving fails, with
   expect(saveConfig).not.toHaveBeenCalled();
   ui.stdout.writes.length = 0;
   await ui.submit('/theme');
-  expect(ui.stdout.writes.join('')).toContain('❯ default ✓');
+  expect(ui.stdout.writes.join('')).toMatch(/› default\s+✓/);
   ui.stdin.write('\t'); await ui.instance.waitUntilRenderFlush();
   saveConfig.mockRejectedValueOnce(new Error('disk full'));
   ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Could not save color scheme: Error: disk full'));
   ui.stdout.writes.length = 0;
   ui.stdin.write('\x1b[Z'); await ui.instance.waitUntilRenderFlush();
-  expect(ui.stdout.writes.join('')).toContain('❯ default ✓');
+  expect(ui.stdout.writes.join('')).toMatch(/› default\s+✓/);
   ui.stdin.write('\t'); await ui.instance.waitUntilRenderFlush();
   ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({ colorScheme: 'ocean' })));

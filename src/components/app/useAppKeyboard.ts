@@ -338,6 +338,8 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         notify("success", `Dock layout: ${next}.`, session?.id);
       }).catch(error => add("error", `Could not save dock layout: ${String(error)}`));
     },
+    onDismissNotice: state.dismissNotice,
+    notify,
     onCycleFocus: cycleFocus,
     inlineMode: uiMode === "inline",
     diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,

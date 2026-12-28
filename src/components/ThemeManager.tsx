@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Text } from "ink";
+import { Box, Text } from "ink";
 import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { COLOR_SCHEMES, ColorSchemeContext, getTheme, type ColorScheme } from "../shared/colors.js";
 import { computeManagerShellLayout, ManagerList, ManagerShell, type ManagerNavItem } from "../ui/layouts/ManagerShell.js";
@@ -68,13 +68,36 @@ export function ThemeManager({ scheme, width, height, onSave, onClose }: {
         height={height}
         navTitle="THEME"
         nav={
-          <ManagerList
-            items={navItems}
-            selectedIndex={index}
-            width={layout.navWidth - 1}
-            maxRows={layout.bodyHeight - 1}
-            focused
-          />
+          layout.split ? (
+            <ManagerList
+              items={navItems}
+              selectedIndex={index}
+              width={layout.navWidth - 1}
+              maxRows={layout.bodyHeight - 1}
+              focused
+            />
+          ) : layout.bodyHeight >= 11 ? (
+            <Box flexDirection="column" width={layout.contentWidth}>
+              <ManagerList
+                items={navItems}
+                selectedIndex={index}
+                width={layout.contentWidth}
+                maxRows={Math.max(1, Math.min(4, Math.floor((layout.bodyHeight - 1) / 2)))}
+                focused
+              />
+              <Box marginTop={1} flexShrink={1} overflowY="hidden">
+                <ThemePreview scheme={selected} width={layout.contentWidth} compact />
+              </Box>
+            </Box>
+          ) : (
+            <ManagerList
+              items={navItems}
+              selectedIndex={index}
+              width={layout.contentWidth}
+              maxRows={Math.max(1, layout.bodyHeight - 1)}
+              focused
+            />
+          )
         }
         detail={
           <ThemePreview

@@ -119,10 +119,10 @@ export function useModelRouting({
   const selectNativeMode = async (id: string) => {
     if (!session || !functionAgent || !nativeModes.some(item => item.id === id)) return;
     if (jobs.current.has(session.id)) { add("error", "Wait for the active turn before changing its mode."); return; }
-    if (!sameAgent(session.route, functionAgent)) { add("info", "Choose this agent manually before changing its mode."); return; }
+    if (!sameAgent(session.route, functionAgent)) { showStatusNotice("info", "Choose this agent manually before changing its mode.", session.id); return; }
     try {
       await updateNativeMode(id);
-      add("info", `${functionAgent.agent} mode: ${id}.`);
+      showStatusNotice("success", `${functionAgent.agent} mode: ${id}.`, session.id);
     } catch (error) { add("error", `Could not save native mode: ${String(error)}`); }
   };
   const saveNativeMode = (id: string) => updateNativeMode(id);
@@ -202,7 +202,7 @@ export function useModelRouting({
       const updated = withModels(config, models);
       await store.saveConfig(updated);
       setConfig(updated);
-      add("info", confirmation);
+      showStatusNotice("success", confirmation, session?.id);
     } catch (error) {
       add("error", `Could not save models: ${String(error)}`);
     }
