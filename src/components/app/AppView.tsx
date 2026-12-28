@@ -30,6 +30,9 @@ import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWor
 import { readClipboardText, saveClipboardImage } from "../pasted-images.js";
 import { QuestionPanel } from "../QuestionPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
+import { SettingsManager } from "../SettingsManager.js";
+import { ModelsManager } from "../ModelsManager.js";
+import { isFullscreenManagerActive } from "./overlay-state.js";
 import { Transcript } from "../Transcript.js";
 import { TranscriptHistory } from "../transcript-history.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
@@ -107,11 +110,24 @@ export function AppView({ model }: { model: AppController }) {
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
   const overlayOpen = (model.helpOpen || model.inlineDetailsOpen) && !tooSmall;
-  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || agentsOpen ||
-    !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
+  const overlayFlags = {
+    helpOpen: model.helpOpen,
+    inlineDetailsOpen: model.inlineDetailsOpen,
+    settingsOpen: model.settingsOpen,
+    modelsOpen: model.modelsOpen,
+    themeOpen: model.themeOpen,
+    agentsOpen,
+    diffOpen,
+    planReaderTarget: model.planReaderTarget,
+    mcpOpen,
+    memoryOpen: model.memoryOpen,
+    rulesOpen: model.rulesOpen,
+    hasSession: Boolean(session),
+  };
+  const fullScreen = isFullscreenManagerActive(overlayFlags, tooSmall);
   const inlineMenuOpen = !fullScreen && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground);
   const inlineReviewOpen = !fullScreen && (foreground === "approval" || foreground === "question");
-  const helpInitialScope = (model.themeOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
+  const helpInitialScope = (model.settingsOpen || model.modelsOpen || model.themeOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
     ? "manager"
     : pickerFocused
       ? "dock"
@@ -137,6 +153,53 @@ export function AppView({ model }: { model: AppController }) {
   if (tooSmall) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
   </Box>;
+
+  if (model.settingsOpen && config) return <SettingsManager
+    config={config}
+    project={session?.projectPath ?? project}
+    baseDir={store.baseDir}
+    activeAgent={session?.route.agent}
+    agentSetups={model.agentSetups}
+    initialCategory={model.settingsCategory}
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    onSave={async updated => {
+      await model.saveConfig(updated);
+      model.notify("success", "Settings saved.", session?.id);
+    }}
+    onClose={() => { model.setSettingsOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+    onOpenManager={target => {
+      model.setSettingsOpen(false);
+      if (target === "theme") model.setThemeOpen(true);
+      else if (target === "agents") setAgentsOpen(true);
+      else if (target === "models") model.setModelsOpen(true);
+      else if (target === "mcp" && session) setMcpOpen(true);
+      else if (target === "memory" && session) model.setMemoryOpen(true);
+      else if (target === "rules" && session) model.setRulesOpen(true);
+      else if (target === "usage") { model.refreshUsage(); model.setMenuIndex(0); model.setUsageMenu(true); }
+      else if (target === "approval") { model.setApprovalMenuStep("scope"); model.setApprovalMenu(true); model.setMenuIndex(0); }
+      else if (target === "help") model.setHelpOpen(true);
+      onClear();
+      setTranscriptRevision(value => value + 1);
+    }}
+  />;
+
+  if (model.modelsOpen && config) return <ModelsManager
+    config={config}
+    currentRoute={session?.route}
+    routingMode={session?.routingMode}
+    agentSetups={model.agentSetups}
+    agentCatalogStatus={model.agentCatalogStatus}
+    availableModelKeys={availableModels.map(modelKey)}
+    models={menuModels}
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    onToggleModel={model.toggleModel}
+    onToggleEffort={(key, effort) => model.toggleEffort(effort, key)}
+    onSelectManualRoute={route => { void model.selectManualRoute(route); }}
+    onOpenAgents={() => { model.setModelsOpen(false); setAgentsOpen(true); onClear(); setTranscriptRevision(value => value + 1); }}
+    onClose={() => { model.setModelsOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+  />;
 
   if (model.themeOpen) return <ThemeManager scheme={config?.colorScheme ?? "default"}
     width={terminalColumns} height={Math.max(1, terminalRows - 1)}

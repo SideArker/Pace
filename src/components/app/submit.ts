@@ -7,6 +7,7 @@ import { retiredOperation, operation } from "../../core/operations.js";
 import { enabledSkills, skillCommand, skillOption, skillRequest } from "../../core/system/skills.js";
 import { oneOffShellCommand } from "../shell-runner.js";
 import { queuedOperationBlockReason, steerQueuedPrompt } from "../queue-steering.js";
+import { SETTINGS_CATEGORIES, type SettingsCategoryId } from "../SettingsManager.js";
 import { commands, isRegisteredCommand, normalizeNewCommand } from "./commands.js";
 import { infoCommands, showCommandInfo } from "./info-commands.js";
 import { configureRouting } from "./routing-commands.js";
@@ -140,7 +141,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setQueueVersion(value => value + 1); setDraft("");
       add("info", `Queued operation ${position}: ${text}`); return;
     }
-    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
+    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|settings|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
       if (isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!) && !skillCommand(text, enabledSkills(skills, config))) {
         add("info", "This conversation is working. Use /new or the conversation picker to switch conversations.");
         return;
@@ -214,6 +215,26 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         await configureRouting(command, parts, {
           config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add, notify,
         });
+        return;
+      }
+      if (command === "/settings") {
+        if (parts.length > 1) {
+          add("error", `Use /settings [${SETTINGS_CATEGORIES.map(cat => cat.id).join("|")}].`);
+          return;
+        }
+        if (parts.length === 1) {
+          const requested = parts[0]!.toLowerCase();
+          const match = SETTINGS_CATEGORIES.find(cat => cat.id === requested || cat.label.toLowerCase().startsWith(requested));
+          if (!match) {
+            add("error", `Unknown settings category '${parts[0]}'. Choose: ${SETTINGS_CATEGORIES.map(cat => cat.id).join(", ")}.`);
+            return;
+          }
+          state.setSettingsCategory(match.id as SettingsCategoryId);
+        } else {
+          state.setSettingsCategory("appearance");
+        }
+        state.setSettingsOpen(true);
+        onClear();
         return;
       }
       if (command === "/theme") {
@@ -360,8 +381,13 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (command === "/models") {
+        if (parts.length === 1 && parts[0]?.toLowerCase() === "manager") {
+          state.setModelsOpen(true);
+          onClear();
+          return;
+        }
         if (parts.length) {
-          add("error", "Type /models to open the menu.");
+          add("error", "Type /models to open the menu, or /models manager for the full view.");
           return;
         }
         setModelMenu("models");

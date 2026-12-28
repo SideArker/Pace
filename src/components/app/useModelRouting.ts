@@ -227,11 +227,17 @@ export function useModelRouting({
         ];
     void saveModels(models, `${modelLabel(discovered)} ${enabled ? "enabled" : "disabled"}.`);
   };
-  const toggleEffort = (effort: string) => {
-    if (effort === "Use native defaults") { add("info", "This agent will use its native default settings."); return; }
+  const toggleEffort = (effort: string, explicitModelKey?: string) => {
+    if (effort === "Use native defaults") {
+      if (notify) notify("info", "This agent will use its native default settings.", session?.id);
+      else add("info", "This agent will use its native default settings.");
+      return;
+    }
     if (!config) return;
-    const route = modelFromKey(menuModel);
-    if (!route || !selectedModel) return;
+    const targetKey = explicitModelKey ?? menuModel;
+    const route = modelFromKey(targetKey);
+    const targetModel = allModels.find(model => modelKey(model) === targetKey);
+    if (!route || !targetModel) return;
     const found = config.models.find((model) => sameAgent(model, route) && model.model === route.model);
     const present = found?.efforts.includes(effort) ?? false;
     if (present && found?.efforts.length === 1) {
@@ -258,11 +264,11 @@ export function useModelRouting({
         )
       : [
           ...config.models,
-          { ...selectedModel, efforts: [effort], defaultEffort: effort, enabled: true },
+          { ...targetModel, efforts: [effort], defaultEffort: effort, enabled: true },
         ];
     void saveModels(
       models,
-      `${modelLabel(selectedModel)}: ${effort} ${present ? "disabled" : "enabled"}.`,
+      `${modelLabel(targetModel)}: ${effort} ${present ? "disabled" : "enabled"}.`,
     );
   };
   const showStatusNotice = (severity: TransientNotice["severity"], text: string, targetSessionId?: string) => {

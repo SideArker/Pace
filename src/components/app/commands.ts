@@ -5,6 +5,7 @@ export const commands = [
   "/plan",
   "/execute",
   "/verify",
+  "/settings",
   "/theme",
   "/ui",
   "/dock",
@@ -41,6 +42,7 @@ export const isRegisteredCommand = (input: string, skillNames: readonly string[]
   return commands.includes(command) || hiddenCommands.includes(command) || skillNames.includes(command);
 };
 export const commandArguments: Record<string, string> = {
+  "/settings": "[category]",
   "/theme": `[${COLOR_SCHEMES.join("|")}]`,
   "/ui": "[fullscreen|inline]",
   "/dock": "[auto|right|bottom|hidden]",
@@ -52,6 +54,7 @@ export const commandArguments: Record<string, string> = {
   "/manual": "[model] [effort]",
   "/workflow": "[name|auto]",
   "/approval": "[mode]",
+  "/models": "[manager]",
   "/mcp": "[list]",
   "/skills": "[folder|enable|disable|auto|off]",
   "/links": "[number]",
@@ -62,6 +65,7 @@ export const skillArguments = (skillName: string): string => {
   return "[request]";
 };
 export const commandDescriptions: Record<string, string> = {
+  "/settings": "Open centralized Pace settings (appearance, layout, routing, notifications)",
   "/theme": "Preview themes with a diff and conversation, then save",
   "/ui": "Set default interactive terminal UI mode (fullscreen or inline)",
   "/dock": "Choose dock position (auto, right, bottom, or hidden)",

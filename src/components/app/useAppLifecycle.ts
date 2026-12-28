@@ -87,6 +87,9 @@ export function useAppLifecycle({ state, transcript, queue }: {
       if (!active) return;
       setConfig(loaded);
       latestConfig.current = loaded;
+      if (loaded.transcript?.expandOutputs !== undefined) {
+        state.setOutputsExpanded(loaded.transcript.expandOutputs);
+      }
       try { setSkills(await configuredSkills(loaded)); }
       catch (error) { add("error", `Could not discover skills: ${String(error)}`); }
       const fresh = newSession(project, loaded.routingMode, undefined, loaded.autoLaunchSkills);

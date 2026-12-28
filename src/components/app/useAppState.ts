@@ -12,6 +12,7 @@ import type { RunningShell, ShellDirectory } from "../shell-runner.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import type { ApprovalMenuStep } from "../approval-menu.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
+import type { SettingsCategoryId } from "../SettingsManager.js";
 import { CompletionNotifier } from "../../core/completion-events.js";
 import type { DockPanelKind } from "../BottomPanel.js";
 
@@ -55,6 +56,9 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [outputsExpanded, setOutputsExpanded] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   const [planReaderTarget, setPlanReaderTarget] = useState<{ path?: string; fallback?: string }>();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>("appearance");
+  const [modelsOpen, setModelsOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
@@ -152,7 +156,9 @@ export function useAppState(uiMode: UiMode = "inline") {
     setOpenSessions, thisPaceIds, pickerFocused, setPickerFocused, pickerIndex,
     setPickerIndex, pickerSelectedId, setPickerSelectedId, pickerSearch, setPickerSearch, lines, setLines,
     status, setStatus, runningIds, setRunningIds, draft, setDraft, history, setHistory,
-    outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget, themeOpen, setThemeOpen, mcpOpen,
+    outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, planReaderTarget, setPlanReaderTarget,
+    settingsOpen, setSettingsOpen, settingsCategory, setSettingsCategory, modelsOpen, setModelsOpen,
+    themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, agentsOpen, setAgentsOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
     memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen,
     setTranscriptRevision, lineRevision, lineChangedFrom, showHeader, setShowHeader, selection, setSelection,

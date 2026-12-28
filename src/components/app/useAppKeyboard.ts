@@ -8,6 +8,7 @@ import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
 import { resolveQueueSelectionIndex, steerQueuedPrompt } from "../queue-steering.js";
 import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
+import { isAnyOverlayOpen } from "./overlay-state.js";
 import { store } from "./runtime.js";
 import type { useModelRouting } from "./useModelRouting.js";
 import type { useSessionActions } from "./useSessionActions.js";
@@ -117,11 +118,22 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       add("error", `Could not save usage display: ${String(error)}`);
     }
   };
+  const overlayOpen = isAnyOverlayOpen({
+    helpOpen: state.helpOpen,
+    inlineDetailsOpen,
+    settingsOpen: state.settingsOpen,
+    modelsOpen: state.modelsOpen,
+    themeOpen: state.themeOpen,
+    agentsOpen: state.agentsOpen,
+    diffOpen,
+    planReaderTarget: state.planReaderTarget,
+    mcpOpen,
+    memoryOpen: state.memoryOpen,
+    rulesOpen: state.rulesOpen,
+    hasSession: Boolean(state.session),
+  });
   const cycleFocus = () => {
-    if (
-      state.helpOpen || inlineDetailsOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget ||
-      state.memoryOpen || state.rulesOpen || state.themeOpen
-    ) return false;
+    if (overlayOpen) return false;
     if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
     if (!liveStatusExpanded && !transcriptFocused && !pickerFocused && statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand) {
       setLiveStatusExpanded(true);
@@ -265,7 +277,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       });
     },
     onOpenInlineDetails: () => {
-      if (state.helpOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen) return;
+      if (overlayOpen) return;
       setInlineDetailsOpen(prev => !prev);
     },
     liveStatusExpanded,
@@ -328,7 +340,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     },
     onCycleFocus: cycleFocus,
     inlineMode: uiMode === "inline",
-    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
+    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
     if (!queueOps.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
