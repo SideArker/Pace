@@ -46,6 +46,10 @@ export function hunkRowIndexes(rows: readonly DiffRow[]): number[] {
   return rows.flatMap((row, index) => (row.kind === "hunk" ? [index] : []));
 }
 
+export function sideBySideHunkIndexes(rows: readonly SideBySideRow[]): number[] {
+  return rows.flatMap((row, index) => (row.kind === "hunk" ? [index] : []));
+}
+
 /** Strip unified diff prefix markers (+/-/' ') and never include line-number gutters or patch metadata. */
 export function cleanCodeFromDiffRows(rows: readonly DiffRow[], selectedIndex?: number): string {
   if (selectedIndex !== undefined) {

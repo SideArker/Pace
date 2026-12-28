@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
+import stringWidth from "string-width";
 import { matchesKeybinding, useFocusScope, useScopedInput } from "../ui/input/index.js";
 import { StatusBadge } from "../ui/primitives/index.js";
 import { FileEdits, fileTurnActive, type ConversationEdits, type ConversationFileEdit } from "../core/file-edits.js";
@@ -9,7 +10,7 @@ import type { PaceStore } from "../core/sessions.js";
 import type { Session } from "../shared/types.js";
 import { useTheme } from "../shared/colors.js";
 import { Composer } from "./Composer.js";
-import { cleanCodeFromDiffRows, diffStats, hunkRowIndexes, parseDiffRows, toSideBySideRows, type DiffRow } from "./diff-rows.js";
+import { cleanCodeFromDiffRows, diffStats, hunkRowIndexes, parseDiffRows, sideBySideHunkIndexes, toSideBySideRows, type DiffRow } from "./diff-rows.js";
 export { parseDiffRows } from "./diff-rows.js";
 
 type Decision = "accepted" | "rejected";
@@ -20,10 +21,24 @@ function status(edit: ConversationFileEdit) {
 }
 
 function fitText(text: string, maxWidth: number): string {
+  const expanded = text.replace(/\t/g, "  ");
   if (maxWidth <= 0) return "";
-  if (text.length <= maxWidth) return text;
-  if (maxWidth <= 1) return text.slice(0, maxWidth);
-  return `${text.slice(0, maxWidth - 1)}…`;
+  if (stringWidth(expanded) <= maxWidth) return expanded;
+  if (maxWidth <= 1) return expanded.slice(0, maxWidth);
+  let width = 0;
+  let result = "";
+  for (const ch of expanded) {
+    const w = stringWidth(ch);
+    if (width + w > maxWidth - 1) break;
+    result += ch;
+    width += w;
+  }
+  return `${result}…`;
+}
+
+function padDisplay(text: string, targetWidth: number): string {
+  const pad = Math.max(0, targetWidth - stringWidth(text));
+  return pad ? `${text}${" ".repeat(pad)}` : text;
 }
 
 export function FileDiffPanel({ store, session, width, height, onClose, onChange, isActive, onComment, onBusyChange, onCopy }: {
@@ -62,6 +77,7 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
   const stats = useMemo(() => diffStats(rows), [rows]);
   const hunks = useMemo(() => hunkRowIndexes(rows), [rows]);
   const sideBySideRows = useMemo(() => toSideBySideRows(rows), [rows]);
+  const sbsHunks = useMemo(() => sideBySideHunkIndexes(sideBySideRows), [sideBySideRows]);
   const numberedRows = useMemo(() => rows.flatMap((row, index) => row.oldLine !== undefined || row.newLine !== undefined ? [index] : []), [rows]);
   const digits = Math.max(3, String(rows.reduce((max, row) => Math.max(max, row.oldLine ?? 0, row.newLine ?? 0), 0)).length);
   const patchRows = Math.max(1, height - 10 - (commenting ? 3 : 0));
@@ -77,14 +93,16 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     : undefined;
 
   const activeHunkPosition = useMemo(() => {
-    if (!hunks.length) return 0;
+    const activeHunks = showSideBySide ? sbsHunks : hunks;
+    const cursor = showSideBySide ? offset : lineIndex;
+    if (!activeHunks.length) return 0;
     let current = 1;
-    for (let i = 0; i < hunks.length; i++) {
-      if (hunks[i]! <= lineIndex) current = i + 1;
+    for (let i = 0; i < activeHunks.length; i++) {
+      if (activeHunks[i]! <= cursor) current = i + 1;
       else break;
     }
     return current;
-  }, [hunks, lineIndex]);
+  }, [showSideBySide, sbsHunks, hunks, offset, lineIndex]);
 
   useEffect(() => {
     setError(undefined); setConfirmation(undefined);
@@ -145,11 +163,17 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     }
     const targetHunkPos = (activeHunkPosition - 1 + delta + hunks.length) % hunks.length;
     const hunkIdx = hunks[targetHunkPos]!;
-    const firstChanged = rows.findIndex((row, idx) => idx > hunkIdx && (row.kind === "addition" || row.kind === "deletion"));
+    const nextHunkIdx = hunks[targetHunkPos + 1] ?? rows.length;
+    const firstChanged = rows.findIndex((row, idx) => idx > hunkIdx && idx < nextHunkIdx && (row.kind === "addition" || row.kind === "deletion"));
     const targetLine = firstChanged >= 0 ? firstChanged : hunkIdx;
     setDiffFocused(true);
     setLineIndex(targetLine);
-    setOffset(Math.max(0, Math.min(Math.max(0, rows.length - patchRows), hunkIdx)));
+    if (showSideBySide) {
+      const sbsTarget = sbsHunks[targetHunkPos] ?? 0;
+      setOffset(Math.max(0, Math.min(Math.max(0, sideBySideRows.length - patchRows), sbsTarget)));
+    } else {
+      setOffset(Math.max(0, Math.min(Math.max(0, rows.length - patchRows), hunkIdx)));
+    }
     setNotice(`Hunk ${targetHunkPos + 1}/${hunks.length}`);
   };
   const focusDiff = () => {
@@ -232,11 +256,12 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     }
     if (matchesKeybinding("manager.close", input, key)) { onClose(); return true; }
     if (diffFocused && (key.leftArrow || key.tab)) { setDiffFocused(false); return true; }
+    if (!diffFocused && key.tab && file && loadedPatch?.key === patchKey) { focusDiff(); return true; }
     if (!diffFocused && (key.return || input === " ")) { focusDiff(); return true; }
     if (diffFocused && key.return) { startComment(false); return true; }
-    if (key.upArrow || key.downArrow || key.tab || key.pageDown || key.pageUp || (diffFocused && input === " ")) {
+    if (key.upArrow || key.downArrow || key.pageDown || key.pageUp || (diffFocused && input === " ")) {
       const page = key.pageDown || key.pageUp || input === " ";
-      const direction = key.upArrow || key.pageUp || (key.tab && key.shift) ? -1 : 1;
+      const direction = key.upArrow || key.pageUp ? -1 : 1;
       if (diffFocused && !showSideBySide && numberedRows.length) {
         const position = Math.max(0, numberedRows.indexOf(lineIndex));
         const next = Math.max(0, Math.min(numberedRows.length - 1, position + direction * (page ? patchRows : 1)));
@@ -310,7 +335,7 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
               : "";
             return (
               <Text key={offset + idx} wrap="truncate-end">
-                <Text color={entry.left?.kind === "deletion" ? theme.error : undefined}>{leftText.padEnd(halfCol)}</Text>
+                <Text color={entry.left?.kind === "deletion" ? theme.error : undefined}>{padDisplay(leftText, halfCol)}</Text>
                 <Text color={theme.border}> │ </Text>
                 <Text color={entry.right?.kind === "addition" ? theme.success : undefined}>{rightText}</Text>
               </Text>
@@ -334,7 +359,7 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
   };
 
   return <Box flexDirection="column" paddingX={1} width={width} height={Math.max(8, height)} overflowY="hidden">
-    <Box flexDirection="row" justifyContent="space-between" width={Math.max(1, width - 2)}>
+    <Box flexDirection="row" justifyContent="space-between" gap={1} width={Math.max(1, width - 2)}>
       <Text bold color={theme.primary} wrap="truncate-end">File review · Conversation changes</Text>
       <Box flexShrink={0} flexDirection="row">
         {queuedComments.length > 0 ? <><StatusBadge label={`${queuedComments.length} queued`} tone="accent" /><Text>{"  "}</Text></> : null}
@@ -363,11 +388,11 @@ export function FileDiffPanel({ store, session, width, height, onClose, onChange
     </Box> : null}
     {confirmation ? <Text color={theme.warning}>{confirmation === "accepted" ? "Accept" : "Reject"} all {record?.changes.length} files in this conversation? Y confirm · N/Esc cancel</Text>
       : error ? <Text color={theme.error} wrap="truncate-end">{error}</Text> : captureWarning ? <Text color={theme.warning} wrap="truncate-end">{captureWarning}</Text> : <Text color={theme.muted} wrap="truncate-end">{busy ? "Saving…" : notice || " "}</Text>}
-    <Text color={theme.muted} wrap="truncate-end">{commenting ? "Enter send · Esc back · Shift+Enter newline" : record?.overlapped ? "Overlapping conversations · Accept/Reject/Undo disabled" : locked() ? "Agent working · Accept/Reject/Undo disabled" : `a accept file · r reject file · u undo · Shift+A/R all${queuedComments.length ? " · Shift+S send queued" : ""}`}</Text>
+    <Text color={theme.muted} wrap="truncate-end">{commenting ? "Enter send · Esc back · Shift+Enter newline" : record?.overlapped ? `Overlapping conversations · Accept/Reject/Undo disabled${queuedComments.length ? " · Shift+S send queued" : ""}` : locked() ? `Agent working · Accept/Reject/Undo disabled${queuedComments.length ? " · Shift+S send queued" : ""}` : `a accept file · r reject file · u undo · Shift+A/R all${queuedComments.length ? " · Shift+S send queued" : ""}`}</Text>
     <Text color={theme.muted} wrap="truncate-end">{
       diffFocused
-        ? (width < 92 ? "↑/↓ line · n/p · c · y · ← files · →/Esc chat" : "↑/↓ line · n/p hunk · c/Enter comment · C queue · y copy · s split · ← files · →/Esc chat")
-        : (width < 84 ? "↑/↓ file · Enter diff · n/p · c · y · →/Esc chat" : "↑/↓ file · Enter/Space diff · n/p hunk · c comment · y copy · s split · →/Esc chat")
+        ? (width < 92 ? "↑/↓ line · n/p · c · y · ← files · →/Esc chat" : "↑/↓ line · n/p hunk · c/Enter comment · C queue · y copy · s split · ← files · Tab switch · →/Esc chat")
+        : (width < 84 ? "↑/↓ file · Enter/Tab diff · n/p · c · y · →/Esc chat" : "↑/↓ file · Enter/Tab diff · n/p hunk · c comment · y copy · s split · →/Esc chat")
     }</Text>
     <Text wrap="truncate-end"><Text color={statusColors.Created}>Created</Text> · <Text color={statusColors.Deleted}>Deleted</Text> · <Text color={statusColors.Moved}>Moved</Text> · <Text color={statusColors.Modified}>Modified</Text><Text color={theme.muted}> · PgUp/PgDn scroll</Text></Text>
   </Box>;
