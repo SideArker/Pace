@@ -14,6 +14,12 @@ export type ThemePalette = {
   panel: string | undefined;
   elevated: string | undefined;
   codeBg: string | undefined;
+  codeKeyword: string | undefined;
+  codeString: string | undefined;
+  codeNumber: string | undefined;
+  codeFunction: string | undefined;
+  codeType: string | undefined;
+  codeComment: string | undefined;
   foreground: string | undefined;
   subtle: string | undefined;
   // Interactive & focus semantic tokens
@@ -53,6 +59,12 @@ export const GlobalColors = {
     panel: "#181C24",
     elevated: "#1E293B",
     codeBg: "#1E293B",
+    codeKeyword: "#C0A4F5",
+    codeString: "#86EFAC",
+    codeNumber: "#F6A975",
+    codeFunction: "#79B8FF",
+    codeType: "#D8A6F2",
+    codeComment: "#8B9BB4",
     foreground: "#E2E8F0",
     subtle: "#64748B",
     focus: "#38BDF8",
@@ -91,6 +103,12 @@ const MONO_PALETTE: ThemePalette = {
   panel: undefined,
   elevated: undefined,
   codeBg: undefined,
+  codeKeyword: undefined,
+  codeString: undefined,
+  codeNumber: undefined,
+  codeFunction: undefined,
+  codeType: undefined,
+  codeComment: undefined,
   foreground: undefined,
   subtle: undefined,
   focus: undefined,

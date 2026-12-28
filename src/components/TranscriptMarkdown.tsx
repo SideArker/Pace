@@ -4,6 +4,7 @@ import { Box, Text } from "ink";
 import { terminalLink } from "../core/system/links.js";
 import stringWidth from "string-width";
 import { wrapDisplayRuns } from "./display-wrap.js";
+import { createHighlightState, highlightCodeLine } from "./code-highlight.js";
 
 type MarkdownRun = { text: string; color?: keyof ThemePalette; bold?: boolean; italic?: boolean; underline?: boolean; dimColor?: boolean; code?: boolean; url?: string };
 
@@ -84,8 +85,9 @@ function Runs({ runs, color, bold = false }: { runs: MarkdownRun[]; color?: stri
   const theme = useTheme();
   return <Text color={color} bold={bold}>{runs.map((run, index) => <Text key={index} color={run.color ? theme[run.color] : color} bold={bold || run.bold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{run.url ? terminalLink(run.text, run.url) : run.text}</Text>)}</Text>;
 }
-type MarkdownRow = { runs: MarkdownRun[]; rule?: number };
+type MarkdownRow = { runs: MarkdownRun[]; rule?: number; codeBlock?: boolean };
 const layouts = new WeakMap<object, { source: string; width: number; rows: MarkdownRow[] }>();
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /** Parse before windowing, so fences, links and table geometry survive scrolling. */
 export function markdownRows(source: string, width: number, owner?: object): readonly MarkdownRow[] {
@@ -109,23 +111,43 @@ export function markdownRows(source: string, width: number, owner?: object): rea
     const line = lines[i]!;
     const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
-      const codeRows = (text: string, color: 'dim' | 'warning') => {
+      const lang = fence[2]!.trim();
+      const highlightState = createHighlightState();
+      const pushCodeLine = (text: string) => {
         const room = Math.max(1, width - 2);
-        let row = '', used = 0;
-        for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
-          const size = stringWidth(segment);
-          if (used && used + size > room) { push([{ text: '  ' + row, color }]); row = ''; used = 0; }
-          row += segment; used += size;
+        const tokens = highlightCodeLine(text, lang, highlightState);
+        const indent: MarkdownRun = { text: '  ' };
+        let current: MarkdownRun[] = [indent];
+        let used = 0;
+        const append = (chunk: string, color: keyof ThemePalette | undefined) => {
+          const last = current.at(-1);
+          if (current.length > 1 && last && last.color === color) last.text += chunk;
+          else current.push({ text: chunk, color });
+        };
+        for (const token of tokens) {
+          for (const { segment } of graphemeSegmenter.segment(token.text)) {
+            const size = stringWidth(segment);
+            if (used && used + size > room) {
+              rows.push({ runs: current, codeBlock: true });
+              current = [{ text: '  ' }];
+              used = 0;
+            }
+            append(segment, token.color);
+            used += size;
+          }
         }
-        push([{ text: '  ' + (row || ' '), color }]);
+        if (current.length === 1) current.push({ text: ' ' });
+        rows.push({ runs: current, codeBlock: true });
       };
-      if (fence[2]!.trim()) codeRows(fence[2]!.trim(), 'dim');
+      // Subtle top/bottom breathing room inside the code block background.
+      rows.push({ runs: [{ text: ' ' }], codeBlock: true });
       const start = rows.length;
       while (++i < lines.length && !new RegExp(`^ {0,3}${fence[1]![0]}{${fence[1]!.length},}\\s*$`).test(lines[i]!)) {
         // Literal code never passes through the inline Markdown parser.
-        codeRows(lines[i]!, 'warning');
+        pushCodeLine(lines[i]!);
       }
-      if (rows.length === start) codeRows('', 'warning');
+      if (rows.length === start) pushCodeLine('');
+      rows.push({ runs: [{ text: ' ' }], codeBlock: true });
       continue;
     }
     const table = tableAt(lines, i);
@@ -193,6 +215,11 @@ export function markdownRows(source: string, width: number, owner?: object): rea
   return rows;
 }
 
+function CodeRow({ runs, width, color }: { runs: MarkdownRun[]; width: number; color?: string }) {
+  const theme = useTheme();
+  return <Box width={width} backgroundColor={theme.codeBg}><Runs runs={runs} color={theme.foreground ?? color} /></Box>;
+}
+
 export function MarkdownText({ source, color, width = 72, rowWindow, owner }: {
   source: string; color?: string; width?: number; rowWindow?: { offset: number; rows: number }; owner?: object;
 }) {
@@ -201,5 +228,7 @@ export function MarkdownText({ source, color, width = 72, rowWindow, owner }: {
   const visible = rowWindow ? rows.slice(offset, offset + rowWindow.rows) : rows;
   return <Box flexDirection="column">{visible.map((row, i) => row.rule
     ? <ThemedRule key={offset + i} width={row.rule} />
-    : <Runs key={offset + i} runs={row.runs} color={color} />)}</Box>;
+    : row.codeBlock
+      ? <CodeRow key={offset + i} width={width} runs={row.runs} color={color} />
+      : <Runs key={offset + i} runs={row.runs} color={color} />)}</Box>;
 }
