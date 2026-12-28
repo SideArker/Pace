@@ -1,6 +1,7 @@
 import { useTheme } from "../shared/colors.js";
 import React from "react";
 import { Box, Text } from "ink";
+import { Dialog } from "../ui/primitives/Dialog.js";
 import { menuWindow, truncateWithEllipsis } from "./conversation-menu-utils.js";
 
 export const MAX_COMMAND_MENU_RESULTS = 8;
@@ -86,10 +87,13 @@ export function CommandMenu({
   const allVisibleAreSkills = visibleMatches.length > 0 && visibleMatches.every(isSkill);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} width={width} maxHeight={maxHeight} overflowY="hidden">
-      <Text color={allVisibleAreSkills ? theme.accent : theme.primary} bold>
-        {allVisibleAreSkills ? "◈ Skills" : "◈ Commands"}
-      </Text>
+    <Dialog
+      title={allVisibleAreSkills ? "◈ Skills" : "◈ Commands"}
+      tone="focus"
+      width={width}
+      maxHeight={maxHeight}
+      footer="↑/↓ select · Tab complete · Alt+A toggle skill"
+    >
       {visibleMatches.map((match, offset) => {
         const selected = start + offset === selectedIndex;
         const argText = args[match];
@@ -130,9 +134,6 @@ export function CommandMenu({
         );
       })}
       {matches.length > visibleMatches.length ? <Text color={theme.dim}>{start + 1}–{end} of {matches.length}</Text> : null}
-      <Box marginTop={0}>
-        <Text color={theme.dim}>↑/↓ select · Tab complete · Alt+A toggle skill</Text>
-      </Box>
-    </Box>
+    </Dialog>
   );
 }

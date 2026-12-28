@@ -10,6 +10,7 @@ import type { PendingApproval, PendingQuestion, TurnJob } from "../turn-runner.j
 import type { Line } from "../Transcript.js";
 import type { RunningShell, ShellDirectory } from "../shell-runner.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
+import { safeDefaultApprovalOptionIndex } from "../ApprovalPanel.js";
 import type { ApprovalMenuStep } from "../approval-menu.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import type { SettingsCategoryId } from "../SettingsManager.js";
@@ -78,7 +79,11 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [sessionMcpBySession, setSessionMcpBySession] = useState<Record<string, Partial<Record<"codex" | "agy", McpSessionAttachment>>>>({});
   const [approval, setApproval] = useState<Extract<Progress, { kind: "approval" }>>();
   const [approvalDetailsOffset, setApprovalDetailsOffset] = useState(0);
-  useEffect(() => { setApprovalDetailsOffset(0); }, [approval?.id]);
+  const [approvalSelectedIndex, setApprovalSelectedIndex] = useState(-1);
+  useEffect(() => {
+    setApprovalDetailsOffset(0);
+    setApprovalSelectedIndex(safeDefaultApprovalOptionIndex(approval?.options));
+  }, [approval?.id]);
   const [question, setQuestion] = useState<PendingQuestion>();
   const [pendingRevision, setPendingRevision] = useState(0);
   const runTurnRef = useRef<((text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry?: boolean, operation?: QueuedOperation) => Promise<boolean>) | undefined>(undefined);
@@ -165,7 +170,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
     liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpBySession, setSessionMcpBySession,
-    approval, setApproval, approvalDetailsOffset, setApprovalDetailsOffset, question, setQuestion, pendingRevision,
+    approval, setApproval, approvalDetailsOffset, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, setQuestion, pendingRevision,
     setPendingRevision, runTurnRef, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu,
     vexState, setVexState, resumeMenu, setResumeMenu, convoMenu,
     setConvoMenu, queueMenu, setQueueMenu, resumeChoices, setResumeChoices,

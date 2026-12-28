@@ -11,6 +11,15 @@ function fitConcise(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars - 1)}…`;
 }
 
+/** Safe default selection: never preselect an allow_* option. */
+export function safeDefaultApprovalOptionIndex(
+  options?: readonly { optionId: string; name: string; kind: string }[],
+): number {
+  if (!options?.length) return -1;
+  const rejectIndex = options.findIndex(option => option.kind.startsWith("reject_"));
+  return rejectIndex >= 0 ? rejectIndex : -1;
+}
+
 export type ApprovalPanelLayout = {
   footerText: string;
   footerLines: string[];
@@ -18,6 +27,7 @@ export type ApprovalPanelLayout = {
   detailOffset: number;
   detailMaxOffset: number;
   optionRows: string[];
+  optionRowIndexes: number[];
   truncateOptions: boolean;
   renderedRows: number;
 };
@@ -31,34 +41,44 @@ export function layoutApprovalPanel(
 ): ApprovalPanelLayout {
   const innerWidth = Math.max(8, (width ?? 80) - 4);
   const hasOptions = !!approval.options?.length;
+  const showDivider = width !== undefined && (maxHeight === undefined || maxHeight >= 9);
   const fullFooter = hasOptions
-    ? "Type option #, Enter confirms · N deny · ↑↓ inspect · Tab dock · Esc×2 stop"
-    : "Y allow · N deny · ↑↓ inspect · Tab dock · Esc×2 stop";
+    ? "↑↓ Select · Enter Confirm · # Option · N Deny · PgUp/Dn Scroll · Esc×2 Stop"
+    : "Y Allow · N Deny · ↑↓ Scroll · Tab Dock · Esc×2 Stop";
   const shortFooter = hasOptions
-    ? "Option # + Enter · N deny · ↑↓ inspect"
-    : "Y allow · N deny · ↑↓ inspect";
-  const useShortFooter = innerWidth < fullFooter.length && (innerWidth < 56 || (maxHeight !== undefined && maxHeight <= 14));
+    ? "↑↓/Option # + Enter · N deny · Esc×2"
+    : "Y allow · N deny · ↑↓ scroll";
+  const useShortFooter = innerWidth < fullFooter.length && (innerWidth < 68 || (maxHeight !== undefined && maxHeight <= 14));
   const footerText = useShortFooter ? fitConcise(shortFooter, innerWidth) : fullFooter;
   const footerLines = maxHeight !== undefined && maxHeight <= 10
     ? [fitConcise(footerText, innerWidth)]
     : wrapDisplayText(footerText, innerWidth, { allowOverflow: true });
-  const chromeRows = 3 + footerLines.length;
+  const chromeRows = 3 + (showDivider ? 1 : 0) + footerLines.length;
   const contentBudget = maxHeight !== undefined ? Math.max(1, maxHeight - chromeRows) : Number.MAX_SAFE_INTEGER;
 
   const options = approval.options ?? [];
   let optionRows: string[] = [];
+  let optionRowIndexes: number[] = [];
   let truncateOptions = false;
 
   if (options.length > 0) {
-    const fullOptionLines = options.flatMap((option, index) =>
-      wrapDisplayText(`${index + 1} ${option.name} · ${option.kind}`, innerWidth, { allowOverflow: true }),
-    );
+    const fullOptionLines: string[] = [];
+    const fullOptionIndexes: number[] = [];
+    options.forEach((option, index) => {
+      const wrapped = wrapDisplayText(`${index + 1} ${option.name} · ${option.kind}`, innerWidth - 2, { allowOverflow: true });
+      wrapped.forEach(line => {
+        fullOptionLines.push(line);
+        fullOptionIndexes.push(index);
+      });
+    });
     const optionBudget = Math.max(0, contentBudget - 1);
     if (fullOptionLines.length <= optionBudget) {
       optionRows = fullOptionLines;
+      optionRowIndexes = fullOptionIndexes;
     } else if (options.length <= optionBudget) {
       truncateOptions = true;
-      optionRows = options.map((option, index) => fitConcise(`${index + 1} ${option.name} · ${option.kind}`, innerWidth));
+      optionRows = options.map((option, index) => fitConcise(`${index + 1} ${option.name} · ${option.kind}`, innerWidth - 2));
+      optionRowIndexes = options.map((_, index) => index);
     } else {
       truncateOptions = true;
       const optionRowBudget = Math.max(1, optionBudget);
@@ -69,6 +89,7 @@ export function layoutApprovalPanel(
           fitConcise(`${i + offset + 1} ${option.name}`, slotWidth),
         );
         optionRows.push(fitConcise(chunk.join(" · "), innerWidth));
+        optionRowIndexes.push(-1);
       }
     }
   }
@@ -102,8 +123,9 @@ export function layoutApprovalPanel(
     detailOffset: boundedOffset,
     detailMaxOffset,
     optionRows,
+    optionRowIndexes,
     truncateOptions,
-    renderedRows: 3 + visibleFooterLines.length + detailLines.length + optionRows.length,
+    renderedRows: 3 + (showDivider ? 1 : 0) + visibleFooterLines.length + detailLines.length + optionRows.length,
   };
 }
 
@@ -120,20 +142,26 @@ export function ApprovalPanel({
   width,
   maxHeight,
   detailOffset = 0,
+  selectedOptionIndex,
 }: {
   approval: Extract<Progress, { kind: "approval" }>;
   width?: number;
   maxHeight?: number;
   detailOffset?: number;
+  selectedOptionIndex?: number;
 }) {
   const theme = useTheme();
   const layout = layoutApprovalPanel(approval, width, maxHeight, detailOffset);
+  const showDivider = width !== undefined && (maxHeight === undefined || maxHeight >= 9);
+  const activeOption = selectedOptionIndex ?? safeDefaultApprovalOptionIndex(approval.options);
   return (
     <Dialog
       title="Approval required"
       tone="warning"
       width={width}
       maxHeight={maxHeight}
+      showClose
+      divider={showDivider}
       footer={<Text color={theme.warning} wrap={maxHeight !== undefined && maxHeight <= 10 ? "truncate-end" : undefined}>{layout.footerLines.join("\n")}</Text>}
     >
       {layout.detailLines.map((line, index) => (
@@ -141,9 +169,23 @@ export function ApprovalPanel({
       ))}
       {layout.optionRows.length ? (
         <Box flexDirection="column">
-          {layout.optionRows.map((row, index) => (
-            <Text key={`opt-${index}`} wrap={layout.truncateOptions ? "truncate-end" : undefined}>{row}</Text>
-          ))}
+          {layout.optionRows.map((row, index) => {
+            const optionIdx = layout.optionRowIndexes[index] ?? -1;
+            const option = optionIdx >= 0 ? approval.options?.[optionIdx] : undefined;
+            const selected = optionIdx >= 0 && optionIdx === activeOption;
+            const isReject = Boolean(option?.kind.startsWith("reject_"));
+            const marker = optionIdx >= 0 ? (selected ? "› " : "  ") : "";
+            return (
+              <Text
+                key={`opt-${index}`}
+                color={selected ? (isReject ? theme.error : theme.primary) : isReject ? theme.error : undefined}
+                bold={selected}
+                wrap={layout.truncateOptions ? "truncate-end" : undefined}
+              >
+                {marker}{row}
+              </Text>
+            );
+          })}
         </Box>
       ) : null}
     </Dialog>

@@ -35,6 +35,8 @@ export function useAppInput(options: {
   activateSession: (session: Session) => Promise<void>;
   approval: Extract<Progress, { kind: "approval" }> | undefined;
   setApprovalDetailsOffset: Dispatch<SetStateAction<number>>;
+  approvalSelectedIndex?: number;
+  setApprovalSelectedIndex?: Dispatch<SetStateAction<number>>;
   question: Extract<Progress, { kind: "question" }> | undefined;
   focusPicker: (allowReview?: boolean) => boolean;
   pendingApprovals: MutableRefObject<Map<string, PendingApproval>>;
@@ -372,23 +374,40 @@ export function useAppInput(options: {
       const respondToDisplayed = (response: Parameters<NonNullable<typeof pending>["respond"]>[0] | "accept" | "decline") => {
         if (ownerSessionId && pending && pending.id === approval.id) pending.respond(response);
       };
-      if (key.upArrow || key.downArrow || key.pageUp || key.pageDown) {
+      if (key.pageUp || key.pageDown) {
         clearApprovalOptionSelection();
-        const step = key.pageUp || key.pageDown ? 5 : 1;
-        setApprovalDetailsOffset(offset => Math.max(0, offset + (key.upArrow || key.pageUp ? -step : step)));
+        const step = 5;
+        setApprovalDetailsOffset(offset => Math.max(0, offset + (key.pageUp ? -step : step)));
       } else if (approval.options) {
-        if (/^\d+$/.test(input)) {
+        if (key.upArrow || key.downArrow) {
+          clearApprovalOptionSelection();
+          const count = approval.options.length;
+          if (count > 0 && options.setApprovalSelectedIndex) {
+            options.setApprovalSelectedIndex(prev => {
+              const base = prev < 0 ? (key.upArrow ? 0 : -1) : prev;
+              return (base + (key.upArrow ? -1 : 1) + count) % count;
+            });
+          }
+        } else if (/^\d+$/.test(input)) {
           if (approvalOptionSessionId.current !== ownerSessionId || approvalOptionRequestId.current !== approval.id)
             clearApprovalOptionSelection();
           approvalOptionSessionId.current = ownerSessionId;
           approvalOptionRequestId.current = approval.id;
           approvalOptionDigits.current += input;
+          const typedIndex = Number(approvalOptionDigits.current) - 1;
+          if (typedIndex >= 0 && typedIndex < approval.options.length) {
+            options.setApprovalSelectedIndex?.(typedIndex);
+          }
         } else if (key.return) {
-          const sessionId = approvalOptionSessionId.current;
-          const requestId = approvalOptionRequestId.current;
-          const selected = approval.options[Number(approvalOptionDigits.current) - 1];
-          const current = sessionId ? pendingApprovals.current.get(sessionId) : undefined;
-          if (selected && sessionId === ownerSessionId && requestId === approval.id && current?.id === requestId)
+          const hasDigits = approvalOptionDigits.current.length > 0;
+          const digitSessionId = approvalOptionSessionId.current;
+          const digitRequestId = approvalOptionRequestId.current;
+          const chosenIndex = hasDigits
+            ? (digitSessionId === ownerSessionId && digitRequestId === approval.id ? Number(approvalOptionDigits.current) - 1 : -1)
+            : (options.approvalSelectedIndex ?? -1);
+          const selected = chosenIndex >= 0 ? approval.options[chosenIndex] : undefined;
+          const current = ownerSessionId ? pendingApprovals.current.get(ownerSessionId) : undefined;
+          if (selected && current?.id === approval.id)
             current.respond({ outcome: "selected", optionId: selected.optionId });
           clearApprovalOptionSelection();
         } else if (matchesKeybinding("review.decline", input, key)) {
@@ -403,6 +422,8 @@ export function useAppInput(options: {
         } else if (input) {
           clearApprovalOptionSelection();
         }
+      } else if (key.upArrow || key.downArrow) {
+        setApprovalDetailsOffset(offset => Math.max(0, offset + (key.upArrow ? -1 : 1)));
       } else if (matchesKeybinding("review.approve", input, key)) respondToDisplayed("accept");
       else if (matchesKeybinding("review.decline", input, key)) respondToDisplayed("decline");
       else if (key.escape) handleCancelEscape();

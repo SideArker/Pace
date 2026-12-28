@@ -1,6 +1,7 @@
 import { useTheme } from "../shared/colors.js";
 import React from "react";
 import { Box, Text } from "ink";
+import { Dialog } from "../ui/primitives/Dialog.js";
 import type { Session } from "../shared/types.js";
 import { menuWindow, resolveRepoTitle } from "./ConversationMenus.js";
 
@@ -54,12 +55,15 @@ export function ResumeMenu({
     ));
   };
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.success} paddingX={1} marginBottom={1}>
-      <Text color={theme.secondary} bold>◈ Resume Conversation</Text>
+    <Dialog
+      title="◈ Resume Conversation"
+      tone="focus"
+      showClose
+      footer="↑/↓ or Tab select · Enter resume available project · Esc close"
+    >
       {visibleChoices.some(choice => processIds.includes(choice.id)) ? <><Text color={theme.primary} bold>This Pace Process</Text>{renderGroups(visibleChoices.filter(choice => processIds.includes(choice.id)))}</> : null}
       {visibleChoices.some(choice => !processIds.includes(choice.id)) ? <><Text color={theme.primary} bold>Saved Projects</Text>{renderGroups(visibleChoices.filter(choice => !processIds.includes(choice.id)))}</> : null}
       {choices.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {choices.length}</Text> : null}
-      <Box marginTop={1}><Text color={theme.dim}>↑/↓ or Tab select · Enter resume available project · Esc close</Text></Box>
-    </Box>
+    </Dialog>
   );
 }
