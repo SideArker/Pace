@@ -1,9 +1,11 @@
 import { stripVTControlCharacters } from "node:util";
 import type { NoticeDurability, SystemNoticeIntent } from "../../shared/types.js";
+import { parseArtifactLineFallback, type ArtifactCardMeta } from "../../core/system/artifacts.js";
 import { acpContentText } from "../../integrations/acp-content.js";
 import { countWrappedDisplayText } from "../../components/display-wrap.js";
 import { summarizeCommand, truncateCommandPreview } from "../../components/shell-runner.js";
 import { markdownRows, trimBlankLines } from "../../components/TranscriptMarkdown.js";
+import { measureArtifactCardRows } from "./ArtifactCard.js";
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
 
 export const MAX_VISIBLE_COMPLETED_ACTIONS = 5;
@@ -28,6 +30,7 @@ export type TranscriptLine = {
     | "verify-actions";
   text: string;
   detail?: string;
+  artifact?: ArtifactCardMeta;
   spaceBefore: boolean;
   content?: unknown[];
   activity?: {
@@ -633,7 +636,7 @@ export function measureTranscriptBlock(
   }
   if (line.role === "system") return space + wrapCount(line.text, Math.max(1, width - 9), line);
   if (line.role === "error") return space + markdownRows(sanitizeForMeasure(line.text), Math.max(1, width - 8), line).length;
-  if (line.role === "artifact") return space + 1;
+  if (line.role === "artifact") return space + measureArtifactCardRows(line.artifact ?? parseArtifactLineFallback(line.text), width);
   if (line.role === "verify-actions") return space + wrapCount(line.text, Math.max(10, width - 16), line);
   if (line.role === "meta") {
     const itemExpanded = expanded || !!options.expandedActionKeys?.has(block.key);
@@ -866,6 +869,7 @@ function expandableTargetsForBlock(block: TranscriptBlock): string[] {
     return targets;
   }
   return block.line.role === "plan" || block.line.role === "handoff" || block.line.role === "debug" ||
+    block.line.role === "artifact" ||
     (block.line.role === "meta" && !!block.line.detail) ? [block.key] : [];
 }
 

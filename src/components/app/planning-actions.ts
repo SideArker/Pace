@@ -2,13 +2,14 @@ import type { Dispatch, SetStateAction, RefObject } from "react";
 import { basename } from "node:path";
 import type { Config, Session } from "../../shared/types.js";
 import { newSession, type PaceStore } from "../../core/sessions.js";
-import { artifactDirectory, artifactPath, savePlanArtifact } from "../../core/system/artifacts.js";
+import { artifactDirectory, artifactLabel, artifactPath, inspectArtifactSync, savePlanArtifact } from "../../core/system/artifacts.js";
 import { preparePlanExecution, operation } from "../../core/operations.js";
 import { tryReadPlanFile, verifyPlanPrompt } from "../../core/orchestrator-helpers.js";
 import type { PromptQueue } from "../../core/prompt-queue.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import type { createTurnRunner, TurnJob } from "../turn-runner.js";
 import type { Line } from "../Transcript.js";
+import type { AddLineOptions } from "./transcript-actions.js";
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
 type PlanningOptions = {
@@ -27,7 +28,7 @@ type PlanningOptions = {
   onClear: () => void;
   rememberSession: (session: Session) => void;
   showFreshSession: (session: Session, status: string) => void;
-  add: (role: Line["role"], text: string) => void;
+  add: (role: Line["role"], text: string, options?: AddLineOptions) => void;
   notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
   setSession: Setter<Session | undefined>;
   setLines: Setter<Line[]>;
@@ -109,7 +110,7 @@ export function createPlanningActions({
         rememberSession(updated);
         if (loadedPlan && planPath) {
           add("info", `◈ Loaded plan from ${basename(planPath)} (${loadedPlan.split("\n").length} lines). Project files remain read-only; use /verify or /execute.`);
-          add("codex", `Plan: ${artifactPath(store, updated, updated.planArtifact!)}. Full content is available to /verify and /execute.`);
+          add("artifact", artifactLabel(store, updated, updated.planArtifact!), { artifact: inspectArtifactSync(store, updated, updated.planArtifact!) });
         } else {
           showModeNotice("info", "◈ Planning mode active (purple plan). Explore and draft a plan in conversation artifacts.");
           if (promptText && config) void runTurnRef.current?.(promptText, updated, config);
@@ -140,7 +141,7 @@ export function createPlanningActions({
       showFreshSession(fresh, "Ready");
       if (loadedPlan && planPath) {
         add("info", `◈ Started planning session with ${basename(planPath)} (${loadedPlan.split("\n").length} lines). Plan artifacts are writable; use /verify or /execute.`);
-        add("codex", `Plan: ${artifactPath(store, fresh, fresh.planArtifact!)}. Full content is available to /verify and /execute.`);
+        add("artifact", artifactLabel(store, fresh, fresh.planArtifact!), { artifact: inspectArtifactSync(store, fresh, fresh.planArtifact!) });
       } else {
         add("info", "◈ Started fresh planning session (purple plan). Explore and draft a plan in conversation artifacts.");
         if (promptText && config) void runTurnRef.current?.(promptText, fresh, config);
@@ -187,8 +188,13 @@ export function createPlanningActions({
     const trimmed = args?.trim() ?? "";
     const firstSpace = trimmed.search(/\s/);
     const firstToken = firstSpace < 0 ? trimmed : trimmed.slice(0, firstSpace);
-    const planFile = firstToken ? tryReadPlanFile(firstToken, session.projectPath) : undefined;
-    const reviewPrompt = trimmed && planFile ? trimmed.slice(firstSpace).trim() || undefined : trimmed || undefined;
+    const wholeFile = trimmed ? tryReadPlanFile(trimmed, session.projectPath) : undefined;
+    const planFile = wholeFile ?? (firstToken ? tryReadPlanFile(firstToken, session.projectPath) : undefined);
+    const reviewPrompt = wholeFile
+      ? undefined
+      : trimmed && planFile
+        ? trimmed.slice(firstSpace).trim() || undefined
+        : trimmed || undefined;
     const targetPlan = planFile?.content || (session.planArtifact
       ? tryReadPlanFile(artifactPath(store, session, session.planArtifact), session.projectPath)?.content
       : session.plan);

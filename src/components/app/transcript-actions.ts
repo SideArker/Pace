@@ -3,14 +3,14 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { Progress } from "../../core/agent.js";
 import type { NoticeDurability, Session, SystemNoticeIntent } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
-import { artifactLabel } from "../../core/system/artifacts.js";
-import { linesFromSession } from "../session-transcript.js";
+import { artifactLabel, inspectArtifactSync, type ArtifactCardMeta } from "../../core/system/artifacts.js";
+import { isRedundantSystemNotice, linesFromSession } from "../session-transcript.js";
 import { formatCommandActivity } from "../shell-runner.js";
 import { updateProcesses, type RunningProcess } from "../../ui/features/live-tasks.js";
 import { settleTurnActivities, type Line } from "../Transcript.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 
-export type AddLineOptions = Pick<Line, "sourceId" | "streaming" | "content" | "detail"> & {
+export type AddLineOptions = Pick<Line, "sourceId" | "streaming" | "content" | "detail" | "artifact"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;
   noticeType?: "routing";
@@ -84,6 +84,9 @@ export function createTranscriptActions({
       notify?.("info", text, sessionId);
       return;
     }
+    if (role === "system" && isRedundantSystemNotice(text, options?.intent, undefined, options?.noticeType)) {
+      return;
+    }
     if (role === "system" && options?.dedupeKey) {
       let seen = systemDedupeKeys?.current.get(sessionId);
       if (!seen) {
@@ -117,11 +120,11 @@ export function createTranscriptActions({
     sessionLines.current.set(sessionId, updated);
     if (activeSessionId.current === sessionId) publishLines(sessionId, !options?.streaming || index < 0, index < 0 ? old.length - 1 : index);
   };
-  const add = (role: Line["role"], text: string) => {
-    if (activeSessionId.current) addFor(activeSessionId.current, role, text);
+  const add = (role: Line["role"], text: string, options?: AddLineOptions) => {
+    if (activeSessionId.current) addFor(activeSessionId.current, role, text, options);
     else {
       const old = preSessionLines.current;
-      const updated: Line[] = [...old, { id: nextId.current++, role, text, spaceBefore: role === "you" && old.length > 0 }];
+      const updated: Line[] = [...old, { id: nextId.current++, role, text, spaceBefore: role === "you" && old.length > 0, ...options }];
       preSessionLines.current = updated;
       setLines(updated);
     }
@@ -175,13 +178,33 @@ export function createTranscriptActions({
     sessionLines.current.set(sessionId, updated);
     if (activeSessionId.current === sessionId) publishLines(sessionId, true);
   };
+  const updateArtifactMeta = (sessionId: string, reference: string, meta: ArtifactCardMeta) => {
+    const old = sessionLines.current.get(sessionId);
+    if (!old?.length) return;
+    let changedFrom = -1;
+    for (let index = 0; index < old.length; index += 1) {
+      const line = old[index]!;
+      if (line.role !== "artifact") continue;
+      if (line.artifact?.reference === reference || (meta.id && line.artifact?.id === meta.id)) {
+        old[index] = { ...line, artifact: meta };
+        if (changedFrom < 0) changedFrom = index;
+      }
+    }
+    if (changedFrom < 0) return;
+    if (activeSessionId.current === sessionId) publishLines(sessionId, true, changedFrom);
+  };
   const renderSessionTurns = (targetSession: Session, options?: { initialize?: boolean }) => {
     if (options?.initialize && hydrated.has(targetSession.id) && sessionLines.current.has(targetSession.id)) return;
     // A background load error can create display rows before saved history is
     // available. Keep those rows when initializing, without mistaking them for
     // a fully reconstructed transcript.
     const pending = options?.initialize ? sessionLines.current.get(targetSession.id) ?? [] : [];
-    const { lines: newLines, nextId: id } = linesFromSession(targetSession, nextId.current, reference => artifactLabel(store, targetSession, reference));
+    const { lines: newLines, nextId: id } = linesFromSession(
+      targetSession,
+      nextId.current,
+      reference => artifactLabel(store, targetSession, reference),
+      reference => inspectArtifactSync(store, targetSession, reference),
+    );
     nextId.current = id;
     const updated = [...newLines, ...pending];
     sessionLines.current.set(targetSession.id, updated);
@@ -189,7 +212,7 @@ export function createTranscriptActions({
     if (activeSessionId.current === targetSession.id) publishLines(targetSession.id, true);
   };
   return {
-    addFor, add, activityFor, activity, recordThoughtUsage, finishTurnActivities, renderSessionTurns,
+    addFor, add, activityFor, activity, recordThoughtUsage, finishTurnActivities, updateArtifactMeta, renderSessionTurns,
     dispose: () => { if (flushTimer) clearTimeout(flushTimer); flushTimer = undefined; scheduledSessionId = undefined; scheduledChangedFrom = undefined; },
   };
 }

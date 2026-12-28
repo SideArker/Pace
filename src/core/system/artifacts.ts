@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { PaceStore } from "../sessions.js";
 import type { Session } from "../../shared/types.js";
 
@@ -120,4 +121,184 @@ export async function resolveArtifactId(store: PaceStore, session: Session, id: 
 export function artifactLabel(store: PaceStore, session: Session, reference: string): string {
   const path = artifactPath(store, session, reference);
   return /^artifacts\/[^/\\]+\.md$/.test(reference) ? `[${artifactId(session.id, reference.slice(10))}] ${path}` : path;
+}
+
+export type ArtifactCardStatus = "ready" | "missing" | "snapshot" | "unsafe";
+export type ArtifactActionKind = "view" | "review" | "execute" | "open";
+
+export type ArtifactCardMeta = {
+  id?: string;
+  reference: string;
+  name: string;
+  resolvedPath?: string;
+  sizeBytes?: number;
+  isPlan: boolean;
+  legacy: boolean;
+  status: ArtifactCardStatus;
+};
+
+const CONVERSATION_ARTIFACT_RE = /^artifacts\/([^/\\]+\.md)$/;
+const LEGACY_ARTIFACT_RE = /^\.pace\/artifacts\/([^/\\]+\.md)$/;
+
+function hasTraversalSegment(value: string): boolean {
+  return value.split(/[\\/]+/).includes("..");
+}
+
+function isPlanName(name: string, reference: string, session: Pick<Session, "planArtifact">): boolean {
+  return name.endsWith(".pace-plan.md") || session.planArtifact === reference;
+}
+
+function inspectConfinedSync(
+  directory: string,
+  name: string,
+  reference: string,
+  id: string | undefined,
+  legacy: boolean,
+  session: Pick<Session, "planArtifact" | "plan">,
+): ArtifactCardMeta {
+  const candidate = join(directory, name);
+  const isPlan = isPlanName(name, reference, session);
+  const canSnapshot = session.planArtifact === reference && Boolean(session.plan?.trim());
+  try {
+    const realDir = realpathSync(directory);
+    const resolved = realpathSync(candidate);
+    if (dirname(resolved) !== realDir) {
+      return { id, reference, name, isPlan, legacy, status: "unsafe" };
+    }
+    const info = statSync(resolved);
+    if (!info.isFile()) {
+      return { id, reference, name, isPlan, legacy, status: canSnapshot ? "snapshot" : "missing", resolvedPath: canSnapshot ? candidate : undefined };
+    }
+    return { id, reference, name, resolvedPath: candidate, sizeBytes: info.size, isPlan, legacy, status: "ready" };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return {
+        id,
+        reference,
+        name,
+        resolvedPath: canSnapshot ? candidate : undefined,
+        isPlan,
+        legacy,
+        status: canSnapshot ? "snapshot" : "missing",
+      };
+    }
+    return { id, reference, name, isPlan, legacy, status: "missing" };
+  }
+}
+
+/**
+ * Inspect an artifact reference once (at line-creation time, never per frame) using realpath
+ * confinement inside conversation or legacy project artifact directories.
+ */
+export function inspectArtifactSync(
+  store: PaceStore,
+  session: Session,
+  reference: string,
+): ArtifactCardMeta {
+  if (!reference || hasTraversalSegment(reference)) {
+    return {
+      reference,
+      name: basename(reference || "artifact"),
+      isPlan: false,
+      legacy: false,
+      status: "unsafe",
+    };
+  }
+  const convMatch = CONVERSATION_ARTIFACT_RE.exec(reference);
+  if (convMatch) {
+    const name = convMatch[1]!;
+    return inspectConfinedSync(
+      artifactDirectory(store, session),
+      name,
+      reference,
+      artifactId(session.id, name),
+      false,
+      session,
+    );
+  }
+  const legacyMatch = LEGACY_ARTIFACT_RE.exec(reference);
+  if (legacyMatch) {
+    const name = legacyMatch[1]!;
+    return inspectConfinedSync(
+      legacyArtifactDirectory(session.projectPath),
+      name,
+      reference,
+      undefined,
+      true,
+      session,
+    );
+  }
+  const name = basename(reference);
+  const isPlan = isPlanName(name, reference, session);
+  const convDir = artifactDirectory(store, session);
+  const legacyDir = legacyArtifactDirectory(session.projectPath);
+  const abs = isAbsolute(reference) ? resolve(reference) : resolve(session.projectPath, reference);
+  if (abs.startsWith(convDir + sep) && dirname(abs) === convDir && name.endsWith(".md")) {
+    return inspectConfinedSync(convDir, name, `artifacts/${name}`, artifactId(session.id, name), false, session);
+  }
+  if (abs.startsWith(legacyDir + sep) && dirname(abs) === legacyDir && name.endsWith(".md")) {
+    return inspectConfinedSync(legacyDir, name, `.pace/artifacts/${name}`, undefined, true, session);
+  }
+  return {
+    reference,
+    name,
+    isPlan,
+    legacy: false,
+    status: session.planArtifact === reference && session.plan?.trim() ? "snapshot" : "missing",
+  };
+}
+
+/** Parse a rendered `role: "artifact"` line when explicit structured metadata was not attached. */
+export function parseArtifactLineFallback(text: string): ArtifactCardMeta {
+  const match = /^\[(a-[a-f0-9]{4,8})\]\s+(.+)$/i.exec(text.trim());
+  const id = match?.[1]?.toLowerCase();
+  const path = (match?.[2] ?? text).trim();
+  const name = basename(path) || path || "artifact";
+  const isPlan = name.endsWith(".pace-plan.md");
+  const legacy = path.includes(`${sep}.pace${sep}artifacts${sep}`) || path.startsWith(".pace/artifacts/");
+  if (!path || hasTraversalSegment(path)) {
+    return { id, reference: path, name, isPlan, legacy, status: "unsafe" };
+  }
+  return {
+    id,
+    reference: path,
+    name,
+    resolvedPath: path,
+    isPlan,
+    legacy,
+    status: "ready",
+  };
+}
+
+/** Return only genuinely applicable, safe actions for an artifact card. */
+export function artifactActionsFor(meta: ArtifactCardMeta): readonly ArtifactActionKind[] {
+  if (meta.status === "unsafe" || meta.status === "missing") return [];
+  if (meta.status === "snapshot") return ["view"];
+  return meta.isPlan ? ["view", "review", "execute"] : ["view", "execute", "open"];
+}
+
+/** Re-verify artifact existence and realpath confinement right before running an action. */
+export async function resolveSafeArtifactPath(store: PaceStore, session: Session, meta: ArtifactCardMeta): Promise<string> {
+  if (meta.status === "unsafe" || hasTraversalSegment(meta.reference)) {
+    throw new Error("Artifact path is outside allowed storage.");
+  }
+  if (!meta.legacy && meta.id && CONVERSATION_ARTIFACT_RE.test(meta.reference)) {
+    return resolveArtifactId(store, session, meta.id);
+  }
+  const legacyMatch = LEGACY_ARTIFACT_RE.exec(meta.reference);
+  if (legacyMatch) {
+    const directory = legacyArtifactDirectory(session.projectPath);
+    const realDir = await realpath(directory);
+    const candidate = join(directory, legacyMatch[1]!);
+    const resolved = await realpath(candidate);
+    if (dirname(resolved) !== realDir) throw new Error("Artifact is outside project artifact storage.");
+    const info = await stat(resolved);
+    if (!info.isFile()) throw new Error("Artifact is not a regular file.");
+    return resolved;
+  }
+  if (!meta.legacy && meta.id) {
+    return resolveArtifactId(store, session, meta.id);
+  }
+  throw new Error("Artifact path cannot be verified safely.");
 }

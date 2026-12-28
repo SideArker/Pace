@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from "react";
 import { Box, Text, useStdin, useStdout } from "ink";
 import { useTheme } from "../theme/tokens.js";
 import { useFocusScope, useScopedInput } from "../input/index.js";
+import { artifactActionsFor, parseArtifactLineFallback, type ArtifactActionKind, type ArtifactCardMeta } from "../../core/system/artifacts.js";
 import { HeaderLogo } from "../../components/Header.js";
 import { TranscriptBlocksView, type Line } from "../../components/Transcript.js";
 import {
@@ -22,6 +23,7 @@ export type TranscriptViewportState = {
   searchQuery: string;
   searchMatchIndex: number;
   focusedTargetKey?: string;
+  focusedArtifactActionIndex: number;
 };
 
 export function createTranscriptViewportState(): TranscriptViewportState {
@@ -35,6 +37,7 @@ export function createTranscriptViewportState(): TranscriptViewportState {
     searchQuery: "",
     searchMatchIndex: 0,
     focusedTargetKey: undefined,
+    focusedArtifactActionIndex: 0,
   };
 }
 
@@ -51,6 +54,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   state,
   onStateChange,
   onReturnToComposer,
+  onArtifactAction,
   emptyState,
   showLogo = true,
 }: {
@@ -66,6 +70,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   state: TranscriptViewportState;
   onStateChange: (updater: (prev: TranscriptViewportState) => TranscriptViewportState) => void;
   onReturnToComposer: () => void;
+  onArtifactAction?: (meta: ArtifactCardMeta, action: ArtifactActionKind) => void;
   emptyState?: React.ReactNode;
   showLogo?: boolean;
 }) {
@@ -253,7 +258,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
     }
     const idx = state.focusedTargetKey
       ? targetCache.current.indexOf(state.focusedTargetKey)
-      : (delta < 0 ? targets.length : -1);
+      : (delta < 0 ? Math.max(0, targets.length - 1) : -1);
     const nextIdx = Math.max(0, Math.min(targets.length - 1, idx + delta));
     const nextKey = targets[nextIdx];
     if (!nextKey) return;
@@ -267,6 +272,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
     onStateChange(prev => ({
       ...prev,
       focusedTargetKey: nextKey,
+      focusedArtifactActionIndex: 0,
       ...(targetBlock && !targetVisible
         ? { autoFollow: false, anchorBlockKey: targetBlock.key, anchorLineOffset: targetOffset }
         : {}),
@@ -335,9 +341,34 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
         moveFocusTarget(1);
         return true;
       }
+      if (key.leftArrow || key.rightArrow) {
+        const keyToInspect = state.focusedTargetKey ?? targets.at(-1);
+        const block = keyToInspect ? targetCache.current.blockFor(keyToInspect) : undefined;
+        if (block?.kind === "entry" && block.line.role === "artifact") {
+          const meta = block.line.artifact ?? parseArtifactLineFallback(block.line.text);
+          const actions = artifactActionsFor(meta);
+          if (actions.length > 1) {
+            const delta = key.leftArrow ? -1 : 1;
+            onStateChange(prev => ({
+              ...prev,
+              focusedArtifactActionIndex: (prev.focusedArtifactActionIndex + delta + actions.length) % actions.length,
+            }));
+          }
+          return true;
+        }
+        return false;
+      }
       if (key.return || input === " ") {
         const keyToToggle = state.focusedTargetKey ?? targets.at(-1);
         if (!keyToToggle) return false;
+        const block = targetCache.current.blockFor(keyToToggle);
+        if (block?.kind === "entry" && block.line.role === "artifact") {
+          const meta = block.line.artifact ?? parseArtifactLineFallback(block.line.text);
+          const actions = artifactActionsFor(meta);
+          const action = actions[Math.max(0, Math.min(state.focusedArtifactActionIndex, actions.length - 1))];
+          if (action && onArtifactAction) onArtifactAction(meta, action);
+          return true;
+        }
         onStateChange(prev => {
           if (keyToToggle.startsWith("group:")) {
             const nextGroups = new Set(prev.expandedGroupKeys);
@@ -351,6 +382,19 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
           return { ...prev, expandedActionKeys: nextActions };
         });
         return true;
+      }
+      if (!key.ctrl && !key.meta && onArtifactAction) {
+        const quick: Record<string, ArtifactActionKind> = { v: "view", r: "review", e: "execute", o: "open" };
+        const action = quick[input.toLowerCase()];
+        if (action) {
+          const keyToInspect = state.focusedTargetKey ?? targets.at(-1);
+          const block = keyToInspect ? targetCache.current.blockFor(keyToInspect) : undefined;
+          if (block?.kind === "entry" && block.line.role === "artifact") {
+            const meta = block.line.artifact ?? parseArtifactLineFallback(block.line.text);
+            if (artifactActionsFor(meta).includes(action)) onArtifactAction(meta, action);
+            return true;
+          }
+        }
       }
       return false;
     },
@@ -394,6 +438,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
               tick={tick}
               expandedActionKeys={state.expandedActionKeys}
               focusedTargetKey={focused ? (state.focusedTargetKey ?? targets.at(-1)) : undefined}
+              focusedArtifactActionIndex={focused ? state.focusedArtifactActionIndex : 0}
               highlightedBlockKeys={highlightedBlockKeys}
               activitySpacingRows={activitySpacingRows}
               rowWindows={rowWindows}

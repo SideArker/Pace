@@ -8,7 +8,7 @@ import type { Route, UsageDisplayConfig } from "../shared/types.js";
 import { memo } from "react";
 import { useTheme } from "../shared/colors.js";
 import { TasksDockCard } from "../ui/features/TasksDockCard.js";
-import type { PlanTaskSummary } from "../ui/features/live-tasks.js";
+import type { ActiveTaskCounts, PlanTaskSummary } from "../ui/features/live-tasks.js";
 
 export type DockPanelKind = "conversations" | "tasks" | "queue" | "usage";
 
@@ -31,6 +31,7 @@ export type BottomPanelProps = {
   };
   showConversations?: boolean;
   tasksSummary?: PlanTaskSummary;
+  activeTaskCounts?: ActiveTaskCounts;
   pendingInteraction?: boolean;
   queuedPrompts?: readonly string[];
   usageProviders?: AgentUsage[];
@@ -72,6 +73,7 @@ export function estimateBottomPanelRows({
   panels,
   conversationCount,
   tasksCount,
+  hasActiveTasks = false,
   queuedCount,
   usageProviders,
   usageDisplay,
@@ -89,6 +91,7 @@ export function estimateBottomPanelRows({
   panels: readonly DockPanelKind[];
   conversationCount: number;
   tasksCount: number;
+  hasActiveTasks?: boolean;
   queuedCount: number;
   usageProviders?: readonly AgentUsage[];
   usageDisplay?: UsageDisplayConfig;
@@ -117,7 +120,7 @@ export function estimateBottomPanelRows({
             })
           : 4 + Math.max(1, Math.min(conversationItems, Math.max(1, conversationCount)));
       case "tasks":
-        return 3 + Math.min(queuedItems, tasksCount) + (tasksCount > queuedItems ? 1 : 0);
+        return 3 + Math.min(queuedItems, tasksCount) + (tasksCount > queuedItems ? 1 : 0) + (hasActiveTasks ? 1 : 0);
       case "queue":
         return 3 + Math.min(queuedItems, queuedCount) + (queuedCount > queuedItems ? 1 : 0);
       case "usage": {
@@ -154,6 +157,7 @@ export const BottomPanel = memo(function BottomPanel({
   conversations,
   showConversations,
   tasksSummary,
+  activeTaskCounts,
   pendingInteraction = false,
   queuedPrompts = [],
   usageProviders,
@@ -188,6 +192,7 @@ export const BottomPanel = memo(function BottomPanel({
     panels,
     conversationCount: conversations?.choices.length ?? 0,
     tasksCount: tasksSummary?.items.length ?? 0,
+    hasActiveTasks: (activeTaskCounts?.total ?? 0) > 0,
     queuedCount: queuedPrompts.length,
     usageProviders,
     usageDisplay,
@@ -250,6 +255,7 @@ export const BottomPanel = memo(function BottomPanel({
           <TasksDockCard
             key="tasks"
             summary={tasksSummary}
+            activeCounts={activeTaskCounts}
             width={panelWidth}
             maxItems={overrides?.itemMaxItems ?? queuedItems}
             focused={focusedPanel === "tasks"}

@@ -1,5 +1,6 @@
 import { memo, useRef } from "react";
-import { terminalLink } from "../core/system/links.js";
+import { parseArtifactLineFallback } from "../core/system/artifacts.js";
+import { ArtifactCard } from "../ui/features/ArtifactCard.js";
 import { ColorSweep, WorkSpinner } from "./WorkingStatus.js";
 import { useTheme } from "../shared/colors.js";
 import { ThemedRule } from "./ThemedRule.js";
@@ -423,15 +424,36 @@ const EntryRow = memo(function EntryRow({
   width,
   expanded,
   highlighted = false,
+  focusedActionIndex = 0,
   rowWindow,
 }: {
   line: Line;
   width: number;
   expanded: boolean;
   highlighted?: boolean;
+  focusedActionIndex?: number;
   rowWindow?: { offset: number; rows: number; totalRows: number };
 }) {
   const theme = useTheme();
+  if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows) && line.role === "artifact") {
+    const marginRows = line.spaceBefore ? 1 : 0;
+    const leadingRows = Math.max(0, marginRows - rowWindow.offset);
+    const contentOffset = Math.max(0, rowWindow.offset - marginRows);
+    const contentRows = Math.max(0, rowWindow.rows - leadingRows);
+    if (!contentRows) return <Box marginTop={leadingRows} width={width} />;
+    return (
+      <Box marginTop={leadingRows} height={contentRows} width={width} overflowY="hidden">
+        <Box marginTop={-contentOffset} flexShrink={0}>
+          <ArtifactCard
+            meta={line.artifact ?? parseArtifactLineFallback(line.text)}
+            width={width}
+            focused={highlighted}
+            focusedActionIndex={focusedActionIndex}
+          />
+        </Box>
+      </Box>
+    );
+  }
   if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows) &&
     ["you", "codex", "side", "error", "system"].includes(line.role)) {
     const marginRows = line.spaceBefore ? 1 : 0;
@@ -655,18 +677,12 @@ const EntryRow = memo(function EntryRow({
           ) : null}
         </Box>
       ) : line.role === "artifact" ? (
-        <Box gap={1} width={width}>
-          <Box flexShrink={0}>
-            <Text color={theme.accent} bold>
-              📦 Artifact:
-            </Text>
-          </Box>
-          <Box flexGrow={1} flexShrink={1}>
-            <Text color={theme.muted} underline wrap="truncate">
-              {terminalLink(line.text, line.text.replace(/^\[a-[a-f0-9]+\] /, ""))}
-            </Text>
-          </Box>
-        </Box>
+        <ArtifactCard
+          meta={line.artifact ?? parseArtifactLineFallback(line.text)}
+          width={width}
+          focused={highlighted}
+          focusedActionIndex={focusedActionIndex}
+        />
       ) : line.role === "error" ? (
         <Box gap={1} width={width}>
           <Box flexShrink={0}>
@@ -728,6 +744,7 @@ const EntryRow = memo(function EntryRow({
   previous.width === next.width &&
   previous.expanded === next.expanded &&
   previous.highlighted === next.highlighted &&
+  previous.focusedActionIndex === next.focusedActionIndex &&
   previous.rowWindow?.offset === next.rowWindow?.offset &&
   previous.rowWindow?.rows === next.rowWindow?.rows &&
   previous.rowWindow?.totalRows === next.rowWindow?.totalRows);
@@ -741,6 +758,7 @@ export function TranscriptBlocksView({
   tick,
   expandedActionKeys,
   focusedTargetKey,
+  focusedArtifactActionIndex = 0,
   highlightedBlockKeys,
   activitySpacingRows = 1,
   rowWindows,
@@ -753,6 +771,7 @@ export function TranscriptBlocksView({
   tick?: number;
   expandedActionKeys?: ReadonlySet<string>;
   focusedTargetKey?: string;
+  focusedArtifactActionIndex?: number;
   highlightedBlockKeys?: ReadonlySet<string>;
   activitySpacingRows?: number;
   rowWindows?: ReadonlyMap<string, {
@@ -795,6 +814,7 @@ export function TranscriptBlocksView({
             width={width}
             expanded={expanded || !!expandedActionKeys?.has(block.key)}
             highlighted={focusedTargetKey === block.key || !!highlightedBlockKeys?.has(block.key)}
+            focusedActionIndex={focusedTargetKey === block.key ? focusedArtifactActionIndex : 0}
             rowWindow={rowWindow}
           />
         );

@@ -145,6 +145,9 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [compactDockOpen, setCompactDockOpen] = useState<DockPanelKind | undefined>(undefined);
   const [editingQueueItem, setEditingQueueItem] = useState<{ sessionId: string; operationId: string; originalDraft: string } | undefined>(undefined);
   const [transcriptFocused, setTranscriptFocused] = useState(false);
+  const [inlineArtifactFocused, setInlineArtifactFocused] = useState(false);
+  const [inlineArtifactIndex, setInlineArtifactIndex] = useState(0);
+  const [inlineArtifactActionIndex, setInlineArtifactActionIndex] = useState(0);
   const [noticeView, setNoticeView] = useState<{ notice?: TransientNotice; queueCount: number }>({ queueCount: 0 });
   const liveNotice = noticeView.notice;
   const noticeQueueCount = noticeView.queueCount;
@@ -285,6 +288,8 @@ export function useAppState(uiMode: UiMode = "inline") {
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
     dockQueueOpId, setDockQueueOpId, queueMenuOpId, setQueueMenuOpId,
     compactDockOpen, setCompactDockOpen, editingQueueItem, setEditingQueueItem, transcriptFocused, setTranscriptFocused,
+    inlineArtifactFocused, setInlineArtifactFocused, inlineArtifactIndex, setInlineArtifactIndex,
+    inlineArtifactActionIndex, setInlineArtifactActionIndex,
     liveNotice, setLiveNotice, noticeQueueCount, dismissNotice, notify, sessionViewports, setViewportRevision, systemDedupeKeys, completionNotifier,
     composerCursorRef,
   };

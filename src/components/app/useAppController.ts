@@ -4,7 +4,7 @@ import { useApp } from "ink";
 import { sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import type { ColorScheme } from "../../shared/colors.js";
 import type { Config, UiMode, UsageDisplayConfig } from "../../shared/types.js";
-import { buildSessionLiveTasks, extractPlanTasks, type LiveTaskItem } from "../../ui/features/live-tasks.js";
+import { activeLiveTaskCounts, buildSessionLiveTasks, extractPlanTasks, type LiveTaskItem } from "../../ui/features/live-tasks.js";
 import { computeFullscreenLayoutBudget, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import { measureApprovalDialogHeight } from "../ApprovalPanel.js";
@@ -15,7 +15,8 @@ import { composerInputWidth, visibleInputRows } from "../composer-display.js";
 import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { resolveWorkingStatusView } from "../WorkingStatus.js";
-import { artifactPath } from "../../core/system/artifacts.js";
+import { artifactPath, inspectArtifactSync, parseArtifactLineFallback, resolveSafeArtifactPath, type ArtifactActionKind, type ArtifactCardMeta } from "../../core/system/artifacts.js";
+import { openLink } from "../../core/system/links.js";
 import { ActiveActivityIndex } from "../active-activity-index.js";
 import { useAppState } from "./useAppState.js";
 import { useTerminalDimensions } from "./useTerminalDimensions.js";
@@ -105,11 +106,11 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     add: transcript.add,
     notify: state.notify,
   });
-  const openPlanReader = (explicitPath?: string) => {
+  const openPlanReader = (explicitPath?: string, explicitFallback?: string) => {
     const active = state.sessionRef.current;
     if (!active) return;
     if (explicitPath) {
-      state.setPlanReaderTarget({ path: explicitPath });
+      state.setPlanReaderTarget({ path: explicitPath, ...(explicitFallback ? { fallback: explicitFallback } : {}) });
       modeClear();
       return;
     }
@@ -124,6 +125,43 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
       return;
     }
     transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one, or /artifacts view <id>.");
+  };
+  const handleArtifactAction = (meta: ArtifactCardMeta, action: ArtifactActionKind) => {
+    const active = state.sessionRef.current;
+    if (!active) return;
+    void (async () => {
+      try {
+        const safePath = await resolveSafeArtifactPath(store, active, meta);
+        const isActivePlan = active.planArtifact === meta.reference;
+        if (action === "view") {
+          openPlanReader(safePath, isActivePlan ? active.plan : undefined);
+        } else if (action === "review") {
+          await planning.handleVerifyPlan(safePath);
+        } else if (action === "execute") {
+          await planning.handleExecutePlan(meta.id && !meta.legacy ? meta.id : safePath);
+        } else if (action === "open") {
+          await openLink(safePath);
+          state.notify("info", `Opened artifact: ${meta.name}`, active.id);
+        }
+      } catch (error) {
+        const refreshed = inspectArtifactSync(store, active, meta.reference);
+        transcript.updateArtifactMeta(active.id, meta.reference, refreshed);
+        if (action === "view" && refreshed.status === "snapshot" && active.plan?.trim()) {
+          openPlanReader(refreshed.resolvedPath, active.plan);
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        state.notify(
+          "error",
+          refreshed.status === "missing"
+            ? `Artifact missing (deleted or moved): ${meta.name}`
+            : refreshed.status === "unsafe"
+              ? `Blocked unsafe artifact path: ${meta.name}`
+              : message,
+          active.id,
+        );
+      }
+    })();
   };
   const foreground = foregroundPanel({ ...state, ...routing, token: completion.token });
   const approvalMenuItems = useMemo(
@@ -186,12 +224,30 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     expandedVisible: false,
     canExpand: false,
   });
+  const sessionArtifacts = useMemo(() => {
+    const seen = new Map<string, ArtifactCardMeta>();
+    for (const line of state.lines) {
+      if (line.role !== "artifact") continue;
+      const meta = line.artifact ?? parseArtifactLineFallback(line.text);
+      seen.set(meta.reference, meta);
+    }
+    return [...seen.values()];
+  }, [state.lines]);
+  useEffect(() => {
+    if (!sessionArtifacts.length && state.inlineArtifactFocused) {
+      state.setInlineArtifactFocused(false);
+    } else if (state.inlineArtifactIndex >= sessionArtifacts.length) {
+      state.setInlineArtifactIndex(Math.max(0, sessionArtifacts.length - 1));
+    }
+  }, [sessionArtifacts.length, state.inlineArtifactFocused, state.inlineArtifactIndex]);
+  const activeTaskCounts = useMemo(() => activeLiveTaskCounts(sessionLiveTasks), [sessionLiveTasks]);
   const liveStatusFocused = state.liveStatusExpanded && state.liveStatusFocused && !modalOrOverlayOpen &&
-    !state.pickerFocused && !state.transcriptFocused && ["passive", "search"].includes(foreground);
+    !state.pickerFocused && !state.transcriptFocused && !state.inlineArtifactFocused && ["passive", "search"].includes(foreground);
   const keyboard = useAppKeyboard({
     foreground,
     state, transcript, queue, conversations, routing, sessions, planning, openPlanReader, onClear: modeClear,
     usageProviders: usage.usageProviders, saveUsageDisplay, sessionLiveTasks, liveStatusFocused, statusLayoutRef,
+    sessionArtifacts, onArtifactAction: handleArtifactAction,
   });
 
   const isFullscreen = uiMode === "fullscreen";
@@ -335,6 +391,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     dockPanels,
     conversationCount: conversations.pickerChoices.length,
     tasksCount: planTasksSummary?.items.length ?? 0,
+    hasActiveTasks: activeTaskCounts.total > 0,
     queuedCount: queue.queued.length,
     usageProviders: usage.usageProviders,
     usageDisplay: state.config?.usageDisplay,
@@ -394,6 +451,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
           dockPanels,
           conversationCount: conversations.pickerChoices.length,
           tasksCount: planTasksSummary?.items.length ?? 0,
+          hasActiveTasks: activeTaskCounts.total > 0,
           queuedCount: queue.queued.length,
           usageProviders: usage.usageProviders,
           usageDisplay: state.config?.usageDisplay,
@@ -445,6 +503,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear: modeClear, saveTheme, saveUsageDisplay,
     refreshUsage: usage.refreshUsage,
     usageProviders: usage.usageProviders,
+    liveTasks: sessionLiveTasks,
   });
   useDeferredTurns({
     state, transcript, queue,
@@ -466,7 +525,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
     pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
-    openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
+    openPlanReader, handleArtifactAction, sessionArtifacts, activeTaskCounts, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,
     approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,
