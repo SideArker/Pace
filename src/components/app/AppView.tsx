@@ -12,6 +12,7 @@ import { foregroundPanel, consumePanelInput } from "../foreground-panel.js";
 import { useMemo } from "react";
 import { Box, Text } from "ink";
 import { join } from "node:path";
+import { unlink } from "node:fs/promises";
 import { ApprovalPanel } from "../ApprovalPanel.js";
 import { availableDockPanels, BottomPanel } from "../BottomPanel.js";
 import { ArtifactCard } from "../../ui/features/ArtifactCard.js";
@@ -28,7 +29,10 @@ import { AgentManager } from "../AgentManager.js";
 import { MemoryManager } from '../MemoryManager.js';
 import { RulesManager } from '../RulesManager.js';
 import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWorkflowMenu, ModelMenu, QueueMenu, UsageMenu } from "../Menus.js";
-import { readClipboardText, saveClipboardImage } from "../pasted-images.js";
+import { readClipboardText, saveClipboardImageAttachment } from "../pasted-images.js";
+import { nextImageNumber } from "../../shared/attachments.js";
+import { AttachmentStrip, ImagePreviewModal } from "../../ui/features/ImagePreview.js";
+import { removeImageBlockByAttachmentId, syncImageBlocksFromText } from "../composer-editing.js";
 import { QuestionPanel } from "../QuestionPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
 import { SettingsManager } from "../SettingsManager.js";
@@ -110,7 +114,7 @@ export function AppView({ model }: { model: AppController }) {
 
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
-  const overlayOpen = (model.helpOpen || model.inlineDetailsOpen) && !tooSmall;
+  const overlayOpen = (model.helpOpen || model.inlineDetailsOpen || Boolean(model.previewAttachment)) && !tooSmall;
   const overlayFlags = {
     helpOpen: model.helpOpen,
     inlineDetailsOpen: model.inlineDetailsOpen,
@@ -120,6 +124,7 @@ export function AppView({ model }: { model: AppController }) {
     agentsOpen,
     diffOpen,
     planReaderTarget: model.planReaderTarget,
+    previewAttachment: model.previewAttachment,
     mcpOpen,
     memoryOpen: model.memoryOpen,
     rulesOpen: model.rulesOpen,
@@ -150,6 +155,21 @@ export function AppView({ model }: { model: AppController }) {
       || Object.values(session.acpSessions ?? {}).find(item => typeof item.info?.title === "string" && item.info.title.trim())?.info?.title
       || undefined)
     : undefined;
+  const removeAttachment = (attId: string) => {
+    const remaining = model.draftAttachmentsRef.current.filter(item => item.id !== attId);
+    const blocks = syncImageBlocksFromText(draft, model.draftAttachmentsRef.current, []);
+    const nextDraft = removeImageBlockByAttachmentId(draft, draft.length, attId, blocks);
+    model.draftAttachmentsRef.current = remaining;
+    model.setDraftAttachments(remaining);
+    if (session && model.activeSessionId.current === session.id) {
+      if (remaining.length) model.sessionAttachments.current.set(session.id, remaining);
+      else model.sessionAttachments.current.delete(session.id);
+    }
+    if (nextDraft.removed) setDraft(nextDraft.value);
+    if (!remaining.length) model.setAttachmentsFocused(false);
+    else model.setAttachmentIndex(idx => Math.max(0, Math.min(idx, remaining.length - 1)));
+    model.setPreviewAttachment(prev => (prev?.id === attId ? undefined : prev));
+  };
   const screen = (() => {
   if (tooSmall) return <Box width={Math.max(1, terminalColumns)} height={Math.max(1, terminalRows)} alignItems="center" justifyContent="center">
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
@@ -268,8 +288,20 @@ export function AppView({ model }: { model: AppController }) {
     height={Math.max(1, terminalRows - 1)}
     onClose={() => { model.setPlanReaderTarget(undefined); onClear(); setTranscriptRevision(value => value + 1); }}
     onComment={model.submitReviewComment}
-    onExecute={() => { void model.handleExecutePlan(model.planReaderTarget?.path); }}
-    onVerify={() => { void model.handleVerifyPlan(model.planReaderTarget?.path); }}
+    onExecute={() => {
+      const target = model.planReaderTarget;
+      void model.handleExecutePlan(target?.path, {
+        explicitTarget: Boolean(target?.path),
+        expectedSessionId: target?.sessionId ?? session.id,
+      });
+    }}
+    onVerify={() => {
+      const target = model.planReaderTarget;
+      void model.handleVerifyPlan(target?.path, {
+        explicitTarget: Boolean(target?.path),
+        expectedSessionId: target?.sessionId ?? session.id,
+      });
+    }}
     onOpenExternal={openLink} />;
 
   if (mcpOpen && session) {
@@ -379,6 +411,16 @@ export function AppView({ model }: { model: AppController }) {
       </Text>
     </Box>
   ) : null;
+  const fullscreenDockActive = !fullscreenLayout.useRightSidebar && (passive || (pickerFocused && fullscreenLayout.placement !== "hidden")) && hasSidebarCards && !hasCompactDockOverlay;
+  const fullscreenFrameHeight = Math.min(terminalRows, Math.max(9, terminalRows - 1));
+  const editingQueueActive = !!(model.editingQueueItem && model.editingQueueItem.sessionId === session?.id);
+  const rowsBelowStrip = (1 + draftExtraRows) + (editingQueueActive ? 1 : 0) + (compact ? 1 : (chatWidth >= 50 ? 2 : 3) + (model.memoryStatus.enabled ? 1 : 0));
+  const footerAfterComposer = fullscreenDockActive ? layoutBudget.dockMaxHeight : 0;
+  const stripOriginRow = isFullscreen && !fullScreen && !overlayOpen && !blocksComposer && model.attachmentStripLayout.showThumbnails
+    ? fullscreenFrameHeight - footerAfterComposer - rowsBelowStrip - model.attachmentStripLayout.rows + 1
+    : undefined;
+  const stripOriginCol = stripOriginRow !== undefined ? 2 : undefined;
+
   const composerSlot = !blocksComposer ? (
     <ComposerFrame
       compact={compact}
@@ -396,19 +438,122 @@ export function AppView({ model }: { model: AppController }) {
       transcriptScrolled={!model.viewportState.autoFollow}
       routingOverride={pendingRoutePreview && pendingRoutePreview.sessionId === session?.id && pendingRoutePreview.sessionId === model.activeSessionId.current ? pendingRoutePreview : undefined}
     >
-      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !model.inlineArtifactFocused && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
+      {!shellMode && model.draftAttachments.length > 0 ? (
+        <AttachmentStrip
+          attachments={model.draftAttachments}
+          width={chatWidth - 2}
+          terminalHeight={terminalRows}
+          isFullscreen={isFullscreen}
+          previewMode={config?.transcript?.imagePreview ?? "auto"}
+          focused={model.attachmentsFocused && !fullScreen && !overlayOpen}
+          selectedIndex={model.attachmentIndex}
+          graphicOriginRow={stripOriginRow}
+          graphicOriginCol={stripOriginCol}
+          active={isFullscreen && !fullScreen && !overlayOpen && !model.previewAttachment && !blocksComposer}
+          onSelectIndex={model.setAttachmentIndex}
+          onPreview={att => model.setPreviewAttachment(att)}
+          onOpenExternal={att => {
+            void openLink(att.path).catch(err => model.notify("error", `Could not open image: ${String(err)}`, session?.id));
+          }}
+          onRemove={att => {
+            removeAttachment(att.id);
+            model.notify("info", `Removed Image #${att.number}.`, session?.id);
+          }}
+          onBlur={() => model.setAttachmentsFocused(false)}
+        />
+      ) : null}
+      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !model.inlineArtifactFocused && !model.attachmentsFocused && !model.previewAttachment && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
+        attachments={shellMode ? undefined : model.draftAttachments}
+        onAttachmentsRemoved={removedIds => {
+          const drop = new Set(removedIds);
+          const ownerSessionId = session?.id;
+          model.setDraftAttachments(prev => {
+            const remaining = prev.filter(item => !drop.has(item.id));
+            model.draftAttachmentsRef.current = remaining;
+            if (ownerSessionId && model.activeSessionId.current === ownerSessionId) {
+              if (remaining.length) model.sessionAttachments.current.set(ownerSessionId, remaining);
+              else model.sessionAttachments.current.delete(ownerSessionId);
+            }
+            return remaining;
+          });
+        }}
+        onHistoryAttachments={nextAttachments => {
+          const copied = nextAttachments.map(item => ({ ...item }));
+          model.draftVersion.current += 1;
+          model.draftAttachmentsRef.current = copied;
+          model.setDraftAttachments(copied);
+          if (session && model.activeSessionId.current === session.id) {
+            if (copied.length) model.sessionAttachments.current.set(session.id, copied);
+            else model.sessionAttachments.current.delete(session.id);
+          }
+          model.setAttachmentsFocused(false);
+          if (copied.length) model.setAttachmentIndex(idx => Math.max(0, Math.min(idx, copied.length - 1)));
+          else model.setAttachmentIndex(0);
+        }}
+        onFocusAttachments={() => {
+          if (!model.draftAttachments.length) return false;
+          model.setAttachmentIndex(idx => Math.max(0, Math.min(idx, model.draftAttachments.length - 1)));
+          model.setAttachmentsFocused(true);
+          return true;
+        }}
         onImagePaste={async () => {
+          const originSession = session;
+          const originSessionId = originSession?.id;
+          const originDraftVersion = model.draftVersion.current;
+          const originEditingOpId = model.editingQueueItemRef.current?.operationId;
+          const seqKey = originSessionId ?? "__default__";
+          const priorNum = Math.max(
+            model.nextImageSeq.current.get(seqKey) ?? 0,
+            ...model.draftAttachmentsRef.current.map(item => item.number),
+            ...(originSession?.turns.flatMap(turn => turn.attachments?.map(item => item.number) ?? []) ?? []),
+            ...(originSession?.queuedPrompts?.flatMap(item => typeof item === "string" ? [] : (item.attachments?.map(att => att.number) ?? [])) ?? []),
+            ...model.promptQueue.current.operations(seqKey).flatMap(op => op.attachments?.map(att => att.number) ?? []),
+          );
+          const reservedNumber = nextImageNumber([{ number: priorNum }]);
+          model.nextImageSeq.current.set(seqKey, reservedNumber);
+          const stillOwnsDraft = () =>
+            model.activeSessionId.current === originSessionId &&
+            model.sessionRef.current?.id === originSessionId &&
+            model.draftVersion.current === originDraftVersion &&
+            model.editingQueueItemRef.current?.operationId === originEditingOpId;
           try {
-            const targetDir = session ? store.conversationDir(session.projectPath, session.id) : join(store.sessionDir(project), "pasted-images");
-            const path = await saveClipboardImage(targetDir);
-            if (path) return `[Pace image: ${path}]`;
-            return await readClipboardText();
+            const targetDir = originSession
+              ? store.conversationDir(originSession.projectPath, originSession.id)
+              : join(store.sessionDir(project), "pasted-images");
+            const attachment = await saveClipboardImageAttachment(targetDir, reservedNumber);
+            if (attachment) {
+              if (!stillOwnsDraft()) {
+                void unlink(attachment.path).catch(() => {});
+                model.notify("info", "Ignored pasted image after changing conversations or draft.", originSessionId);
+                return undefined;
+              }
+              model.setDraftAttachments(prev => {
+                if (prev.some(item => item.id === attachment.id || item.number === attachment.number)) return prev;
+                const updated = [...prev, attachment];
+                model.draftAttachmentsRef.current = updated;
+                if (originSessionId && model.activeSessionId.current === originSessionId) {
+                  model.sessionAttachments.current.set(originSessionId, updated);
+                }
+                return updated;
+              });
+              return attachment;
+            }
+            if (model.nextImageSeq.current.get(seqKey) === reservedNumber) {
+              model.nextImageSeq.current.set(seqKey, priorNum);
+            }
+            const pastedText = await readClipboardText();
+            if (!stillOwnsDraft()) return undefined;
+            return pastedText;
           } catch (error) {
-            add("error", `Could not paste: ${String(error)}`);
+            if (model.nextImageSeq.current.get(seqKey) === reservedNumber) {
+              model.nextImageSeq.current.set(seqKey, priorNum);
+            }
+            if (stillOwnsDraft()) add("error", `Could not paste: ${String(error)}`);
+            else model.notify("error", `Could not paste: ${String(error)}`, originSessionId);
             return undefined;
           }
         }}
-        disabled={!session || !config || historyChanging || model.transcriptFocused || model.inlineArtifactFocused || effectiveLiveStatusFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
+        disabled={!session || !config || historyChanging || model.transcriptFocused || model.inlineArtifactFocused || model.attachmentsFocused || Boolean(model.previewAttachment) || effectiveLiveStatusFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
         completion={matches[selection] ? (commandArgsWithSkills[matches[selection]!] ? `${matches[selection]} ` : matches[selection]) : matches[0] ? (commandArgsWithSkills[matches[0]!] ? `${matches[0]} ` : matches[0]) : undefined} completionStart={token?.start}
         onComplete={() => {
           const chosen = matches[selection] ?? matches[0];
@@ -475,6 +620,7 @@ export function AppView({ model }: { model: AppController }) {
         lines={lines}
         linesRevision={lineRevision}
         linesChangedFrom={lineChangedFrom}
+        sessionKey={session?.id}
         outputsExpanded={outputsExpanded}
         transcriptFocused={model.transcriptFocused && !pickerFocused && !fullScreen}
         transcriptInputActive={passive && !fullScreen && !inlineMenuOpen && !inlineReviewOpen}
@@ -482,6 +628,20 @@ export function AppView({ model }: { model: AppController }) {
         onViewportStateChange={model.updateViewportState}
         onReturnToComposer={() => model.setTranscriptFocused(false)}
         onArtifactAction={model.handleArtifactAction}
+        copyOnSelect={config?.transcript?.copyOnSelect ?? true}
+        onCopyResult={(result, text) => {
+          if (result.ok) {
+            const linesCount = text ? text.split("\n").length : 0;
+            const summary = result.backend === "osc52"
+              ? `Sent ${text.length} char${text.length === 1 ? "" : "s"} to terminal clipboard (OSC 52)`
+              : linesCount > 1
+                ? `Copied ${linesCount} lines to clipboard`
+                : `Copied ${text.length} char${text.length === 1 ? "" : "s"} to clipboard`;
+            model.notify("success", summary, session?.id);
+          } else {
+            model.notify("error", result.reason ?? "Clipboard unavailable.", session?.id);
+          }
+        }}
         showChat={showChat}
         liveNotice={effectiveLiveNotice}
         noticeQueueCount={model.noticeQueueCount}
@@ -608,6 +768,20 @@ export function AppView({ model }: { model: AppController }) {
       width={terminalColumns}
       height={Math.max(10, terminalRows - 2)}
       onClose={() => { model.setInlineDetailsOpen(false); if (!isFullscreen) { onClear(); setTranscriptRevision(value => value + 1); } }}
+    /> : null}
+    {model.previewAttachment && !tooSmall ? <ImagePreviewModal
+      attachment={model.previewAttachment}
+      width={terminalColumns}
+      height={Math.max(1, terminalRows - 1)}
+      previewMode={config?.transcript?.imagePreview ?? "auto"}
+      onClose={() => { model.setPreviewAttachment(undefined); }}
+      onRemove={() => {
+        const target = model.previewAttachment!;
+        removeAttachment(target.id);
+        model.setPreviewAttachment(undefined);
+        model.notify("info", `Removed Image #${target.number}.`, session?.id);
+      }}
+      onOpenExternal={openLink}
     /> : null}
     <Box display={overlayOpen ? "none" : "flex"} flexDirection="column">
       {screen}

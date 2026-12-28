@@ -47,6 +47,8 @@ export type SettingsDraftPatch = {
   uiMode?: Config["uiMode"];
   dockMode?: Config["dockMode"];
   expandOutputs?: boolean;
+  copyOnSelect?: boolean;
+  imagePreview?: "auto" | "text";
   usageMode?: UsageDisplayMode;
   routingMode?: Config["routingMode"];
   defaultRoute?: Config["defaultRoute"];
@@ -68,8 +70,13 @@ export function applySettingsPatch(base: Config, patch: SettingsDraftPatch): Con
   if (patch.colorScheme !== undefined) next.colorScheme = patch.colorScheme;
   if (patch.uiMode !== undefined) next.uiMode = patch.uiMode;
   if (patch.dockMode !== undefined) next.dockMode = patch.dockMode;
-  if (patch.expandOutputs !== undefined) {
-    next.transcript = { ...base.transcript, expandOutputs: patch.expandOutputs };
+  if (patch.expandOutputs !== undefined || patch.copyOnSelect !== undefined || patch.imagePreview !== undefined) {
+    next.transcript = {
+      ...base.transcript,
+      ...(patch.expandOutputs !== undefined ? { expandOutputs: patch.expandOutputs } : {}),
+      ...(patch.copyOnSelect !== undefined ? { copyOnSelect: patch.copyOnSelect } : {}),
+      ...(patch.imagePreview !== undefined ? { imagePreview: patch.imagePreview } : {}),
+    };
   }
   if (patch.usageMode !== undefined) {
     next.usageDisplay = { ...base.usageDisplay, mode: patch.usageMode };
@@ -158,7 +165,7 @@ function defaultsPatchForCategory(category: SettingsCategoryId): SettingsDraftPa
     case "layout":
       return { uiMode: "fullscreen", dockMode: "auto" };
     case "transcript":
-      return { expandOutputs: false };
+      return { expandOutputs: false, copyOnSelect: true, imagePreview: "auto" };
     case "usage":
       return { usageMode: "smart" };
     case "agents":
@@ -362,6 +369,24 @@ export function SettingsManager({
             onActivate: () => stagePatch({ expandOutputs: !draft.transcript?.expandOutputs }),
           },
           {
+            id: "imagePreview",
+            label: "Image previews",
+            value: (draft.transcript?.imagePreview ?? "auto") === "auto" ? "Auto" : "Text only",
+            description: "Show bounded inline thumbnails on verified graphics terminals (Kitty/iTerm2), with text fallback everywhere else.",
+            scope: "Global",
+            kind: "cycle",
+            onActivate: () => stagePatch({ imagePreview: (draft.transcript?.imagePreview ?? "auto") === "auto" ? "text" : "auto" }),
+          },
+          {
+            id: "copyOnSelect",
+            label: "Copy on select",
+            value: (draft.transcript?.copyOnSelect ?? true) ? "On" : "Off",
+            description: "In fullscreen, dragging copies selected plain text on release. When Off, press y or Ctrl+C to copy.",
+            scope: "Global",
+            kind: "toggle",
+            onActivate: () => stagePatch({ copyOnSelect: !(draft.transcript?.copyOnSelect ?? true) }),
+          },
+          {
             id: "detailsHint",
             label: "Activity & group details",
             value: "Alt+O",
@@ -399,9 +424,9 @@ export function SettingsManager({
           },
           {
             id: "limitations",
-            label: "Mouse & keybinding remapping",
+            label: "Keybinding remapping",
             value: "Not configurable",
-            description: "Mouse capture, copy-on-select, and custom keybinding edits are not implemented yet.",
+            description: "Mouse wheel scrolling and drag selection work simultaneously in fullscreen. Custom keybinding edits are not implemented yet.",
             scope: "Read-only",
             kind: "info",
           },

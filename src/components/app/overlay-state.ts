@@ -7,6 +7,7 @@ export type OverlayFlags = {
   agentsOpen: boolean;
   diffOpen: boolean;
   planReaderTarget?: unknown;
+  previewAttachment?: unknown;
   mcpOpen: boolean;
   memoryOpen: boolean;
   rulesOpen: boolean;
@@ -24,6 +25,7 @@ export function isAnyOverlayOpen(flags: OverlayFlags): boolean {
     flags.agentsOpen ||
     flags.diffOpen ||
     Boolean(flags.planReaderTarget) ||
+    Boolean(flags.previewAttachment) ||
     flags.mcpOpen ||
     flags.memoryOpen ||
     flags.rulesOpen
@@ -43,6 +45,7 @@ export function isFullscreenManagerActive(flags: OverlayFlags, tooSmall = false)
     (flags.hasSession && (
       flags.diffOpen ||
       Boolean(flags.planReaderTarget) ||
+      Boolean(flags.previewAttachment) ||
       flags.mcpOpen ||
       flags.memoryOpen ||
       flags.rulesOpen

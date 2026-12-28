@@ -13,6 +13,13 @@ import { mergeAcpState, settleAcpSubagents, type AcpConnectionState, type AcpFai
 import type { McpSessionServerEntry } from "../core/mcp/types.js";
 import type { AgentIdentity, Route, Usage } from "../shared/types.js";
 import { isRecord } from "../shared/config.js";
+import {
+  MAX_IMAGE_ATTACHMENT_BYTES,
+  imageExtensionFromBytes,
+  imageMimeFromExtension,
+  imageMimeFromType,
+  type ImageAttachment,
+} from "../shared/attachments.js";
 import { artifactPrompt } from "../core/system/artifacts.js";
 import { globalMemoryPrompt } from "../core/memory/global.js";
 import { MemoryAccess } from "../core/memory/access.js";
@@ -98,7 +105,7 @@ export class AcpRunner implements AgentRunner {
     this.policy = resolveAcpResiliencePolicy(requestTimeout, resilience);
     this.capabilities = {
       resume: { status: "available" }, questions: { status: "available" },
-      approvals: { status: "available" }, images: { status: "available" }, steering: { status: agent === "codex" ? "available" : "partial", detail: agent === "codex" ? "Pinned _session/steering extension" : "Concurrent native prompt; extra prompt accounting stays incomplete" },
+      approvals: { status: "available" }, images: { status: "unknown" }, steering: { status: agent === "codex" ? "available" : "partial", detail: agent === "codex" ? "Pinned _session/steering extension" : "Concurrent native prompt; extra prompt accounting stays incomplete" },
       compaction: { status: agent === "codex" ? "available" : "unknown", detail: "Only an explicit completed lifecycle confirms native compaction" },
       memory: { status: "partial", detail: "Attempt-scoped MCP; availability depends on the configured Basic Memory backend" },
       usage: { status: "partial", detail: "Pinned prompt usage extension; missing or interrupted billing stays unknown" },
@@ -228,7 +235,7 @@ export class AcpRunner implements AgentRunner {
     let status = "unknown";
     let compactionError: string | null | undefined;
     try {
-      const result = await this.execute("/compact", project, route, threadId, progress, signal, "main", undefined, undefined, undefined, { disabled: true }, undefined, (value, error) => { status = value; compactionError = error; });
+      const result = await this.execute("/compact", project, route, threadId, progress, signal, "main", undefined, undefined, undefined, { disabled: true }, undefined, undefined, (value, error) => { status = value; compactionError = error; });
       return { ...result, threadId, route, usageComplete: result.usageComplete ?? false, durationMs: Math.round(performance.now() - started), outcome: status === "completed" ? "completed" : status === "cancelled" ? "cancelled" : "failed", ...(status !== "completed" ? { error: compactionError ?? "ACP did not confirm compaction completion" } : {}) };
     } catch (error) {
       const failure = error instanceof AgentRunError ? error : undefined;
@@ -242,6 +249,7 @@ export class AcpRunner implements AgentRunner {
     onProgress: (progress: Progress) => void | Promise<void>, signal?: AbortSignal, mode: RunnerMode = "main",
     _artifactWritableRoots?: string[], approvalMode?: import("../shared/types.js").ApprovalMode, artifactDirectory?: string,
     memoryOptions?: Parameters<AgentRunner["run"]>[10], approvalPolicy?: Parameters<AgentRunner["run"]>[11],
+    attachments?: readonly ImageAttachment[],
     onCompacted?: (status: string, error?: string | null) => void): Promise<Execution> {
     if (route.agent !== this.identity.agent || route.backend !== "acp" || route.selection === "vex" || !route.model)
       throw new Error(`ACP requires a concrete ${this.identity.agent}/acp route`);
@@ -250,7 +258,7 @@ export class AcpRunner implements AgentRunner {
     let resumeId = threadId;
     for (let attempt = 1; ; attempt++) {
       const outcome = await this.executeAttempt(
-        attempt, prompt, project, route, resumeId, onProgress, signal, mode, artifactDirectory, memoryOptions, approvalMode, approvalPolicy, onCompacted,
+        attempt, prompt, project, route, resumeId, onProgress, signal, mode, artifactDirectory, memoryOptions, approvalMode, approvalPolicy, attachments, onCompacted,
       );
       if (outcome.ok) return outcome.execution;
       if (outcome.retry) {
@@ -323,6 +331,7 @@ export class AcpRunner implements AgentRunner {
     memoryOptions?: Parameters<AgentRunner["run"]>[10],
     approvalMode?: import("../shared/types.js").ApprovalMode,
     approvalPolicy?: Parameters<AgentRunner["run"]>[11],
+    attachments?: readonly ImageAttachment[],
     onCompacted?: (status: string, error?: string | null) => void,
   ): Promise<
     | { ok: true; execution: Execution }
@@ -1079,14 +1088,53 @@ export class AcpRunner implements AgentRunner {
         }
       }
       const current = prompt.split("\n\nCurrent user request:\n").at(-1)!;
-      const images = mode === "main" ? [...new Set([...current.matchAll(/\[Pace image: ([^\]\n]+\.(?:png|jpe?g|gif|webp))\]/g)].map(match => match[1]!))] : [];
-      if (images.length && !init.agentCapabilities?.promptCapabilities?.image) throw new Error("This agent does not support image input");
+      const legacyImagePaths = mode === "main"
+        ? [...new Set([...current.matchAll(/\[Pace image: ([^\]\n]+\.(?:png|jpe?g|gif|webp))\]/gi)].map(match => match[1]!))]
+        : [];
+      const imageEntries: Array<{ path: string; label: string; mimeType?: ImageAttachment["mimeType"] }> = [];
+      const seenImagePaths = new Set<string>();
+      if (mode === "main") {
+        for (const att of attachments ?? []) {
+          if (seenImagePaths.has(att.path)) continue;
+          seenImagePaths.add(att.path);
+          imageEntries.push({ path: att.path, label: `Image #${att.number}`, mimeType: att.mimeType });
+        }
+        for (const path of legacyImagePaths) {
+          if (seenImagePaths.has(path)) continue;
+          seenImagePaths.add(path);
+          imageEntries.push({ path, label: `Image #${imageEntries.length + 1}`, mimeType: imageMimeFromExtension(path) });
+        }
+      }
+      if (imageEntries.length && !init.agentCapabilities?.promptCapabilities?.image) {
+        throw new Error("This agent does not support image input");
+      }
+      const imageBlocks: ContentBlock[] = await Promise.all(imageEntries.map(async entry => {
+        let bytes: Buffer;
+        try {
+          bytes = await readFile(entry.path);
+        } catch (error) {
+          throw new Error(`${entry.label} file is missing or unreadable: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (!bytes.length) throw new Error(`${entry.label} file is empty.`);
+        if (bytes.length > MAX_IMAGE_ATTACHMENT_BYTES) throw new Error(`${entry.label} exceeds 15 MB.`);
+        const detectedExt = imageExtensionFromBytes(bytes);
+        const isShortPngStub = bytes.length >= 4 && bytes.length < 8
+          && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+        if (!detectedExt && !isShortPngStub) {
+          throw new Error(`${entry.label} has an unsupported or corrupt image format.`);
+        }
+        const mimeType = detectedExt ? imageMimeFromType(detectedExt) : (entry.mimeType ?? imageMimeFromExtension(entry.path) ?? "image/png");
+        return { type: "image" as const, data: bytes.toString("base64"), mimeType };
+      }));
       const audio = mode === "main" ? [...new Set([...current.matchAll(/\[Pace audio: ([^\]\n]+)\]/g)].map(match => match[1]!))] : [];
       if (audio.length && !init.agentCapabilities?.promptCapabilities?.audio) throw new Error("This agent does not support audio input");
       const resources = mode === "main" ? [...new Set([...current.matchAll(/\[Pace resource: ([^\]\n]+)\]/g)].map(match => match[1]!))] : [];
-      const content: ContentBlock[] = [{ type: "text", text: artifactPrompt(prompt, artifactDirectory) }, ...await Promise.all(images.map(async path => ({ type: "image" as const, data: (await readFile(path)).toString("base64"), mimeType: ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" }[extname(path).toLowerCase()] ?? "application/octet-stream") }))),
+      const content: ContentBlock[] = [
+        { type: "text", text: artifactPrompt(prompt, artifactDirectory) },
+        ...imageBlocks,
         ...await Promise.all(audio.map(async path => ({ type: "audio" as const, data: (await readFile(path)).toString("base64"), mimeType: ({ ".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".flac": "audio/flac", ".m4a": "audio/mp4" }[extname(path).toLowerCase()] ?? "application/octet-stream") }))),
-        ...resources.map(uri => ({ type: "resource_link" as const, uri: new URL(uri).href, name: uri }))];
+        ...resources.map(uri => ({ type: "resource_link" as const, uri: new URL(uri).href, name: uri })),
+      ];
       await onProgress({ kind: "prompt", threadId: activeSessionId, input: content });
       actualRoute = effectiveRoute(route, initialState.configOptions);
       phase = "live";

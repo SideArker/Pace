@@ -128,4 +128,52 @@ describe("PromptQueue", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("replaces and clears queued prompt attachments durably across PaceStore reload (distinguishing [] from undefined)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pace-queue-att-"));
+    try {
+      const store = new PaceStore(dir);
+      const session = newSession("/tmp/queue-att-project", "manual");
+      await store.save(session);
+
+      let chain = Promise.resolve();
+      const saves: Promise<void>[] = [];
+      const queue = new PromptQueue((_id, _prompts, change) => {
+        chain = chain.then(async () => {
+          await store.update(session, latest => {
+            latest.queuedPrompts = applyQueueMutation(latest.queuedPrompts ?? [], change);
+          });
+        });
+        saves.push(chain);
+      });
+
+      const img1 = { id: "img-1", kind: "image" as const, number: 1, path: "/tmp/a.png", mimeType: "image/png" as const };
+      const img2 = { id: "img-2", kind: "image" as const, number: 2, path: "/tmp/b.png", mimeType: "image/png" as const };
+      const opId = randomUUID();
+      queue.add(session.id, { id: opId, sessionId: session.id, text: "Check [Image #1]", role: "main", attachments: [img1] });
+
+      // Text-only edit without attachments arg leaves existing attachments unchanged
+      expect(queue.editById(session.id, opId, "Check carefully [Image #1]")).toBe(true);
+      await Promise.all(saves);
+      let reloaded = await new PaceStore(dir).load(session.projectPath, session.id);
+      expect(reloaded?.queuedPrompts?.[0]).toMatchObject({ text: "Check carefully [Image #1]", attachments: [img1] });
+
+      // Replace attachment with img2
+      expect(queue.editById(session.id, opId, "Check [Image #2]", [img2])).toBe(true);
+      await Promise.all(saves);
+      reloaded = await new PaceStore(dir).load(session.projectPath, session.id);
+      expect(reloaded?.queuedPrompts?.[0]).toMatchObject({ text: "Check [Image #2]", attachments: [img2] });
+
+      // Remove the last attachment with [] — must NOT be treated as undefined/unchanged
+      expect(queue.editById(session.id, opId, "Check text only", [])).toBe(true);
+      await Promise.all(saves);
+      reloaded = await new PaceStore(dir).load(session.projectPath, session.id);
+      const savedOp = reloaded?.queuedPrompts?.[0];
+      expect(savedOp).toBeDefined();
+      expect(typeof savedOp !== "string" && savedOp.text).toBe("Check text only");
+      expect(typeof savedOp !== "string" && savedOp.attachments).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

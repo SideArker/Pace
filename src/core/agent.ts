@@ -84,5 +84,6 @@ export interface AgentRunner {
     artifactDirectory?: string,
     memory?: { resolved?: import("./memory/resolved.js").ResolvedMemory; scope?: import('./memory/access.js').MemoryScope; global?: import('./memory/global.js').GlobalMemory; recallQuery?: string; disabled?: boolean },
     approvalPolicy?: import("../shared/types.js").AcpApprovalPolicy,
+    attachments?: readonly import("../shared/attachments.js").ImageAttachment[],
   ): Promise<Execution>;
 }

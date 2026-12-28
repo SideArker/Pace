@@ -147,10 +147,14 @@ export function usePromptQueue({ state, transcript }: {
     return undefined;
   }, [activeSessionId, jobs, queueSaves, sessionRecords, sessionRef, setQueueVersion]);
   const queued = session ? promptQueue.current.operations(session.id).map(item => {
-    if (retiredOperation(item)) return `[retired · blocked] ${item.text}`;
+    const suffix = item.attachments?.length
+      ? item.attachments.filter(att => !item.text.includes(`[Image #${att.number}]`)).map(att => `[Image #${att.number}]`).join(" ")
+      : "";
+    const label = suffix ? `${item.text}${item.text ? " " : ""}${suffix}` : item.text;
+    if (retiredOperation(item)) return `[retired · blocked] ${label}`;
     const steering = session.steeringRecords?.find(record => record.id === item.id);
-    if (steering?.state === "unknown") return `[uncertain steering · remove to clear] ${item.text}`;
-    return item.text;
+    if (steering?.state === "unknown") return `[uncertain steering · remove to clear] ${label}`;
+    return label;
   }) : [];
   const handleQueueDelete = () => {
     if (!session) return false;

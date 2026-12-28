@@ -19,7 +19,17 @@ export function agentHandoff(session: Session, role: AgentRole, state?: AgentSes
   const context = {
     goal: excerpt(task?.originalRequest, 4000), instructions: task?.instructions.slice(-6).map(text => excerpt(text, 800)), constraints: task?.constraints?.slice(0, 8).map(text => excerpt(text, 500)),
     criteria: task?.criteria?.slice(0, 8).map(item => ({ ...item, text: excerpt(item.text, 500) })), latestOutcome: excerpt(task?.latestOutcome, 2000), role,
-    turns: turns.slice(-10).map(turn => ({ at: turn.at, intent: turn.intent, attemptIds: turn.attemptIds, route: turn.route, user: excerpt(turn.prompt, 1200), result: excerpt(turn.result, 1800), artifacts: turn.artifacts, failed: turn.failed })),
+    turns: turns.slice(-10).map(turn => ({
+      at: turn.at,
+      intent: turn.intent,
+      attemptIds: turn.attemptIds,
+      route: turn.route,
+      user: excerpt(turn.prompt, 1200),
+      result: excerpt(turn.result, 1800),
+      artifacts: turn.artifacts,
+      ...(turn.attachments?.length ? { attachments: turn.attachments.map(item => `[Image #${item.number} (not transferred)]`) } : {}),
+      failed: turn.failed,
+    })),
     attempts: attempts.slice(-8).map(item => ({ id: item.id, role: item.role, stage: item.stage, route: item.route,
       status: item.status, result: excerpt(item.result, 1200), error: excerpt(item.error, 400),
       artifacts: item.observations.filter(observation => observation.kind === "artifacts").flatMap(item => item.paths ?? []) })),

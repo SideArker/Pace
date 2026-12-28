@@ -1,6 +1,6 @@
-import type { QueuedOperation } from "../shared/types.js";
+import type { ImageAttachment, QueuedOperation } from "../shared/types.js";
 import { operation } from "./operations.js";
-export type QueueMutation = { kind: "add"; item: QueuedOperation } | { kind: "remove"; ids: string[] } | { kind: "edit"; id: string; text: string } | { kind: "reorder"; ids: string[] };
+export type QueueMutation = { kind: "add"; item: QueuedOperation } | { kind: "remove"; ids: string[] } | { kind: "edit"; id: string; text: string; attachments?: ImageAttachment[] } | { kind: "reorder"; ids: string[] };
 export function applyQueueMutation(prompts: readonly (string | QueuedOperation)[], change: QueueMutation): (string | QueuedOperation)[] {
   if (change.kind === "add") return prompts.some(item => typeof item !== "string" && item.id === change.item.id) ? [...prompts] : [...prompts, change.item];
   if (change.kind === "remove") return prompts.filter(item => typeof item === "string" || !change.ids.includes(item.id));
@@ -18,7 +18,14 @@ export function applyQueueMutation(prompts: readonly (string | QueuedOperation)[
     }
     return [...ordered, ...extras];
   }
-  return prompts.map(item => typeof item !== "string" && item.id === change.id ? { ...item, text: change.text } : item);
+  return prompts.map(item => {
+    if (typeof item === "string" || item.id !== change.id) return item;
+    if (change.attachments === undefined) return { ...item, text: change.text };
+    const { attachments: _removed, ...rest } = item;
+    return change.attachments.length
+      ? { ...rest, text: change.text, attachments: change.attachments.map(att => ({ ...att })) }
+      : { ...rest, text: change.text };
+  });
 }
 /** Durable operations waiting for the active turn in each conversation. */
 export class PromptQueue {
@@ -58,10 +65,22 @@ export class PromptQueue {
   }
   take(sessionId: string): string | undefined { return this.takeOperation(sessionId)?.text; }
   get(sessionId: string, index: number) { return this.prompts.get(sessionId)?.[index]?.text; }
-  editById(sessionId: string, id: string, text: string): boolean {
+  editById(sessionId: string, id: string, text: string, attachments?: readonly ImageAttachment[]): boolean {
     const item = this.prompts.get(sessionId)?.find(entry => entry.id === id);
     if (!item) return false;
-    item.text = text; this.changed(sessionId, { kind: "edit", id: item.id, text }); return true;
+    item.text = text;
+    if (attachments !== undefined) {
+      if (attachments.length) item.attachments = attachments.map(att => ({ ...att }));
+      else delete item.attachments;
+    }
+    this.changed(sessionId, {
+      kind: "edit",
+      id: item.id,
+      text,
+      // Keep [] distinct from undefined so downstream mutations clear persisted attachments instead of treating it as unchanged.
+      ...(attachments !== undefined ? { attachments: attachments.map(att => ({ ...att })) } : {}),
+    });
+    return true;
   }
   set(sessionId: string, index: number, text: string): boolean {
     const item = this.prompts.get(sessionId)?.[index]; if (!item) return false;

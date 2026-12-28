@@ -43,10 +43,10 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
               if (claimNextQueuedOperation) {
                 await claimNextQueuedOperation(target.id, full, { targetId: latestHead.id }, async (claimed, saved) => {
                   // A durable claim owns dispatch even if this effect is cleaned up.
-                  return runTurn(claimed.text, saved, latestConfig.current ?? config, claimed.intent, undefined, false, claimed, true);
+                  return runTurn(claimed.text, saved, latestConfig.current ?? config, claimed.intent, undefined, false, claimed, true, claimed.attachments);
                 });
               } else {
-                await runTurn(latestHead.text, full, latestConfig.current ?? config, latestHead.intent, undefined, false, latestHead);
+                await runTurn(latestHead.text, full, latestConfig.current ?? config, latestHead.intent, undefined, false, latestHead, false, latestHead.attachments);
               }
             })().catch(error => addFor(target.id, "error", `Could not resume queued operation: ${String(error)}`)).finally(() => checking.delete(target.id));
           }
@@ -76,7 +76,8 @@ export function useDeferredTurns({ state, transcript, queue, rememberSession, ru
           if (!active || target.deferredTurn !== pending || jobs.current.has(target.id)) return;
           if (!sessionLines.current.has(full.id)) renderSessionTurns(full);
           addFor(full.id, "meta", saved.reason === "network" ? "Connection restored. Resuming saved request…" : "Retry time reached. Resuming saved request…");
-          void runTurn(saved.prompt, full, latestConfig.current ?? config, saved.intent, saved.displayPrompt, true, saved.operation);
+          const savedAttachments = saved.attachments?.length ? saved.attachments : saved.operation?.attachments;
+          void runTurn(saved.prompt, full, latestConfig.current ?? config, saved.intent, saved.displayPrompt, true, saved.operation, false, savedAttachments);
         })().catch(error => addFor(target.id, "error", `Could not resume automatic retry: ${String(error)}`))
           .finally(() => checking.delete(target.id));
       }

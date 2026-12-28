@@ -10,7 +10,7 @@ import { updateProcesses, type RunningProcess } from "../../ui/features/live-tas
 import { settleTurnActivities, type Line } from "../Transcript.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 
-export type AddLineOptions = Pick<Line, "sourceId" | "streaming" | "content" | "detail" | "artifact"> & {
+export type AddLineOptions = Pick<Line, "sourceId" | "streaming" | "content" | "detail" | "artifact" | "attachments"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;
   noticeType?: "routing";

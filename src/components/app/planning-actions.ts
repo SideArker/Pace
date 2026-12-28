@@ -1,9 +1,10 @@
 import type { Dispatch, SetStateAction, RefObject } from "react";
+import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import type { Config, Session } from "../../shared/types.js";
 import { newSession, type PaceStore } from "../../core/sessions.js";
-import { artifactDirectory, artifactLabel, artifactPath, inspectArtifactSync, savePlanArtifact } from "../../core/system/artifacts.js";
-import { preparePlanExecution, operation } from "../../core/operations.js";
+import { artifactDirectory, artifactLabel, artifactPath, inspectArtifactSync, resolveArtifactId, savePlanArtifact } from "../../core/system/artifacts.js";
+import { isExplicitPlanReference, preparePlanExecution, operation } from "../../core/operations.js";
 import { tryReadPlanFile, verifyPlanPrompt } from "../../core/orchestrator-helpers.js";
 import type { PromptQueue } from "../../core/prompt-queue.js";
 import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
@@ -154,11 +155,23 @@ export function createPlanningActions({
       switchingSession.current = false;
     }
   };
-  const handleExecutePlan = async (arg?: string) => {
+  const handleExecutePlan = async (arg?: string, options?: { explicitTarget?: boolean; expectedSessionId?: string }) => {
     if (!session || !config) return;
+    const targetSession = session;
+    const expectedSessionId = options?.expectedSessionId ?? targetSession.id;
+    if (activeSessionId.current && activeSessionId.current !== expectedSessionId) return;
     let execution: Awaited<ReturnType<typeof preparePlanExecution>>;
-    try { execution = await preparePlanExecution(store, session, config, arg); }
-    catch (error) { add("error", `Could not dispatch plan: ${String(error)}`); return; }
+    try { execution = await preparePlanExecution(store, targetSession, config, arg, undefined, { explicitTarget: options?.explicitTarget }); }
+    catch (error) {
+      if (!activeSessionId.current || activeSessionId.current === expectedSessionId) {
+        add("error", `Could not dispatch plan: ${String(error)}`);
+      }
+      return;
+    }
+    if ((activeSessionId.current && activeSessionId.current !== expectedSessionId) || switchingSession.current) {
+      if (notify) notify("info", "Conversation changed before plan execution started; current conversation unchanged.");
+      return;
+    }
     const fresh = execution.session;
     add("info", "◈ Dispatching latest saved plan to a fresh execution session via Vex...");
     thisPaceIds.current.add(fresh.id);
@@ -166,49 +179,79 @@ export function createPlanningActions({
     const previousId = activeSessionId.current;
     if (previousId) {
       sessionDrafts.current.set(previousId, "");
-      session.updatedAt = new Date().toISOString();
-      void store.saveChanges(session).catch(() => {});
+      targetSession.updatedAt = new Date().toISOString();
+      void store.saveChanges(targetSession).catch(() => {});
     }
     activeSessionId.current = fresh.id;
     try {
       await store.saveChanges(fresh);
+      if (activeSessionId.current !== fresh.id) return;
       onClear();
       showFreshSession(fresh, "Starting…");
       void runTurnRef.current?.(execution.prompt, fresh, config, "execute_plan", "Executing saved plan in a fresh agent session.");
     } catch (error) {
-      activeSessionId.current = previousId;
-      if (previousId) setLines([...(sessionLines.current.get(previousId) ?? [])]);
-      add("error", `Could not dispatch plan: ${String(error)}`);
+      if (activeSessionId.current === fresh.id) {
+        activeSessionId.current = previousId;
+        if (previousId) setLines([...(sessionLines.current.get(previousId) ?? [])]);
+        add("error", `Could not dispatch plan: ${String(error)}`);
+      }
     } finally {
       switchingSession.current = false;
     }
   };
-  const handleVerifyPlan = async (args?: string) => {
+  const handleVerifyPlan = async (args?: string, options?: { explicitTarget?: boolean; expectedSessionId?: string }) => {
     if (!session) return;
+    const targetSession = session;
+    const expectedSessionId = options?.expectedSessionId ?? targetSession.id;
+    if (activeSessionId.current && activeSessionId.current !== expectedSessionId) return;
     const trimmed = args?.trim() ?? "";
     const firstSpace = trimmed.search(/\s/);
     const firstToken = firstSpace < 0 ? trimmed : trimmed.slice(0, firstSpace);
-    const wholeFile = trimmed ? tryReadPlanFile(trimmed, session.projectPath) : undefined;
-    const planFile = wholeFile ?? (firstToken ? tryReadPlanFile(firstToken, session.projectPath) : undefined);
-    const reviewPrompt = wholeFile
-      ? undefined
-      : trimmed && planFile
-        ? trimmed.slice(firstSpace).trim() || undefined
-        : trimmed || undefined;
-    const targetPlan = planFile?.content || (session.planArtifact
-      ? tryReadPlanFile(artifactPath(store, session, session.planArtifact), session.projectPath)?.content
-      : session.plan);
+    let planFile: { path: string; content: string } | undefined;
+    let reviewPrompt: string | undefined;
+    if (firstToken && /^a-/i.test(firstToken)) {
+      try {
+        const resolvedPath = await resolveArtifactId(store, targetSession, firstToken);
+        const content = await readFile(resolvedPath, "utf8");
+        if (activeSessionId.current && activeSessionId.current !== expectedSessionId) return;
+        planFile = { path: resolvedPath, content };
+        reviewPrompt = trimmed.slice(firstSpace < 0 ? trimmed.length : firstSpace).trim() || undefined;
+      } catch (error) {
+        if (!activeSessionId.current || activeSessionId.current === expectedSessionId) {
+          add("error", `Selected plan artifact not found or unreadable: ${String(error)}`);
+        }
+        return;
+      }
+    } else {
+      const wholeFile = trimmed ? tryReadPlanFile(trimmed, targetSession.projectPath) : undefined;
+      planFile = wholeFile ?? (firstToken ? tryReadPlanFile(firstToken, targetSession.projectPath) : undefined);
+      reviewPrompt = wholeFile
+        ? undefined
+        : trimmed && planFile
+          ? trimmed.slice(firstSpace).trim() || undefined
+          : trimmed || undefined;
+      if (!planFile && (options?.explicitTarget || (firstToken && isExplicitPlanReference(firstToken)))) {
+        add("error", `Selected plan artifact not found or unreadable: ${firstToken || trimmed}`);
+        return;
+      }
+    }
+    if (activeSessionId.current && activeSessionId.current !== expectedSessionId) return;
+    const targetPlan = planFile?.content ?? (options?.explicitTarget ? undefined : (targetSession.planArtifact
+      ? tryReadPlanFile(artifactPath(store, targetSession, targetSession.planArtifact), targetSession.projectPath)?.content
+      : targetSession.plan));
     if (!targetPlan) {
-      add("error", "No plan found to verify. Use /verify [file] [prompt], or create a plan with /plan.");
+      add("error", options?.explicitTarget
+        ? "Selected plan artifact is empty or no longer available."
+        : "No plan found to verify. Use /verify [file] [prompt], or create a plan with /plan.");
       return;
     }
     if (planFile) {
       add("info", `◈ Loaded plan from ${basename(planFile.path)} for verification.`);
     }
-    const goal = session.turns[0]?.prompt;
-    session.planRoute ??= { ...session.route };
+    const goal = targetSession.turns[0]?.prompt;
+    targetSession.planRoute ??= { ...targetSession.route };
     add("info", "◈ Verifying plan in read-only mode with a fresh agent. Use /verify <focus> to guide review...");
-    if (config) void runTurnRef.current?.(verifyPlanPrompt(targetPlan, goal, reviewPrompt), session, config, "verify_plan");
+    if (config) void runTurnRef.current?.(verifyPlanPrompt(targetPlan, goal, reviewPrompt), targetSession, config, "verify_plan");
   };
   const applyVerification = () => {
     if (!session || !config || jobs.current.has(session.id)) return;

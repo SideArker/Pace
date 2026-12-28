@@ -12,6 +12,7 @@ import { measureApprovalModeMenuRows } from "../ConversationMenus.js";
 import { availableDockPanels } from "../BottomPanel.js";
 import { measureCommandMenuLayout } from "../CommandMenu.js";
 import { composerInputWidth, visibleInputRows } from "../composer-display.js";
+import { computeAttachmentStripRows } from "../../ui/features/ImagePreview.js";
 import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
 import { resolveWorkingStatusView } from "../WorkingStatus.js";
@@ -106,21 +107,23 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     add: transcript.add,
     notify: state.notify,
   });
-  const openPlanReader = (explicitPath?: string, explicitFallback?: string) => {
+  const openPlanReader = (explicitPath?: string, explicitFallback?: string, targetSessionId?: string) => {
     const active = state.sessionRef.current;
     if (!active) return;
+    const owningSessionId = targetSessionId ?? active.id;
+    if (state.activeSessionId.current && state.activeSessionId.current !== owningSessionId) return;
     if (explicitPath) {
-      state.setPlanReaderTarget({ path: explicitPath, ...(explicitFallback ? { fallback: explicitFallback } : {}) });
+      state.setPlanReaderTarget({ path: explicitPath, ...(explicitFallback ? { fallback: explicitFallback } : {}), sessionId: owningSessionId });
       modeClear();
       return;
     }
     if (active.planArtifact) {
-      state.setPlanReaderTarget({ path: artifactPath(store, active, active.planArtifact), fallback: active.plan });
+      state.setPlanReaderTarget({ path: artifactPath(store, active, active.planArtifact), fallback: active.plan, sessionId: active.id });
       modeClear();
       return;
     }
     if (active.plan) {
-      state.setPlanReaderTarget({ fallback: active.plan });
+      state.setPlanReaderTarget({ fallback: active.plan, sessionId: active.id });
       modeClear();
       return;
     }
@@ -129,25 +132,31 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const handleArtifactAction = (meta: ArtifactCardMeta, action: ArtifactActionKind) => {
     const active = state.sessionRef.current;
     if (!active) return;
+    const expectedSessionId = active.id;
+    const stillSameSession = () =>
+      state.sessionRef.current?.id === expectedSessionId &&
+      (!state.activeSessionId.current || state.activeSessionId.current === expectedSessionId);
     void (async () => {
       try {
         const safePath = await resolveSafeArtifactPath(store, active, meta);
+        if (!stillSameSession()) return;
         const isActivePlan = active.planArtifact === meta.reference;
         if (action === "view") {
-          openPlanReader(safePath, isActivePlan ? active.plan : undefined);
+          openPlanReader(safePath, isActivePlan ? active.plan : undefined, expectedSessionId);
         } else if (action === "review") {
-          await planning.handleVerifyPlan(safePath);
+          await planning.handleVerifyPlan(safePath, { explicitTarget: true, expectedSessionId });
         } else if (action === "execute") {
-          await planning.handleExecutePlan(meta.id && !meta.legacy ? meta.id : safePath);
+          await planning.handleExecutePlan(meta.id && !meta.legacy ? meta.id : safePath, { explicitTarget: true, expectedSessionId });
         } else if (action === "open") {
           await openLink(safePath);
-          state.notify("info", `Opened artifact: ${meta.name}`, active.id);
+          if (stillSameSession()) state.notify("info", `Opened artifact: ${meta.name}`, expectedSessionId);
         }
       } catch (error) {
+        if (!stillSameSession()) return;
         const refreshed = inspectArtifactSync(store, active, meta.reference);
-        transcript.updateArtifactMeta(active.id, meta.reference, refreshed);
+        transcript.updateArtifactMeta(expectedSessionId, meta.reference, refreshed);
         if (action === "view" && refreshed.status === "snapshot" && active.plan?.trim()) {
-          openPlanReader(refreshed.resolvedPath, active.plan);
+          openPlanReader(refreshed.resolvedPath, active.plan, expectedSessionId);
           return;
         }
         const message = error instanceof Error ? error.message : String(error);
@@ -158,7 +167,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
             : refreshed.status === "unsafe"
               ? `Blocked unsafe artifact path: ${meta.name}`
               : message,
-          active.id,
+          expectedSessionId,
         );
       }
     })();
@@ -213,12 +222,20 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     agentsOpen: state.agentsOpen,
     diffOpen: state.diffOpen,
     planReaderTarget: state.planReaderTarget,
+    previewAttachment: state.previewAttachment,
     mcpOpen: state.mcpOpen,
     memoryOpen: state.memoryOpen,
     rulesOpen: state.rulesOpen,
     hasSession: Boolean(state.session),
   };
   const modalOrOverlayOpen = isAnyOverlayOpen(overlayFlags);
+  useEffect(() => {
+    if (!state.draftAttachments.length && state.attachmentsFocused) {
+      state.setAttachmentsFocused(false);
+    } else if (state.attachmentIndex >= state.draftAttachments.length) {
+      state.setAttachmentIndex(Math.max(0, state.draftAttachments.length - 1));
+    }
+  }, [state.draftAttachments.length, state.attachmentsFocused, state.attachmentIndex]);
   const statusLayoutRef = useRef<{ hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem }>({
     hasLiveStatus: false,
     expandedVisible: false,
@@ -271,12 +288,20 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
   const compactPicker = terminalLayout(terminalColumns, terminalRows).short && foreground === "picker";
   const showChat = passive || foreground === "picker" || foreground === "search";
+  const attachmentStripLayout = computeAttachmentStripRows({
+    count: state.shellMode ? 0 : state.draftAttachments.length,
+    terminalHeight: terminalRows,
+    isFullscreen,
+    previewMode: state.config?.transcript?.imagePreview ?? "auto",
+    isTTY: Boolean(process.stdout.isTTY),
+    hasGraphicsPosition: isFullscreen && !modalOrOverlayOpen && !blocksComposer,
+  });
   const editingQueueActive = !!(state.editingQueueItem && state.editingQueueItem.sessionId === state.session?.id);
-  const composerChromeRows = compact
+  const composerChromeRows = (compact
     ? (editingQueueActive ? 4 : 3)
     : (chatWidth >= 50 ? 5 : 6) +
       (memoryStatus.enabled ? 1 : 0) +
-      (editingQueueActive ? 1 : 0);
+      (editingQueueActive ? 1 : 0)) + attachmentStripLayout.rows;
   const extraWorkingRows = (state.busy && state.session && state.liveUsage[state.session.id] ? 1 : 0) + (state.busy && workingTip ? 1 : 0);
   const hasLiveStatus = !blocksComposer && !compactPicker && (
     state.busy ||
@@ -527,7 +552,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
     openPlanReader, handleArtifactAction, sessionArtifacts, activeTaskCounts, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
-    layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,
+    layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight, attachmentStripLayout,
     approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,
     hasVisibleActivity: activitySummary.hasActivity,
     hasActiveThinking: activitySummary.hasThinking,

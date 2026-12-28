@@ -27,3 +27,12 @@ export {
   type KeybindingScope,
   type ScopedKey,
 } from "./keybindings.js";
+
+export {
+  FULLSCREEN_MOUSE_DISABLE,
+  FULLSCREEN_MOUSE_ENABLE,
+  SGR_MOUSE_ANY_RE,
+  parseSgrMouseEvents,
+  stripSgrMouseSequences,
+  type MouseEvent,
+} from "./mouse.js";

@@ -34,6 +34,8 @@ import * as skills from "../src/core/system/skills.js";
 import * as memoryConfig from "../src/core/memory/config.js";
 import * as globalMemory from "../src/core/memory/global.js";
 import { copyTextToClipboard } from "../src/core/system/clipboard.js";
+import { isExplicitPlanReference, preparePlanExecution } from "../src/core/operations.js";
+import { createPlanningActions } from "../src/components/app/planning-actions.js";
 import {
   artifactActionsFor,
   artifactDirectory,
@@ -685,6 +687,160 @@ describe("Inline mode contextual artifact keyboard flow", () => {
       await vi.waitFor(() => expect(ui.frame()).toContain("Artifact 1/1"));
       await ui.send("\r");
       await vi.waitFor(() => expect(ui.frame()).toContain("Artifact missing"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("P08 carryover fixes", () => {
+  it("keeps side-by-side selection synced to visible old/new side for copy and comment", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pace-p08-sbs-sel-"));
+    try {
+      const project = join(dir, "project");
+      await mkdir(project);
+      const store = new PaceStore(join(dir, "store"));
+      const session = newSession(project, "manual");
+      const edits = new FileEdits(store, session);
+      await writeFile(join(project, "app.ts"), "const a = 1;\nconst empty = 2;\nconst b = 3;\n");
+      const before = await edits.capture();
+      await writeFile(join(project, "app.ts"), "const a = 10;\n\nconst b = 30;\n");
+      const id = await edits.record(before, await edits.capture());
+      session.turns.push({ prompt: "edit", result: "done", at: new Date().toISOString(), fileEdits: id });
+
+      const onComment = vi.fn(async () => {});
+      const onCopy = vi.fn(async () => ({ ok: true, backend: "wl-copy" as const }));
+      const onClose = vi.fn();
+      const ui = mountInteractive(
+        <FileDiffPanel
+          store={store}
+          session={session}
+          width={120}
+          height={24}
+          onClose={onClose}
+          onChange={() => {}}
+          isActive={() => false}
+          onComment={onComment}
+          onCopy={onCopy}
+        />,
+        120,
+        24,
+      );
+      await vi.waitFor(() => expect(ui.frame()).toContain("Hunk 1/1"));
+
+      // Unfocused copy labels diff hunk lines honestly (not complete file contents)
+      await ui.send("y");
+      await vi.waitFor(() => expect(ui.frame()).toContain("Copied diff hunk lines"));
+      expect(ui.frame()).not.toContain("clean file code");
+
+      // Enter side-by-side and focus diff
+      await ui.send("s");
+      await ui.send("\t");
+      await vi.waitFor(() => expect(ui.frame()).toContain("Side-by-side Diff"));
+      await ui.send("h"); // select old side on first pair
+      await vi.waitFor(() => expect(ui.frame()).toContain("old side"));
+      await ui.send("y");
+      await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith("const a = 1;"));
+      await ui.send("l"); // select new side on first pair
+      await vi.waitFor(() => expect(ui.frame()).toContain("new side"));
+      await ui.send("y");
+      await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith("const a = 10;"));
+
+      // Move down to the empty new line and copy: must NOT fall back to entire diff
+      await ui.send("\x1b[B");
+      await ui.send("y");
+      await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith(""));
+      expect(ui.frame()).toContain("Copied empty line");
+
+      // Comment on old side targets only old line 2 (not new line 2)
+      await ui.send("h");
+      await ui.send("c");
+      await vi.waitFor(() => expect(ui.frame()).toContain("old line 2"));
+      expect(ui.frame()).not.toContain("new line 2");
+      await ui.send("Keep this line");
+      await ui.send("\r");
+      await vi.waitFor(() => expect(onComment).toHaveBeenCalledTimes(1));
+      expect(onComment.mock.calls[0]![0]).toContain("old line 2");
+      expect(onComment.mock.calls[0]![0]).not.toContain("new line 2");
+
+      // Queue a comment, close -> cancel, discard, and send paths
+      await ui.send("C");
+      await vi.waitFor(() => expect(ui.frame()).toContain("Queue comment"));
+      await ui.send("Pending note");
+      await ui.send("\r");
+      await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
+      await ui.send("\x1b");
+      await vi.waitFor(() => expect(ui.frame()).toContain("S send & close"));
+      expect(onClose).not.toHaveBeenCalled();
+      await ui.send("c"); // cancel close
+      await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
+      expect(onClose).not.toHaveBeenCalled();
+      await ui.send("\x1b");
+      await vi.waitFor(() => expect(ui.frame()).toContain("S send & close"));
+      await ui.send("s"); // send & close
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(onComment).toHaveBeenCalledTimes(2);
+      expect(onComment.mock.calls[1]![0]).toContain("Pending note");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never falls back to an unrelated active plan when an explicit artifact disappears and revalidates session identity", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pace-p08-plan-guard-"));
+    try {
+      const project = join(dir, "project");
+      await mkdir(project);
+      const store = new PaceStore(join(dir, "store"));
+      const session = newSession(project, "manual", "planning");
+      session.plan = "# Unrelated Active Plan\n";
+      await store.saveChanges(session);
+
+      expect(isExplicitPlanReference("artifacts/missing.pace-plan.md")).toBe(true);
+      expect(isExplicitPlanReference("/tmp/missing.md")).toBe(true);
+      expect(isExplicitPlanReference("a-1234abcd")).toBe(true);
+      expect(isExplicitPlanReference("implement step two")).toBe(false);
+
+      await expect(
+        preparePlanExecution(store, session, structuredClone(DEFAULT_CONFIG), "/tmp/does-not-exist-pace-plan.md"),
+      ).rejects.toThrow("Selected plan artifact not found");
+      await expect(
+        preparePlanExecution(store, session, structuredClone(DEFAULT_CONFIG), undefined, undefined, { explicitTarget: true }),
+      ).rejects.toThrow("no longer available");
+
+      const messages: string[] = [];
+      const runTurn = vi.fn(async () => true);
+      const activeSessionId = { current: session.id as string | undefined };
+      const actions = createPlanningActions({
+        session,
+        config: structuredClone(DEFAULT_CONFIG),
+        store,
+        project,
+        thisPaceIds: { current: new Set() },
+        switchingSession: { current: false },
+        activeSessionId,
+        sessionDrafts: { current: new Map() },
+        sessionLines: { current: new Map() },
+        runTurnRef: { current: runTurn },
+        jobs: { current: new Map() },
+        promptQueue: { current: { add: vi.fn() } as never },
+        onClear: () => {},
+        rememberSession: () => {},
+        showFreshSession: () => {},
+        add: (_role, text) => { messages.push(text); },
+        setSession: () => {},
+        setLines: () => {},
+        setQueueVersion: () => {},
+      });
+
+      await actions.handleVerifyPlan("/tmp/does-not-exist-pace-plan.md", { explicitTarget: true, expectedSessionId: session.id });
+      expect(runTurn).not.toHaveBeenCalled();
+      expect(messages.some(m => m.includes("not found or unreadable"))).toBe(true);
+
+      // Switched session before verify runs -> aborted silently without touching active session
+      activeSessionId.current = "other-session";
+      await actions.handleVerifyPlan(undefined, { expectedSessionId: session.id });
+      expect(runTurn).not.toHaveBeenCalled();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

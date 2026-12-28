@@ -11,6 +11,8 @@ import { execTurn } from "../core/exec.js";
 import { getGitBranch } from "../core/system/git.js";
 import { interactiveInkOptions, parseLaunchFlags, resolveLaunchMode } from "./terminal-options.js";
 import { hasConfiguredKey, promptForKey } from "../core/system/keys.js";
+import { cleanupTerminalGraphics } from "../integrations/terminal-graphics.js";
+import { FULLSCREEN_MOUSE_DISABLE } from "../ui/input/mouse.js";
 
 export function runTerminalClear(): void {
   try {
@@ -171,10 +173,16 @@ else if (args[0] === "doctor") {
     try {
       await instance.waitUntilExit();
     } catch (error) {
+      cleanupTerminalGraphics();
       if (launch.alternateScreen && process.stdout.isTTY) {
-        process.stdout.write("\x1b[?1049l\x1b[?25h");
+        process.stdout.write(`${FULLSCREEN_MOUSE_DISABLE}\x1b[?1049l\x1b[?25h`);
       }
       throw error;
+    } finally {
+      cleanupTerminalGraphics();
+      if (launch.alternateScreen && process.stdout.isTTY) {
+        process.stdout.write(FULLSCREEN_MOUSE_DISABLE);
+      }
     }
   }
 }

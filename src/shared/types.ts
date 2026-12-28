@@ -1,3 +1,5 @@
+import type { ImageAttachment } from "./attachments.js";
+export type { AttachmentKind, ImageAttachment, ImageMimeType } from "./attachments.js";
 import type {
   AcpFailureMetadata,
   AcpSessionState,
@@ -95,6 +97,8 @@ export type NotificationConfig = {
 };
 export type TranscriptConfig = {
   expandOutputs?: boolean;
+  copyOnSelect?: boolean;
+  imagePreview?: "auto" | "text";
 };
 export type SystemNoticeIntent = "routing" | "diagnostic" | "notice" | "memory" | "mcp" | "auth" | "session" | "transient";
 export type NoticeDurability = "durable" | "transient";
@@ -124,7 +128,7 @@ export type PublicEntry = {
   noticeType?: "routing";
   durability?: NoticeDurability;
   dedupeKey?: string;
-  text: string; content?: unknown[]; activity?: TurnActivity; streaming?: boolean;
+  text: string; content?: unknown[]; attachments?: ImageAttachment[]; activity?: TurnActivity; streaming?: boolean;
 };
 export type TurnSummary = {
   publicTranscript?: PublicEntry[];
@@ -140,6 +144,7 @@ export type TurnSummary = {
   fileEdits?: string;
   prompt: string;
   displayPrompt?: string;
+  attachments?: ImageAttachment[];
   intent?: OperationIntent;
   result: string;
   at: string;
@@ -212,6 +217,7 @@ export type AgentRole = "main" | "scout" | "verifier" | "aside" | "status";
 export type QueuedOperation = {
   id: string; text: string; intent?: OperationIntent;
   sessionId: string; taskId?: string; role: AgentRole; sourceSideId?: string;
+  attachments?: ImageAttachment[];
 };
 export type QueuedOperationLifecycleState =
   | "waiting"
@@ -361,7 +367,7 @@ export type Session = {
   autoLaunchThreadId?: string;
   tasks?: Task[];
   activeTask?: ActiveTask;
-  deferredTurn?: { operation?: QueuedOperation; prompt: string; retryAt: string; attempt: number; reason?: "usage" | "network" | "capacity"; intent?: OperationIntent; displayPrompt?: string };
+  deferredTurn?: { operation?: QueuedOperation; prompt: string; retryAt: string; attempt: number; reason?: "usage" | "network" | "capacity"; intent?: OperationIntent; displayPrompt?: string; attachments?: ImageAttachment[] };
   queuedPrompts?: (string | QueuedOperation)[];
   dispatchedOperations?: DispatchedOperationRecord[];
   skillOptions?: Record<string, string>;

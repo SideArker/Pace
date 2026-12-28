@@ -3,7 +3,15 @@ import type { ThemePalette } from "../../shared/colors.js";
 import { createHighlightState, highlightCodeLine } from "./code-highlight.js";
 
 export type CodeBlockRun = { text: string; color?: keyof ThemePalette };
-export type CodeBlockRow = { runs: CodeBlockRun[]; codeBlock: true };
+export type CodeBlockRow = {
+  runs: CodeBlockRun[];
+  codeBlock: true;
+  /** Plain code text for this visual row without the 2-space display gutter. */
+  rawText?: string;
+  gutterWidth?: number;
+  hardBreak?: boolean;
+  visualPad?: boolean;
+};
 
 export type CodeFence = { marker: string; lang: string };
 
@@ -29,20 +37,23 @@ export function codeBlockRows(lines: readonly string[], lang: string, width: num
   const pushCodeLine = (text: string) => {
     const tokens = highlightCodeLine(text, lang, highlightState);
     let current: CodeBlockRun[] = [{ text: "  " }];
+    let rawChunk = "";
     let used = 0;
 
     const append = (chunk: string, color: keyof ThemePalette | undefined) => {
       const last = current.at(-1);
       if (current.length > 1 && last && last.color === color) last.text += chunk;
       else current.push({ text: chunk, color });
+      rawChunk += chunk;
     };
 
     for (const token of tokens) {
       for (const { segment } of graphemeSegmenter.segment(token.text)) {
         const size = stringWidth(segment);
         if (used && used + size > room) {
-          rows.push({ runs: current, codeBlock: true });
+          rows.push({ runs: current, codeBlock: true, rawText: rawChunk, gutterWidth: 2, hardBreak: false });
           current = [{ text: "  " }];
+          rawChunk = "";
           used = 0;
         }
         append(segment, token.color);
@@ -51,12 +62,12 @@ export function codeBlockRows(lines: readonly string[], lang: string, width: num
     }
 
     if (current.length === 1) current.push({ text: " " });
-    rows.push({ runs: current, codeBlock: true });
+    rows.push({ runs: current, codeBlock: true, rawText: rawChunk, gutterWidth: 2, hardBreak: true });
   };
 
-  rows.push({ runs: [{ text: " " }], codeBlock: true });
+  rows.push({ runs: [{ text: " " }], codeBlock: true, rawText: "", gutterWidth: 0, hardBreak: true, visualPad: true });
   if (lines.length === 0) pushCodeLine("");
   else for (const line of lines) pushCodeLine(line);
-  rows.push({ runs: [{ text: " " }], codeBlock: true });
+  rows.push({ runs: [{ text: " " }], codeBlock: true, rawText: "", gutterWidth: 0, hardBreak: true, visualPad: true });
   return rows;
 }

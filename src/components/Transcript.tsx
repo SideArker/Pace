@@ -1,6 +1,7 @@
-import { memo, useRef } from "react";
+import { Fragment, memo, useRef } from "react";
 import { parseArtifactLineFallback } from "../core/system/artifacts.js";
 import { ArtifactCard } from "../ui/features/ArtifactCard.js";
+import { AttachmentChipRow } from "../ui/features/AttachmentChip.js";
 import { ColorSweep, WorkSpinner } from "./WorkingStatus.js";
 import { useTheme } from "../shared/colors.js";
 import { ThemedRule } from "./ThemedRule.js";
@@ -23,6 +24,15 @@ import {
   type TranscriptBlock,
   type TranscriptLine,
 } from "../ui/features/transcript-projection.js";
+import {
+  blockSelectionFor,
+  sameBlockSelection,
+  selectionSpanForRow,
+  sliceGraphemesByColumns,
+  type BlockSelection,
+  type NormalizedSelection,
+  type RowSelectionSpan,
+} from "../ui/features/transcript-selection.js";
 import { Header, HeaderLogo, letterGradients } from "./Header.js";
 export { Header, letterGradients };
 
@@ -72,13 +82,67 @@ function wrapPreservingIndent(line: string, width: number): string[] {
   return wrapped.length ? wrapped.map((part, idx) => (idx === 0 ? leading + part : part)) : [leading];
 }
 
-function DiffDetail({ detail, width, livePreview }: { detail: string; width: number; livePreview: boolean }) {
+function renderSelectionSpan(text: string, span: RowSelectionSpan | undefined, highlightColor: string | undefined) {
+  if (!span || !text) return text;
+  const { before, selected, after } = sliceGraphemesByColumns(text, span.startCol, span.endCol);
+  if (!selected) return text;
+  return (
+    <>
+      {before}
+      <Text inverse color={highlightColor}>{selected}</Text>
+      {after}
+    </>
+  );
+}
+
+function renderSelectedLines(
+  rows: readonly string[],
+  startRow: number,
+  selection: BlockSelection | undefined,
+  highlightColor: string | undefined,
+) {
+  if (!selection || !rows.length) return rows.join("\n") || " ";
+  let anySelected = false;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (selectionSpanForRow(selection, startRow + i)) { anySelected = true; break; }
+  }
+  if (!anySelected) return rows.join("\n") || " ";
+  return rows.map((row, i) => (
+    <Fragment key={i}>
+      {i > 0 ? "\n" : ""}
+      {renderSelectionSpan(row, selectionSpanForRow(selection, startRow + i), highlightColor)}
+    </Fragment>
+  ));
+}
+
+function selectionOverlapsRange(selection: BlockSelection | undefined, startRow: number, rowCount: number): boolean {
+  if (!selection || rowCount <= 0) return false;
+  for (let i = 0; i < rowCount; i += 1) {
+    if (selectionSpanForRow(selection, startRow + i)) return true;
+  }
+  return false;
+}
+
+function DiffDetail({
+  detail,
+  width,
+  livePreview,
+  selection,
+  startRow = 0,
+}: {
+  detail: string;
+  width: number;
+  livePreview: boolean;
+  selection?: BlockSelection;
+  startRow?: number;
+}) {
   const theme = useTheme();
   const rows = parseDiffRows(sanitizeDetailText(detail));
   // Older saved activities may contain bare +/- lines without hunk headers.
   const bare = !rows.some(row => row.kind === "hunk");
   const innerWidth = Math.max(10, width - 4);
   const visibleRows = livePreview ? rows.slice(-2) : rows;
+  let rowCursor = startRow;
   return (
     <Box flexDirection="column">
       {visibleRows.map((row, index) => {
@@ -91,9 +155,11 @@ function DiffDetail({ detail, width, livePreview }: { detail: string; width: num
         const textLines = livePreview
           ? [row.text || " "]
           : wrapPreservingIndent(row.text, innerWidth);
+        const lineStartRow = rowCursor;
+        rowCursor += textLines.length;
         return (
           <Text key={index} color={color} wrap={livePreview ? "truncate" : undefined}>
-            {textLines.join("\n") || " "}
+            {renderSelectedLines(textLines, lineStartRow, selection, theme.focus)}
           </Text>
         );
       })}
@@ -101,25 +167,42 @@ function DiffDetail({ detail, width, livePreview }: { detail: string; width: num
   );
 }
 
-function ShellOutput({ line, width, preview, tick }: { line: Line; width: number; preview: boolean; tick?: number }) {
+function ShellOutput({
+  line,
+  width,
+  preview,
+  tick,
+  selection,
+  startRow = 0,
+}: {
+  line: Line;
+  width: number;
+  preview: boolean;
+  tick?: number;
+  selection?: BlockSelection;
+  startRow?: number;
+}) {
   const theme = useTheme();
   const activity = line.activity!;
   const plainText = (text: string) => sanitizeDetailText(text);
+  const titleText = plainText(line.text.replace(": Bash: ", ": $ "));
+  const titleLines = preview ? [titleText] : wrapDisplayText(titleText, Math.max(1, width), { allowOverflow: true });
   const output = plainText(activity.detail ?? "Waiting for output…").split("\n");
   const hidden = preview ? Math.max(0, output.length - 6) : 0;
   const innerWidth = Math.max(10, width - 2);
-  const renderedOutput = preview
-    ? output.slice(hidden).join("\n")
-    : output.slice(hidden).flatMap(row => wrapPreservingIndent(row, innerWidth)).join("\n");
+  const outputLines = preview
+    ? output.slice(hidden)
+    : output.slice(hidden).flatMap(row => wrapPreservingIndent(row, innerWidth));
+  const outputStartRow = startRow + titleLines.length + (hidden ? 1 : 0);
   return (
     <Box flexDirection="column" width={width}>
       <Text color={activity.outcome === "failure" ? theme.error : theme.primary} bold wrap={preview ? "truncate" : "wrap"}>
         {activity.completed ? (activity.outcome === "failure" ? "✖" : "✓") : <WorkSpinner tick={tick} />}{" "}
-        {plainText(line.text.replace(": Bash: ", ": $ "))}
+        {renderSelectedLines(titleLines, startRow, selection, theme.focus)}
       </Text>
       {hidden ? <Text color={theme.muted}>[{hidden} earlier lines · Ctrl+O shows retained output]</Text> : null}
       <Box paddingLeft={2} flexDirection="column">
-        <Text wrap={preview ? "truncate" : undefined}>{renderedOutput || " "}</Text>
+        <Text wrap={preview ? "truncate" : undefined}>{renderSelectedLines(outputLines, outputStartRow, selection, theme.focus)}</Text>
       </Box>
       {!activity.completed ? <Text color={theme.muted}>Ctrl+C stops Bash</Text> : null}
     </Box>
@@ -153,12 +236,16 @@ function ShellOutputWindow({
   preview,
   tick,
   rowWindow,
+  selection,
+  startRow = 0,
 }: {
   line: Line;
   width: number;
   preview: boolean;
   tick?: number;
   rowWindow: { offset: number; rows: number };
+  selection?: BlockSelection;
+  startRow?: number;
 }) {
   const theme = useTheme();
   const activity = line.activity!;
@@ -180,22 +267,23 @@ function ShellOutputWindow({
   const outputOffset = Math.max(0, visibleOutputStart - outputStart);
   const hiddenVisible = hiddenRows > 0 && outputStart - 1 >= rowWindow.offset && outputStart - 1 < end;
   const activeVisible = !activity.completed && activeStart >= rowWindow.offset && activeStart < end;
-  const outputText = preview
-    ? tailLogicalLines(output, 6).slice(outputOffset, outputOffset + visibleOutputRows).join("\n")
-    : wrapDisplayTextWindow(output, Math.max(10, width - 2), outputOffset, visibleOutputRows, line).join("\n");
+  const titleSlice = wrapDisplayTextWindow(title, width, titleOffset, visibleTitleRows, line);
+  const outputSlice = preview
+    ? tailLogicalLines(output, 6).slice(outputOffset, outputOffset + visibleOutputRows)
+    : wrapDisplayTextWindow(output, Math.max(10, width - 2), outputOffset, visibleOutputRows, line);
 
   return (
     <Box flexDirection="column" width={width}>
       {visibleTitleRows ? (
         <Text color={activity.outcome === "failure" ? theme.error : theme.primary} bold wrap={preview ? "truncate" : "wrap"}>
           {rowWindow.offset === 0 ? <>{activity.completed ? (activity.outcome === "failure" ? "✖" : "✓") : <WorkSpinner tick={tick} />} </> : null}
-          {wrapDisplayTextWindow(title, width, titleOffset, visibleTitleRows, line).join("\n")}
+          {renderSelectedLines(titleSlice, startRow + titleOffset, selection, theme.focus)}
         </Text>
       ) : null}
       {hiddenVisible ? <Text color={theme.muted}>[{Math.max(1, logicalOutputRows - 6)} earlier lines · Ctrl+O shows retained output]</Text> : null}
       {visibleOutputRows ? (
         <Box paddingLeft={2}>
-          <Text wrap={preview ? "truncate" : undefined}>{outputText || " "}</Text>
+          <Text wrap={preview ? "truncate" : undefined}>{renderSelectedLines(outputSlice, startRow + outputStart + outputOffset, selection, theme.focus)}</Text>
         </Box>
       ) : null}
       {activeVisible ? <Text color={theme.muted}>Ctrl+C stops Bash</Text> : null}
@@ -211,6 +299,8 @@ function ActivityItemRow({
   tick,
   focused = false,
   rowWindow,
+  selection,
+  startRow = 0,
 }: {
   item: ProjectedActivityItem;
   width: number;
@@ -219,6 +309,8 @@ function ActivityItemRow({
   tick?: number;
   focused?: boolean;
   rowWindow?: { offset: number; rows: number; totalRows: number };
+  selection?: BlockSelection;
+  startRow?: number;
 }) {
   const theme = useTheme();
   const line = item.line;
@@ -237,7 +329,7 @@ function ActivityItemRow({
   const compactActiveAcp = !activity.completed && !line.pendingApproval && preview && !expanded && !(activity.category === "command" && line.sourceId?.startsWith("shell-"));
   if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows)) {
     if (activity.category === "command" && line.sourceId?.startsWith("shell-")) {
-      return <ShellOutputWindow line={line} width={width} preview={preview} tick={tick} rowWindow={rowWindow} />;
+      return <ShellOutputWindow line={line} width={width} preview={preview} tick={tick} rowWindow={rowWindow} selection={selection} startRow={startRow} />;
     }
     const bodyWidth = Math.max(1, width - 4);
     const content = [formatActivityTitle(line, width, expanded), ...(expanded && activity.detail ? [activity.detail] : [])].join("\n");
@@ -245,14 +337,15 @@ function ActivityItemRow({
     return (
       <Text color={titleColor} bold={focused || activity.category === "command"}>
         {rowWindow.offset === 0 ? <>{activity.completed ? completedGlyph : compactActiveAcp ? "◌" : <WorkSpinner tick={tick} />} </> : null}
-        {rows.join("\n")}
+        {renderSelectedLines(rows, startRow + rowWindow.offset, selection, theme.focus)}
       </Text>
     );
   }
   if (activity.category === "command" && line.sourceId?.startsWith("shell-")) {
-    return <ShellOutput line={line} width={width} preview={preview} tick={tick} />;
+    return <ShellOutput line={line} width={width} preview={preview} tick={tick} selection={selection} startRow={startRow} />;
   }
   if (compactActiveAcp) {
+    const titleText = sanitizeDetailText(formatActivityTitle(line, width));
     return (
       <Box gap={1} width={width}>
         <Box flexShrink={0}>
@@ -260,12 +353,17 @@ function ActivityItemRow({
         </Box>
         <Box flexShrink={1}>
           <Text wrap="truncate" color={theme.muted}>
-            {formatActivityTitle(line, width)}
+            {renderSelectionSpan(titleText, selectionSpanForRow(selection, startRow), theme.focus)}
           </Text>
         </Box>
       </Box>
     );
   }
+  const titleText = sanitizeDetailText(formatActivityTitle(line, width, expanded));
+  const titleLines = preview ? [titleText] : wrapDisplayText(titleText, Math.max(1, width - 4), { allowOverflow: true });
+  const titleRowCount = Math.max(1, titleLines.length);
+  const titleSelected = selectionOverlapsRange(selection, startRow, titleRowCount);
+  const detailStartRow = startRow + titleRowCount;
   return (
     <Box flexDirection="column" width={width}>
       <Box gap={1} width={width}>
@@ -274,9 +372,9 @@ function ActivityItemRow({
         </Box>
         <Box flexShrink={1}>
           <Text wrap={preview ? "truncate" : "wrap"} color={titleColor} bold={focused || activity.category === "command"}>
-            {!activity.completed && !expanded
+            {!activity.completed && !expanded && !titleSelected
               ? <ColorSweep text={formatActivityTitle(line, width)} tick={tick} />
-              : formatActivityTitle(line, width, expanded)}
+              : renderSelectedLines(titleLines, startRow, selection, theme.focus)}
           </Text>
         </Box>
         {activity.detail ? (
@@ -298,7 +396,7 @@ function ActivityItemRow({
           width={width ? Math.max(10, width - 2) : undefined}
         >
           {activity.category === "files" ? (
-            <DiffDetail detail={activity.detail} width={width} livePreview={preview} />
+            <DiffDetail detail={activity.detail} width={width} livePreview={preview} selection={selection} startRow={detailStartRow} />
           ) : (() => {
             const safeDetail = sanitizeDetailText(activity.detail);
             const detailWidth = Math.max(10, width - 4);
@@ -307,7 +405,7 @@ function ActivityItemRow({
               : safeDetail.split("\n").flatMap(row => wrapPreservingIndent(row, detailWidth));
             return (
               <Text color={theme.dim} wrap={preview ? "truncate" : undefined}>
-                {wrapped.join("\n") || " "}
+                {renderSelectedLines(wrapped, detailStartRow, selection, theme.focus)}
               </Text>
             );
           })()}
@@ -323,7 +421,7 @@ function sameActivityWindows(left?: readonly ActivityItemRowWindow[], right?: re
   for (let index = 0; index < left.length; index += 1) {
     const a = left[index]!;
     const b = right[index]!;
-    if (a.item !== b.item || a.offset !== b.offset || a.rows !== b.rows || a.totalRows !== b.totalRows) return false;
+    if (a.item !== b.item || a.startRow !== b.startRow || a.offset !== b.offset || a.rows !== b.rows || a.totalRows !== b.totalRows) return false;
   }
   return true;
 }
@@ -338,6 +436,7 @@ type ActivityGroupViewProps = {
   expandedActionKeys?: ReadonlySet<string>;
   focusedTargetKey?: string;
   activitySpacingRows?: number;
+  selection?: BlockSelection;
   rowWindow?: {
     offset: number;
     rows: number;
@@ -357,6 +456,7 @@ const ActivityGroupView = memo(function ActivityGroupView({
   expandedActionKeys,
   focusedTargetKey,
   activitySpacingRows = 1,
+  selection,
   rowWindow,
 }: ActivityGroupViewProps) {
   const theme = useTheme();
@@ -370,14 +470,15 @@ const ActivityGroupView = memo(function ActivityGroupView({
   const visibleItems = rowWindow
     ? (rowWindow.activityItems ?? []).map(itemWindow => ({
         item: itemWindow.item,
+        startRow: itemWindow.startRow,
         rowWindow: { offset: itemWindow.offset, rows: itemWindow.rows, totalRows: itemWindow.totalRows },
       }))
-    : group.visibleItems.map(item => ({ item, rowWindow: undefined }));
+    : group.visibleItems.map(item => ({ item, startRow: gapRows, rowWindow: undefined }));
   const toggleVisible = showToggle && (!rowWindow || rowWindow.activityToggleVisible);
 
   return (
     <Box flexDirection="column" marginTop={leadingGapRows} width={width}>
-      {visibleItems.map(({ item, rowWindow: itemRowWindow }) => {
+      {visibleItems.map(({ item, startRow, rowWindow: itemRowWindow }) => {
         const itemExpanded = globalExpanded || !!expandedActionKeys?.has(item.key);
         const preview = livePreview && !itemExpanded;
         return (
@@ -390,6 +491,8 @@ const ActivityGroupView = memo(function ActivityGroupView({
             tick={tick}
             focused={focusedTargetKey === item.key}
             rowWindow={itemRowWindow}
+            selection={selection}
+            startRow={startRow}
           />
         );
       })}
@@ -413,6 +516,7 @@ const ActivityGroupView = memo(function ActivityGroupView({
   previous.expandedActionKeys === next.expandedActionKeys &&
   previous.focusedTargetKey === next.focusedTargetKey &&
   previous.activitySpacingRows === next.activitySpacingRows &&
+  sameBlockSelection(previous.selection, next.selection) &&
   previous.rowWindow?.offset === next.rowWindow?.offset &&
   previous.rowWindow?.rows === next.rowWindow?.rows &&
   previous.rowWindow?.totalRows === next.rowWindow?.totalRows &&
@@ -425,6 +529,7 @@ const EntryRow = memo(function EntryRow({
   expanded,
   highlighted = false,
   focusedActionIndex = 0,
+  selection,
   rowWindow,
 }: {
   line: Line;
@@ -432,9 +537,11 @@ const EntryRow = memo(function EntryRow({
   expanded: boolean;
   highlighted?: boolean;
   focusedActionIndex?: number;
+  selection?: BlockSelection;
   rowWindow?: { offset: number; rows: number; totalRows: number };
 }) {
   const theme = useTheme();
+  const baseRow = line.spaceBefore ? 1 : 0;
   if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows) && line.role === "artifact") {
     const marginRows = line.spaceBefore ? 1 : 0;
     const leadingRows = Math.max(0, marginRows - rowWindow.offset);
@@ -448,6 +555,7 @@ const EntryRow = memo(function EntryRow({
             meta={line.artifact ?? parseArtifactLineFallback(line.text)}
             width={width}
             focused={highlighted}
+            selected={Boolean(selection)}
             focusedActionIndex={focusedActionIndex}
           />
         </Box>
@@ -473,11 +581,17 @@ const EntryRow = memo(function EntryRow({
     const color = line.role === "error" ? theme.error : line.role === "system" ? theme.muted
       : line.role === "you" ? theme.primary : line.role === "codex" ? theme.secondary : line.role === "side" ? theme.accent : undefined;
     const showLabel = contentOffset === 0 && ["you", "codex", "side", "error", "system"].includes(line.role);
+    const mdRowCount = line.role === "you" && line.attachments?.length ? markdownRows(sanitizeDetailText(source), contentWidth, line).length : 0;
     return (
       <Box gap={showLabel ? 1 : 0} marginTop={leadingRows} paddingLeft={showLabel ? 0 : labelWidth} width={width}>
         {showLabel ? <Box flexShrink={0}><Text color={color} bold>{label}</Text></Box> : null}
-        <Box flexGrow={1} flexShrink={1}>
-          {line.role === "system" ? <Text color={theme.muted}>{wrapDisplayTextWindow(sanitizeDetailText(trimBlankLines(source)), contentWidth, contentOffset, contentRows, line).join("\n")}</Text> : <MarkdownText owner={line} source={sanitizeDetailText(source)} rowWindow={{ offset: contentOffset, rows: contentRows }} color={line.role === "side" ? theme.muted : line.role === "error" ? color : undefined} width={contentWidth} />}
+        <Box flexGrow={1} flexShrink={1} flexDirection="column">
+          {line.role === "system"
+            ? <Text color={theme.muted}>{renderSelectedLines(wrapDisplayTextWindow(sanitizeDetailText(trimBlankLines(source)), contentWidth, contentOffset, contentRows, line), baseRow + contentOffset, selection, theme.focus)}</Text>
+            : <MarkdownText owner={line} source={sanitizeDetailText(source)} rowWindow={{ offset: contentOffset, rows: Math.max(0, contentRows - (line.role === "you" && line.attachments?.length && contentOffset + contentRows > mdRowCount ? 1 : 0)) }} color={line.role === "side" ? theme.muted : line.role === "error" ? color : undefined} width={contentWidth} selection={selection} selectionRowOffset={baseRow} />}
+          {line.role === "you" && line.attachments?.length && contentOffset + contentRows > mdRowCount ? (
+            <AttachmentChipRow attachments={line.attachments} width={contentWidth} />
+          ) : null}
         </Box>
       </Box>
     );
@@ -524,7 +638,11 @@ const EntryRow = memo(function EntryRow({
               {expanded ? "▾" : "▸"} {line.role === "plan" ? "Execution plan" : line.role === "handoff" ? "Scout handoff · full report sent to completion" : "Local debug trace"} · Ctrl+O {expanded ? "collapse" : "expand"}
             </Text>
           ) : null}
-          {bodyRows > 0 ? line.role === "plan" ? <MarkdownText owner={line} source={safeBody} rowWindow={{ offset: bodyOffset, rows: bodyRows }} width={bodyWidth} /> : <Text color={theme.muted}>{visibleBody.join("\n")}</Text> : null}
+          {bodyRows > 0
+            ? line.role === "plan"
+              ? <MarkdownText owner={line} source={safeBody} rowWindow={{ offset: bodyOffset, rows: bodyRows }} width={bodyWidth} selection={selection} selectionRowOffset={baseRow + 1} />
+              : <Text color={theme.muted}>{renderSelectedLines(visibleBody, baseRow + 1 + bodyOffset, selection, theme.focus)}</Text>
+            : null}
           {foldVisible ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
         </Box>
       );
@@ -543,10 +661,10 @@ const EntryRow = memo(function EntryRow({
       const detailRows = Math.min(Math.max(0, detailTotal - detailOffset), Math.max(0, contentRows - baseRows));
       return (
         <Box flexDirection="column" marginTop={leadingRows} marginLeft={1} width={Math.max(1, width - 1)}>
-          {baseRows ? <Text color={theme.dim}>{wrapDisplayTextWindow(base, baseWidth, baseOffset, baseRows, line).join("\n")}</Text> : null}
+          {baseRows ? <Text color={theme.dim}>{renderSelectedLines(wrapDisplayTextWindow(base, baseWidth, baseOffset, baseRows, line), baseRow + baseOffset, selection, theme.focus)}</Text> : null}
           {detailRows ? (
             <Box marginLeft={1} paddingLeft={1} borderLeft borderStyle="single" borderTop={false} borderRight={false} borderBottom={false} borderColor={theme.border} width={Math.max(10, width - 3)}>
-              <Text color={theme.dim}>{wrapDisplayTextWindow(detail, detailWidth, detailOffset, detailRows, line).join("\n")}</Text>
+              <Text color={theme.dim}>{renderSelectedLines(wrapDisplayTextWindow(detail, detailWidth, detailOffset, detailRows, line), baseRow + baseTotal + detailOffset, selection, theme.focus)}</Text>
             </Box>
           ) : null}
         </Box>
@@ -563,7 +681,7 @@ const EntryRow = memo(function EntryRow({
       <Box gap={prefix && sourceOffset === 0 ? 1 : 0} marginTop={leadingRows} width={width}>
         {prefix && sourceOffset === 0 ? <Text color={theme.muted} bold>{prefix.trimEnd()}</Text> : null}
         <Text color={line.role === "verify-actions" || line.role === "question" ? theme.muted : theme.dim}>
-          {rows.join("\n") || " "}
+          {renderSelectedLines(rows, baseRow + sourceOffset, selection, theme.focus)}
         </Text>
       </Box>
     );
@@ -598,7 +716,7 @@ const EntryRow = memo(function EntryRow({
             const planLines = normalized.split("\n", 10);
             return (
               <>
-                <MarkdownText owner={line} source={expanded ? normalized : planLines.slice(0, 9).join("\n")} width={Math.max(1, width - 2)} />
+                <MarkdownText owner={line} source={expanded ? normalized : planLines.slice(0, 9).join("\n")} width={Math.max(1, width - 2)} selection={selection} selectionRowOffset={baseRow + 1} />
                 {!expanded && planLines.length > 9 ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
               </>
             );
@@ -608,6 +726,8 @@ const EntryRow = memo(function EntryRow({
                 text={expanded ? line.text : line.role === "handoff" ? handoffSummary(line.text) : trimBlankLines(line.text).split("\n")[0] ?? ""}
                 width={Math.max(1, width - 2)}
                 color={theme.muted}
+                selection={selection}
+                startRow={baseRow + 1}
               />
               {!expanded ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
             </>
@@ -620,14 +740,15 @@ const EntryRow = memo(function EntryRow({
               ❯ You
             </Text>
           </Box>
-          <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText owner={line} source={displaySource} color={undefined} width={Math.max(1, width - 6)} />
+          <Box flexGrow={1} flexShrink={1} flexDirection="column">
+            <MarkdownText owner={line} source={displaySource} color={undefined} width={Math.max(1, width - 6)} selection={selection} selectionRowOffset={baseRow} />
+            {line.attachments?.length ? <AttachmentChipRow attachments={line.attachments} width={Math.max(1, width - 6)} /> : null}
           </Box>
         </Box>
       ) : line.role === "verify-actions" ? (
         <Box marginLeft={1} paddingLeft={1} borderLeft borderStyle="round" borderColor={theme.accent} width={Math.max(10, width - 1)}>
           <Text color={theme.muted} bold>◇ Weryfikacja </Text>
-          <Text color={theme.muted}>{line.text}</Text>
+          <Text color={theme.muted}>{renderSelectedLines(wrapDisplayText(sanitizeDetailText(trimBlankLines(line.text)), Math.max(10, width - 16), { allowOverflow: true }), baseRow, selection, theme.focus)}</Text>
           {line.action ? <Text color={theme.accent} bold> · [A] Zastosuj poprawki · użyj `v &lt;wiadomość&gt;` dla verifiera</Text> : null}
         </Box>
       ) : line.role === "codex" ? (
@@ -638,7 +759,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText owner={line} source={displaySource} width={Math.max(1, width - 7)} />
+            <MarkdownText owner={line} source={displaySource} width={Math.max(1, width - 7)} selection={selection} selectionRowOffset={baseRow} />
           </Box>
         </Box>
       ) : line.role === "side" ? (
@@ -649,38 +770,42 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText owner={line} source={displaySource} color={theme.muted} width={Math.max(1, width - 7)} />
+            <MarkdownText owner={line} source={displaySource} color={theme.muted} width={Math.max(1, width - 7)} selection={selection} selectionRowOffset={baseRow} />
           </Box>
         </Box>
       ) : line.role === "divider" ? (
         <ThemedRule width={dividerLength} />
-      ) : line.role === "meta" ? (
-        <Box flexDirection="column" marginLeft={1} width={Math.max(1, width - 1)}>
-          <Text color={theme.dim} wrap="wrap">
-            {sanitizeDetailText(trimBlankLines(line.text))}
-            {line.detail ? (expanded ? " ▾" : " ▸") : ""}
-          </Text>
-          {expanded && line.detail ? (
-            <Box
-              marginLeft={1}
-              paddingLeft={1}
-              borderLeft
-              borderStyle="single"
-              borderTop={false}
-              borderRight={false}
-              borderBottom={false}
-              borderColor={theme.border}
-              width={Math.max(10, width - 3)}
-            >
-              <WrappedText text={line.detail} width={Math.max(10, width - 5)} color={theme.dim} />
-            </Box>
-          ) : null}
-        </Box>
-      ) : line.role === "artifact" ? (
+      ) : line.role === "meta" ? (() => {
+        const metaText = sanitizeDetailText(trimBlankLines(line.text) + (line.detail ? (expanded ? " ▾" : " ▸") : ""));
+        const metaRows = wrapDisplayText(metaText, Math.max(1, width - 1), { allowOverflow: true });
+        return (
+          <Box flexDirection="column" marginLeft={1} width={Math.max(1, width - 1)}>
+            <Text color={theme.dim} wrap="wrap">
+              {renderSelectedLines(metaRows, baseRow, selection, theme.focus)}
+            </Text>
+            {expanded && line.detail ? (
+              <Box
+                marginLeft={1}
+                paddingLeft={1}
+                borderLeft
+                borderStyle="single"
+                borderTop={false}
+                borderRight={false}
+                borderBottom={false}
+                borderColor={theme.border}
+                width={Math.max(10, width - 3)}
+              >
+                <WrappedText text={line.detail} width={Math.max(10, width - 5)} color={theme.dim} selection={selection} startRow={baseRow + metaRows.length} />
+              </Box>
+            ) : null}
+          </Box>
+        );
+      })() : line.role === "artifact" ? (
         <ArtifactCard
           meta={line.artifact ?? parseArtifactLineFallback(line.text)}
           width={width}
           focused={highlighted}
+          selected={Boolean(selection)}
           focusedActionIndex={focusedActionIndex}
         />
       ) : line.role === "error" ? (
@@ -691,7 +816,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText owner={line} source={line.text} color={theme.error} width={Math.max(1, width - 8)} />
+            <MarkdownText owner={line} source={line.text} color={theme.error} width={Math.max(1, width - 8)} selection={selection} selectionRowOffset={baseRow} />
           </Box>
         </Box>
       ) : line.role === "question" || (line.role === "info" && line.text.includes("\nYou:")) ? (
@@ -699,6 +824,7 @@ const EntryRow = memo(function EntryRow({
           const newlineIdx = line.text.indexOf("\nYou:");
           const question = newlineIdx >= 0 ? line.text.slice(0, newlineIdx).trim() : line.text;
           const answer = newlineIdx >= 0 ? line.text.slice(newlineIdx + 5).trim() : undefined;
+          const questionRows = wrapDisplayText(sanitizeDetailText(trimBlankLines(question)), Math.max(1, width - 17), { allowOverflow: true });
           return (
             <Box flexDirection="column" width={width}>
               <Box gap={1} width={width}>
@@ -706,7 +832,7 @@ const EntryRow = memo(function EntryRow({
                   <Text color={theme.accent} bold>? Clarification:</Text>
                 </Box>
                 <Box flexGrow={1} flexShrink={1}>
-                  <WrappedText text={question} width={Math.max(1, width - 17)} color={theme.muted} />
+                  <WrappedText text={question} width={Math.max(1, width - 17)} color={theme.muted} selection={selection} startRow={baseRow} />
                 </Box>
               </Box>
               {answer ? (
@@ -715,7 +841,7 @@ const EntryRow = memo(function EntryRow({
                     <Text color={theme.primary} bold>❯ You:</Text>
                   </Box>
                   <Box flexGrow={1} flexShrink={1}>
-                    <WrappedText text={answer} width={Math.max(1, width - 9)} color={undefined} />
+                    <WrappedText text={answer} width={Math.max(1, width - 9)} color={undefined} selection={selection} startRow={baseRow + questionRows.length} />
                   </Box>
                 </Box>
               ) : null}
@@ -730,12 +856,12 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <WrappedText text={line.text} width={Math.max(1, width - 9)} color={theme.muted} />
+            <WrappedText text={line.text} width={Math.max(1, width - 9)} color={theme.muted} selection={selection} startRow={baseRow} />
           </Box>
         </Box>
       ) : (
         <Box width={width}>
-          <WrappedText text={line.text} width={Math.max(1, width)} color={theme.dim} />
+          <WrappedText text={line.text} width={Math.max(1, width)} color={theme.dim} selection={selection} startRow={baseRow} />
         </Box>
       )}
     </Box>
@@ -745,6 +871,7 @@ const EntryRow = memo(function EntryRow({
   previous.expanded === next.expanded &&
   previous.highlighted === next.highlighted &&
   previous.focusedActionIndex === next.focusedActionIndex &&
+  sameBlockSelection(previous.selection, next.selection) &&
   previous.rowWindow?.offset === next.rowWindow?.offset &&
   previous.rowWindow?.rows === next.rowWindow?.rows &&
   previous.rowWindow?.totalRows === next.rowWindow?.totalRows);
@@ -762,6 +889,7 @@ export function TranscriptBlocksView({
   highlightedBlockKeys,
   activitySpacingRows = 1,
   rowWindows,
+  selectionView,
 }: {
   blocks: readonly TranscriptBlock[];
   outputsExpanded: boolean;
@@ -781,6 +909,10 @@ export function TranscriptBlocksView({
     activityItems?: readonly ActivityItemRowWindow[];
     activityToggleVisible?: boolean;
   }>;
+  selectionView?: {
+    order: ReadonlyMap<string, number>;
+    norm: NormalizedSelection;
+  };
 }) {
   const expanded = outputsExpanded || detailsExpanded;
   const preview = livePreview && !expanded;
@@ -789,6 +921,7 @@ export function TranscriptBlocksView({
     <Box flexDirection="column" width={width}>
       {blocks.map((block, index) => {
         const rowWindow = rowWindows?.get(block.key);
+        const selection = blockSelectionFor(selectionView, block.key);
         const child = block.kind === "header" ? (
           <Box key={block.key} flexDirection="column" marginBottom={1}>
             <HeaderLogo width={width} />
@@ -805,6 +938,7 @@ export function TranscriptBlocksView({
             expandedActionKeys={expandedActionKeys}
             focusedTargetKey={focusedTargetKey}
             activitySpacingRows={activitySpacingRows}
+            selection={selection}
             rowWindow={rowWindow}
           />
         ) : (
@@ -815,6 +949,7 @@ export function TranscriptBlocksView({
             expanded={expanded || !!expandedActionKeys?.has(block.key)}
             highlighted={focusedTargetKey === block.key || !!highlightedBlockKeys?.has(block.key)}
             focusedActionIndex={focusedTargetKey === block.key ? focusedArtifactActionIndex : 0}
+            selection={selection}
             rowWindow={rowWindow}
           />
         );
@@ -925,10 +1060,23 @@ export function Transcript({
   );
 }
 
-function WrappedText({ text, width, color }: { text: string; width: number; color?: string }) {
+function WrappedText({
+  text,
+  width,
+  color,
+  selection,
+  startRow = 0,
+}: {
+  text: string;
+  width: number;
+  color?: string;
+  selection?: BlockSelection;
+  startRow?: number;
+}) {
+  const theme = useTheme();
   const safe = sanitizeDetailText(trimBlankLines(text));
   const lines = wrapDisplayText(safe, Math.max(1, width), { allowOverflow: true });
-  return <Text color={color}>{lines.join("\n") || " "}</Text>;
+  return <Text color={color}>{renderSelectedLines(lines, startRow, selection, theme.focus)}</Text>;
 }
 
 function handoffSummary(text: string): string {

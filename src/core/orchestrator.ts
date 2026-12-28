@@ -86,16 +86,19 @@ export class Orchestrator {
     displayPrompt?: string,
     queuedOperation?: QueuedOperation,
     usageProviders?: readonly AgentUsage[],
+    attachments?: readonly import("../shared/attachments.js").ImageAttachment[],
   ): Promise<TurnOutcome> {
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt, intent });
     if (retired) throw new Error(retired);
-    return this.store.withExecution(session, () => this.executeTurn(prompt, session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation, usageProviders));
+    return this.store.withExecution(session, () => this.executeTurn(prompt, session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation, usageProviders, attachments));
   }
   private async executeTurn(
     prompt: string, session: Session, config: Config, onProgress: (progress: Progress) => void,
     signal?: AbortSignal, activateOnSave: boolean | (() => boolean) = true, intent?: OperationIntent,
     displayPrompt?: string, queuedOperation?: QueuedOperation, usageProviders?: readonly AgentUsage[],
+    attachments?: readonly import("../shared/attachments.js").ImageAttachment[],
   ): Promise<TurnOutcome> {
+    const effectiveAttachments = attachments?.length ? attachments : queuedOperation?.attachments;
     const startedAt = performance.now();
     const publicRequest = { id: randomUUID(), text: displayPrompt ?? prompt, display: !!displayPrompt };
     const publicSystems: import("../shared/types.js").PublicEntry[] = [];
@@ -606,6 +609,7 @@ export class Orchestrator {
           conversationArtifacts,
           { resolved: effectiveMemory, recallQuery: taskRelation === 'replace' || !runThreadId ? prompt : undefined },
           config.acpApprovalPolicy,
+          effectiveAttachments,
         );
       } catch (error) {
         if (error instanceof AgentRunError) {
@@ -690,6 +694,7 @@ export class Orchestrator {
           ...(queuedOperation ? { operation: queuedOperation } : {}),
           ...(fileEdits ? { fileEdits } : {}),
           ...(displayPrompt ? { displayPrompt } : {}),
+          ...(effectiveAttachments?.length ? { attachments: effectiveAttachments.map(item => ({ ...item })) } : {}),
           result: execution.result,
           memoryAttemptId: completedAttemptId,
           ...(memoryAttemptIds().length ? { memoryAttemptIds: memoryAttemptIds() } : {}),
@@ -755,6 +760,7 @@ export class Orchestrator {
           prompt,
           ...(fileEdits ? { fileEdits } : {}),
           ...(displayPrompt ? { displayPrompt } : {}),
+          ...(effectiveAttachments?.length ? { attachments: effectiveAttachments.map(item => ({ ...item })) } : {}),
           ...(intent ? { intent } : {}),
           ...(queuedOperation ? { operation: queuedOperation } : {}),
           result: cancelled ? "Turn cancelled by user" : String(error),

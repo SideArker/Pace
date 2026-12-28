@@ -302,6 +302,12 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       setMenuIndex(0);
     },
     editingQueueItem, setEditingQueueItem,
+    draftAttachments: state.draftAttachments,
+    setDraftAttachments: state.setDraftAttachments,
+    draftAttachmentsRef: state.draftAttachmentsRef,
+    sessionAttachments: state.sessionAttachments,
+    setAttachmentsFocused: state.setAttachmentsFocused,
+    draftVersion: state.draftVersion,
     onQueueSteer: (sessionId, targetIdOrIndex) => {
       void steerQueuedPrompt(sessionId, targetIdOrIndex, jobs.current, promptQueue.current).then(prompt => {
         addFor(sessionId, "you", `Steering: ${prompt}`);

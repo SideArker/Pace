@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInput, useStdin } from "ink";
 import { parseRawFunctionKey, type KeybindingScope, type ScopedKey } from "./keybindings.js";
+import { SGR_MOUSE_ANY_RE, stripSgrMouseSequences } from "./mouse.js";
 
 export type FocusRegion = "composer" | "transcript" | "dock" | "review" | "modal" | "manager" | "setup";
 
@@ -139,6 +140,13 @@ export function FocusProvider({
   useInput((input, key) => {
     const fnKey = pendingFnKeyRef.current;
     pendingFnKeyRef.current = undefined;
+    if (SGR_MOUSE_ANY_RE.test(input)) {
+      const cleaned = stripSgrMouseSequences(input);
+      if (!cleaned) return;
+      const scopedKey: ScopedKey = fnKey ? { ...key, ...fnKey } : key;
+      dispatchKey(cleaned, scopedKey);
+      return;
+    }
     const scopedKey: ScopedKey = fnKey ? { ...key, ...fnKey } : key;
     dispatchKey(input, scopedKey);
   });

@@ -4,7 +4,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AcpConnectionState, AgentAuthState } from "../shared/acp-contracts.js";
 import type { McpSessionAttachment } from "../core/mcp/types.js";
 import { nonExecutableQueuedOperationReason } from "./queue-steering.js";
-import type { Config, DispatchedOperationRecord, NoticeDurability, Route, Session, SystemNoticeIntent, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
+import type { Config, DispatchedOperationRecord, ImageAttachment, NoticeDurability, Route, Session, SystemNoticeIntent, TurnActivity, OperationIntent, QueuedOperation } from "../shared/types.js";
 import { AgentRunError } from "../core/agent.js";
 import type { AgentRunner, Progress } from "../core/agent.js";
 import { Orchestrator, VexUnavailableError } from "../core/orchestrator.js";
@@ -42,7 +42,7 @@ type TurnJob = {
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
 type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
-type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content" | "detail" | "artifact"> & {
+type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content" | "detail" | "artifact" | "attachments"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;
   noticeType?: "routing";
@@ -115,7 +115,8 @@ export function createTurnRunner({
   }) => void;
 }) {
   const lastAuthByAgent = new Map<string, { state: AgentAuthState; accountKey: string }>();
-  const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation, alreadyClaimed = false): Promise<boolean> => {
+  const runTurn = async (text: string, turnSession: Session, turnConfig: Config, intent?: OperationIntent, displayPrompt?: string, automaticRetry = false, queuedOperation?: QueuedOperation, alreadyClaimed = false, attachments?: readonly ImageAttachment[]): Promise<boolean> => {
+    const effectiveAttachments = attachments?.length ? attachments : queuedOperation?.attachments;
     const retired = retiredOperation(queuedOperation) ?? retiredOperation({ prompt: text, intent });
     if (retired) { addFor(turnSession.id, "error", retired); return false; }
     const steering = turnSession.steeringRecords?.find(record => record.id === queuedOperation?.id);
@@ -132,7 +133,7 @@ export function createTurnRunner({
       if (claimNextQueuedOperation && promptQueue.current.getOperationById(turnSession.id, queuedOperation.id)) {
         let dispatched = false;
         const claimed = await claimNextQueuedOperation(turnSession.id, turnSession, { targetId: queuedOperation.id }, async (operation, saved) => {
-          dispatched = await runTurn(operation.text, saved, turnConfig, operation.intent, displayPrompt, automaticRetry, operation, true);
+          dispatched = await runTurn(operation.text, saved, turnConfig, operation.intent, displayPrompt, automaticRetry, operation, true, operation.attachments);
           return dispatched;
         });
         if (!claimed) {
@@ -199,14 +200,14 @@ export function createTurnRunner({
     const drainNext = (targetSession: Session) => {
       if (claimNextQueuedOperation) {
         void claimNextQueuedOperation(targetSession.id, targetSession, undefined, async (next, saved) => {
-          return runTurn(next.text, saved, getConfig(), next.intent, undefined, false, next, true);
+          return runTurn(next.text, saved, getConfig(), next.intent, undefined, false, next, true, next.attachments);
         }).catch(error => addFor(targetSession.id, "error", `Could not dispatch next queued operation: ${String(error)}`));
         return;
       }
       const next = promptQueue.current.operations(targetSession.id).find(item => !nonExecutableQueuedOperationReason(item, targetSession));
       if (next !== undefined) {
         setQueueVersion(value => value + 1);
-        void runTurn(next.text, targetSession, getConfig(), next.intent, undefined, false, next);
+        void runTurn(next.text, targetSession, getConfig(), next.intent, undefined, false, next, false, next.attachments);
       }
     };
     if (intent === "execute_plan" && !turnSession.executionSource && (turnSession.kind === "planning" || turnSession.plan || turnSession.planArtifact)) {
@@ -218,7 +219,7 @@ export function createTurnRunner({
       const execution = await preparePlanExecution(store, turnSession, turnConfig, argument || undefined, queuedOperation?.id);
       if (activeSessionId.current === turnSession.id) { activeSessionId.current = execution.session.id; setSession(execution.session); }
       rememberSession(execution.session);
-      const success = execution.completed || await runTurn(execution.prompt, execution.session, turnConfig, intent, displayPrompt, automaticRetry, queuedOperation, alreadyClaimed);
+      const success = execution.completed || await runTurn(execution.prompt, execution.session, turnConfig, intent, displayPrompt, automaticRetry, queuedOperation, alreadyClaimed, effectiveAttachments);
       if (queuedOperation) {
         promptQueue.current.acknowledge(turnSession.id, queuedOperation.id);
         if (success) {
@@ -288,7 +289,7 @@ export function createTurnRunner({
     if (!turnSession.turns.length && turnSession.executionSource && !sessionLines.current.get(sessionId)?.some(line => line.role === "plan" && line.text === turnSession.executionSource!.plan))
       addFor(sessionId, "plan", turnSession.executionSource.plan);
     if (intent === "execute_plan" && turnSession.executionSource) displayPrompt ??= "Executing saved plan in a fresh agent session.";
-    addFor(sessionId, displayPrompt ? "system" : "you", displayPrompt ?? text);
+    addFor(sessionId, displayPrompt ? "system" : "you", displayPrompt ?? text, effectiveAttachments?.length ? { attachments: effectiveAttachments.map(item => ({ ...item })) } : undefined);
     setStatusFor(sessionId, "Starting…");
     onConnectionUpdate?.(sessionId, { state: "connected" });
     const startTitle = () => {
@@ -433,6 +434,7 @@ export function createTurnRunner({
         displayPrompt,
         queuedOperation,
         getUsage?.(),
+        effectiveAttachments,
       );
       clarificationRequested = outcome.note === "Vex requested clarification";
       succeeded = !clarificationRequested;
@@ -548,7 +550,16 @@ export function createTurnRunner({
         const retryAt = reason === "usage"
           ? usageRetryAt(error, limits)
           : transientRetryAt(reason, attempt);
-        turnSession.deferredTurn = { prompt: text, retryAt: retryAt.toISOString(), attempt, reason, intent, displayPrompt, ...(queuedOperation ? { operation: queuedOperation } : {}) };
+        turnSession.deferredTurn = {
+          prompt: text,
+          retryAt: retryAt.toISOString(),
+          attempt,
+          reason,
+          intent,
+          displayPrompt,
+          ...(effectiveAttachments?.length ? { attachments: effectiveAttachments.map(item => ({ ...item })) } : {}),
+          ...(queuedOperation ? { operation: queuedOperation } : {}),
+        };
         try {
           await store.saveChanges(turnSession, () => activeSessionId.current === sessionId);
           deferredForRetry = true;

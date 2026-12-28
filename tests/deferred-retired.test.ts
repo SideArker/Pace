@@ -38,5 +38,27 @@ it('hands a durable claim to the runner after the scheduling effect is cleaned u
   await vi.waitFor(() => expect(claim).toHaveBeenCalledOnce());
   cleanup?.(); cleanup = undefined;
   resolveClaim();
-  await vi.waitFor(() => expect(runTurn).toHaveBeenCalledWith(item.text, session, DEFAULT_CONFIG, item.intent, undefined, false, item, true));
+  await vi.waitFor(() => expect(runTurn).toHaveBeenCalledWith(item.text, session, DEFAULT_CONFIG, item.intent, undefined, false, item, true, item.attachments));
+});
+
+it('forwards saved image attachments when resuming a deferred retry and a queued claim', async () => {
+  const img = { id: 'img-1', kind: 'image' as const, number: 1, path: '/tmp/deferred.png', mimeType: 'image/png' as const };
+  const queuedSession = newSession('/fixture', 'manual');
+  const queuedItem = operation('queued [Image #1]', queuedSession.id, undefined, [img]);
+  const deferredSession = newSession('/fixture', 'manual');
+  deferredSession.deferredTurn = { prompt: 'retry [Image #1]', retryAt: new Date(0).toISOString(), attempt: 1, reason: 'usage', attachments: [img] };
+  const queue = new PromptQueue(); queue.restore(queuedSession.id, [queuedItem]);
+  vi.spyOn(store, 'load').mockImplementation(async (_project, id) => id === queuedSession.id ? queuedSession : deferredSession);
+  const claim = vi.fn(async (_id, _session, _options, dispatch) => dispatch(queuedItem, queuedSession));
+  const runTurn = vi.fn(async () => true);
+  useDeferredTurns({
+    state: { config: DEFAULT_CONFIG, openSessions: [queuedSession, deferredSession], jobs: { current: new Map() }, latestConfig: { current: DEFAULT_CONFIG }, activeSessionId: { current: queuedSession.id }, sessionLines: { current: new Map() }, setSession: vi.fn(), vexState: 'connected' },
+    transcript: { addFor: vi.fn(), renderSessionTurns: vi.fn() },
+    queue: { promptQueue: { current: queue }, claimNextQueuedOperation: claim },
+    rememberSession: vi.fn(),
+    runTurn,
+  } as never);
+  await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(2));
+  expect(runTurn).toHaveBeenCalledWith(queuedItem.text, queuedSession, DEFAULT_CONFIG, queuedItem.intent, undefined, false, queuedItem, true, [img]);
+  expect(runTurn).toHaveBeenCalledWith('retry [Image #1]', deferredSession, DEFAULT_CONFIG, undefined, undefined, true, undefined, false, [img]);
 });

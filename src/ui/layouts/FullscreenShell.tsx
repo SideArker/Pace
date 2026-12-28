@@ -17,6 +17,7 @@ import { StatusBadge } from "../primitives/index.js";
 import { TransientNoticeBar, type TransientNotice } from "../features/TransientNoticeBar.js";
 import { TasksDockCard } from "../features/TasksDockCard.js";
 import type { ArtifactActionKind, ArtifactCardMeta } from "../../core/system/artifacts.js";
+import type { ClipboardResult } from "../../core/system/clipboard.js";
 import type { ActiveTaskCounts, PlanTaskSummary } from "../features/live-tasks.js";
 import { TranscriptViewport, type TranscriptViewportState } from "./TranscriptViewport.js";
 
@@ -30,6 +31,7 @@ export type FullscreenShellProps = {
   lines: readonly Line[];
   linesRevision?: number;
   linesChangedFrom?: number;
+  sessionKey?: string;
   tick?: number;
   outputsExpanded: boolean;
   transcriptFocused: boolean;
@@ -38,6 +40,8 @@ export type FullscreenShellProps = {
   onViewportStateChange: (updater: (prev: TranscriptViewportState) => TranscriptViewportState) => void;
   onReturnToComposer: () => void;
   onArtifactAction?: (meta: ArtifactCardMeta, action: ArtifactActionKind) => void;
+  copyOnSelect?: boolean;
+  onCopyResult?: (result: ClipboardResult, text: string) => void;
   showChat: boolean;
   liveNotice?: TransientNotice;
   noticeQueueCount?: number;
@@ -264,6 +268,7 @@ export function FullscreenShell({
   lines,
   linesRevision = 0,
   linesChangedFrom = 0,
+  sessionKey,
   tick,
   outputsExpanded,
   transcriptFocused,
@@ -272,6 +277,8 @@ export function FullscreenShell({
   onViewportStateChange,
   onReturnToComposer,
   onArtifactAction,
+  copyOnSelect,
+  onCopyResult,
   showChat,
   liveNotice,
   noticeQueueCount = 0,
@@ -415,6 +422,7 @@ export function FullscreenShell({
                 lines={lines}
                 linesRevision={linesRevision}
                 linesChangedFrom={linesChangedFrom}
+                sessionKey={sessionKey ?? session?.id}
                 width={leftWidth}
                 height={viewportHeight}
                 tick={tick}
@@ -425,6 +433,10 @@ export function FullscreenShell({
                 onStateChange={onViewportStateChange}
                 onReturnToComposer={onReturnToComposer}
                 onArtifactAction={onArtifactAction}
+                originCol={2}
+                originRow={headerRows + 1}
+                copyOnSelect={copyOnSelect}
+                onCopyResult={onCopyResult}
                 emptyState={emptyState}
               />
             </Box>

@@ -184,3 +184,16 @@ it("does not resurrect steering removed by undo/delete/rewind, and restores it w
   await changeConversationHistory(env.store, env.session, "redo");
   expect(retainedConversationPrompt("Continue", env.session).split(record.text)).toHaveLength(2);
 });
+
+it("refuses to steer queued prompts carrying image attachments without discarding or acknowledging them", async () => {
+  const { session, queue, job, jobs } = fixture();
+  const img = { id: "img-1", kind: "image" as const, number: 1, path: "/tmp/shot.png", mimeType: "image/png" as const };
+  const op = operation("Look at [Image #1]", session.id, undefined, [img]);
+  queue.restore(session.id, [op]);
+
+  await expect(steerQueuedPrompt(session.id, op.id, jobs, queue)).rejects.toThrow("image attachments");
+  expect(job.steer).not.toHaveBeenCalled();
+  expect(job.persistSteering).not.toHaveBeenCalled();
+  expect(session.steeringRecords).toBeUndefined();
+  expect(queue.operations(session.id)).toEqual([op]);
+});

@@ -1,14 +1,28 @@
 import { sameAgent } from "../shared/config.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
-import type { Config, ManualWorkflow, QueuedOperation, Route, Session, WorkflowShape } from "../shared/types.js";
+import { basename, isAbsolute } from "node:path";
+import type { Config, ImageAttachment, ManualWorkflow, QueuedOperation, Route, Session, WorkflowShape } from "../shared/types.js";
+import { validImageAttachment } from "../shared/attachments.js";
 import { newSession, type PaceStore } from "./sessions.js";
 import { artifactPath, resolveArtifactId } from "./system/artifacts.js";
 import { executePlanPrompt, tryReadPlanFile } from "./orchestrator-helpers.js";
 
-export function operation(value: string | QueuedOperation, sessionId: string, taskId?: string): QueuedOperation {
-  return typeof value === "string" ? { id: randomUUID(), text: value, sessionId, taskId, role: "main" } : { ...value };
+export function operation(value: string | QueuedOperation, sessionId: string, taskId?: string, attachments?: readonly ImageAttachment[]): QueuedOperation {
+  if (typeof value === "string") {
+    return {
+      id: randomUUID(),
+      text: value,
+      sessionId,
+      taskId,
+      role: "main",
+      ...(attachments?.length ? { attachments: attachments.map(item => ({ ...item })) } : {}),
+    };
+  }
+  return {
+    ...value,
+    ...(value.attachments?.length ? { attachments: value.attachments.map(item => ({ ...item })) } : {}),
+  };
 }
 export function validOperation(value: unknown): value is QueuedOperation {
   if (!value || typeof value !== "object") return false;
@@ -17,6 +31,7 @@ export function validOperation(value: unknown): value is QueuedOperation {
     typeof item.sessionId === "string" && /^[0-9a-f-]{36}$/i.test(item.sessionId) &&
     (item.taskId === undefined || typeof item.taskId === "string") &&
     (item.sourceSideId === undefined || typeof item.sourceSideId === "string") &&
+    (item.attachments === undefined || (Array.isArray(item.attachments) && item.attachments.every(validImageAttachment))) &&
     ["main", "scout", "verifier", "aside", "status"].includes(item.role) &&
     item.role === (item.intent === "verify_plan" || item.intent === "continue_verify" ? "verifier" : item.intent === "aside" ? "aside" : "main") &&
     (item.intent === undefined || ["verify_plan", "execute_plan", "revise_plan", "continue_verify", "aside", "adopt_side"].includes(item.intent));
@@ -108,7 +123,23 @@ export async function currentPlan(store: PaceStore, source: Session): Promise<st
   if (source.planArtifact) return readFile(artifactPath(store, source, source.planArtifact), "utf8");
   return source.plan;
 }
-export async function preparePlanExecution(store: PaceStore, source: Session, config: Config, argument?: string, operationId?: string) {
+export function isExplicitPlanReference(token: string): boolean {
+  const value = token.trim();
+  if (!value) return false;
+  return /^a-[a-f0-9]{4,8}$/i.test(value)
+    || /\.md$/i.test(value)
+    || isAbsolute(value)
+    || /^(?:\.\.?[/\\]|artifacts[/\\]|\.pace[/\\]artifacts[/\\])/.test(value);
+}
+
+export async function preparePlanExecution(
+  store: PaceStore,
+  source: Session,
+  config: Config,
+  argument?: string,
+  operationId?: string,
+  options?: { explicitTarget?: boolean },
+) {
   if (operationId) {
     const existing = (await store.list(source.projectPath)).find(item => item.executionSource?.sessionId === source.id && item.executionSource.operationId === operationId);
     if (existing) return { session: existing, prompt: existing.executionSource!.prompt ?? executePlanPrompt(existing.executionSource!.plan), completed: existing.turns.some(turn => turn.operation?.id === operationId && !turn.failed) };
@@ -126,9 +157,18 @@ export async function preparePlanExecution(store: PaceStore, source: Session, co
     } else {
       const whole = tryReadPlanFile(text, source.projectPath);
       const first = whole ?? tryReadPlanFile(parts[0]!, source.projectPath);
-      if (first) { plan = first.content; artifact = first.path; extra = whole ? undefined : parts.slice(1).join(" "); }
-      else extra = text;
+      if (first) {
+        plan = first.content;
+        artifact = first.path;
+        extra = whole ? undefined : parts.slice(1).join(" ");
+      } else if (options?.explicitTarget || isExplicitPlanReference(parts[0]!)) {
+        throw new Error(`Selected plan artifact not found or unreadable: ${parts[0]!}`);
+      } else {
+        extra = text;
+      }
     }
+  } else if (options?.explicitTarget) {
+    throw new Error("Selected plan artifact is no longer available.");
   }
   if (plan === undefined) plan = await currentPlan(store, source);
   if (!plan?.trim()) throw new Error("No plan found to execute. Provide a plan file or create one with /plan.");

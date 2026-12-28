@@ -239,6 +239,14 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     description: "Expand or collapse focused activity group or detail",
     category: "Transcript",
   },
+  {
+    id: "transcript.copy",
+    scope: "transcript",
+    chords: [{ key: "y", label: "y" }],
+    label: "y / Ctrl+C (selection)",
+    description: "Copy selected text or focused message/block without ANSI escapes",
+    category: "Transcript",
+  },
 
   // Composer
   {
@@ -290,6 +298,14 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     chords: [{ key: "v", ctrl: true, label: "Ctrl+V" }],
     label: "Ctrl+V",
     description: "Paste clipboard image or text into composer",
+    category: "Composer",
+  },
+  {
+    id: "composer.focusAttachments",
+    scope: "composer",
+    chords: [{ key: "i", meta: true, label: "Alt+I" }],
+    label: "Alt+I",
+    description: "Focus draft image attachments to preview or remove",
     category: "Composer",
   },
   {
