@@ -7,6 +7,7 @@ import type { OperationIntent, QueuedOperation, Session } from "../shared/types.
 import type { Usage } from "../shared/types.js";
 import { parseCheckpoint } from "./checkpoint.js";
 import { validOperation } from "./operations.js";
+import { validImageAttachment } from "../shared/attachments.js";
 
 function isUsage(value: unknown): value is Usage {
   if (!isRecord(value)) return false;
@@ -100,6 +101,7 @@ function isProjection(value: unknown): boolean {
 function isPublicTranscript(value: unknown): boolean {
   return Array.isArray(value) && value.every(item => isRecord(item) && text(item.id) && typeof item.at === "string" && role(item.role) &&
     ["message", "user", "activity", "question", "system"].includes(String(item.kind)) && typeof item.text === "string" && optionalText(item.attemptId) &&
+    (item.attachments === undefined || (Array.isArray(item.attachments) && item.attachments.every(validImageAttachment))) &&
     (item.streaming === undefined || typeof item.streaming === "boolean") && (item.activity === undefined || isRecord(item.activity) &&
       ["thinking", "command", "files", "tool", "search", "plan"].includes(String(item.activity.category)) && typeof item.activity.text === "string" && optionalText(item.activity.toolKind) && optionalText(item.activity.detail) &&
       (item.activity.outcome === undefined || ["success", "failure"].includes(String(item.activity.outcome))) &&
@@ -151,6 +153,7 @@ function isDeferred(value: unknown): boolean {
     typeof value.retryAt === "string" && Number.isFinite(Date.parse(value.retryAt)) && integer(value.attempt) && (value.attempt as number) >= 1 &&
     (value.reason === undefined || oneOf(value.reason, ["usage", "network", "capacity"])) &&
     (value.intent === undefined || isIntent(value.intent)) && optionalText(value.displayPrompt) &&
+    (value.attachments === undefined || (Array.isArray(value.attachments) && value.attachments.every(validImageAttachment))) &&
     (value.operation === undefined || validOperation(value.operation));
 }
 function validNewFields(value: Record<string, unknown>): boolean {
@@ -319,6 +322,7 @@ function isTurn(turn: unknown): boolean {
         (turn.steeringPrompts === undefined || (Array.isArray(turn.steeringPrompts) && turn.steeringPrompts.every(text))) &&
         typeof turn.prompt === "string" &&
         (turn.displayPrompt === undefined || typeof turn.displayPrompt === "string") &&
+        (turn.attachments === undefined || (Array.isArray(turn.attachments) && turn.attachments.every(validImageAttachment))) &&
         (turn.intent === undefined || isIntent(turn.intent)) &&
         (turn.operation === undefined || validOperation(turn.operation)) &&
         typeof turn.result === "string" &&

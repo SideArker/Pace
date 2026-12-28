@@ -1,6 +1,6 @@
-import type { QueuedOperation } from "../shared/types.js";
+import type { ImageAttachment, QueuedOperation } from "../shared/types.js";
 import { operation } from "./operations.js";
-export type QueueMutation = { kind: "add"; item: QueuedOperation } | { kind: "remove"; ids: string[] } | { kind: "edit"; id: string; text: string } | { kind: "reorder"; ids: string[] };
+export type QueueMutation = { kind: "add"; item: QueuedOperation } | { kind: "remove"; ids: string[] } | { kind: "edit"; id: string; text: string; attachments?: ImageAttachment[] } | { kind: "reorder"; ids: string[] };
 export function applyQueueMutation(prompts: readonly (string | QueuedOperation)[], change: QueueMutation): (string | QueuedOperation)[] {
   if (change.kind === "add") return prompts.some(item => typeof item !== "string" && item.id === change.item.id) ? [...prompts] : [...prompts, change.item];
   if (change.kind === "remove") return prompts.filter(item => typeof item === "string" || !change.ids.includes(item.id));
@@ -18,7 +18,9 @@ export function applyQueueMutation(prompts: readonly (string | QueuedOperation)[
     }
     return [...ordered, ...extras];
   }
-  return prompts.map(item => typeof item !== "string" && item.id === change.id ? { ...item, text: change.text } : item);
+  return prompts.map(item => typeof item !== "string" && item.id === change.id
+    ? { ...item, text: change.text, ...(change.attachments !== undefined ? { attachments: change.attachments.length ? change.attachments.map(att => ({ ...att })) : undefined } : {}) }
+    : item);
 }
 /** Durable operations waiting for the active turn in each conversation. */
 export class PromptQueue {
@@ -58,10 +60,13 @@ export class PromptQueue {
   }
   take(sessionId: string): string | undefined { return this.takeOperation(sessionId)?.text; }
   get(sessionId: string, index: number) { return this.prompts.get(sessionId)?.[index]?.text; }
-  editById(sessionId: string, id: string, text: string): boolean {
+  editById(sessionId: string, id: string, text: string, attachments?: readonly ImageAttachment[]): boolean {
     const item = this.prompts.get(sessionId)?.find(entry => entry.id === id);
     if (!item) return false;
-    item.text = text; this.changed(sessionId, { kind: "edit", id: item.id, text }); return true;
+    item.text = text;
+    if (attachments !== undefined) item.attachments = attachments.length ? attachments.map(att => ({ ...att })) : undefined;
+    this.changed(sessionId, { kind: "edit", id: item.id, text, ...(attachments !== undefined ? { attachments: item.attachments } : {}) });
+    return true;
   }
   set(sessionId: string, index: number, text: string): boolean {
     const item = this.prompts.get(sessionId)?.[index]; if (!item) return false;

@@ -2,13 +2,27 @@ import { sameAgent } from "../shared/config.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
-import type { Config, ManualWorkflow, QueuedOperation, Route, Session, WorkflowShape } from "../shared/types.js";
+import type { Config, ImageAttachment, ManualWorkflow, QueuedOperation, Route, Session, WorkflowShape } from "../shared/types.js";
+import { validImageAttachment } from "../shared/attachments.js";
 import { newSession, type PaceStore } from "./sessions.js";
 import { artifactPath, resolveArtifactId } from "./system/artifacts.js";
 import { executePlanPrompt, tryReadPlanFile } from "./orchestrator-helpers.js";
 
-export function operation(value: string | QueuedOperation, sessionId: string, taskId?: string): QueuedOperation {
-  return typeof value === "string" ? { id: randomUUID(), text: value, sessionId, taskId, role: "main" } : { ...value };
+export function operation(value: string | QueuedOperation, sessionId: string, taskId?: string, attachments?: readonly ImageAttachment[]): QueuedOperation {
+  if (typeof value === "string") {
+    return {
+      id: randomUUID(),
+      text: value,
+      sessionId,
+      taskId,
+      role: "main",
+      ...(attachments?.length ? { attachments: attachments.map(item => ({ ...item })) } : {}),
+    };
+  }
+  return {
+    ...value,
+    ...(value.attachments?.length ? { attachments: value.attachments.map(item => ({ ...item })) } : {}),
+  };
 }
 export function validOperation(value: unknown): value is QueuedOperation {
   if (!value || typeof value !== "object") return false;
@@ -17,6 +31,7 @@ export function validOperation(value: unknown): value is QueuedOperation {
     typeof item.sessionId === "string" && /^[0-9a-f-]{36}$/i.test(item.sessionId) &&
     (item.taskId === undefined || typeof item.taskId === "string") &&
     (item.sourceSideId === undefined || typeof item.sourceSideId === "string") &&
+    (item.attachments === undefined || (Array.isArray(item.attachments) && item.attachments.every(validImageAttachment))) &&
     ["main", "scout", "verifier", "aside", "status"].includes(item.role) &&
     item.role === (item.intent === "verify_plan" || item.intent === "continue_verify" ? "verifier" : item.intent === "aside" ? "aside" : "main") &&
     (item.intent === undefined || ["verify_plan", "execute_plan", "revise_plan", "continue_verify", "aside", "adopt_side"].includes(item.intent));

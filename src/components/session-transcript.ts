@@ -1,3 +1,4 @@
+import { parseLegacyImageMarkers, stripImagePathsForDisplay, type ImageAttachment } from "../shared/attachments.js";
 import { publicSnapshot, unfinalizedPublic } from "../core/public-transcript.js";
 import type { ArtifactCardMeta } from "../core/system/artifacts.js";
 import type { PublicEntry, Session, TurnSummary } from "../shared/types.js";
@@ -54,12 +55,14 @@ export function linesFromSession(
       (role === 'you' && lines.length > 0) ||
       (role === 'activity' && prevRole === 'you') ||
       (role === 'codex' && (prevRole === 'you' || prevRole === 'activity' || prevRole === 'system'));
+    const entryParsed = role === 'you' ? parseLegacyImageMarkers(entry.text, entry.attachments) : undefined;
     lines.push({
       id: id++,
       role,
-      text: entry.text,
+      text: entryParsed ? stripImagePathsForDisplay(entryParsed.displayText, entryParsed.attachments) : entry.text,
       sourceId: entry.id,
       content: entry.content,
+      ...(entryParsed?.attachments.length ? { attachments: entryParsed.attachments } : {}),
       spaceBefore,
       ...(entry.activity ? { activity: { ...entry.activity, completed: !entry.streaming } } : {}),
     });
@@ -68,9 +71,12 @@ export function linesFromSession(
   if (targetSession.executionSource) lines.push({ id: id++, role: "plan", text: targetSession.executionSource.plan, spaceBefore: false });
   for (const turn of targetSession.turns) {
     const result = displayedResult(turn);
+    const turnParsed = parseLegacyImageMarkers(turn.displayPrompt ?? turn.prompt, turn.attachments);
     lines.push({
       id: id++, role: turn.displayPrompt ? "system" : "you",
-      text: turn.displayPrompt ?? turn.prompt, spaceBefore: lines.length > 0,
+      text: stripImagePathsForDisplay(turnParsed.displayText, turnParsed.attachments),
+      ...(turnParsed.attachments.length ? { attachments: turnParsed.attachments as ImageAttachment[] } : {}),
+      spaceBefore: lines.length > 0,
     });
     if (turn.publicTranscript) {
       for (const prompt of turn.steeringPrompts ?? []) lines.push({ id: id++, role: "you", text: `Steering: ${prompt}`, spaceBefore: false });

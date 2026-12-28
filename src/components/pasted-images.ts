@@ -3,9 +3,15 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import {
+  MAX_IMAGE_ATTACHMENT_BYTES,
+  imageDimensions,
+  imageExtensionFromBytes,
+  imageMimeFromType,
+  type ImageAttachment,
+} from "../shared/attachments.js";
 
 const run = promisify(execFile);
-const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 21 * 1024 * 1024;
 const CLIPBOARD_TIMEOUT_MS = 5000;
 
@@ -25,11 +31,7 @@ async function clipboardBytes(command: string, args: string[]): Promise<Buffer |
 }
 
 export function imageExtension(bytes: Buffer): "png" | "jpg" | "gif" | "webp" | undefined {
-  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "png";
-  if (bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))) return "jpg";
-  if (bytes.subarray(0, 6).toString("ascii") === "GIF87a" || bytes.subarray(0, 6).toString("ascii") === "GIF89a") return "gif";
-  if (bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") return "webp";
-  return undefined;
+  return imageExtensionFromBytes(bytes);
 }
 
 async function readClipboardImage(): Promise<Buffer | undefined> {
@@ -80,14 +82,31 @@ export async function readClipboardText(): Promise<string | undefined> {
   return undefined;
 }
 
-export async function saveClipboardImage(targetFolder: string): Promise<string | undefined> {
+export async function saveClipboardImageAttachment(
+  targetFolder: string,
+  number: number,
+): Promise<ImageAttachment | undefined> {
   const bytes = await readClipboardImage();
   if (!bytes) return undefined;
-  if (bytes.length > MAX_IMAGE_BYTES) throw new Error("Clipboard image exceeds 15 MB.");
+  if (bytes.length > MAX_IMAGE_ATTACHMENT_BYTES) throw new Error("Clipboard image exceeds 15 MB.");
   const extension = imageExtension(bytes);
   if (!extension) return undefined;
   await mkdir(targetFolder, { recursive: true });
-  const path = join(targetFolder, `${randomUUID()}.${extension}`);
+  const id = randomUUID();
+  const path = join(targetFolder, `${id}.${extension}`);
   await writeFile(path, bytes, { flag: "wx" });
-  return path;
+  const dimensions = imageDimensions(bytes);
+  return {
+    id,
+    kind: "image",
+    number,
+    path,
+    mimeType: imageMimeFromType(extension),
+    sizeBytes: bytes.length,
+    ...(dimensions ? { width: dimensions.width, height: dimensions.height } : {}),
+  };
+}
+
+export async function saveClipboardImage(targetFolder: string): Promise<string | undefined> {
+  return (await saveClipboardImageAttachment(targetFolder, 1))?.path;
 }
