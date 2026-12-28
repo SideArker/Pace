@@ -1,6 +1,6 @@
 import React from "react";
 import { PassThrough, Writable } from "node:stream";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -442,7 +442,7 @@ describe("Contextual artifacts (safe paths, card rendering, keyboard navigation)
       const planMeta = inspectArtifactSync(store, session, "artifacts/rollout.pace-plan.md");
       expect(planMeta).toMatchObject({ status: "ready", isPlan: true, legacy: false, id: artifactId(session.id, "rollout.pace-plan.md") });
       expect(artifactActionsFor(planMeta)).toEqual(["view", "review", "execute"]);
-      expect(await resolveSafeArtifactPath(store, session, planMeta)).toBe(join(artDir, "rollout.pace-plan.md"));
+      expect(await resolveSafeArtifactPath(store, session, planMeta)).toBe(await realpath(join(artDir, "rollout.pace-plan.md")));
 
       const notesMeta = inspectArtifactSync(store, session, "artifacts/notes.md");
       expect(notesMeta).toMatchObject({ status: "ready", isPlan: false, legacy: false });
@@ -467,7 +467,7 @@ describe("Contextual artifacts (safe paths, card rendering, keyboard navigation)
 
       const legacyMeta = inspectArtifactSync(store, session, ".pace/artifacts/old.md");
       expect(legacyMeta).toMatchObject({ status: "ready", legacy: true });
-      expect(await resolveSafeArtifactPath(store, session, legacyMeta)).toBe(join(legacyDir, "old.md"));
+      expect(await resolveSafeArtifactPath(store, session, legacyMeta)).toBe(await realpath(join(legacyDir, "old.md")));
 
       const legacyEscape = inspectArtifactSync(store, session, ".pace/artifacts/bad-legacy.md");
       expect(legacyEscape.status).toBe("unsafe");
