@@ -31,6 +31,7 @@ export type FullscreenShellProps = {
   lines: readonly Line[];
   linesRevision?: number;
   linesChangedFrom?: number;
+  sessionKey?: string;
   tick?: number;
   outputsExpanded: boolean;
   transcriptFocused: boolean;
@@ -267,6 +268,7 @@ export function FullscreenShell({
   lines,
   linesRevision = 0,
   linesChangedFrom = 0,
+  sessionKey,
   tick,
   outputsExpanded,
   transcriptFocused,
@@ -420,6 +422,7 @@ export function FullscreenShell({
                 lines={lines}
                 linesRevision={linesRevision}
                 linesChangedFrom={linesChangedFrom}
+                sessionKey={sessionKey ?? session?.id}
                 width={leftWidth}
                 height={viewportHeight}
                 tick={tick}

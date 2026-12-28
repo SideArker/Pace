@@ -259,7 +259,7 @@ describe("fullscreen shell and bounded viewport", () => {
     ui.getState().setLines(initial);
     await vi.waitFor(() => expect(ui.text()).toContain("Prompt number 20"));
 
-    expect(ui.stdout.writes.join("")).toContain("\u001b[?1000h\u001b[?1006h");
+    expect(ui.stdout.writes.join("")).toContain("\u001b[?1000h\u001b[?1002h\u001b[?1006h");
     ui.stdin.write("\u001b[<64;40;5M");
     await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.autoFollow).toBe(false));
     const anchor = ui.getState().sessionViewports.current.get(sessionId)?.anchorBlockKey;
@@ -275,7 +275,7 @@ describe("fullscreen shell and bounded viewport", () => {
     for (let i = 0; i < 30; i++) ui.stdin.write("\u001b[<65;40;5M");
     await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.autoFollow).toBe(true));
     ui.instance.unmount();
-    expect(ui.stdout.writes.join("")).toContain("\u001b[?1006l\u001b[?1000l");
+    expect(ui.stdout.writes.join("")).toContain("\u001b[?1006l\u001b[?1002l\u001b[?1000l");
   });
 
   it("opens Ctrl+F history search, highlights matches, cycles F6 focus into transcript to expand +N Actions locally, and opens Alt+O details without clearing", async () => {

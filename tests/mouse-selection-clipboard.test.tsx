@@ -298,4 +298,109 @@ describe("TranscriptViewport simultaneous wheel scrolling and drag selection", (
     await ui.send("\x03");
     await vi.waitFor(() => expect(onCopy).toHaveBeenCalledTimes(2));
   });
+
+  it("invalidates selection cleanly on streaming mutation, activity reordering, resize, and session switch", async () => {
+    const onCopy = vi.fn(async () => ({ ok: true, backend: "wl-copy" as const }));
+    const baseLines: Line[] = [
+      { id: 1, role: "codex", text: "Original alpha message", spaceBefore: false },
+      { id: 2, role: "activity", text: "Read a.ts", spaceBefore: false, sourceId: "act-a", activity: { category: "files", completed: true, outcome: "success" } },
+      { id: 3, role: "activity", text: "Read b.ts", spaceBefore: false, sourceId: "act-b", activity: { category: "files", completed: true, outcome: "success" } },
+    ];
+
+    function DynamicHarness({ lines, width, sessionKey }: { lines: Line[]; width: number; sessionKey: string }) {
+      const [vp, setVp] = React.useState(() => createTranscriptViewportState());
+      return (
+        <FocusProvider initialRegion="transcript">
+          <TranscriptViewport
+            lines={lines}
+            sessionKey={sessionKey}
+            width={width}
+            height={10}
+            outputsExpanded={false}
+            focused
+            inputActive
+            state={vp}
+            onStateChange={setVp}
+            onReturnToComposer={() => {}}
+            showLogo={false}
+            originCol={1}
+            originRow={1}
+            copyOnSelect={false}
+            onCopy={onCopy}
+          />
+        </FocusProvider>
+      );
+    }
+
+    const ui = mountViewport(<DynamicHarness lines={baseLines} width={60} sessionKey="sess-a" />, 60, 10);
+    await vi.waitFor(() => expect(ui.frame()).toContain("Original alpha message"));
+
+    // 1. Unrelated append after selection keeps selection valid and copies exact original text
+    await ui.send("\x1b[<0;8;1M\x1b[<32;30;1M\x1b[<0;30;1m");
+    ui.instance.rerender(
+      <DynamicHarness
+        lines={[...baseLines, { id: 4, role: "codex", text: "Appended later", spaceBefore: false }]}
+        width={60}
+        sessionKey="sess-a"
+      />,
+    );
+    await ui.instance.waitUntilRenderFlush();
+    await ui.send("\x03");
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith("Original alpha message"));
+    onCopy.mockClear();
+
+    // 2. Streaming mutation inside the selected block invalidates selection instead of copying mutated text
+    await ui.send("\x1b[<0;8;1M\x1b[<32;30;1M\x1b[<0;30;1m");
+    ui.instance.rerender(
+      <DynamicHarness
+        lines={[
+          { id: 1, role: "codex", text: "MUTATED streaming text", spaceBefore: false },
+          baseLines[1]!,
+          baseLines[2]!,
+        ]}
+        width={60}
+        sessionKey="sess-a"
+      />,
+    );
+    await ui.instance.waitUntilRenderFlush();
+    await ui.send("\x03");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(onCopy).not.toHaveBeenCalled();
+
+    // 3. Resize (width change) invalidates selection
+    await ui.send("\x1b[<0;8;1M\x1b[<32;30;1M\x1b[<0;30;1m");
+    ui.instance.rerender(<DynamicHarness lines={baseLines} width={40} sessionKey="sess-a" />);
+    await ui.instance.waitUntilRenderFlush();
+    await ui.send("\x03");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(onCopy).not.toHaveBeenCalled();
+
+    // 4. Activity reordering invalidates activity-group selection
+    await ui.send("\x1b[<0;3;2M\x1b[<32;12;2M\x1b[<0;12;2m");
+    ui.instance.rerender(
+      <DynamicHarness
+        lines={[baseLines[0]!, baseLines[2]!, baseLines[1]!]}
+        width={40}
+        sessionKey="sess-a"
+      />,
+    );
+    await ui.instance.waitUntilRenderFlush();
+    await ui.send("\x03");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(onCopy).not.toHaveBeenCalled();
+
+    // 5. Session switch with colliding id:1 invalidates selection
+    await ui.send("\x1b[<0;8;1M\x1b[<32;30;1M\x1b[<0;30;1m");
+    ui.instance.rerender(
+      <DynamicHarness
+        lines={[{ id: 1, role: "codex", text: "Different conversation!", spaceBefore: false }]}
+        width={40}
+        sessionKey="sess-b"
+      />,
+    );
+    await ui.instance.waitUntilRenderFlush();
+    await ui.send("\x03");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(onCopy).not.toHaveBeenCalled();
+  });
 });

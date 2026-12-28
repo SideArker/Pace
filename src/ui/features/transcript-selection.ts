@@ -48,6 +48,110 @@ export type NormalizedSelection = {
   endBlockIndex: number;
 };
 
+export type SelectionSnapshotEnv = {
+  sessionKey?: string;
+  width: number;
+  activitySpacingRows?: number;
+  outputsExpanded: boolean;
+  options: SelectableOptions;
+};
+
+export type SelectionSnapshot = {
+  sessionKey?: string;
+  width: number;
+  activitySpacingRows?: number;
+  outputsExpanded: boolean;
+  /** Contiguous keys and content signatures from startBlockIndex through endBlockIndex. */
+  blocks: readonly { key: string; signature: string }[];
+};
+
+export function blockSelectionSignature(
+  block: TranscriptBlock,
+  options: SelectableOptions = {},
+): string {
+  if (block.kind === "header") return "header";
+  if (block.kind === "activity-group") {
+    const items = block.visibleItems.map(item => [
+      item.key,
+      item.line.sourceId ?? "",
+      item.line.text,
+      item.line.activity?.category ?? "",
+      item.line.activity?.completed ? "1" : "0",
+      item.line.activity?.outcome ?? "",
+      item.line.activity?.detail ?? "",
+      options.expandedActionKeys?.has(item.key) ? "1" : "0",
+    ].join("\x1f")).join("\x1e");
+    return `activity-group\x1f${block.expanded ? 1 : 0}\x1f${block.afterMessage ? 1 : 0}\x1f${block.hiddenCount}\x1f${block.items.length}\x1f${items}`;
+  }
+  const line = block.line;
+  const attachments = line.attachments
+    ?.map(a => `${a.id}:${a.number}:${a.width ?? ""}:${a.height ?? ""}:${a.missing ? 1 : 0}`)
+    .join(",") ?? "";
+  const artifact = line.artifact
+    ? `${line.artifact.reference}:${line.artifact.id ?? ""}:${line.artifact.name}:${line.artifact.status}`
+    : "";
+  return [
+    "entry",
+    block.key,
+    line.role,
+    formatAcpContentSummary(line),
+    line.detail ?? "",
+    line.spaceBefore ? "1" : "0",
+    options.expandedActionKeys?.has(block.key) ? "1" : "0",
+    attachments,
+    artifact,
+  ].join("\x1f");
+}
+
+export function captureSelectionSnapshot(
+  blocks: readonly TranscriptBlock[],
+  blockOrder: ReadonlyMap<string, number>,
+  selection: TranscriptSelection,
+  env: SelectionSnapshotEnv,
+): SelectionSnapshot | undefined {
+  const norm = normalizeSelection(selection, blockOrder);
+  if (!norm) return undefined;
+  const spanned: { key: string; signature: string }[] = [];
+  for (let i = norm.startBlockIndex; i <= norm.endBlockIndex; i += 1) {
+    const block = blocks[i];
+    if (!block) return undefined;
+    spanned.push({ key: block.key, signature: blockSelectionSignature(block, env.options) });
+  }
+  return {
+    sessionKey: env.sessionKey,
+    width: env.width,
+    activitySpacingRows: env.activitySpacingRows,
+    outputsExpanded: env.outputsExpanded,
+    blocks: spanned,
+  };
+}
+
+export function isSelectionSnapshotValid(
+  snapshot: SelectionSnapshot | undefined,
+  blocks: readonly TranscriptBlock[],
+  blockOrder: ReadonlyMap<string, number>,
+  env: SelectionSnapshotEnv,
+): boolean {
+  if (!snapshot || !snapshot.blocks.length) return false;
+  if (
+    snapshot.sessionKey !== env.sessionKey ||
+    snapshot.width !== env.width ||
+    snapshot.activitySpacingRows !== env.activitySpacingRows ||
+    snapshot.outputsExpanded !== env.outputsExpanded
+  ) {
+    return false;
+  }
+  const firstIdx = blockOrder.get(snapshot.blocks[0]!.key);
+  if (firstIdx === undefined) return false;
+  for (let i = 0; i < snapshot.blocks.length; i += 1) {
+    const expected = snapshot.blocks[i]!;
+    const live = blocks[firstIdx + i];
+    if (!live || live.key !== expected.key) return false;
+    if (blockSelectionSignature(live, env.options) !== expected.signature) return false;
+  }
+  return true;
+}
+
 export type SelectableOptions = {
   outputsExpanded?: boolean;
   detailsExpanded?: boolean;

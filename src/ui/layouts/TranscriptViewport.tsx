@@ -19,14 +19,19 @@ import {
   TranscriptProjectionCache,
   TranscriptSearchIndex,
   TranscriptViewportCache,
+  type TranscriptBlock,
 } from "../features/transcript-projection.js";
 import {
+  captureSelectionSnapshot,
   extractBlockCopyText,
   extractSelectionText,
+  isSelectionSnapshotValid,
   normalizeSelection,
   resolveVisibleSelectionPoint,
   sameSelectionPoint,
   type SelectionPoint,
+  type SelectionSnapshot,
+  type SelectionSnapshotEnv,
   type TranscriptSelection,
 } from "../features/transcript-selection.js";
 
@@ -62,6 +67,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   lines,
   linesRevision = 0,
   linesChangedFrom = 0,
+  sessionKey,
   width,
   height,
   tick,
@@ -83,6 +89,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   lines: readonly Line[];
   linesRevision?: number;
   linesChangedFrom?: number;
+  sessionKey?: string;
   width: number;
   height: number;
   tick?: number;
@@ -112,6 +119,13 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   const [selection, setSelection] = useState<TranscriptSelection | undefined>(undefined);
   const selectionRef = useRef<TranscriptSelection | undefined>(undefined);
   selectionRef.current = selection;
+  const selectionSnapshotRef = useRef<SelectionSnapshot | undefined>(undefined);
+  const dragSnapshotRef = useRef<SelectionSnapshot | undefined>(undefined);
+  const selectionEnvRef = useRef<{
+    blocks: readonly TranscriptBlock[];
+    blockOrder: ReadonlyMap<string, number>;
+    env: SelectionSnapshotEnv;
+  } | undefined>(undefined);
   const draggingRef = useRef(false);
   const movedDuringDragRef = useRef(false);
   const dragAnchorRef = useRef<SelectionPoint | undefined>(undefined);
@@ -165,6 +179,17 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
     }),
     [outputsExpanded, state.expandedActionKeys, activitySpacingRows],
   );
+  const snapshotEnv = useMemo<SelectionSnapshotEnv>(
+    () => ({
+      sessionKey,
+      width,
+      activitySpacingRows,
+      outputsExpanded,
+      options: selectableOptions,
+    }),
+    [sessionKey, width, activitySpacingRows, outputsExpanded, selectableOptions],
+  );
+  selectionEnvRef.current = { blocks, blockOrder, env: snapshotEnv };
 
   const slice = useMemo(
     () => buildViewportSlice(
@@ -194,12 +219,25 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
     [slice],
   );
 
+  const cancelDrag = () => {
+    if (dragTimerRef.current) {
+      clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = undefined;
+    }
+    draggingRef.current = false;
+    movedDuringDragRef.current = false;
+    dragAnchorRef.current = undefined;
+    dragSnapshotRef.current = undefined;
+    pendingFocusRef.current = undefined;
+  };
+
   const clearSelection = () => {
     if (dragTimerRef.current) {
       clearTimeout(dragTimerRef.current);
       dragTimerRef.current = undefined;
     }
     pendingFocusRef.current = undefined;
+    selectionSnapshotRef.current = undefined;
     if (selectionRef.current) {
       selectionRef.current = undefined;
       setSelection(undefined);
@@ -207,12 +245,13 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   };
 
   useEffect(() => {
-    const current = selectionRef.current;
-    if (!current) return;
-    if (!blockOrder.has(current.anchor.blockKey) || !blockOrder.has(current.focus.blockKey)) {
+    if (selectionRef.current && !isSelectionSnapshotValid(selectionSnapshotRef.current, blocks, blockOrder, snapshotEnv)) {
       clearSelection();
     }
-  }, [blockOrder]);
+    if (draggingRef.current && !isSelectionSnapshotValid(dragSnapshotRef.current, blocks, blockOrder, snapshotEnv)) {
+      cancelDrag();
+    }
+  }, [blocks, blockOrder, snapshotEnv]);
 
   const performCopy = async (text: string) => {
     try {
@@ -272,9 +311,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
       const localY = event.row - bodyOriginRow;
       if (event.kind === "press" && event.button === "left") {
         if (localX < 0 || localX >= width || localY < 0 || localY >= bodyHeight) {
-          draggingRef.current = false;
-          movedDuringDragRef.current = false;
-          dragAnchorRef.current = undefined;
+          cancelDrag();
           clearSelection();
           continue;
         }
@@ -283,6 +320,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
         draggingRef.current = true;
         movedDuringDragRef.current = false;
         dragAnchorRef.current = anchor;
+        dragSnapshotRef.current = captureSelectionSnapshot(blocks, blockOrder, { anchor, focus: anchor }, snapshotEnv);
         pendingFocusRef.current = anchor;
         if (dragTimerRef.current) {
           clearTimeout(dragTimerRef.current);
@@ -291,6 +329,11 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
         continue;
       }
       if (event.kind === "drag" && draggingRef.current && dragAnchorRef.current) {
+        if (!isSelectionSnapshotValid(dragSnapshotRef.current, blocks, blockOrder, snapshotEnv)) {
+          cancelDrag();
+          clearSelection();
+          continue;
+        }
         const clampedX = Math.max(0, Math.min(width, localX));
         const clampedY = Math.max(0, Math.min(bodyHeight - 1, localY));
         const focus = resolveVisibleSelectionPoint(slice.blocks, clampedY, clampedX, width, selectableOptions);
@@ -302,8 +345,21 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
           dragTimerRef.current = setTimeout(() => {
             dragTimerRef.current = undefined;
             const latestFocus = pendingFocusRef.current;
-            if (!mountedRef.current || !latestFocus || !movedDuringDragRef.current) return;
+            const latestEnv = selectionEnvRef.current;
+            if (!mountedRef.current || !latestFocus || !movedDuringDragRef.current || !latestEnv) return;
+            if (!isSelectionSnapshotValid(dragSnapshotRef.current, latestEnv.blocks, latestEnv.blockOrder, latestEnv.env)) {
+              cancelDrag();
+              clearSelection();
+              return;
+            }
             const nextSel: TranscriptSelection = { anchor: nextAnchor, focus: latestFocus };
+            const nextSnap = captureSelectionSnapshot(latestEnv.blocks, latestEnv.blockOrder, nextSel, latestEnv.env);
+            if (!nextSnap) {
+              cancelDrag();
+              clearSelection();
+              return;
+            }
+            selectionSnapshotRef.current = nextSnap;
             selectionRef.current = nextSel;
             setSelection(nextSel);
           }, 16);
@@ -316,16 +372,21 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
           dragTimerRef.current = undefined;
         }
         const anchor = dragAnchorRef.current;
+        const anchorValid = isSelectionSnapshotValid(dragSnapshotRef.current, blocks, blockOrder, snapshotEnv);
         const focus = pendingFocusRef.current ?? selectionRef.current?.focus ?? anchor;
         const didDrag = movedDuringDragRef.current;
-        draggingRef.current = false;
-        movedDuringDragRef.current = false;
-        dragAnchorRef.current = undefined;
-        if (!didDrag || !anchor || !focus || sameSelectionPoint(anchor, focus)) {
+        cancelDrag();
+        if (!anchorValid || !didDrag || !anchor || !focus || sameSelectionPoint(anchor, focus)) {
           clearSelection();
           continue;
         }
         const finalSelection: TranscriptSelection = { anchor, focus };
+        const finalSnapshot = captureSelectionSnapshot(blocks, blockOrder, finalSelection, snapshotEnv);
+        if (!finalSnapshot) {
+          clearSelection();
+          continue;
+        }
+        selectionSnapshotRef.current = finalSnapshot;
         selectionRef.current = finalSelection;
         setSelection(finalSelection);
         if (copyOnSelect) {
@@ -363,7 +424,8 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
       if (SGR_MOUSE_ANY_RE.test(input)) return true;
       if (!inputActive) return false;
       if (key.ctrl && input.toLowerCase() === "c" && selectionRef.current) {
-        const text = extractSelectionText(blocks, blockOrder, selectionRef.current, width, selectableOptions);
+        const valid = isSelectionSnapshotValid(selectionSnapshotRef.current, blocks, blockOrder, snapshotEnv);
+        const text = valid ? extractSelectionText(blocks, blockOrder, selectionRef.current, width, selectableOptions) : "";
         clearSelection();
         if (text.length > 0) void performCopy(text);
         return true;
@@ -490,17 +552,19 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
         return true;
       }
       if (key.ctrl && input.toLowerCase() === "c" && selectionRef.current) {
-        const text = extractSelectionText(blocks, blockOrder, selectionRef.current, width, selectableOptions);
+        const valid = isSelectionSnapshotValid(selectionSnapshotRef.current, blocks, blockOrder, snapshotEnv);
+        const text = valid ? extractSelectionText(blocks, blockOrder, selectionRef.current, width, selectableOptions) : "";
         clearSelection();
         if (text.length > 0) void performCopy(text);
         return true;
       }
       if (!key.ctrl && !key.meta && input === "y") {
-        if (selectionRef.current) {
+        if (selectionRef.current && isSelectionSnapshotValid(selectionSnapshotRef.current, blocks, blockOrder, snapshotEnv)) {
           const text = extractSelectionText(blocks, blockOrder, selectionRef.current, width, selectableOptions);
           if (text.length > 0) void performCopy(text);
           return true;
         }
+        if (selectionRef.current) clearSelection();
         const keyToCopy = state.focusedTargetKey ?? targets.at(-1);
         const block = keyToCopy ? targetCache.current.blockFor(keyToCopy) : slice.blocks.at(-1)?.block;
         const text = extractBlockCopyText(block);
@@ -591,10 +655,11 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
 
   const selectionView = useMemo(() => {
     if (!selection) return undefined;
+    if (!isSelectionSnapshotValid(selectionSnapshotRef.current, blocks, blockOrder, snapshotEnv)) return undefined;
     const norm = normalizeSelection(selection, blockOrder);
     if (!norm) return undefined;
     return { order: blockOrder, norm, options: selectableOptions };
-  }, [selection, blockOrder, selectableOptions]);
+  }, [selection, blocks, blockOrder, snapshotEnv, selectableOptions]);
 
   return (
     <Box flexDirection="column" width={width} height={height} overflowY="hidden">
