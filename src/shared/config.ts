@@ -1,6 +1,6 @@
 import { COLOR_SCHEMES, type ColorScheme } from "./colors.js";
 import { validateCatalogEntry } from "./agent-catalog.js";
-import type { Config, Effort, ModelOption, Route, UsageDisplayConfig, UsageDisplayMode } from "./types.js";
+import type { Config, Effort, ModelOption, NotificationConfig, NotificationMode, Route, TranscriptConfig, UsageDisplayConfig, UsageDisplayMode } from "./types.js";
 export const EFFORTS: readonly Effort[] = [
   "minimal",
   "low",
@@ -169,6 +169,31 @@ export function parseConfig(value: unknown): Config {
       ...(maxBars !== undefined ? { maxBars } : {}),
     };
   }
+  let notifications: NotificationConfig | undefined;
+  if (value.notifications !== undefined) {
+    if (!isRecord(value.notifications)) throw new Error("notifications must be an object");
+    const mode = value.notifications.mode;
+    if (mode !== "off" && mode !== "always" && mode !== "background")
+      throw new Error("notifications.mode must be off, always, or background");
+    if (value.notifications.notifyOnFailure !== undefined && typeof value.notifications.notifyOnFailure !== "boolean")
+      throw new Error("notifications.notifyOnFailure must be a boolean");
+    if (value.notifications.notifyOnAttention !== undefined && typeof value.notifications.notifyOnAttention !== "boolean")
+      throw new Error("notifications.notifyOnAttention must be a boolean");
+    notifications = {
+      mode: mode as NotificationMode,
+      ...(value.notifications.notifyOnFailure !== undefined ? { notifyOnFailure: value.notifications.notifyOnFailure } : {}),
+      ...(value.notifications.notifyOnAttention !== undefined ? { notifyOnAttention: value.notifications.notifyOnAttention } : {}),
+    };
+  }
+  let transcript: TranscriptConfig | undefined;
+  if (value.transcript !== undefined) {
+    if (!isRecord(value.transcript)) throw new Error("transcript must be an object");
+    if (value.transcript.expandOutputs !== undefined && typeof value.transcript.expandOutputs !== "boolean")
+      throw new Error("transcript.expandOutputs must be a boolean");
+    transcript = {
+      ...(value.transcript.expandOutputs !== undefined ? { expandOutputs: value.transcript.expandOutputs } : {}),
+    };
+  }
   let acpApprovalPolicy: Config["acpApprovalPolicy"];
   if (value.acpApprovalPolicy !== undefined) {
     if (!isRecord(value.acpApprovalPolicy)) throw new Error("acpApprovalPolicy must be an object");
@@ -203,6 +228,8 @@ export function parseConfig(value: unknown): Config {
     disabledSkills: value.disabledSkills as string[] | undefined,
     autoLaunchSkills: value.autoLaunchSkills as string[] | undefined,
     ...(usageDisplay ? { usageDisplay } : {}),
+    ...(notifications ? { notifications } : {}),
+    ...(transcript ? { transcript } : {}),
   };
 }
 

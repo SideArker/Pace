@@ -87,6 +87,15 @@ export type UsageDisplayConfig = {
 };
 export type UiMode = "fullscreen" | "inline";
 export type DockMode = "auto" | "right" | "bottom" | "hidden";
+export type NotificationMode = "off" | "always" | "background";
+export type NotificationConfig = {
+  mode: NotificationMode;
+  notifyOnFailure?: boolean;
+  notifyOnAttention?: boolean;
+};
+export type TranscriptConfig = {
+  expandOutputs?: boolean;
+};
 export type SystemNoticeIntent = "routing" | "diagnostic" | "notice" | "memory" | "mcp" | "auth" | "session" | "transient";
 export type NoticeDurability = "durable" | "transient";
 export type Config = {
@@ -104,6 +113,8 @@ export type Config = {
   disabledSkills?: string[];
   autoLaunchSkills?: string[];
   usageDisplay?: UsageDisplayConfig;
+  notifications?: NotificationConfig;
+  transcript?: TranscriptConfig;
 };
 export type PublicEntry = {
   id: string; at: string; attemptId?: string; role: AgentRole;
