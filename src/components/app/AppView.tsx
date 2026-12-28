@@ -268,8 +268,20 @@ export function AppView({ model }: { model: AppController }) {
     height={Math.max(1, terminalRows - 1)}
     onClose={() => { model.setPlanReaderTarget(undefined); onClear(); setTranscriptRevision(value => value + 1); }}
     onComment={model.submitReviewComment}
-    onExecute={() => { void model.handleExecutePlan(model.planReaderTarget?.path); }}
-    onVerify={() => { void model.handleVerifyPlan(model.planReaderTarget?.path); }}
+    onExecute={() => {
+      const target = model.planReaderTarget;
+      void model.handleExecutePlan(target?.path, {
+        explicitTarget: Boolean(target?.path),
+        expectedSessionId: target?.sessionId ?? session.id,
+      });
+    }}
+    onVerify={() => {
+      const target = model.planReaderTarget;
+      void model.handleVerifyPlan(target?.path, {
+        explicitTarget: Boolean(target?.path),
+        expectedSessionId: target?.sessionId ?? session.id,
+      });
+    }}
     onOpenExternal={openLink} />;
 
   if (mcpOpen && session) {

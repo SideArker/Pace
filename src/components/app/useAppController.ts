@@ -106,21 +106,23 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     add: transcript.add,
     notify: state.notify,
   });
-  const openPlanReader = (explicitPath?: string, explicitFallback?: string) => {
+  const openPlanReader = (explicitPath?: string, explicitFallback?: string, targetSessionId?: string) => {
     const active = state.sessionRef.current;
     if (!active) return;
+    const owningSessionId = targetSessionId ?? active.id;
+    if (state.activeSessionId.current && state.activeSessionId.current !== owningSessionId) return;
     if (explicitPath) {
-      state.setPlanReaderTarget({ path: explicitPath, ...(explicitFallback ? { fallback: explicitFallback } : {}) });
+      state.setPlanReaderTarget({ path: explicitPath, ...(explicitFallback ? { fallback: explicitFallback } : {}), sessionId: owningSessionId });
       modeClear();
       return;
     }
     if (active.planArtifact) {
-      state.setPlanReaderTarget({ path: artifactPath(store, active, active.planArtifact), fallback: active.plan });
+      state.setPlanReaderTarget({ path: artifactPath(store, active, active.planArtifact), fallback: active.plan, sessionId: active.id });
       modeClear();
       return;
     }
     if (active.plan) {
-      state.setPlanReaderTarget({ fallback: active.plan });
+      state.setPlanReaderTarget({ fallback: active.plan, sessionId: active.id });
       modeClear();
       return;
     }
@@ -129,25 +131,31 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const handleArtifactAction = (meta: ArtifactCardMeta, action: ArtifactActionKind) => {
     const active = state.sessionRef.current;
     if (!active) return;
+    const expectedSessionId = active.id;
+    const stillSameSession = () =>
+      state.sessionRef.current?.id === expectedSessionId &&
+      (!state.activeSessionId.current || state.activeSessionId.current === expectedSessionId);
     void (async () => {
       try {
         const safePath = await resolveSafeArtifactPath(store, active, meta);
+        if (!stillSameSession()) return;
         const isActivePlan = active.planArtifact === meta.reference;
         if (action === "view") {
-          openPlanReader(safePath, isActivePlan ? active.plan : undefined);
+          openPlanReader(safePath, isActivePlan ? active.plan : undefined, expectedSessionId);
         } else if (action === "review") {
-          await planning.handleVerifyPlan(safePath);
+          await planning.handleVerifyPlan(safePath, { explicitTarget: true, expectedSessionId });
         } else if (action === "execute") {
-          await planning.handleExecutePlan(meta.id && !meta.legacy ? meta.id : safePath);
+          await planning.handleExecutePlan(meta.id && !meta.legacy ? meta.id : safePath, { explicitTarget: true, expectedSessionId });
         } else if (action === "open") {
           await openLink(safePath);
-          state.notify("info", `Opened artifact: ${meta.name}`, active.id);
+          if (stillSameSession()) state.notify("info", `Opened artifact: ${meta.name}`, expectedSessionId);
         }
       } catch (error) {
+        if (!stillSameSession()) return;
         const refreshed = inspectArtifactSync(store, active, meta.reference);
-        transcript.updateArtifactMeta(active.id, meta.reference, refreshed);
+        transcript.updateArtifactMeta(expectedSessionId, meta.reference, refreshed);
         if (action === "view" && refreshed.status === "snapshot" && active.plan?.trim()) {
-          openPlanReader(refreshed.resolvedPath, active.plan);
+          openPlanReader(refreshed.resolvedPath, active.plan, expectedSessionId);
           return;
         }
         const message = error instanceof Error ? error.message : String(error);
@@ -158,7 +166,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
             : refreshed.status === "unsafe"
               ? `Blocked unsafe artifact path: ${meta.name}`
               : message,
-          active.id,
+          expectedSessionId,
         );
       }
     })();
