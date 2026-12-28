@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import { ColorSchemeContext, getTheme } from '../src/shared/colors.js';
 import { MarkdownText, markdownRows } from '../src/components/TranscriptMarkdown.js';
-import { createHighlightState, highlightCodeLine } from '../src/components/code-highlight.js';
+import { createHighlightState, highlightCodeLine } from '../src/components/markdown/code-highlight.js';
 
 async function withTrueColor<T>(fn: () => T): Promise<T> {
   const chalk = (await import(createRequire(import.meta.resolve('ink')).resolve('chalk'))).default;

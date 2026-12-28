@@ -1,4 +1,4 @@
-import type { ThemePalette } from "../shared/colors.js";
+import type { ThemePalette } from "../../shared/colors.js";
 
 export type CodeTokenKind = "plain" | "keyword" | "string" | "number" | "function" | "type" | "comment";
 

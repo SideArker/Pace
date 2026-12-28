@@ -4,7 +4,7 @@ import { Box, Text } from "ink";
 import { terminalLink } from "../core/system/links.js";
 import stringWidth from "string-width";
 import { wrapDisplayRuns } from "./display-wrap.js";
-import { createHighlightState, highlightCodeLine } from "./code-highlight.js";
+import { codeBlockRows, isCodeFenceClose, matchCodeFence } from "./markdown/code-block.js";
 
 type MarkdownRun = { text: string; color?: keyof ThemePalette; bold?: boolean; italic?: boolean; underline?: boolean; dimColor?: boolean; code?: boolean; url?: string };
 
@@ -87,7 +87,6 @@ function Runs({ runs, color, bold = false }: { runs: MarkdownRun[]; color?: stri
 }
 type MarkdownRow = { runs: MarkdownRun[]; rule?: number; codeBlock?: boolean };
 const layouts = new WeakMap<object, { source: string; width: number; rows: MarkdownRow[] }>();
-const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /** Parse before windowing, so fences, links and table geometry survive scrolling. */
 export function markdownRows(source: string, width: number, owner?: object): readonly MarkdownRow[] {
@@ -109,45 +108,12 @@ export function markdownRows(source: string, width: number, owner?: object): rea
   const lines = source.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const fence = matchCodeFence(line);
     if (fence) {
-      const lang = fence[2]!.trim();
-      const highlightState = createHighlightState();
-      const pushCodeLine = (text: string) => {
-        const room = Math.max(1, width - 2);
-        const tokens = highlightCodeLine(text, lang, highlightState);
-        const indent: MarkdownRun = { text: '  ' };
-        let current: MarkdownRun[] = [indent];
-        let used = 0;
-        const append = (chunk: string, color: keyof ThemePalette | undefined) => {
-          const last = current.at(-1);
-          if (current.length > 1 && last && last.color === color) last.text += chunk;
-          else current.push({ text: chunk, color });
-        };
-        for (const token of tokens) {
-          for (const { segment } of graphemeSegmenter.segment(token.text)) {
-            const size = stringWidth(segment);
-            if (used && used + size > room) {
-              rows.push({ runs: current, codeBlock: true });
-              current = [{ text: '  ' }];
-              used = 0;
-            }
-            append(segment, token.color);
-            used += size;
-          }
-        }
-        if (current.length === 1) current.push({ text: ' ' });
-        rows.push({ runs: current, codeBlock: true });
-      };
-      // Subtle top/bottom breathing room inside the code block background.
-      rows.push({ runs: [{ text: ' ' }], codeBlock: true });
-      const start = rows.length;
-      while (++i < lines.length && !new RegExp(`^ {0,3}${fence[1]![0]}{${fence[1]!.length},}\\s*$`).test(lines[i]!)) {
-        // Literal code never passes through the inline Markdown parser.
-        pushCodeLine(lines[i]!);
-      }
-      if (rows.length === start) pushCodeLine('');
-      rows.push({ runs: [{ text: ' ' }], codeBlock: true });
+      const start = ++i;
+      // Literal code never passes through the inline Markdown parser.
+      while (i < lines.length && !isCodeFenceClose(lines[i]!, fence.marker)) i++;
+      rows.push(...codeBlockRows(lines.slice(start, i), fence.lang, width));
       continue;
     }
     const table = tableAt(lines, i);
