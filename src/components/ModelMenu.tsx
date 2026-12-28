@@ -1,6 +1,7 @@
 import { agentLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
+import { Dialog } from "../ui/primitives/Dialog.js";
 import type { Config } from "../shared/types.js";
 import { modelFromKey, modelKey, modelLabel } from "../integrations/models.js";
 import { menuWindow } from "./ConversationMenus.js";
@@ -31,21 +32,33 @@ export function ModelMenu({
   config?: Config;
 }) {
   const theme = useTheme();
-  if (mode === "functions") return <Box flexDirection="column" borderStyle="round" paddingX={1}>
-    <Text bold>Functions · {agentSetup?.agent ?? "Codex native"}</Text>
-    <Text>{agentSetup?.detail ?? "Select an agent model to see its native functions."}</Text>
-    {Object.entries(agentSetup?.capabilities ?? {}).map(([name, value]) => <Text key={name}>{name}: {value.status}{value.detail ? ` · ${value.detail}` : ""}</Text>)}
-    <Text bold>Native modes</Text>
-    {nativeModes.map((item, index) => <Text key={item.id} color={index === selectedIndex ? theme.primary : undefined}>{index === selectedIndex ? "❯" : " "} {item.id} · {item.description ?? item.name}</Text>)}
-    <Text dimColor>↑/↓ choose · Enter apply mode · Esc back. Agent modes have their own semantics.</Text>
-  </Box>;
+  if (mode === "functions") return (
+    <Dialog
+      title={`Functions · ${agentSetup?.agent ?? "Codex native"}`}
+      tone="focus"
+      showClose
+      footer="↑/↓ choose · Enter apply mode · Esc back. Agent modes have their own semantics."
+    >
+      <Text>{agentSetup?.detail ?? "Select an agent model to see its native functions."}</Text>
+      {Object.entries(agentSetup?.capabilities ?? {}).map(([name, value]) => <Text key={name}>{name}: {value.status}{value.detail ? ` · ${value.detail}` : ""}</Text>)}
+      <Text bold>Native modes</Text>
+      {nativeModes.map((item, index) => <Text key={item.id} color={index === selectedIndex ? theme.primary : undefined}>{index === selectedIndex ? "›" : " "} {item.id} · {item.description ?? item.name}</Text>)}
+    </Dialog>
+  );
   const items = mode === "models" ? models : efforts;
   const { start, end } = menuWindow(items.length, selectedIndex);
+  const title = mode === "models"
+    ? "◈ Agent Models"
+    : `◈ ${modelFromKey(selectedModel)?.model ? modelLabel({ agent: modelFromKey(selectedModel)!.agent, backend: modelFromKey(selectedModel)!.backend, model: modelFromKey(selectedModel)!.model! }) : selectedModel} Settings`;
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.success} paddingX={1} marginBottom={1}>
-      <Text color={theme.secondary} bold>
-        ◈ {mode === "models" ? "Agent Models" : `${modelFromKey(selectedModel)?.model ? modelLabel({ agent: modelFromKey(selectedModel)!.agent, backend: modelFromKey(selectedModel)!.backend, model: modelFromKey(selectedModel)!.model! }) : selectedModel} Settings`}
-      </Text>
+    <Dialog
+      title={title}
+      tone="focus"
+      showClose
+      footer={mode === "models"
+        ? "↑/↓ or Tab select · Space toggle · Enter settings · F Functions · Esc close"
+        : "↑/↓ or Tab select · Space/Enter toggle · M use manually · F Functions · Esc back"}
+    >
       {mode === "models" && catalogStatus === "loading" ? <Text color={theme.dim}>Discovering agent models…</Text> : null}
       {mode === "models" && catalogStatus === "unavailable" ? <Text color={theme.warning}>Agent catalogs unavailable; showing saved models.</Text> : null}
       {items.slice(start, end).map((item, offset) => {
@@ -70,7 +83,7 @@ export function ModelMenu({
               <Text color={enabled ? theme.success : theme.dim} bold={enabled}>
                 {enabled ? "●" : "○"}
               </Text>
-              <Text color={selected ? undefined : undefined} bold={selected}>
+              <Text bold={selected}>
                 {mode === "models" ? (modelRoute?.model ? modelLabel(modelRoute) : item) : item}
               </Text>
               {mode === "models" ? (
@@ -84,13 +97,6 @@ export function ModelMenu({
         );
       })}
       {items.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {items.length}</Text> : null}
-      <Box marginTop={1}>
-        <Text color={theme.dim}>
-          {mode === "models"
-            ? "↑/↓ or Tab select · Space toggle · Enter settings · F Functions · Esc close"
-            : "↑/↓ or Tab select · Space/Enter toggle · M use manually · F Functions · Esc back"}
-        </Text>
-      </Box>
-    </Box>
+    </Dialog>
   );
 }

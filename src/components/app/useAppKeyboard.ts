@@ -8,6 +8,7 @@ import { usageMenuItems } from "../UsageMenu.js";
 import { useAppInput } from "../useAppInput.js";
 import { resolveQueueSelectionIndex, steerQueuedPrompt } from "../queue-steering.js";
 import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
+import { isAnyOverlayOpen } from "./overlay-state.js";
 import { store } from "./runtime.js";
 import type { useModelRouting } from "./useModelRouting.js";
 import type { useSessionActions } from "./useSessionActions.js";
@@ -37,7 +38,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   statusLayoutRef: { current: { hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem } };
 }) {
   const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSelectedId, pickerSearch, setPickerSearch,
-    approval, approvalDetailsOffset, setApprovalDetailsOffset, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
+    approval, approvalDetailsOffset, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     setTranscriptRevision, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
@@ -91,6 +92,11 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
           ...(current?.pinned?.length ? { pinned: current.pinned } : {}),
         });
         setUsageMenu(false);
+        if (state.settingsReturnPendingRef.current) {
+          state.settingsReturnPendingRef.current = false;
+          state.setSettingsOpen(true);
+          if (uiMode === "inline") { onClear(); setTranscriptRevision(v => v + 1); }
+        }
         notify(
           "info",
           item.mode === "off"
@@ -117,11 +123,22 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       add("error", `Could not save usage display: ${String(error)}`);
     }
   };
+  const overlayOpen = isAnyOverlayOpen({
+    helpOpen: state.helpOpen,
+    inlineDetailsOpen,
+    settingsOpen: state.settingsOpen,
+    modelsOpen: state.modelsOpen,
+    themeOpen: state.themeOpen,
+    agentsOpen: state.agentsOpen,
+    diffOpen,
+    planReaderTarget: state.planReaderTarget,
+    mcpOpen,
+    memoryOpen: state.memoryOpen,
+    rulesOpen: state.rulesOpen,
+    hasSession: Boolean(state.session),
+  });
   const cycleFocus = () => {
-    if (
-      state.helpOpen || inlineDetailsOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget ||
-      state.memoryOpen || state.rulesOpen || state.themeOpen
-    ) return false;
+    if (overlayOpen) return false;
     if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
     if (!liveStatusExpanded && !transcriptFocused && !pickerFocused && statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand) {
       setLiveStatusExpanded(true);
@@ -174,11 +191,19 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     foreground, inputConsumed: state.inputConsumed,
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex: pickerSearch.trim() ? pickerIndex : resolveConversationSelectionIndex(conversations.pickerChoices, pickerSelectedId, pickerIndex), setPickerIndex, setPickerSelectedId: state.setPickerSelectedId,
     pickerSearch, setPickerSearch,
-    openSessions: sortedSessions, pickerChoices: conversations.pickerChoices, activateSession, approval, setApprovalDetailsOffset, question, focusPicker, pendingApprovals,
+    openSessions: sortedSessions, pickerChoices: conversations.pickerChoices, activateSession, approval, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
     modelMenu, setModelMenu, menuModels, menuEfforts, nativeModes: routing.nativeModes, selectNativeMode: routing.selectNativeMode,
-    approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, approvalMenuItems: approvalItems,
+    approvalMenu, setApprovalMenu: (value) => {
+      const next = typeof value === "function" ? value(approvalMenu) : value;
+      setApprovalMenu(next);
+      if (!next && state.settingsReturnPendingRef.current) {
+        state.settingsReturnPendingRef.current = false;
+        state.setSettingsOpen(true);
+        if (uiMode === "inline") { onClear(); setTranscriptRevision(v => v + 1); }
+      }
+    }, approvalMenuStep, setApprovalMenuStep, approvalMenuItems: approvalItems,
     selectApprovalMenuItem: async (item: ApprovalMenuItem) => {
       const current = latestConfig.current;
       if (!current) return;
@@ -220,7 +245,15 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         notify("success", notice, session?.id);
       } catch (error) { add("error", `Could not save approval policy: ${String(error)}`); }
     },
-    usageMenu, setUsageMenu, usageMenuLength: usageItems.length, selectUsageMenuItem,
+    usageMenu, setUsageMenu: (value) => {
+      const next = typeof value === "function" ? value(usageMenu) : value;
+      setUsageMenu(next);
+      if (!next && state.settingsReturnPendingRef.current) {
+        state.settingsReturnPendingRef.current = false;
+        state.setSettingsOpen(true);
+        if (uiMode === "inline") { onClear(); setTranscriptRevision(v => v + 1); }
+      }
+    }, usageMenuLength: usageItems.length, selectUsageMenuItem,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,
     menuIndex, setMenuIndex, setMenuModel, toggleModel, toggleEffort,
     resumeMenu, setResumeMenu, resumeChoices, missingProjectPaths, add,
@@ -261,11 +294,15 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       if (uiMode === "inline") onClear();
       state.setHelpOpen(prev => {
         if (prev && uiMode === "inline") setTranscriptRevision(value => value + 1);
+        if (prev && state.settingsReturnPendingRef.current) {
+          state.settingsReturnPendingRef.current = false;
+          state.setSettingsOpen(true);
+        }
         return !prev;
       });
     },
     onOpenInlineDetails: () => {
-      if (state.helpOpen || diffOpen || mcpOpen || state.agentsOpen || state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen) return;
+      if (overlayOpen) return;
       setInlineDetailsOpen(prev => !prev);
     },
     liveStatusExpanded,
@@ -326,9 +363,11 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
         notify("success", `Dock layout: ${next}.`, session?.id);
       }).catch(error => add("error", `Could not save dock layout: ${String(error)}`));
     },
+    onDismissNotice: state.dismissNotice,
+    notify,
     onCycleFocus: cycleFocus,
     inlineMode: uiMode === "inline",
-    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
+    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
     if (!queueOps.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;

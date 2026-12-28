@@ -1,3 +1,4 @@
+export { ConfirmDialog } from "./ConfirmDialog.js";
 export { Dialog } from "./Dialog.js";
 export { Divider } from "./Divider.js";
 export { KeyHint, KeyHintRow } from "./KeyHint.js";

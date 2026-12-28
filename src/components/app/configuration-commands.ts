@@ -3,6 +3,7 @@ import type { Config } from "../../shared/types.js";
 import type { PaceStore } from "../../core/sessions.js";
 import { existingFolder } from "../../core/system/folders.js";
 import { configuredSkills, defaultSkillFolder, enabledSkills, validSkillName, type Skill } from "../../core/system/skills.js";
+import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import type { Line } from "../Transcript.js";
 
 const folderArgument = (value: string) => value.trim().replace(/^(?:"(.*)"|'(.*)')$/, (_match, double: string | undefined, single: string | undefined) => double ?? single ?? value);
@@ -15,11 +16,17 @@ type ConfigurationOptions = {
   setSkills: Dispatch<SetStateAction<Skill[]>>;
   changeAutoLaunch: (name?: string, toggle?: boolean) => Promise<void>;
   add: (role: Line["role"], text: string) => void;
+  notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
+  sessionId?: string;
 };
 
 export async function configureCommand(command: string, parts: string[], {
-  config, skills, store, setConfig, setSkills, changeAutoLaunch, add,
+  config, skills, store, setConfig, setSkills, changeAutoLaunch, add, notify, sessionId,
 }: ConfigurationOptions) {
+  const showToast = (severity: TransientNotice["severity"], text: string) => {
+    if (notify) notify(severity, text, sessionId);
+    else add("info", text);
+  };
   if (command === "/skills") {
     try {
       if (parts[0] === "auto") {
@@ -37,7 +44,7 @@ export async function configureCommand(command: string, parts: string[], {
         await store.saveConfig(updated);
         setConfig(updated);
         setSkills([]);
-        add("info", "Skill folder disabled.");
+        showToast("success", "Skill folder disabled.");
         return;
       }
       if (parts[0] === "enable" || parts[0] === "disable") {
@@ -50,7 +57,7 @@ export async function configureCommand(command: string, parts: string[], {
         const updated = { ...config, disabledSkills };
         await store.saveConfig(updated);
         setConfig(updated);
-        add("info", `${name} ${parts[0] === "disable" ? "disabled" : "enabled"}.`);
+        showToast("success", `${name} ${parts[0] === "disable" ? "disabled" : "enabled"}.`);
         return;
       }
       const folder = parts.join(" ") === "default" ? undefined

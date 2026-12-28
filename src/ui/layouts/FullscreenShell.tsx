@@ -38,6 +38,7 @@ export type FullscreenShellProps = {
   onReturnToComposer: () => void;
   showChat: boolean;
   liveNotice?: TransientNotice;
+  noticeQueueCount?: number;
   emptyState?: React.ReactNode;
   menusSlot?: React.ReactNode;
   workingStatusSlot?: React.ReactNode;
@@ -266,6 +267,7 @@ export function FullscreenShell({
   onReturnToComposer,
   showChat,
   liveNotice,
+  noticeQueueCount = 0,
   emptyState,
   menusSlot,
   workingStatusSlot,
@@ -423,7 +425,7 @@ export function FullscreenShell({
           <Box flexDirection="column" flexShrink={0} maxHeight={footerMaxHeight} overflowY="hidden">
             {menusSlot}
             {workingStatusSlot}
-            <TransientNoticeBar notice={liveNotice} width={leftWidth} />
+            <TransientNoticeBar notice={liveNotice} queueCount={noticeQueueCount} width={leftWidth} />
             {bannerSlot}
             {composerSlot}
             {bottomOverlaySlot}

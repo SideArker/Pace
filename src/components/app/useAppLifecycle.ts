@@ -6,6 +6,7 @@ import { newerPaceVersion } from "../../core/routing/pricing.js";
 import { latestNpmVersion } from "../../core/npm-version.js";
 import { loadResumeChoices } from "../resume-choices.js";
 import { useUsage } from "./useUsage.js";
+import { formatCompletionNotification, sendOsNotification, shouldSendOsNotification } from "../../integrations/os-notify.js";
 import { project, installedVersion, vex } from "./runtime.js";
 import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
@@ -43,6 +44,13 @@ export function useAppLifecycle({ state, transcript, queue }: {
     },
     [],
   );
+  useEffect(() => {
+    return state.completionNotifier.current.subscribe(event => {
+      if (shouldSendOsNotification(latestConfig.current?.notifications, "completion", { outcome: event.outcome, background: event.background })) {
+        void sendOsNotification(formatCompletionNotification(event));
+      }
+    });
+  }, []);
   useEffect(() => {
     void vex
       .start()
@@ -87,6 +95,9 @@ export function useAppLifecycle({ state, transcript, queue }: {
       if (!active) return;
       setConfig(loaded);
       latestConfig.current = loaded;
+      if (loaded.transcript?.expandOutputs !== undefined) {
+        state.setOutputsExpanded(loaded.transcript.expandOutputs);
+      }
       try { setSkills(await configuredSkills(loaded)); }
       catch (error) { add("error", `Could not discover skills: ${String(error)}`); }
       const fresh = newSession(project, loaded.routingMode, undefined, loaded.autoLaunchSkills);

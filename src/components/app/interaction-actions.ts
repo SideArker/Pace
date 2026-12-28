@@ -1,4 +1,5 @@
 import { questionDraft, clearQuestionDraft } from "../question-draft.js";
+import { formatAttentionNotification, sendOsNotification, shouldSendOsNotification } from "../../integrations/os-notify.js";
 import type { ApprovalDecision, Progress } from "../../core/agent.js";
 import type { UserAnswers } from "../../core/agent.js";
 import type { PendingApproval, PendingQuestion } from "../turn-runner.js";
@@ -56,6 +57,9 @@ export function createInteractionActions({ state, transcript }: InteractionActio
     pendingApprovals.current.set(sessionId, pending);
     setPendingRevision(value => value + 1);
     if (activeSessionId.current === sessionId) setApproval(pending);
+    else if (shouldSendOsNotification(state.latestConfig.current?.notifications, "attention", { background: true })) {
+      void sendOsNotification(formatAttentionNotification("approval"));
+    }
     setStatusFor(sessionId, "Waiting for approval");
   };
   const showQuestion = (
@@ -92,6 +96,8 @@ export function createInteractionActions({ state, transcript }: InteractionActio
     setPendingRevision(value => value + 1);
     if (activeSessionId.current === sessionId) {
       setQuestion(pending);
+    } else if (shouldSendOsNotification(state.latestConfig.current?.notifications, "attention", { background: true })) {
+      void sendOsNotification(formatAttentionNotification("question"));
     }
     setStatusFor(sessionId, "Waiting for answer");
   };

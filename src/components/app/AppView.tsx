@@ -30,6 +30,9 @@ import { ApprovalModeMenu, CommandMenu, ConversationPicker, ConvoMenu, ManualWor
 import { readClipboardText, saveClipboardImage } from "../pasted-images.js";
 import { QuestionPanel } from "../QuestionPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
+import { SettingsManager } from "../SettingsManager.js";
+import { ModelsManager } from "../ModelsManager.js";
+import { isFullscreenManagerActive } from "./overlay-state.js";
 import { Transcript } from "../Transcript.js";
 import { TranscriptHistory } from "../transcript-history.js";
 import { terminalLayout, terminalTooSmall } from "../layout.js";
@@ -107,11 +110,24 @@ export function AppView({ model }: { model: AppController }) {
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
   const overlayOpen = (model.helpOpen || model.inlineDetailsOpen) && !tooSmall;
-  const fullScreen = tooSmall || model.helpOpen || model.inlineDetailsOpen || model.themeOpen || agentsOpen ||
-    !!(session && (diffOpen || model.planReaderTarget || mcpOpen || model.memoryOpen || model.rulesOpen));
+  const overlayFlags = {
+    helpOpen: model.helpOpen,
+    inlineDetailsOpen: model.inlineDetailsOpen,
+    settingsOpen: model.settingsOpen,
+    modelsOpen: model.modelsOpen,
+    themeOpen: model.themeOpen,
+    agentsOpen,
+    diffOpen,
+    planReaderTarget: model.planReaderTarget,
+    mcpOpen,
+    memoryOpen: model.memoryOpen,
+    rulesOpen: model.rulesOpen,
+    hasSession: Boolean(session),
+  };
+  const fullScreen = isFullscreenManagerActive(overlayFlags, tooSmall);
   const inlineMenuOpen = !fullScreen && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground);
   const inlineReviewOpen = !fullScreen && (foreground === "approval" || foreground === "question");
-  const helpInitialScope = (model.themeOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
+  const helpInitialScope = (model.settingsOpen || model.modelsOpen || model.themeOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
     ? "manager"
     : pickerFocused
       ? "dock"
@@ -138,12 +154,88 @@ export function AppView({ model }: { model: AppController }) {
     <Text color={theme.warning} wrap="truncate">Resize terminal to at least 40 × 10.</Text>
   </Box>;
 
+  const closeToSettingsOrChat = (close: () => void) => {
+    close();
+    if (model.settingsReturnPendingRef.current) {
+      model.settingsReturnPendingRef.current = false;
+      model.setSettingsOpen(true);
+    }
+    onClear();
+    setTranscriptRevision(value => value + 1);
+  };
+
+  if (model.settingsOpen && config) return <SettingsManager
+    config={config}
+    project={session?.projectPath ?? project}
+    baseDir={store.baseDir}
+    activeAgent={session?.route.agent}
+    agentSetups={model.agentSetups}
+    initialCategory={model.settingsCategory}
+    initialSnapshot={model.settingsSnapshotRef.current}
+    initialPatch={model.settingsPatchRef.current}
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    onSave={async (updated, patch) => {
+      await model.saveConfig(updated, patch);
+      model.settingsPatchRef.current = undefined;
+      model.notify("success", "Settings saved.", session?.id);
+    }}
+    onClose={() => {
+      model.settingsSnapshotRef.current = undefined;
+      model.settingsPatchRef.current = undefined;
+      model.settingsReturnPendingRef.current = false;
+      model.setSettingsOpen(false);
+      onClear();
+      setTranscriptRevision(value => value + 1);
+    }}
+    onOpenManager={(target, snap, pendingPatch) => {
+      model.settingsSnapshotRef.current = snap;
+      model.settingsPatchRef.current = Object.keys(pendingPatch).length ? pendingPatch : undefined;
+      model.settingsReturnPendingRef.current = true;
+      model.setSettingsOpen(false);
+      if (target === "theme") model.setThemeOpen(true);
+      else if (target === "agents") setAgentsOpen(true);
+      else if (target === "models") model.setModelsOpen(true);
+      else if (target === "mcp" && session) setMcpOpen(true);
+      else if (target === "memory" && session) model.setMemoryOpen(true);
+      else if (target === "rules" && session) model.setRulesOpen(true);
+      else if (target === "usage") { model.refreshUsage(); model.setMenuIndex(0); model.setUsageMenu(true); }
+      else if (target === "approval") { model.setApprovalMenuStep("scope"); model.setApprovalMenu(true); model.setMenuIndex(0); }
+      else if (target === "help") model.setHelpOpen(true);
+      else {
+        model.settingsReturnPendingRef.current = false;
+        model.setSettingsOpen(true);
+      }
+      onClear();
+      setTranscriptRevision(value => value + 1);
+    }}
+  />;
+
+  if (model.modelsOpen && config) return <ModelsManager
+    config={config}
+    currentRoute={session?.route}
+    routingMode={session?.routingMode}
+    agentSetups={model.agentSetups}
+    agentCatalogStatus={model.agentCatalogStatus}
+    availableModelKeys={availableModels.map(modelKey)}
+    effortsByModel={model.effortsByModel}
+    models={menuModels}
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    onToggleModel={model.toggleModel}
+    onToggleEffort={(key, effort) => model.toggleEffort(effort, key)}
+    onUseNativeDefaults={key => { void model.useNativeDefaultsForModel(key); }}
+    onSelectManualRoute={route => { void model.selectManualRoute(route); }}
+    onOpenAgents={() => { model.setModelsOpen(false); setAgentsOpen(true); onClear(); setTranscriptRevision(value => value + 1); }}
+    onClose={() => closeToSettingsOrChat(() => model.setModelsOpen(false))}
+  />;
+
   if (model.themeOpen) return <ThemeManager scheme={config?.colorScheme ?? "default"}
     width={terminalColumns} height={Math.max(1, terminalRows - 1)}
-    onClose={() => { model.setThemeOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+    onClose={() => closeToSettingsOrChat(() => model.setThemeOpen(false))}
     onSave={async scheme => {
       await model.saveTheme(scheme);
-      model.setThemeOpen(false); onClear(); setTranscriptRevision(value => value + 1);
+      closeToSettingsOrChat(() => model.setThemeOpen(false));
       model.notify("success", `Color scheme: ${scheme}.`, session?.id);
     }} />;
 
@@ -154,7 +246,7 @@ export function AppView({ model }: { model: AppController }) {
     baseDir={store.baseDir}
     width={terminalColumns}
     height={Math.max(1, terminalRows - 1)}
-    onClose={() => { setAgentsOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+    onClose={() => closeToSettingsOrChat(() => setAgentsOpen(false))}
     onRefresh={agent => model.refreshModelCatalog(true, [agent])}
     onSetup={model.publishAgentSetup}
   />;
@@ -194,18 +286,18 @@ export function AppView({ model }: { model: AppController }) {
       sessionMcp={model.sessionMcpBySession[session.id]}
       width={terminalColumns}
       height={Math.max(1, terminalRows - 1)}
-      onClose={() => { setMcpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+      onClose={() => closeToSettingsOrChat(() => setMcpOpen(false))}
     />;
   }
 
   if (model.memoryOpen && session) return <MemoryManager key={session.projectPath} project={session.projectPath} baseDir={store.baseDir} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
     onRules={() => { model.setMemoryOpen(false); model.setRulesOpen(true); }}
-    onClose={() => { model.setMemoryOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
+    onClose={() => closeToSettingsOrChat(() => model.setMemoryOpen(false))} />;
 
   if (model.rulesOpen && session) return <RulesManager key={session.projectPath} project={session.projectPath} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
     onMemory={() => { model.setRulesOpen(false); model.setMemoryOpen(true); }}
     onNewConversation={async () => { await submit('/new'); model.setRulesOpen(false); }}
-    onClose={() => { model.setRulesOpen(false); onClear(); setTranscriptRevision(value => value + 1); }} />;
+    onClose={() => closeToSettingsOrChat(() => model.setRulesOpen(false))} />;
 
   const menusSlot = <>
     {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} agentCatalogStatus={model.agentCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
@@ -247,7 +339,7 @@ export function AppView({ model }: { model: AppController }) {
   const bannerSlot = <>
     {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
     {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
-    {foreground === "approval" && approval ? <ApprovalPanel approval={approval} width={chatWidth} maxHeight={approvalMaxHeight} detailOffset={approvalDetailsOffset} /> : null}
+    {foreground === "approval" && approval ? <ApprovalPanel approval={approval} width={chatWidth} maxHeight={approvalMaxHeight} detailOffset={approvalDetailsOffset} selectedOptionIndex={model.approvalSelectedIndex} /> : null}
     {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={layoutBudget.questionHeight ?? Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
     {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
     {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
@@ -374,6 +466,7 @@ export function AppView({ model }: { model: AppController }) {
         onReturnToComposer={() => model.setTranscriptFocused(false)}
         showChat={showChat}
         liveNotice={effectiveLiveNotice}
+        noticeQueueCount={model.noticeQueueCount}
         emptyState={
           <Text color={theme.muted}>Ask Pace anything, or type / for commands.</Text>
         }
@@ -422,7 +515,7 @@ export function AppView({ model }: { model: AppController }) {
       <Box flexDirection="column" flexShrink={0} overflowY="hidden">
         {menusSlot}
         {workingStatusWithGap}
-        <TransientNoticeBar notice={effectiveLiveNotice} width={contentWidth} />
+        <TransientNoticeBar notice={effectiveLiveNotice} queueCount={model.noticeQueueCount} width={contentWidth} />
         {bannerSlot}
       </Box>
       <Box flexDirection="column" flexShrink={0}>
@@ -479,7 +572,15 @@ export function AppView({ model }: { model: AppController }) {
       width={terminalColumns}
       height={Math.max(1, terminalRows - 1)}
       initialScope={helpInitialScope}
-      onClose={() => { model.setHelpOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
+      onClose={() => {
+        model.setHelpOpen(false);
+        if (model.settingsReturnPendingRef.current) {
+          model.settingsReturnPendingRef.current = false;
+          model.setSettingsOpen(true);
+        }
+        onClear();
+        setTranscriptRevision(value => value + 1);
+      }}
     /> : null}
     {model.inlineDetailsOpen && !tooSmall ? <StaticGroupDetailPanel
       lines={lines}

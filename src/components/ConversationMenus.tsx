@@ -1,6 +1,7 @@
 import { modelLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
+import { Dialog } from "../ui/primitives/Dialog.js";
 import type { Route, TurnSummary } from "../shared/types.js";
 import { menuWindow } from "./conversation-menu-utils.js";
 import type { ApprovalMenuItem } from "./approval-menu.js";
@@ -24,23 +25,30 @@ export function ApprovalModeMenu({ selectedIndex, items, title, summaryLines = [
   const chrome = 4 + visibleSummary.length;
   const maxVisible = Math.max(1, maxHeight - (items.length > Math.max(1, maxHeight - chrome) ? chrome + 1 : chrome));
   const { start, end } = menuWindow(items.length, selectedIndex, maxVisible);
-  return <Box flexDirection="column" borderStyle="round" borderColor={theme.warning} paddingX={1} width={width} maxHeight={maxHeight} overflowY="hidden">
-    <Text color={theme.warning} bold wrap="truncate">{title}</Text>
-    {visibleSummary.map((line, index) => (
-      <Text key={index} color={theme.muted} wrap="truncate">{line}</Text>
-    ))}
-    {items.slice(start, end).map((item, offset) => {
-      const index = start + offset;
-      const selected = index === selectedIndex;
-      return <Box key={item.key} gap={1}>
-        <Text color={selected ? theme.secondary : theme.dim}>{selected ? "▶" : " "}</Text>
-        <Text color={selected ? theme.primary : theme.muted} bold={selected} wrap="truncate">{item.label}{item.selected ? " · current" : ""}</Text>
-        {item.detail ? <Text color={theme.dim} wrap="truncate">{item.detail}</Text> : null}
-      </Box>;
-    })}
-    {items.length > end - start ? <Text color={theme.dim}>{start + 1}–{end} of {items.length}</Text> : null}
-    <Text color={theme.dim}>↑/↓ select · Enter choose · Esc back</Text>
-  </Box>;
+  return (
+    <Dialog
+      title={title}
+      tone="warning"
+      width={width}
+      maxHeight={maxHeight}
+      showClose
+      footer="↑/↓ select · Enter choose · Esc back"
+    >
+      {visibleSummary.map((line, index) => (
+        <Text key={index} color={theme.muted} wrap="truncate">{line}</Text>
+      ))}
+      {items.slice(start, end).map((item, offset) => {
+        const index = start + offset;
+        const selected = index === selectedIndex;
+        return <Box key={item.key} gap={1}>
+          <Text color={selected ? theme.secondary : theme.dim}>{selected ? "▶" : " "}</Text>
+          <Text color={selected ? theme.primary : theme.muted} bold={selected} wrap="truncate">{item.label}{item.selected ? " · current" : ""}</Text>
+          {item.detail ? <Text color={theme.dim} wrap="truncate">{item.detail}</Text> : null}
+        </Box>;
+      })}
+      {items.length > end - start ? <Text color={theme.dim}>{start + 1}–{end} of {items.length}</Text> : null}
+    </Dialog>
+  );
 }
 
 export function ManualRouteMenu({
@@ -58,8 +66,12 @@ export function ManualRouteMenu({
   const { start, end } = menuWindow(routes.length, selectedIndex);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.primary} paddingX={1} marginTop={1}>
-      <Text color={theme.primary} bold>Manual Route</Text>
+    <Dialog
+      title="Manual Route"
+      tone="focus"
+      showClose
+      footer="↑/↓ select · Enter save · Esc close"
+    >
       {routes.slice(start, end).map((route, offset) => {
         const index = start + offset;
         const selected = index === selectedIndex;
@@ -80,8 +92,7 @@ export function ManualRouteMenu({
           {start + 1}–{end} of {routes.length}
         </Text>
       ) : null}
-      <Text color={theme.dim}>↑/↓ select · Enter save · Esc close</Text>
-    </Box>
+    </Dialog>
   );
 }
 
@@ -92,15 +103,15 @@ export function ManualWorkflowMenu({ title, options, selectedIndex }: {
 }) {
   const theme = useTheme();
   const { start, end } = menuWindow(options.length, selectedIndex);
-  return <Box flexDirection="column" borderStyle="round" borderColor={theme.primary} paddingX={1} marginTop={1}>
-    <Text color={theme.primary} bold>{title}</Text>
-    {options.slice(start, end).map((option, offset) => <Box key={start + offset} gap={1}>
-      <Text color={start + offset === selectedIndex ? theme.primary : theme.dim}>{start + offset === selectedIndex ? "▶" : " "}</Text>
-      <Text color={start + offset === selectedIndex ? undefined : theme.muted}>{option}</Text>
-    </Box>)}
-    {options.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {options.length}</Text> : null}
-    <Text color={theme.dim}>↑/↓ select · Enter next · Esc close</Text>
-  </Box>;
+  return (
+    <Dialog title={title} tone="focus" showClose footer="↑/↓ select · Enter next · Esc close">
+      {options.slice(start, end).map((option, offset) => <Box key={start + offset} gap={1}>
+        <Text color={start + offset === selectedIndex ? theme.primary : theme.dim}>{start + offset === selectedIndex ? "▶" : " "}</Text>
+        <Text color={start + offset === selectedIndex ? undefined : theme.muted}>{option}</Text>
+      </Box>)}
+      {options.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {options.length}</Text> : null}
+    </Dialog>
+  );
 }
 
 export function ConvoMenu({
@@ -113,10 +124,12 @@ export function ConvoMenu({
   const theme = useTheme();
   const { start, end } = menuWindow(turns.length, selectedIndex);
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.primary} paddingX={1} marginBottom={1}>
-      <Text color={theme.primary} bold>
-        ◈ Conversation Turns ({turns.length} message{turns.length === 1 ? "" : "s"})
-      </Text>
+    <Dialog
+      title={`◈ Conversation Turns (${turns.length} message${turns.length === 1 ? "" : "s"})`}
+      tone="focus"
+      showClose
+      footer="↑/↓ select · Enter edit from here · Backspace/d delete · Esc close"
+    >
       {turns.slice(start, end).map((turn, offset) => {
         const index = start + offset;
         const selected = index === selectedIndex;
@@ -140,10 +153,7 @@ export function ConvoMenu({
         );
       })}
       {turns.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {turns.length}</Text> : null}
-      <Box marginTop={1}>
-        <Text color={theme.dim}>↑/↓ select · Enter edit from here · Backspace/d delete · Esc close</Text>
-      </Box>
-    </Box>
+    </Dialog>
   );
 }
 
@@ -157,10 +167,17 @@ export function QueueMenu({
   const theme = useTheme();
   const { start, end } = menuWindow(prompts.length, selectedIndex);
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.warning} paddingX={1} marginTop={1}>
-      <Text color={theme.warning} bold>
-        Queued messages ({prompts.length})
-      </Text>
+    <Dialog
+      title={`Queued messages (${prompts.length})`}
+      tone="warning"
+      showClose
+      footer={
+        <Box flexDirection="column">
+          <Text color={theme.dim}>↑/↓ select · Shift+↑/↓ or K/J reorder · S steer now (Alt+M)</Text>
+          <Text color={theme.dim}>e / → edit in composer · Alt+Del/Backspace/d delete · Esc close</Text>
+        </Box>
+      }
+    >
       {prompts.slice(start, end).map((prompt, offset) => {
         const index = start + offset;
         const selected = index === selectedIndex;
@@ -181,10 +198,6 @@ export function QueueMenu({
         );
       })}
       {prompts.length > 5 ? <Text color={theme.dim}>{start + 1}–{end} of {prompts.length}</Text> : null}
-      <Box marginTop={1} flexDirection="column">
-        <Text color={theme.dim}>↑/↓ select · Shift+↑/↓ or K/J reorder · S steer now (Alt+M)</Text>
-        <Text color={theme.dim}>e / → edit in composer · Alt+Del/Backspace/d delete · Esc close</Text>
-      </Box>
-    </Box>
+    </Dialog>
   );
 }

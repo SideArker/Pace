@@ -7,6 +7,7 @@ import { retiredOperation, operation } from "../../core/operations.js";
 import { enabledSkills, skillCommand, skillOption, skillRequest } from "../../core/system/skills.js";
 import { oneOffShellCommand } from "../shell-runner.js";
 import { queuedOperationBlockReason, steerQueuedPrompt } from "../queue-steering.js";
+import { SETTINGS_CATEGORIES, type SettingsCategoryId } from "../SettingsManager.js";
 import { commands, isRegisteredCommand, normalizeNewCommand } from "./commands.js";
 import { infoCommands, showCommandInfo } from "./info-commands.js";
 import { configureRouting } from "./routing-commands.js";
@@ -79,12 +80,12 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     return true;
   };
   const submit = async (raw: string, options?: { steer?: boolean }) => {
-    if (historyBusy.current) { add("info", "Wait for file history to finish saving."); return; }
+    if (historyBusy.current) { notify("info", "Wait for file history to finish saving.", session?.id); return; }
     if (switchingSession.current) return;
     if (!session || !config) return;
     if (commitQueueEdit(raw)) return;
     if (!shellMode && !raw.trimStart().startsWith("/") && routing.pendingRoutePreview?.sessionId === session.id) {
-      add("info", "Model selection is still saving. Wait for it to finish before sending this prompt.");
+      notify("info", "Model selection is still saving. Wait for it to finish before sending this prompt.", session.id);
       return;
     }
     const directVerifier = !shellMode && /^v\s+([\s\S]+)$/i.exec(raw.trim());
@@ -125,7 +126,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       return;
     }
     if (/^\/memory(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/memory') add('error', 'Type /memory without arguments.'); else state.setMemoryOpen(true); return; }
-    if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') add('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.'); else state.setRulesOpen(true); return; }
+    if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') notify('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.', session.id); else state.setRulesOpen(true); return; }
     const retired = retiredOperation(text);
     if (retired) { setDraft(""); add("error", retired); return; }
     const commandOperation = operation(text, session.id, session.activeTask?.id);
@@ -138,11 +139,11 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if ((jobs.current.has(session.id) || !!session.deferredTurn) && queuedCommand) {
       const position = promptQueue.current.add(session.id, commandOperation);
       setQueueVersion(value => value + 1); setDraft("");
-      add("info", `Queued operation ${position}: ${text}`); return;
+      notify("info", `Queued operation ${position}: ${text}`, session.id); return;
     }
-    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
+    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|settings|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
       if (isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!) && !skillCommand(text, enabledSkills(skills, config))) {
-        add("info", "This conversation is working. Use /new or the conversation picker to switch conversations.");
+        notify("info", "This conversation is working. Use /new or the conversation picker to switch conversations.", session.id);
         return;
       }
       const position = promptQueue.current.add(session.id, commandOperation);
@@ -158,7 +159,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         });
         return;
       }
-      add("info", `Queued prompt ${position}: ${text.replace(/\s+/g, " ").slice(0, 100)}`);
+      notify("info", `Queued prompt ${position}: ${text.replace(/\s+/g, " ").slice(0, 100)}`, session.id);
       return;
     }
     setDraft("");
@@ -207,13 +208,33 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (infoCommands.includes(command)) {
-        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, add });
+        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, add, notify });
         return;
       }
       if (command === "/auto" || command === "/workflow" || command === "/manual") {
         await configureRouting(command, parts, {
           config, session, enabledModels, availableWorkflows, saveRouting, saveWorkflow, setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, add, notify,
         });
+        return;
+      }
+      if (command === "/settings") {
+        if (parts.length > 1) {
+          add("error", `Use /settings [${SETTINGS_CATEGORIES.map(cat => cat.id).join("|")}].`);
+          return;
+        }
+        if (parts.length === 1) {
+          const requested = parts[0]!.toLowerCase();
+          const match = SETTINGS_CATEGORIES.find(cat => cat.id === requested || cat.label.toLowerCase().startsWith(requested));
+          if (!match) {
+            add("error", `Unknown settings category '${parts[0]}'. Choose: ${SETTINGS_CATEGORIES.map(cat => cat.id).join(", ")}.`);
+            return;
+          }
+          state.setSettingsCategory(match.id as SettingsCategoryId);
+        } else {
+          state.setSettingsCategory("appearance");
+        }
+        state.setSettingsOpen(true);
+        onClear();
         return;
       }
       if (command === "/theme") {
@@ -360,8 +381,13 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (command === "/models") {
+        if (parts.length === 1 && parts[0]?.toLowerCase() === "manager") {
+          state.setModelsOpen(true);
+          onClear();
+          return;
+        }
         if (parts.length) {
-          add("error", "Type /models to open the menu.");
+          add("error", "Type /models to open the menu, or /models manager for the full view.");
           return;
         }
         setModelMenu("models");
@@ -369,14 +395,14 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (command === "/skills") {
-        await configureCommand(command, parts, { config, skills, store, setConfig, setSkills, changeAutoLaunch, add });
+        await configureCommand(command, parts, { config, skills, store, setConfig, setSkills, changeAutoLaunch, add, notify, sessionId: session.id });
         return;
       }
       if (command === "/retry") {
         if (parts.length) { add("error", "Type /retry without arguments."); return; }
         const pending = session.deferredTurn;
         const failed = pending ? undefined : retryableTurn(session);
-        if (!pending && !failed) { add("info", "No failed request to retry."); return; }
+        if (!pending && !failed) { notify("info", "No failed request to retry.", session.id); return; }
         add("meta", "Retrying saved request. Existing file changes remain in place.");
         void runTurn(
           pending?.prompt ?? failed!.prompt,
@@ -390,13 +416,13 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       }
       if (command === "/cancelretry") {
         if (parts.length) { add("error", "Type /cancelretry without arguments."); return; }
-        if (!session.deferredTurn) { add("info", "No automatic retry is scheduled."); return; }
+        if (!session.deferredTurn) { notify("info", "No automatic retry is scheduled.", session.id); return; }
         await cancelRetry();
         return;
       }
       if (command === "/convo" || command === "/turns") {
         if (!session.turns.length) {
-          add("info", "No messages in conversation yet.");
+          notify("info", "No messages in conversation yet.", session.id);
           return;
         }
         setConvoMenu(true);

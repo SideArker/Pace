@@ -13,6 +13,7 @@ import { artifactDirectory, artifactId, resolveArtifactId, artifactPath, artifac
 import { formatMcpListText, listAllMcpViews } from "../../integrations/mcp-service.js";
 import { contextPercent, measuredContext } from "../../core/context.js";
 import { currentManifestSource, newerPaceVersion, refreshVersionManifest } from "../../core/routing/pricing.js";
+import type { TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import type { Line } from "../Transcript.js";
 
 export const infoCommands = ["/agents", "/help", "/links", "/debug", "/tasks", "/mcp", "/context", "/version", "/artifacts", "/stats"];
@@ -27,16 +28,25 @@ type InfoOptions = {
   setKnownModels: Dispatch<SetStateAction<string[]>>;
   openPlanReader?: (path?: string) => void;
   add: (role: Line["role"], text: string) => void;
+  notify?: (severity: TransientNotice["severity"], text: string, sessionId?: string) => void;
 };
 
 export async function showCommandInfo(command: string, parts: string[], {
-  session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, add,
+  session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, add, notify,
 }: InfoOptions) {
+  const showToast = (severity: TransientNotice["severity"], text: string) => {
+    if (notify) notify(severity, text, session.id);
+    else add("info", text);
+  };
   if (command === "/agents") {
     if (parts.length === 2 && parts[0] === "logout" && (parts[1] === "codex" || parts[1] === "agy")) {
       const result = await runAgentLogout(parts[1], session.projectPath);
-      add(result.ok ? "info" : "error", result.ok ? `${parts[1]}: logged out via ACP.` : `${parts[1]}: ${result.message ?? "ACP logout failed."}`);
-      if (result.ok) refreshModelCatalog(true);
+      if (result.ok) {
+        showToast("success", `${parts[1]}: logged out via ACP.`);
+        refreshModelCatalog(true);
+      } else {
+        add("error", `${parts[1]}: ${result.message ?? "ACP logout failed."}`);
+      }
       return;
     }
     if (parts.length) { add("error", "Use /agents to open the manager, or /agents logout <codex|agy>."); return; }
@@ -65,7 +75,7 @@ export async function showCommandInfo(command: string, parts: string[], {
     if (!parts.length) { add("info", links.length ? links.map((link, i) => `${i + 1}. ${link.label} → ${link.target}`).join("\n") + "\nOpen with /links <number>." : "No supported Markdown links in this conversation."); return; }
     const index = Number(parts[0]) - 1;
     if (parts.length !== 1 || !Number.isInteger(index) || !links[index]) { add("error", "Select a link number from /links."); return; }
-    try { await openLink(links[index]!.target); add("info", `Opened ${links[index]!.label}`); }
+    try { await openLink(links[index]!.target); showToast("info", `Opened ${links[index]!.label}`); }
     catch (error) { add("error", `Could not open link: ${String(error)}`); }
     return;
   }
@@ -116,14 +126,14 @@ export async function showCommandInfo(command: string, parts: string[], {
           const directory = artifactDirectory(store, session);
           await mkdir(directory, { recursive: true });
           await openLink(directory);
-          add("info", `Opened artifacts folder: ${directory}`);
+          showToast("info", `Opened artifacts folder: ${directory}`);
         } else if (parts.length === 2 && parts[0] === "view" && openPlanReader) {
           const path = await resolveArtifactId(store, session, parts[1]!);
           openPlanReader(path);
         } else if (parts.length === 2 && parts[0] === "open") {
           const path = await resolveArtifactId(store, session, parts[1]!);
           await openLink(path);
-          add("info", `Opened artifact: ${path}`);
+          showToast("info", `Opened artifact: ${path}`);
         } else add("error", "Use /artifacts, /artifacts view <id>, /artifacts open <id>, or /artifacts folder.");
         return;
       }

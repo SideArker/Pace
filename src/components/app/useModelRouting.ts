@@ -35,6 +35,7 @@ export type ManualWizard = {
 export type ModelRoutingOptions = {
   config: Config | undefined;
   setConfig: Dispatch<SetStateAction<Config | undefined>>;
+  latestConfig?: RefObject<Config | undefined>;
   session: Session | undefined;
   setSession: Dispatch<SetStateAction<Session | undefined>>;
   jobs: RefObject<Map<string, TurnJob>>;
@@ -47,8 +48,25 @@ export type ModelRoutingOptions = {
   connectionBySession?: Record<string, { state: AcpConnectionState; detail?: string }>;
 };
 
+export function supportedEffortsForModel(
+  targetKey: string,
+  allModels: readonly AvailableModel[],
+  availableModels: readonly AvailableModel[],
+  manifestModels?: Readonly<Record<string, { efforts?: readonly string[] }>>,
+): string[] {
+  const saved = allModels.find(model => modelKey(model) === targetKey);
+  const discovered = availableModels.find(model => modelKey(model) === targetKey);
+  const manifestEfforts = saved?.agent === "codex"
+    ? manifestModels?.[saved.model]?.efforts ?? []
+    : [];
+  return [...new Set([
+    ...(discovered?.efforts ?? manifestEfforts),
+    ...(saved?.efforts ?? []),
+  ])];
+}
+
 export function useModelRouting({
-  config, setConfig, session, setSession, jobs, activeSessionId, store, rememberSession, add, notify, liveAuthBySession, connectionBySession,
+  config, setConfig, latestConfig, session, setSession, jobs, activeSessionId, store, rememberSession, add, notify, liveAuthBySession, connectionBySession,
 }: ModelRoutingOptions) {
   const [agentSetups, setAgentSetups] = useState<AgentSetup[]>([]);
   const [availableModels, setAvailableModels] = useState<AvailableModel[]>([]);
@@ -89,14 +107,13 @@ export function useModelRouting({
     return groupModels([...byKey.values()]);
   })();
   const menuModels = allModels.map(modelKey);
+  const manifestModels = currentVersionManifest().models;
+  const effortsByModel = Object.fromEntries(
+    menuModels.map(key => [key, supportedEffortsForModel(key, allModels, availableModels, manifestModels)]),
+  );
   const selectedModel = allModels.find(model => modelKey(model) === menuModel);
-  const discoveredModel = availableModels.find(model => modelKey(model) === menuModel);
-  const manifestEfforts = selectedModel?.agent === "codex"
-    ? currentVersionManifest().models?.[selectedModel.model]?.efforts ?? []
-    : [];
   const menuEfforts: string[] = [...new Set([
-    ...(discoveredModel?.efforts ?? manifestEfforts),
-    ...(selectedModel?.efforts ?? []),
+    ...(effortsByModel[menuModel] ?? []),
     "Use native defaults",
   ])];
   const functionAgent = modelFromKey(menuModel) ?? session?.route;
@@ -119,10 +136,10 @@ export function useModelRouting({
   const selectNativeMode = async (id: string) => {
     if (!session || !functionAgent || !nativeModes.some(item => item.id === id)) return;
     if (jobs.current.has(session.id)) { add("error", "Wait for the active turn before changing its mode."); return; }
-    if (!sameAgent(session.route, functionAgent)) { add("info", "Choose this agent manually before changing its mode."); return; }
+    if (!sameAgent(session.route, functionAgent)) { showStatusNotice("info", "Choose this agent manually before changing its mode.", session.id); return; }
     try {
       await updateNativeMode(id);
-      add("info", `${functionAgent.agent} mode: ${id}.`);
+      showStatusNotice("success", `${functionAgent.agent} mode: ${id}.`, session.id);
     } catch (error) { add("error", `Could not save native mode: ${String(error)}`); }
   };
   const saveNativeMode = (id: string) => updateNativeMode(id);
@@ -197,29 +214,32 @@ export function useModelRouting({
     };
   }, []);
   const saveModels = async (models: Config["models"], confirmation: string) => {
-    if (!config) return;
+    const base = latestConfig?.current ?? config;
+    if (!base) return;
     try {
-      const updated = withModels(config, models);
+      const updated = withModels(base, models);
       await store.saveConfig(updated);
+      if (latestConfig) latestConfig.current = updated;
       setConfig(updated);
-      add("info", confirmation);
+      showStatusNotice("success", confirmation, session?.id);
     } catch (error) {
       add("error", `Could not save models: ${String(error)}`);
     }
   };
   const toggleModel = (key: string) => {
-    if (!config) return;
+    const base = latestConfig?.current ?? config;
+    if (!base) return;
     const route = modelFromKey(key);
     const discovered = allModels.find(model => modelKey(model) === key);
     if (!route || !discovered || !isAgentSelectable(route.agent)) return;
-    const found = config.models.find((model) => sameAgent(model, route) && model.model === route.model);
+    const found = base.models.find((model) => sameAgent(model, route) && model.model === route.model);
     const enabled = found?.enabled === false || !found;
     const models = found
-      ? config.models.map((model) =>
+      ? base.models.map((model) =>
           sameAgent(model, route) && model.model === route.model ? { ...model, enabled } : model,
         )
       : [
-          ...config.models,
+          ...base.models,
           {
             ...discovered,
             enabled: true,
@@ -227,12 +247,42 @@ export function useModelRouting({
         ];
     void saveModels(models, `${modelLabel(discovered)} ${enabled ? "enabled" : "disabled"}.`);
   };
-  const toggleEffort = (effort: string) => {
-    if (effort === "Use native defaults") { add("info", "This agent will use its native default settings."); return; }
-    if (!config) return;
-    const route = modelFromKey(menuModel);
-    if (!route || !selectedModel) return;
-    const found = config.models.find((model) => sameAgent(model, route) && model.model === route.model);
+  const useNativeDefaultsForModel = async (targetKey: string) => {
+    const base = latestConfig?.current ?? config;
+    const route = modelFromKey(targetKey);
+    const discovered = allModels.find(model => modelKey(model) === targetKey);
+    if (!base || !session || !route || !discovered || !isAgentSelectable(route.agent)) return;
+    if (jobs.current.has(session.id)) {
+      add("error", "Wait for the current turn to finish before changing its manual route.");
+      return;
+    }
+    try {
+      const existing = base.models.find(item => sameAgent(item, route) && item.model === route.model);
+      const models = existing
+        ? base.models.map(item => sameAgent(item, route) && item.model === route.model ? { ...item, enabled: true, defaultEffort: undefined } : item)
+        : [...base.models, { ...discovered, defaultEffort: undefined, enabled: true }];
+      const updated = withModels(base, models);
+      await store.saveConfig(updated);
+      if (latestConfig) latestConfig.current = updated;
+      setConfig(updated);
+      await saveRouting(session, { agent: route.agent, backend: route.backend, model: route.model });
+      showStatusNotice("success", `Manual route: ${modelLabel(discovered)} using native defaults.`, session.id);
+    } catch (error) {
+      add("error", `Could not select native defaults: ${String(error)}`);
+    }
+  };
+  const toggleEffort = (effort: string, explicitModelKey?: string) => {
+    if (effort === "Use native defaults") {
+      void useNativeDefaultsForModel(explicitModelKey ?? menuModel);
+      return;
+    }
+    const base = latestConfig?.current ?? config;
+    if (!base) return;
+    const targetKey = explicitModelKey ?? menuModel;
+    const route = modelFromKey(targetKey);
+    const targetModel = allModels.find(model => modelKey(model) === targetKey);
+    if (!route || !targetModel) return;
+    const found = base.models.find((model) => sameAgent(model, route) && model.model === route.model);
     const present = found?.efforts.includes(effort) ?? false;
     if (present && found?.efforts.length === 1) {
       add(
@@ -242,7 +292,7 @@ export function useModelRouting({
       return;
     }
     const models = found
-      ? config.models.map((model) =>
+      ? base.models.map((model) =>
           sameAgent(model, route) && model.model === route.model
             ? {
                 ...model,
@@ -257,12 +307,12 @@ export function useModelRouting({
             : model,
         )
       : [
-          ...config.models,
-          { ...selectedModel, efforts: [effort], defaultEffort: effort, enabled: true },
+          ...base.models,
+          { ...targetModel, efforts: [effort], defaultEffort: effort, enabled: true },
         ];
     void saveModels(
       models,
-      `${modelLabel(selectedModel)}: ${effort} ${present ? "disabled" : "enabled"}.`,
+      `${modelLabel(targetModel)}: ${effort} ${present ? "disabled" : "enabled"}.`,
     );
   };
   const showStatusNotice = (severity: TransientNotice["severity"], text: string, targetSessionId?: string) => {
@@ -423,7 +473,7 @@ export function useModelRouting({
     availableModels, setKnownModels, modelCatalogStatus, agentCatalogStatus, publishAgentSetup,
     agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, saveNativeMode, clearNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
     setWorkflowOnly, manualWizard, setManualWizard, menuModel, setMenuModel, menuIndex, setMenuIndex,
-    menuModels, menuEfforts, refreshModelCatalog, toggleModel, toggleEffort, saveRouting, selectManualRoute,
+    menuModels, menuEfforts, effortsByModel, refreshModelCatalog, toggleModel, toggleEffort, useNativeDefaultsForModel, saveRouting, selectManualRoute,
     enabledModels, manualRoutes, availableWorkflows, manualStage, manualOptions, saveWorkflow, selectManualOption, pendingRoutePreview,
   };
 }

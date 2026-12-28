@@ -1,4 +1,5 @@
 import { Box, Text } from "ink";
+import { Dialog } from "../ui/primitives/Dialog.js";
 import { agentLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import type { Route, UsageDisplayConfig } from "../shared/types.js";
@@ -63,11 +64,15 @@ export function UsageMenu({
       : "Smart";
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.secondary} paddingX={1} width={width} marginBottom={1}>
-      <Text wrap="truncate-end">
-        <Text color={theme.secondary} bold>◈ Usage</Text>
-        <Text color={theme.dim}> · {modeSummary}</Text>
-      </Text>
+    <Dialog
+      title="◈ Usage"
+      subtitle={`· ${modeSummary}`}
+      tone="focus"
+      width={width}
+      showClose
+      divider
+      footer={innerWidth < 44 ? "↑/↓ · Enter toggle · Esc close" : "↑/↓ move · Enter select/toggle · Esc close"}
+    >
 
       {visible.map((item, offset) => {
         const index = start + offset;
@@ -150,9 +155,6 @@ export function UsageMenu({
       {items.length > maxVisible ? (
         <Text color={theme.dim}>{start + 1}–{end} of {items.length}</Text>
       ) : null}
-      <Text color={theme.dim} wrap="truncate-end">
-        {innerWidth < 44 ? "↑/↓ · Enter toggle · Esc close" : "↑/↓ move · Enter select/toggle · Esc close"}
-      </Text>
-    </Box>
+    </Dialog>
   );
 }

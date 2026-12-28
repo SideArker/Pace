@@ -2,6 +2,7 @@ import { useTheme } from '../shared/colors.js';
 import { useRef, useState } from 'react';
 import { Box, Text, usePaste } from 'ink';
 import { useFocusScope, useIsModalTrapped, useScopedInput } from '../ui/input/index.js';
+import { Dialog } from '../ui/primitives/Dialog.js';
 import type { UserAnswers, UserQuestion } from "../core/agent.js";
 import { isNewlineKey } from './composer-editing.js';
 import { questionAnswer } from '../core/user-questions.js';
@@ -24,7 +25,8 @@ export function QuestionPanel({ questions, message, onSubmit, isActive = true, d
   const bodyWidth = Math.max(2, width - 4);
   const hints = width < 50 ? 'Ctrl+←/→ question · PgUp/Dn scroll\nCtrl+J newline · Enter send\nEsc twice cancel · Shift+Tab pick' : 'Ctrl+←/→ questions · ↑/↓/Tab select · PgUp/PgDn scroll\nCtrl+J newline · Enter send · Esc twice cancel · Shift+Tab conversations';
   const hintRows = hints.split('\n').flatMap(line => wrapDisplayText(line, bodyWidth)).length;
-  const viewportRows = Math.max(1, height - 4 - hintRows - (allowsText ? 1 : 0));
+  const showDivider = height >= 9;
+  const viewportRows = Math.max(1, height - 4 - (showDivider ? 1 : 0) - hintRows - (allowsText ? 1 : 0));
   const optionRows: number[] = [];
   const body: { text: string; selected?: boolean; dim?: boolean }[] = [];
   const addBody = (text: string, extra: { selected?: boolean; dim?: boolean; prefix?: string; indent?: string } = {}) => {
@@ -122,11 +124,21 @@ export function QuestionPanel({ questions, message, onSubmit, isActive = true, d
   // The editable answer keeps its tail visible independently of the question's scroll offset.
   const answerRows = allowsText ? wrapDisplayText(answerLabel, Math.max(1, bodyWidth - answerPrefix.length), { allowOverflow: true }) : [];
   const headerLabel = question.header && question.header !== question.question ? ` · ${question.header}` : '';
-  return <Box flexDirection="column" width={width} flexShrink={0} borderStyle="round" borderColor={theme.accent} paddingX={1}>
-    <Text color={theme.accent} bold wrap="truncate">Agent question {state.index + 1}/{questions.length}{headerLabel}{question.required === false ? ' · optional' : ''}{question.multiple ? ' · Space selects' : ''}</Text>
-    {body.slice(current.offset, current.offset + viewportRows).map((row, at) => <Text key={at} color={row.selected ? theme.secondary : undefined} dimColor={row.dim}>{row.text || ' '}</Text>)}
-    {allowsText ? <Text color={current.selected === -1 ? theme.secondary : undefined}>{`${answerPrefix}${answerRows.at(-1) || ''}`}</Text> : null}
-    {state.notice ? <Text color={theme.warning}>{state.notice}</Text> : null}
-    <Text dimColor>{hints}</Text>
-  </Box>;
+  const title = `Agent question ${state.index + 1}/${questions.length}${headerLabel}${question.required === false ? ' · optional' : ''}${question.multiple ? ' · Space selects' : ''}`;
+  return (
+    <Dialog
+      title={title}
+      tone="focus"
+      width={width}
+      showClose
+      divider={showDivider}
+      footer={<Text dimColor>{hints}</Text>}
+    >
+      {body.slice(current.offset, current.offset + viewportRows).map((row, at) => (
+        <Text key={at} color={row.selected ? theme.secondary : undefined} dimColor={row.dim}>{row.text || ' '}</Text>
+      ))}
+      {allowsText ? <Text color={current.selected === -1 ? theme.secondary : undefined}>{`${answerPrefix}${answerRows.at(-1) || ''}`}</Text> : null}
+      {state.notice ? <Text color={theme.warning}>{state.notice}</Text> : null}
+    </Dialog>
+  );
 }

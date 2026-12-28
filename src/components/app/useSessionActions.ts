@@ -103,7 +103,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
     setSession({ ...target });
     rememberSession(target);
     setStatusFor(target.id, "Ready");
-    addFor(target.id, "info", `Automatic retry cancelled${removed ? `; ${removed} queued prompt${removed === 1 ? "" : "s"} cleared` : ""}.`);
+    state.notify("info", `Automatic retry cancelled${removed ? `; ${removed} queued prompt${removed === 1 ? "" : "s"} cleared` : ""}.`, target.id);
     try { await store.saveChanges(target); }
     catch (error) { addFor(target.id, "error", `Could not save retry cancellation: ${String(error)}`); }
   };
@@ -127,7 +127,7 @@ export function useSessionActions({ state, transcript, queue, conversations, set
         const cleared = promptQueue.current.clear(id);
         if (cleared) {
           setQueueVersion(value => value + 1);
-          addFor(id, "info", `Cleared ${cleared} queued prompt${cleared === 1 ? "" : "s"}.`);
+          state.notify("info", `Cleared ${cleared} queued prompt${cleared === 1 ? "" : "s"}.`, id);
         }
       }
       job.controller.abort();

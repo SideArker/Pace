@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useApp } from "ink";
 import { sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import type { ColorScheme } from "../../shared/colors.js";
-import type { UiMode, UsageDisplayConfig } from "../../shared/types.js";
+import type { Config, UiMode, UsageDisplayConfig } from "../../shared/types.js";
 import { buildSessionLiveTasks, extractPlanTasks, type LiveTaskItem } from "../../ui/features/live-tasks.js";
 import { computeFullscreenLayoutBudget, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
@@ -36,6 +36,8 @@ import { approvalMenuItems as buildApprovalMenuItems } from "../approval-menu.js
 import { confirmedAcpModeId, resolvePermissionStatus } from "../../integrations/acp-permissions.js";
 import { createSubmit } from "./submit.js";
 import { useDeferredTurns } from "./useDeferredTurns.js";
+import { isAnyOverlayOpen, isFullscreenManagerActive } from "./overlay-state.js";
+import { applySettingsPatch, type SettingsDraftPatch } from "../SettingsManager.js";
 import { store, project } from "./runtime.js";
 
 export function useAppController(onClear: () => void, uiMode: UiMode = "inline") {
@@ -56,6 +58,16 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     await store.saveConfig(updated);
     state.latestConfig.current = updated;
     state.setConfig(updated);
+  };
+  const saveConfig = async (updated: Config, patch?: SettingsDraftPatch) => {
+    const base = state.latestConfig.current ?? updated;
+    const merged = patch ? applySettingsPatch(base, patch) : updated;
+    await store.saveConfig(merged);
+    state.latestConfig.current = merged;
+    state.setConfig(merged);
+    if (merged.transcript?.expandOutputs !== undefined) {
+      state.setOutputsExpanded(merged.transcript.expandOutputs);
+    }
   };
   const terminalDimensions = useTerminalDimensions(() => {
     modeClear();
@@ -154,9 +166,21 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     }),
     [state.session, sessionProcesses, state.lines, activeConnection?.state, state.busy],
   );
-  const modalOrOverlayOpen = state.helpOpen || state.inlineDetailsOpen || state.diffOpen || state.mcpOpen || state.agentsOpen ||
-    !!state.planReaderTarget || state.memoryOpen || state.rulesOpen ||
-    state.themeOpen;
+  const overlayFlags = {
+    helpOpen: state.helpOpen,
+    inlineDetailsOpen: state.inlineDetailsOpen,
+    settingsOpen: state.settingsOpen,
+    modelsOpen: state.modelsOpen,
+    themeOpen: state.themeOpen,
+    agentsOpen: state.agentsOpen,
+    diffOpen: state.diffOpen,
+    planReaderTarget: state.planReaderTarget,
+    mcpOpen: state.mcpOpen,
+    memoryOpen: state.memoryOpen,
+    rulesOpen: state.rulesOpen,
+    hasSession: Boolean(state.session),
+  };
+  const modalOrOverlayOpen = isAnyOverlayOpen(overlayFlags);
   const statusLayoutRef = useRef<{ hasLiveStatus: boolean; expandedVisible: boolean; canExpand: boolean; visiblySelectedTask?: LiveTaskItem }>({
     hasLiveStatus: false,
     expandedVisible: false,
@@ -280,12 +304,11 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     ? Math.max(5, preliminaryBodyHeight - nonApprovalBannerRows - totalNoticeRows - menuOverlayRows)
     : undefined;
   const approvalRows = foreground === "approval" && state.approval
-    ? measureApprovalDialogHeight(state.approval, chatWidth, approvalMaxHeight)
+    ? measureApprovalDialogHeight(state.approval, chatWidth, approvalMaxHeight, state.approvalSelectedIndex)
     : 0;
   const extraBannerRows = nonApprovalBannerRows + approvalRows;
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
-  const fullScreen = tooSmall || state.helpOpen || state.inlineDetailsOpen || state.themeOpen ||
-    !!(state.session && (state.diffOpen || state.planReaderTarget || state.mcpOpen || state.agentsOpen || state.memoryOpen || state.rulesOpen));
+  const fullScreen = isFullscreenManagerActive(overlayFlags, tooSmall);
   const layoutShowChat = isFullscreen ? showChat : (showChat && state.lines.length > 0);
   const layoutDockMode = isFullscreen ? dockMode : (dockMode === "right" ? "bottom" : dockMode);
   const activeUsageRoute = sessionUsageRoute(state.session);
@@ -443,7 +466,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
     pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
-    openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay,
+    openPlanReader, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight,
     approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,

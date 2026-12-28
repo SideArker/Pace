@@ -35,6 +35,8 @@ export function useAppInput(options: {
   activateSession: (session: Session) => Promise<void>;
   approval: Extract<Progress, { kind: "approval" }> | undefined;
   setApprovalDetailsOffset: Dispatch<SetStateAction<number>>;
+  approvalSelectedIndex?: number;
+  setApprovalSelectedIndex?: Dispatch<SetStateAction<number>>;
   question: Extract<Progress, { kind: "question" }> | undefined;
   focusPicker: (allowReview?: boolean) => boolean;
   pendingApprovals: MutableRefObject<Map<string, PendingApproval>>;
@@ -103,6 +105,8 @@ export function useAppInput(options: {
   onNavigateLiveStatus?: (delta: -1 | 1) => void;
   onStopShellJob?: () => boolean;
   onCycleDockMode?: () => void;
+  onDismissNotice?: () => void;
+  notify?: (severity: "info" | "success" | "warning" | "error", text: string, sessionId?: string) => void;
   onCycleFocus?: () => boolean;
   inlineMode?: boolean;
   diffOpen?: boolean;
@@ -189,6 +193,10 @@ export function useAppInput(options: {
     }
     return true;
   };
+  const showTransient = (severity: "info" | "success" | "warning" | "error", text: string, sid?: string) => {
+    if (options.notify) options.notify(severity, text, sid ?? activeSessionId.current);
+    else add(severity === "error" ? "error" : "info", text);
+  };
   const historyWrite = useRef(false);
   useScopedInput((input, key: ScopedKey) => {
     if (options.inputConsumed?.current) return;
@@ -214,7 +222,7 @@ export function useAppInput(options: {
       if (options.editingQueueItem && options.editingQueueItem.sessionId === activeSessionId.current) {
         setDraft(options.editingQueueItem.originalDraft);
         options.setEditingQueueItem?.(undefined);
-        add("info", "Cancelled queued edit; original item preserved.");
+        showTransient("info", "Cancelled queued edit; original item preserved.");
         return true;
       }
       if (draft) {
@@ -234,6 +242,14 @@ export function useAppInput(options: {
       if (options.liveStatusExpanded && options.liveStatusFocused && (options.isLiveStatusVisible?.() ?? true)) {
         consumePanelInput(options.inputConsumed);
         options.onStopShellJob?.();
+        return true;
+      }
+      return false;
+    }
+    if (matchesKeybinding("notice.dismiss", input, key)) {
+      if (options.onDismissNotice) {
+        consumePanelInput(options.inputConsumed);
+        options.onDismissNotice();
         return true;
       }
       return false;
@@ -372,23 +388,40 @@ export function useAppInput(options: {
       const respondToDisplayed = (response: Parameters<NonNullable<typeof pending>["respond"]>[0] | "accept" | "decline") => {
         if (ownerSessionId && pending && pending.id === approval.id) pending.respond(response);
       };
-      if (key.upArrow || key.downArrow || key.pageUp || key.pageDown) {
+      if (key.pageUp || key.pageDown) {
         clearApprovalOptionSelection();
-        const step = key.pageUp || key.pageDown ? 5 : 1;
-        setApprovalDetailsOffset(offset => Math.max(0, offset + (key.upArrow || key.pageUp ? -step : step)));
+        const step = 5;
+        setApprovalDetailsOffset(offset => Math.max(0, offset + (key.pageUp ? -step : step)));
       } else if (approval.options) {
-        if (/^\d+$/.test(input)) {
+        if (key.upArrow || key.downArrow) {
+          clearApprovalOptionSelection();
+          const count = approval.options.length;
+          if (count > 0 && options.setApprovalSelectedIndex) {
+            options.setApprovalSelectedIndex(prev => {
+              const base = prev < 0 ? (key.upArrow ? 0 : -1) : prev;
+              return (base + (key.upArrow ? -1 : 1) + count) % count;
+            });
+          }
+        } else if (/^\d+$/.test(input)) {
           if (approvalOptionSessionId.current !== ownerSessionId || approvalOptionRequestId.current !== approval.id)
             clearApprovalOptionSelection();
           approvalOptionSessionId.current = ownerSessionId;
           approvalOptionRequestId.current = approval.id;
           approvalOptionDigits.current += input;
+          const typedIndex = Number(approvalOptionDigits.current) - 1;
+          if (typedIndex >= 0 && typedIndex < approval.options.length) {
+            options.setApprovalSelectedIndex?.(typedIndex);
+          }
         } else if (key.return) {
-          const sessionId = approvalOptionSessionId.current;
-          const requestId = approvalOptionRequestId.current;
-          const selected = approval.options[Number(approvalOptionDigits.current) - 1];
-          const current = sessionId ? pendingApprovals.current.get(sessionId) : undefined;
-          if (selected && sessionId === ownerSessionId && requestId === approval.id && current?.id === requestId)
+          const hasDigits = approvalOptionDigits.current.length > 0;
+          const digitSessionId = approvalOptionSessionId.current;
+          const digitRequestId = approvalOptionRequestId.current;
+          const chosenIndex = hasDigits
+            ? (digitSessionId === ownerSessionId && digitRequestId === approval.id ? Number(approvalOptionDigits.current) - 1 : -1)
+            : (options.approvalSelectedIndex ?? -1);
+          const selected = chosenIndex >= 0 ? approval.options[chosenIndex] : undefined;
+          const current = ownerSessionId ? pendingApprovals.current.get(ownerSessionId) : undefined;
+          if (selected && current?.id === approval.id)
             current.respond({ outcome: "selected", optionId: selected.optionId });
           clearApprovalOptionSelection();
         } else if (matchesKeybinding("review.decline", input, key)) {
@@ -403,6 +436,8 @@ export function useAppInput(options: {
         } else if (input) {
           clearApprovalOptionSelection();
         }
+      } else if (key.upArrow || key.downArrow) {
+        setApprovalDetailsOffset(offset => Math.max(0, offset + (key.upArrow ? -1 : 1)));
       } else if (matchesKeybinding("review.approve", input, key)) respondToDisplayed("accept");
       else if (matchesKeybinding("review.decline", input, key)) respondToDisplayed("decline");
       else if (key.escape) handleCancelEscape();
@@ -427,7 +462,7 @@ export function useAppInput(options: {
       if (options.editingQueueItem) {
         setDraft(options.editingQueueItem.originalDraft);
         options.setEditingQueueItem?.(undefined);
-        add("info", "Cancelled queued edit; original item preserved.");
+        showTransient("info", "Cancelled queued edit; original item preserved.");
         return true;
       }
       if (options.liveStatusExpanded && options.onCloseLiveStatus) {
@@ -550,7 +585,7 @@ export function useAppInput(options: {
           setDraft(targetTurn.prompt);
           setHistory(session.turns.map((t) => t.prompt));
           setConvoMenu(false);
-          add("info", `Rewound to turn ${menuIndex + 1}. Prompt loaded into composer.`);
+          showTransient("info", `Rewound to turn ${menuIndex + 1}. Prompt loaded into composer.`);
         }).catch(error => add("error", `Could not save history: ${String(error)}`)).finally(() => {
           historyWrite.current = false;
           if (options.historyBusy) options.historyBusy.current = false;
@@ -574,7 +609,7 @@ export function useAppInput(options: {
           setHistory(session.turns.map((t) => t.prompt));
           if (session.turns.length === 0) setConvoMenu(false);
           else setMenuIndex(Math.min(menuIndex, session.turns.length - 1));
-          add("info", `Deleted turn ${menuIndex + 1}.`);
+          showTransient("info", `Deleted turn ${menuIndex + 1}.`);
         }).catch(error => add("error", `Could not save history: ${String(error)}`)).finally(() => {
           historyWrite.current = false;
           if (options.historyBusy) options.historyBusy.current = false;
@@ -653,7 +688,7 @@ export function useAppInput(options: {
         setQueueMenu(false);
         options.setEditingQueueItem?.({ sessionId, operationId: targetOp.id, originalDraft: draft ?? "" });
         setDraft(targetOp.text);
-        add("info", `Editing queued message ${currentQueueIndex + 1} in place. Press Enter to save or Esc to cancel.`);
+        showTransient("info", `Editing queued message ${currentQueueIndex + 1} in place. Press Enter to save or Esc to cancel.`, sessionId);
         return true;
       }
       if (matchesKeybinding("queue.delete", input, key) || isAltDeleteKey(input, key)) {
@@ -679,7 +714,7 @@ export function useAppInput(options: {
           options.setQueueMenuOpId?.(remaining[nextIdx]?.id);
         }
         if (removed) {
-          add("info", `Deleted queued message ${currentQueueIndex + 1}.`);
+          showTransient("info", `Deleted queued message ${currentQueueIndex + 1}.`, sessionId);
         }
         return true;
       }
@@ -693,7 +728,7 @@ export function useAppInput(options: {
           options.onQueueSteer?.(sessionId, firstOp.id);
           return true;
         }
-        add("info", "No queued message to steer.");
+        showTransient("info", "No queued message to steer.");
         return true;
       }
       return false;
