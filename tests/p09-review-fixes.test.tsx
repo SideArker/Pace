@@ -353,6 +353,76 @@ describe("P09 review fix 1: AppView image paste session isolation and sequential
     expect(env.sessionAttachments.current.get(sessionB.id)).toBeUndefined();
     await expect(access(latePath)).rejects.toThrow();
   });
+
+  it("isolates attachments during prompt history navigation, restores original draft attachments, and rejects stale pastes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pace-p09-history-"));
+    roots.push(dir);
+    mocks.store = new PaceStore(dir);
+    mocks.project = dir;
+    const session = newSession(dir, "manual");
+    const queue = new PromptQueue();
+    const img1: ImageAttachment = { id: "hist-img-1", kind: "image", number: 1, path: join(dir, "1.png"), mimeType: "image/png" };
+    const stalePath = join(dir, "stale.png");
+    await writeFile(stalePath, "fake-png");
+
+    let resolvePaste!: (value: ImageAttachment | undefined) => void;
+    mocks.saveClipboardImageAttachment.mockImplementation(() =>
+      new Promise<ImageAttachment | undefined>(resolve => { resolvePaste = resolve; }));
+
+    let currentDraft = "Current [Image #1]";
+    let currentAttachments: ImageAttachment[] = [img1];
+    const submitted: Array<{ text: string; attachments: ImageAttachment[] }> = [];
+    const env = makeAppModel(session, queue, {
+      history: ["Earlier text-only prompt"],
+      draft: currentDraft,
+      draftAttachments: currentAttachments,
+      setDraft: (value: string) => { currentDraft = value; },
+      submit: async (text: string) => { submitted.push({ text, attachments: [...env.draftAttachmentsRef.current] }); },
+    });
+    env.draftAttachmentsRef.current = [img1];
+    env.sessionAttachments.current.set(session.id, [img1]);
+
+    const ui = mountApp(
+      <FocusProvider initialRegion="composer">
+        <AppView model={env.model} />
+      </FocusProvider>,
+    );
+    const rerenderModel = () => {
+      Object.assign(env.model, { draft: currentDraft, draftAttachments: env.draftAttachmentsRef.current });
+      ui.instance.rerender(
+        <FocusProvider initialRegion="composer">
+          <AppView model={env.model} />
+        </FocusProvider>,
+      );
+    };
+
+    // Start an async image paste on the current draft, then press Up to recall an earlier prompt
+    await ui.send("\x16");
+    await ui.send("\x1b[A");
+    rerenderModel();
+    expect(currentDraft).toBe("Earlier text-only prompt");
+    expect(env.draftAttachmentsRef.current).toEqual([]);
+    expect(env.sessionAttachments.current.get(session.id)).toBeUndefined();
+
+    // Stale paste from original draft finishes while viewing recalled prompt -> discarded & unlinked
+    resolvePaste({ id: "stale-att", kind: "image", number: 2, path: stalePath, mimeType: "image/png" });
+    await vi.waitFor(() => expect(env.notify).toHaveBeenCalledWith("info", expect.stringContaining("Ignored pasted image"), session.id));
+    expect(env.draftAttachmentsRef.current).toEqual([]);
+    await expect(access(stalePath)).rejects.toThrow();
+
+    // Press Down to restore original draft -> restores both text and img1
+    await ui.send("\x1b[B");
+    rerenderModel();
+    expect(currentDraft).toBe("Current [Image #1]");
+    expect(env.draftAttachmentsRef.current).toEqual([img1]);
+    expect(env.sessionAttachments.current.get(session.id)).toEqual([img1]);
+
+    // Press Up again and submit recalled prompt -> must NOT inherit img1
+    await ui.send("\x1b[A");
+    rerenderModel();
+    await ui.send("\r");
+    expect(submitted).toEqual([{ text: "Earlier text-only prompt", attachments: [] }]);
+  });
 });
 
 describe("P09 review fixes 2, 3, and 4: submit queue edit, image steering, and /retry", () => {

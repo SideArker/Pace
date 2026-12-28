@@ -31,6 +31,7 @@ type Props = {
   onImagePaste?: () => Promise<ImageAttachment | string | undefined>;
   attachments?: readonly ImageAttachment[];
   onAttachmentsRemoved?: (removedIds: readonly string[]) => void;
+  onHistoryAttachments?: (attachments: ImageAttachment[]) => void;
   onFocusAttachments?: () => boolean;
   history: string[];
   disabled: boolean;
@@ -53,7 +54,7 @@ type Props = {
   cursorRef?: MutableRefObject<number>;
 };
 
-export function Composer({ value, onChange, onSubmit, onImagePaste, attachments, onAttachmentsRemoved, onFocusAttachments, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4, multiline = false, cursorRef }: Props) {
+export function Composer({ value, onChange, onSubmit, onImagePaste, attachments, onAttachmentsRemoved, onHistoryAttachments, onFocusAttachments, history, disabled, acceptInput, shellMode, registeredCommands = [], placeholder, completion, completionStart, onComplete, onAutoLaunchToggle, onHistory, onMoveDown, onMoveRight, onMoveLeft, onDeleteQueued, width, maxRows = 4, multiline = false, cursorRef }: Props) {
   const theme = useTheme();
   const scheme = useContext(ColorSchemeContext);
   const { stdout } = useStdout();
@@ -81,6 +82,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
   const [pastedBlocks, setPastedBlocks] = useState<PastedBlock[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>();
   const [savedDraft, setSavedDraft] = useState("");
+  const savedAttachmentsRef = useRef<ImageAttachment[]>([]);
   const previousValue = useRef(value);
   const expectedValue = useRef(value);
   useEffect(() => {
@@ -110,6 +112,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
     setCursor(next.cursor);
     setPastedBlocks(next.blocks);
     setHistoryIndex(undefined);
+    savedAttachmentsRef.current = [];
   };
   const draftStateRef = useRef({ value, cursor, pastedBlocks });
   draftStateRef.current = { value, cursor, pastedBlocks };
@@ -140,6 +143,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
         setCursor(0);
         setPastedBlocks([]);
         setHistoryIndex(undefined);
+        savedAttachmentsRef.current = [];
         return true;
       }
       return false;
@@ -174,6 +178,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
         setCursor(0);
         setPastedBlocks([]);
         setHistoryIndex(undefined);
+        savedAttachmentsRef.current = [];
       }
       return true;
     }
@@ -189,12 +194,20 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
       if (!history.length) return false;
       const next = key.upArrow ? Math.min((historyIndex ?? history.length) - 1, history.length - 1) : Math.min((historyIndex ?? history.length) + 1, history.length);
       if (next < 0) return false;
-      if (historyIndex === undefined) setSavedDraft(value);
-      const recalled = next === history.length ? savedDraft : history[next]!;
+      if (historyIndex === undefined) {
+        setSavedDraft(value);
+        savedAttachmentsRef.current = (attachments ?? []).map(att => ({ ...att }));
+      }
+      const restoringDraft = next === history.length;
+      const recalled = restoringDraft ? savedDraft : history[next]!;
+      const nextAttachments = restoringDraft ? savedAttachmentsRef.current.map(att => ({ ...att })) : [];
+      if (restoringDraft) savedAttachmentsRef.current = [];
+      onHistoryAttachments?.(nextAttachments);
+      expectedValue.current = recalled;
       onChange(recalled);
       setCursor(recalled.length);
-      setPastedBlocks([]);
-      setHistoryIndex(next === history.length ? undefined : next);
+      setPastedBlocks(nextAttachments.length ? syncImageBlocksFromText(recalled, nextAttachments, []) : []);
+      setHistoryIndex(restoringDraft ? undefined : next);
       return true;
     }
     if (matchesKeybinding("composer.complete", input, key)) {
@@ -213,6 +226,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
       setCursor(0);
       setPastedBlocks([]);
       setHistoryIndex(undefined);
+      savedAttachmentsRef.current = [];
       return true;
     }
     if (matchesKeybinding("composer.openReview", input, key)) {

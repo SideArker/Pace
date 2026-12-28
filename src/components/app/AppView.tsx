@@ -477,6 +477,19 @@ export function AppView({ model }: { model: AppController }) {
             return remaining;
           });
         }}
+        onHistoryAttachments={nextAttachments => {
+          const copied = nextAttachments.map(item => ({ ...item }));
+          model.draftVersion.current += 1;
+          model.draftAttachmentsRef.current = copied;
+          model.setDraftAttachments(copied);
+          if (session && model.activeSessionId.current === session.id) {
+            if (copied.length) model.sessionAttachments.current.set(session.id, copied);
+            else model.sessionAttachments.current.delete(session.id);
+          }
+          model.setAttachmentsFocused(false);
+          if (copied.length) model.setAttachmentIndex(idx => Math.max(0, Math.min(idx, copied.length - 1)));
+          else model.setAttachmentIndex(0);
+        }}
         onFocusAttachments={() => {
           if (!model.draftAttachments.length) return false;
           model.setAttachmentIndex(idx => Math.max(0, Math.min(idx, model.draftAttachments.length - 1)));
