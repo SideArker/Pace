@@ -5,11 +5,11 @@ import { Box, Text, usePaste, useStdout } from "ink";
 import { matchesKeybinding, useFocusScope, useIsModalTrapped, useScopedInput } from "../ui/input/index.js";
 import {
   deleteDraftRange, deleteWordBackward, deleteWordForward, displayPastedBlocks,
-  insertDraftText, insertImageToken, insertPastedBlock, isAltBackspaceKey, isAltDeleteKey,
+  insertDraftText, insertPastedBlock, isAltBackspaceKey, isAltDeleteKey,
   isNewlineKey, isSteerShortcut, skipPastedBlock, syncImageBlocksFromText, verticalCursor,
   type PastedBlock,
 } from "./composer-editing.js";
-import { imageToken, type ImageAttachment } from "../shared/attachments.js";
+import { type ImageAttachment } from "../shared/attachments.js";
 import {
   commandRanges, composerInputWidth, inputColumns, markdownDraftRanges, paceGradient, visibleInputRows,
 } from "./composer-display.js";
@@ -101,12 +101,6 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
     expectedValue.current = value;
   }, [value, attachments]);
   const changeDraft = (next: { value: string; cursor: number; blocks: PastedBlock[] }) => {
-    if (attachments?.length && onAttachmentsRemoved) {
-      const removed = attachments
-        .filter(att => !next.value.includes(imageToken(att.number)))
-        .map(att => att.id);
-      if (removed.length) onAttachmentsRemoved(removed);
-    }
     expectedValue.current = next.value;
     onChange(next.value);
     setCursor(next.cursor);
@@ -156,7 +150,6 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
         if (!active.current || !pasted) return;
         const current = draftStateRef.current;
         if (typeof pasted !== "string") {
-          changeDraftLatest.current(insertImageToken(current.value, current.cursor, imageToken(pasted.number), pasted.id, current.pastedBlocks));
           return;
         }
         if (pasted.startsWith("[Pace image: ")) {
@@ -222,7 +215,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
         setCursor(completion.length);
         return true;
       }
-      if (value.trim()) onSubmit(value);
+      if (value.trim() || (!shellMode && attachments?.length)) onSubmit(value);
       setCursor(0);
       setPastedBlocks([]);
       setHistoryIndex(undefined);

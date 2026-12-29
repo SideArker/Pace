@@ -116,9 +116,10 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setDraft("");
       return;
     }
+    const activeAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
     const text = shellMode ? raw.trim() : normalizeNewCommand(raw);
-    if (!text) return;
-    setHistory(old => [...old.slice(-99), raw]);
+    if (!text && (shellMode || !activeAttachments.length)) return;
+    if (raw.trim()) setHistory(old => [...old.slice(-99), raw]);
     if (text === "!") {
       setShellMode((value) => !value);
       setDraft("");
@@ -151,7 +152,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') notify('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.', session.id); else state.setRulesOpen(true); return; }
     const retired = retiredOperation(text);
     if (retired) { setDraft(""); add("error", retired); return; }
-    const activeAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
     const commandOperation = operation(text, session.id, session.activeTask?.id, !shellMode && activeAttachments.length ? activeAttachments : undefined);
     const submitAttachments = commandOperation.attachments;
     const isOrdinaryPrompt = !shellMode && !(text.startsWith("/") && isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!));
