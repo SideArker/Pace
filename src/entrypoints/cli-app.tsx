@@ -45,8 +45,13 @@ else if (args[0] === "set-key") {
   await promptForKey();
 }
 else if (args[0] === "setup") {
-  const { runStartupSetup } = await import("./startup-setup.js");
-  await runStartupSetup();
+  try {
+    const { runStartupSetup } = await import("./startup-setup.js");
+    await runStartupSetup();
+  } catch (error) {
+    console.error(`Could not run startup setup: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
 }
 else if (args[0] === "doctor") {
   const notices: string[] = [];
