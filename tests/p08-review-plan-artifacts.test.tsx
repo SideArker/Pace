@@ -257,9 +257,16 @@ describe("FileDiffPanel P08 enhancements", () => {
         44,
         18,
       );
-      await vi.waitFor(() => expect(narrow.frame()).toContain("multi.ts"));
+      // The file list can render before its asynchronous patch is ready for Enter.
+      await vi.waitFor(() => {
+        expect(narrow.frame()).toContain("multi.ts");
+        expect(narrow.frame()).toContain("+2 -2");
+      });
       await narrow.send("\r");
-      await vi.waitFor(() => expect(narrow.frame()).toContain("Diff"));
+      await vi.waitFor(() => {
+        expect(narrow.frame()).toContain("│ Diff");
+        expect(narrow.frame()).toContain("↑/↓ line");
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -29,8 +29,10 @@ it('reuses unchanged layout and mounts only visible rows of a 10k-row block', ()
   const owner = {};
   const rows = markdownRows(source, 60, owner);
   expect(markdownRows(source, 60, owner)).toBe(rows);
-  const element = MarkdownText({ source, width: 60, owner, rowWindow: { offset: 9000, rows: 3 } });
-  expect(element.props.children).toHaveLength(3);
+  const visible = stripVTControlCharacters(renderToString(
+    <MarkdownText source={source} width={60} owner={owner} rowWindow={{ offset: 9000, rows: 3 }} />, { columns: 60 },
+  )).split('\n').map(row => row.trimEnd());
+  expect(visible).toEqual(['row-9000', 'row-9001', 'row-9002']);
   expect(markdownRows(source, 60, owner)).toBe(rows);
   expect(markdownRows(source + '\nnew row', 60, owner)).not.toBe(rows);
 });

@@ -332,8 +332,8 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
     });
 
     expect(run.exitCode).toBe(0);
-    expect(run.rawPty).toContain("\u001b[?1000h\u001b[?1006h");
-    expect(run.rawPty).toContain("\u001b[?1006l\u001b[?1000l");
+    expect(run.rawPty).toContain("\u001b[?1000h\u001b[?1002h\u001b[?1006h");
+    expect(run.rawPty).toContain("\u001b[?1006l\u001b[?1002l\u001b[?1000l");
     expect(run.plainText).toContain("fixture-history-00");
     expect(run.plainText).toContain("fixture-oversized-47");
     expect(run.plainText).toContain("FIXED_COMPOSER");
