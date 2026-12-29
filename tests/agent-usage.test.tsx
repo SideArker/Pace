@@ -161,7 +161,7 @@ it.each([30, 80])('renders separate native quota and unavailable states at %i co
 it('opens the interactive Agents Manager through /agents', async () => {
   const lines: string[] = [];
   const setAgentsOpen = vi.fn();
-  await showCommandInfo('/agents', [], { session: newSession('/tmp', 'manual'), store: new PaceStore('/tmp'), installedVersion: '1', setMcpOpen: () => {}, setAgentsOpen, refreshModelCatalog: () => {}, setKnownModels: () => {}, add: (_, text) => { lines.push(text); } });
+  await showCommandInfo('/agents', [], { session: newSession('/tmp', 'manual'), setMcpOpen: () => {}, setAgentsOpen, refreshModelCatalog: () => {}, add: (_, text) => { lines.push(text); } });
   expect(setAgentsOpen).toHaveBeenCalledWith(true);
   expect(lines).toEqual([]);
 });

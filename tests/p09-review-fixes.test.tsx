@@ -201,6 +201,7 @@ function makeAppModel(session: Session, queue: PromptQueue, overrides: Record<st
     sortedSessions: [session],
     usageProviders: [],
     sessionLiveTasks: [],
+    activeTaskCounts: { shells: 0, acpTools: 0, subagents: 0, total: 0 },
     activeConnection: undefined,
     layoutBudget: { frameHeight: 23, headerRows: 0, bodyHeight: 23, questionHeight: 0, statusMaxHeight: 0, liveStatusGapRows: 0, dockMaxHeight: 0, viewportHeight: 10 },
     approvalMaxHeight: 10,

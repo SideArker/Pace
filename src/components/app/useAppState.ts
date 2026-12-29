@@ -107,6 +107,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [approvalMenu, setApprovalMenu] = useState(false);
   const [approvalMenuStep, setApprovalMenuStep] = useState<ApprovalMenuStep>("scope");
   const [usageMenu, setUsageMenu] = useState(false);
+  const [usageMenuTab, setUsageMenuTab] = useState<"quota" | "accounting">("quota");
   const [vexState, setVexState] = useState<
     "connecting" | "connected" | "failed"
   >("connecting");
@@ -142,6 +143,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const busy = !!session && runningIds.includes(session.id);
   const [showConversationsTab, setShowConversationsTab] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
   const [inlineDetailsOpen, setInlineDetailsOpen] = useState(false);
   const [liveStatusExpanded, setLiveStatusExpanded] = useState(false);
   const [liveStatusFocused, setLiveStatusFocused] = useState(false);
@@ -290,7 +292,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
     liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpBySession, setSessionMcpBySession,
     approval, setApproval, approvalDetailsOffset, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, setQuestion, pendingRevision,
-    setPendingRevision, runTurnRef, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu,
+    setPendingRevision, runTurnRef, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, usageMenuTab, setUsageMenuTab,
     vexState, setVexState, resumeMenu, setResumeMenu, convoMenu,
     setConvoMenu, queueMenu, setQueueMenu, resumeChoices, setResumeChoices,
     resumeProcessIds, setResumeProcessIds, missingProjectPaths, setMissingProjectPaths, nextId,
@@ -298,7 +300,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     sessionLines, lineSourceIndexes, hydratedTranscripts, lastReasoningTokens, sessionDrafts, preSessionLines, sessionStatuses, questionAnsweredAt,
     unreadCompletions, pendingApprovals, pendingQuestions, titleAborts,
     shells, shellDirectories, lastInterruptAt, switchingSession, staticHistory, busy,
-    showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen,
+    showConversationsTab, setShowConversationsTab, helpOpen, setHelpOpen, contextOpen, setContextOpen,
     inlineDetailsOpen, setInlineDetailsOpen, liveStatusExpanded, setLiveStatusExpanded, liveStatusFocused, setLiveStatusFocused, liveStatusTaskKey, setLiveStatusTaskKey,
     dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, dockQueueIndex, setDockQueueIndex,
     dockQueueOpId, setDockQueueOpId, queueMenuOpId, setQueueMenuOpId,

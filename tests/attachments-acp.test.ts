@@ -3,13 +3,14 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   imageDimensions,
   imageDisplayLabel,
   imageExtensionFromBytes,
   parseLegacyImageMarkers,
   stripImagePathsForDisplay,
+  stripImageTokensForPrompt,
   validImageAttachment,
   type ImageAttachment,
 } from "../src/shared/attachments.js";
@@ -24,6 +25,7 @@ import {
   wrapPositionedGraphic,
 } from "../src/integrations/terminal-graphics.js";
 import { AcpRunner } from "../src/integrations/acp-runner.js";
+import { AgentRuntime } from "../src/integrations/agent-runtime.js";
 import { operation, validOperation } from "../src/core/operations.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
 import { parseSession } from "../src/core/session-record.js";
@@ -157,8 +159,25 @@ describe("ACP attachment delivery, queue, and resume persistence", () => {
         height: 50,
       };
 
-      const res = await runner("images").run("Describe [Image #1]", dir, route, undefined, () => {}, undefined, "main", undefined, undefined, undefined, undefined, undefined, [att]);
+      const sentPrompts: unknown[] = [];
+      const res = await runner("images").run("Describe [Image #1]", dir, route, undefined, event => {
+        if (event.kind === "prompt") sentPrompts.push(event.input);
+      }, undefined, "main", undefined, undefined, undefined, undefined, undefined, [att]);
       expect(res.result).toBe('Fresh ["text","image"]');
+      expect(sentPrompts).toEqual([
+        [
+          { type: "text", text: "Describe" },
+          { type: "image", data: pngBytes.toString("base64"), mimeType: "image/png" },
+        ],
+      ]);
+
+      const imageOnlyPrompts: unknown[] = [];
+      await runner("images").run("[Image #1]", dir, route, undefined, event => {
+        if (event.kind === "prompt") imageOnlyPrompts.push(event.input);
+      }, undefined, "main", undefined, undefined, undefined, undefined, undefined, [att]);
+      expect(imageOnlyPrompts).toEqual([
+        [{ type: "image", data: pngBytes.toString("base64"), mimeType: "image/png" }],
+      ]);
 
       await expect(
         runner("no-images").run("Describe [Image #1]", dir, route, undefined, () => {}, undefined, "main", undefined, undefined, undefined, undefined, undefined, [att]),
@@ -219,6 +238,43 @@ describe("ACP attachment delivery, queue, and resume persistence", () => {
 
     const handoff = agentHandoff(parsed!, "main");
     expect(handoff).toContain("[Image #1 (not transferred)]");
+    expect(handoff).toContain('"user":"Check"');
     expect(handoff).not.toContain("/tmp/proj/.pace/img-1.png");
+  });
+
+  it("strips only attached visual [Image #N] tokens while keeping unrelated text and indentation", () => {
+    expect(stripImageTokensForPrompt("[Image #1] \nhow the heck do i even open this lol", [{ number: 1 }]))
+      .toBe("how the heck do i even open this lol");
+    expect(stripImageTokensForPrompt("Look at [Image #1] and [Image #2] please", [{ number: 1 }, { number: 2 }]))
+      .toBe("Look at and please");
+    expect(stripImageTokensForPrompt("Compare [Image #1] and [Image #99]", [{ number: 1 }]))
+      .toBe("Compare and [Image #99]");
+    expect(stripImageTokensForPrompt("Line 1\n  keep indent\n[Image #1]\nLine 4", [{ number: 1 }]))
+      .toBe("Line 1\n  keep indent\nLine 4");
+    expect(stripImageTokensForPrompt("[Image #1]", [{ number: 1 }])).toBe("");
+    expect(stripImageTokensForPrompt("Keep [Image #1]", [])).toBe("Keep [Image #1]");
+  });
+
+  it("forwards image attachments through AgentRuntime.run to AcpRunner", async () => {
+    const att: ImageAttachment = {
+      id: "44444444-4444-4444-4444-444444444444",
+      kind: "image",
+      number: 1,
+      path: "/tmp/proj/.pace/img-runtime.png",
+      mimeType: "image/png",
+      width: 32,
+      height: 16,
+    };
+    const spy = vi.spyOn(AcpRunner.prototype, "run").mockResolvedValue({ result: "ok", completed: true });
+    try {
+      const runtime = new AgentRuntime();
+      const onProgress = () => {};
+      const res = await runtime.run("Describe [Image #1]", "/tmp/proj", route, undefined, onProgress, undefined, "main", undefined, "request-approval", undefined, undefined, undefined, [att]);
+      expect(res.result).toBe("ok");
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0]?.[12]).toEqual([att]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -597,7 +597,7 @@ describe("Tasks and subagent visibility", () => {
     const overview = formatTasksOverview(session, liveTasks);
     expect(overview).toContain("Plan entries (1/2):");
     expect(overview).toContain("Active tasks:");
-    expect(overview).toContain("[SHELL] npm test (running · Pace-owned; F6 → Alt+X to stop)");
+    expect(overview).toContain("[SHELL] npm test (running · Pace-owned; Alt+X when focused to stop)");
     expect(overview).toContain("[ACP] rg foo (running · read-only; Esc×2 cancels turn)");
     expect(overview).toContain("Subagent sessions:");
     expect(overview).toContain("[SUBAGENT] Reviewer subagent (running · read-only; Esc×2 cancels turn)");
@@ -624,12 +624,20 @@ describe("Tasks and subagent visibility", () => {
       44,
       10,
     );
-    expect(dock.frame()).toContain("1 subagent · 1 shell · 1 ACP · F6");
+    expect(dock.frame()).toContain("1 subagent · 1 shell · 1 ACP");
+    expect(dock.frame()).not.toContain("F6");
   });
 });
 
 describe("Inline mode contextual artifact keyboard flow", () => {
-  it("focuses artifact card via F6 in inline mode, opens PlanReaderPanel, and handles deletion gracefully", async () => {
+  it("focuses artifact card in inline mode, opens PlanReaderPanel, and handles deletion gracefully", async () => {
+    const appStateMod = await import("../src/components/app/useAppState.js");
+    let capturedState!: ReturnType<typeof appStateMod.useAppState>;
+    const realUseAppState = appStateMod.useAppState;
+    vi.spyOn(appStateMod, "useAppState").mockImplementation((...args) => {
+      capturedState = realUseAppState(...args);
+      return capturedState;
+    });
     vi.spyOn(memoryConfig, "loadMemory").mockResolvedValue({ state: "unconfigured" });
     vi.spyOn(globalMemory, "loadGlobalMemory").mockResolvedValue({});
     vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({ ...structuredClone(DEFAULT_CONFIG), colorScheme: "default", skillFolder: null });
@@ -674,8 +682,8 @@ describe("Inline mode contextual artifact keyboard flow", () => {
       await vi.waitFor(() => expect(ui.frame()).toContain("inline-test.pace-plan.md"));
       expect(ui.frame()).toContain("View · Review · Execute");
 
-      // F6 focuses the inline artifact card bar
-      await ui.send("\x1b[17~");
+      // Focus the inline artifact card bar directly (F6 cycling removed)
+      capturedState.setInlineArtifactFocused(true);
       await vi.waitFor(() => expect(ui.frame()).toContain("[View]"));
       expect(ui.frame()).toContain("Artifact 1/1");
 
@@ -690,7 +698,7 @@ describe("Inline mode contextual artifact keyboard flow", () => {
 
       // Delete the file on disk and trigger View again -> graceful missing toast (no crash)
       await rm(savedArtifactPath);
-      await ui.send("\x1b[17~");
+      capturedState.setInlineArtifactFocused(true);
       await vi.waitFor(() => expect(ui.frame()).toContain("Artifact 1/1"));
       await ui.send("\r");
       await vi.waitFor(() => expect(ui.frame()).toContain("Artifact missing"));

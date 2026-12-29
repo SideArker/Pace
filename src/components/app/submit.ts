@@ -9,12 +9,11 @@ import { enabledSkills, skillCommand, skillOption, skillRequest } from "../../co
 import { oneOffShellCommand } from "../shell-runner.js";
 import { queuedOperationBlockReason, steerQueuedPrompt } from "../queue-steering.js";
 import { SETTINGS_CATEGORIES, type SettingsCategoryId } from "../SettingsManager.js";
-import { commands, isRegisteredCommand, normalizeNewCommand } from "./commands.js";
+import { canRunWhileBusy, commands, isRegisteredCommand, normalizeNewCommand } from "./commands.js";
 import { infoCommands, showCommandInfo } from "./info-commands.js";
 import { configureRouting } from "./routing-commands.js";
 import { configureCommand } from "./configuration-commands.js";
-import { store, installedVersion } from "./runtime.js";
-import type { LiveTaskItem } from "../../ui/features/live-tasks.js";
+import { store } from "./runtime.js";
 import type { useModelRouting } from "./useModelRouting.js";
 import type { createCommandCompletion } from "./command-completion.js";
 import type { useSessionActions } from "./useSessionActions.js";
@@ -24,7 +23,7 @@ import type { AppState } from "./useAppState.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { usePromptQueue } from "./usePromptQueue.js";
 
-export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders, liveTasks }: {
+export function createSubmit({ state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear, saveTheme, saveUsageDisplay, refreshUsage, usageProviders }: {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
   queue: ReturnType<typeof usePromptQueue>;
@@ -40,7 +39,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
   saveUsageDisplay: (display: UsageDisplayConfig) => Promise<void>;
   refreshUsage: () => void;
   usageProviders?: AgentUsage[];
-  liveTasks?: readonly LiveTaskItem[];
 }) {
   const { historyBusy, switchingSession, session, config, setDraft, shellMode, setHistory,
     setShellMode, jobs, setQueueVersion, skills, setSelection, runTurnRef, setMcpOpen, setAgentsOpen,
@@ -49,7 +47,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     draftAttachments, draftAttachmentsRef, setDraftAttachments, sessionAttachments, setAttachmentsFocused, draftVersion } = state;
   const { add, addFor } = transcript;
   const { promptQueue } = queue;
-  const { setKnownModels, enabledModels, availableWorkflows, saveRouting, saveWorkflow,
+  const { enabledModels, availableWorkflows, saveRouting, saveWorkflow,
     setWorkflowOnly, setManualWizard, setManualMenu, setMenuIndex, setModelMenu, refreshModelCatalog } = routing;
   const { registeredCommands, nativeCommands = [], changeAutoLaunch } = completion;
   const { startNewConversation, cancelRetry } = sessions;
@@ -118,9 +116,10 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setDraft("");
       return;
     }
+    const activeAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
     const text = shellMode ? raw.trim() : normalizeNewCommand(raw);
-    if (!text) return;
-    setHistory(old => [...old.slice(-99), raw]);
+    if (!text && (shellMode || !activeAttachments.length)) return;
+    if (raw.trim()) setHistory(old => [...old.slice(-99), raw]);
     if (text === "!") {
       setShellMode((value) => !value);
       setDraft("");
@@ -153,7 +152,6 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') notify('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.', session.id); else state.setRulesOpen(true); return; }
     const retired = retiredOperation(text);
     if (retired) { setDraft(""); add("error", retired); return; }
-    const activeAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
     const commandOperation = operation(text, session.id, session.activeTask?.id, !shellMode && activeAttachments.length ? activeAttachments : undefined);
     const submitAttachments = commandOperation.attachments;
     const isOrdinaryPrompt = !shellMode && !(text.startsWith("/") && isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!));
@@ -174,7 +172,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         setAttachmentsFocused?.(false);
       }
     };
-    const queuedCommand = /^\/(verify|execute|run-plan)(?:\s+([\s\S]*))?$/.exec(text);
+    const queuedCommand = /^\/(verify|execute)(?:\s+([\s\S]*))?$/.exec(text);
     if (queuedCommand) {
       commandOperation.intent = queuedCommand[1] === "verify" ? "verify_plan" : "execute_plan";
       commandOperation.role = commandOperation.intent === "verify_plan" ? "verifier" : "main";
@@ -185,7 +183,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setQueueVersion(value => value + 1); setDraft(""); clearDraftAttachments();
       notify("info", `Queued operation ${position}: ${text}`, session.id); return;
     }
-    if (jobs.current.has(session.id) && !/^\/(?:new|clear|help|exit|stats|debug|settings|theme|ui|dock|usage|links|compact|context|artifacts|models|mcp|skills|approval|tasks|feedback)(?:\s|$)/.test(text) && !/^\/plan\s+(?:view|read)$/.test(text)) {
+    if (jobs.current.has(session.id) && !canRunWhileBusy(text)) {
       if (isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!) && !skillCommand(text, enabledSkills(skills, config))) {
         notify("info", "This conversation is working. Use /new or the conversation picker to switch conversations.", session.id);
         return;
@@ -229,7 +227,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         await startOrTogglePlanning(promptText || undefined);
         return;
       }
-      if (command === "/execute" || command === "/run-plan") {
+      if (command === "/execute") {
         const extraPrompt = parts.join(" ").trim();
         await handleExecutePlan(extraPrompt || undefined);
         return;
@@ -254,7 +252,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (infoCommands.includes(command)) {
-        await showCommandInfo(command, parts, { session, store, installedVersion, setMcpOpen, setAgentsOpen, refreshModelCatalog, setKnownModels, openPlanReader, liveTasks, add, notify });
+        await showCommandInfo(command, parts, { session, setMcpOpen, setAgentsOpen, refreshModelCatalog, add, notify });
         return;
       }
       if (command === "/auto" || command === "/workflow" || command === "/manual") {
@@ -475,7 +473,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         await cancelRetry();
         return;
       }
-      if (command === "/convo" || command === "/turns") {
+      if (command === "/convo") {
         if (!session.turns.length) {
           notify("info", "No messages in conversation yet.", session.id);
           return;

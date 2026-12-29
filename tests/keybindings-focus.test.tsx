@@ -147,7 +147,7 @@ describe("KeybindingRegistry", () => {
     }
     const f6 = parseRawFunctionKey("\x1b[17~");
     expect(f6).toMatchObject({ f6: true, fn: "f6" });
-    expect(matchesKeybinding("focus.cycle", "", { ...({} as any), ...f6 })).toBe(true);
+    expect(matchesKeybinding("focus.cycle", "", { ...({} as any), ...f6 })).toBe(false);
     expect(searchKeybindings("planning", "global").some(item => item.id === "session.togglePlan")).toBe(true);
   });
 });
@@ -202,7 +202,7 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     await vi.waitFor(() => expect(received).toContain("composer:y"));
   });
 
-  it("opens F1 ShortcutHelpModal in mounted App, filters by query & scope, restores composer focus on Esc, and cycles focus via F6", async () => {
+  it("opens F1 ShortcutHelpModal in mounted App, filters by query & scope, restores composer focus on Esc, and ignores removed F6 cycling", async () => {
     let state!: appState.AppState;
     const useAppState = appState.useAppState;
     vi.spyOn(appState, "useAppState").mockImplementation(() => {
@@ -219,7 +219,7 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     ui.stdin.write("\x1bOP");
     await vi.waitFor(() => {
       expect(state.helpOpen).toBe(true);
-      expect(ui.output()).toContain("Keyboard Shortcuts");
+      expect(ui.output()).toContain("Commands & Shortcuts");
     });
 
     ui.stdin.write("newline");
@@ -241,16 +241,17 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     ui.stdin.write("\x03");
     await vi.waitFor(() => expect(state.draft).toBe(""));
 
-    // F6 cycles focus between composer and dock
-    ui.stdin.write("\x1b[17~");
-    await vi.waitFor(() => expect(state.pickerFocused).toBe(true));
-    ui.stdin.write("\x1b[17~");
-    await vi.waitFor(() => expect(state.pickerFocused).toBe(false));
-
-    // Idle status has no distinct detail action and F6 does not open an empty panel.
+    // F6 focus cycling is removed; idle status stays collapsed and picker does not focus via F6
     ui.stdin.write("\x1b[17~");
     await ui.instance.waitUntilRenderFlush();
+    expect(state.pickerFocused).toBe(false);
     expect(state.liveStatusExpanded).toBe(false);
+
+    // Down arrow still focuses the conversation dock
+    ui.stdin.write("\x1b[B");
+    await vi.waitFor(() => expect(state.pickerFocused).toBe(true));
+    ui.stdin.write("\x1b");
+    await vi.waitFor(() => expect(state.pickerFocused).toBe(false));
 
     // D08 ShortcutHelpModal shows horizontal scope tabs and switches via Right/Left arrow keys
     ui.stdin.write("\x1bOP");
@@ -282,7 +283,7 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     ui.stdin.write("\x1bOP");
     await vi.waitFor(() => {
       expect(state.helpOpen).toBe(true);
-      expect(ui.output()).toContain("Shortcuts");
+      expect(ui.output()).toContain("Help");
     });
     ui.stdin.write("\x1bOP");
     await vi.waitFor(() => expect(state.helpOpen).toBe(false));

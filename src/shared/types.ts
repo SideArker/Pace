@@ -104,6 +104,7 @@ export type SystemNoticeIntent = "routing" | "diagnostic" | "notice" | "memory" 
 export type NoticeDurability = "durable" | "transient";
 export type Config = {
   schemaVersion: 2;
+  setupVersion?: number;
   uiMode?: UiMode;
   dockMode?: DockMode;
   colorScheme?: import("./colors.js").ColorScheme;

@@ -6,6 +6,7 @@ import { retryableTurn } from "./session-model.js";
 import { checkpointHandoff } from "./checkpoint.js";
 import { retainedConversationPrompt } from "./orchestrator-helpers.js";
 import { autoLaunchPrompt, skillPrompt, type Skill } from "./system/skills.js";
+import { stripImageTokensForPrompt } from "../shared/attachments.js";
 
 export function prepareTurnPrompt({
   prompt, session, intent, taskRelation, priorTask, prompts, skills, handoff,
@@ -65,7 +66,7 @@ export function prepareRunnerPrompt({
   const runThreadId = intent === "continue_verify" ? session.verifier?.threadId ?? session.verifierThreadId : checkpoint || intent === "verify_plan" ? undefined : session.threadId;
   const checkpointTurn = checkpoint ? session.turns.findIndex(turn => turn.at === checkpoint.sourceTurnAt) : -1;
   const promptWithHistory = checkpoint
-    ? retainedConversationPrompt(checkpointHandoff(checkpoint.note, session.turns.slice(checkpointTurn + 1).filter(turn => !turn.failed).slice(-3).map(turn => ({ user: turn.prompt.slice(0, 1000), assistant: turn.result.slice(0, 1000) })), executionPrompt), { ...session, threadId: undefined, turns: [] })
+    ? retainedConversationPrompt(checkpointHandoff(checkpoint.note, session.turns.slice(checkpointTurn + 1).filter(turn => !turn.failed).slice(-3).map(turn => ({ user: stripImageTokensForPrompt(turn.prompt, turn.attachments ?? []).slice(0, 1000), assistant: turn.result.slice(0, 1000) })), executionPrompt), { ...session, threadId: undefined, turns: [] })
     : retainedConversationPrompt(executionPrompt, intent === "verify_plan" || intent === "revise_plan" ? { ...session, threadId: undefined, turns: [] } : { ...session, threadId: runThreadId }, verifierTurn ? "verifier" : "main");
   const selectedAutoSkills = !runThreadId && !verifierTurn && intent !== "revise_plan" && !planningTurn
     ? skills.filter(skill => session.autoLaunchSkills?.includes(skill.name)) : [];

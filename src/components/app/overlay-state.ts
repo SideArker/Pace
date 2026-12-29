@@ -1,5 +1,6 @@
 export type OverlayFlags = {
   helpOpen: boolean;
+  contextOpen?: boolean;
   inlineDetailsOpen: boolean;
   settingsOpen: boolean;
   modelsOpen: boolean;
@@ -18,6 +19,7 @@ export type OverlayFlags = {
 export function isAnyOverlayOpen(flags: OverlayFlags): boolean {
   return (
     flags.helpOpen ||
+    Boolean(flags.contextOpen) ||
     flags.inlineDetailsOpen ||
     flags.settingsOpen ||
     flags.modelsOpen ||

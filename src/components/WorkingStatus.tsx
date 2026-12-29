@@ -166,7 +166,7 @@ export function resolveWorkingStatusView({
                   ? `${bgTurns} bg`
                   : "idle";
   const bgSuffix = bgTurns > 0 && statusSummaryLabel !== `${bgTurns} bg` ? ` · ${bgTurns} bg` : "";
-  const rightSummary = `${statusSummaryLabel}${bgSuffix}${showDetailsToggle ? ` ${expanded ? "▾ · F6 close" : "▸ · F6 inspect"}` : ""}`;
+  const rightSummary = `${statusSummaryLabel}${bgSuffix}${showDetailsToggle ? ` ${expanded ? "▾" : "▸"}` : ""}`;
   const resolvedSelectedIndex = selectedTaskKey !== undefined
     ? tasks.findIndex(item => item.key === selectedTaskKey)
     : (tasks.length ? Math.min(Math.max(0, selectedTaskIndex), tasks.length - 1) : -1);
@@ -385,7 +385,7 @@ export function WorkingStatus(props: WorkingStatusViewProps & { tick?: number })
           {showOverflowRow ? <Text color={theme.dim} wrap="truncate">{`${start + 1}–${end} of ${tasks.length} (+${hiddenTasks} hidden)`}</Text> : null}
           {renderExpandedBox && showExpandedFooter ? (
             <Text color={theme.dim} wrap="truncate">
-              {canStopSelected ? "Alt+X stop selected shell · " : ""}{focused ? "↑↓ navigate · Tab composer · " : ""}F6 close · Esc×2 cancel turn
+              {canStopSelected ? "Alt+X stop selected shell · " : ""}{focused ? "↑↓ navigate · Tab composer · " : ""}Esc×2 cancel turn
             </Text>
           ) : null}
         </Box>

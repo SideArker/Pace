@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { render } from "ink";
 import { PACE_VERSION as version } from "../shared/version.js";
+import { CURRENT_SETUP_VERSION } from "../shared/config.js";
+import { commands as slashCommands } from "../components/app/commands.js";
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -37,14 +39,19 @@ if (parsedFlags.conflict) {
 } else if (args.includes("--version")) console.log(`pace ${version}`);
 else if (args.includes("--help"))
   console.log(
-    `Pace ${version} · terminal coding client for ACP agents\n\nUsage: pace [--alt-screen|--no-alt-screen] [doctor|setup|sessions|agents [arguments...]|mcp [arguments...]|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; /help /settings [category] /theme [scheme] /ui [fullscreen|inline] /execute [id|file] /models [manager] /mcp /memory /version /auto /manual /workflow /approval /tasks /task /new /convo /compact /context /cancelretry /links [number] /debug [turn] /artifacts [open <id>|folder] /skills /<skill> /stats /clear /exit\nAgents: pace agents list|plan|install|update|repair|remove|verify manages optional Pace-owned ACP adapters and inspects external installs\nMCP: /mcp opens the interactive manager; pace mcp list|get|add|edit|enable|disable|remove|test|login|logout|migrate-codex manages Pace-owned MCP servers across compatible ACP agents; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, debug, command, diff, and reasoning details`,
+    `Pace ${version} · terminal coding client for ACP agents\n\nUsage: pace [--alt-screen|--no-alt-screen] [doctor|setup|set-key|sessions|agents [arguments...]|mcp [arguments...]|reconnect "old path" "new path"|exec "prompt"|--help|--version]\n\nInteractive commands: type / to browse; ${slashCommands.join(" ")}\nContextual UI: F1 commands & shortcuts · Alt+C context window · /usage (Tab accounting) · Tasks dock · Artifact cards · Settings → Diagnostics & About (version, artifacts folder, redacted diagnostics)\nAgents: pace agents list|plan|install|update|repair|remove|verify manages optional Pace-owned ACP adapters and inspects external installs\nMCP: /mcp opens the interactive manager; pace mcp list|get|add|edit|enable|disable|remove|test|login|logout|migrate-codex manages Pace-owned MCP servers across compatible ACP agents; pace mcp --help shows options\nSkills: bundled grill-me, tdd, diagnosing-bugs, code-review, prototype, pace-planning, unslop; /skills refreshes ~/.agents/skills; /skills enable|disable <name>; /skills <folder>|default|off\nNon-interactive setup: pace agents install codex; set TYPESAFE_API_KEY or OPENROUTER_API_KEY for optional Vex routing\nBash: ! <command> or ! to toggle Bash mode\nInput: Shift/Ctrl/Alt+Enter or Ctrl+J for newline, arrows for history, Left at the beginning of input opens file review, Right returns to chat, a/r accepts/rejects a file, Shift+A/R reviews all conversation changes with confirmation, u undoes the last review, Enter/Space focuses the diff, Up/Down selects lines, c comments on the selected line, Ctrl+O toggles plan, scout, command, diff, and reasoning details`,
   );
 else if (args[0] === "set-key") {
   await promptForKey();
 }
 else if (args[0] === "setup") {
-  const { runStartupSetup } = await import("./startup-setup.js");
-  await runStartupSetup();
+  try {
+    const { runStartupSetup } = await import("./startup-setup.js");
+    await runStartupSetup();
+  } catch (error) {
+    console.error(`Could not run startup setup: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
 }
 else if (args[0] === "doctor") {
   const notices: string[] = [];
@@ -68,6 +75,12 @@ else if (args[0] === "doctor") {
       notices.length
         ? `Config: ${notices.join("; ")}`
         : `Config: valid (${config.models.length} models)`,
+    );
+    const setupVersion = config.setupVersion ?? 0;
+    console.log(
+      setupVersion >= CURRENT_SETUP_VERSION
+        ? `Setup: complete (v${setupVersion})`
+        : `Setup: pending (v${setupVersion} < v${CURRENT_SETUP_VERSION}; run 'pace setup' interactively, or 'pace agents install codex' for non-interactive setup)`,
     );
   } catch (error) {
     console.log(`Config: ${String(error)}`);

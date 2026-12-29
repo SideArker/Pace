@@ -174,6 +174,31 @@ export function parseLegacyImageMarkers(
   return { displayText, attachments: ordered };
 }
 
+/** Strip visual `[Image #N]` placeholder tokens matching attached images from text sent to agents. */
+export function stripImageTokensForPrompt(
+  text: string,
+  attachments: readonly Pick<ImageAttachment, "number">[] = [],
+): string {
+  if (!attachments.length || !text) return text;
+  const numbers = new Set(attachments.map(item => item.number));
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    let changed = false;
+    const next = line.replace(IMAGE_TOKEN_RE, (match, rawNum: string) => {
+      if (!numbers.has(Number(rawNum))) return match;
+      changed = true;
+      return "";
+    });
+    if (!changed) {
+      out.push(line);
+      continue;
+    }
+    const cleaned = next.replace(/[ \t]{2,}/g, " ").trim();
+    if (cleaned) out.push(cleaned);
+  }
+  return out.join("\n").replace(/^(?:[ \t]*\n)+/, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 /** Guarantee local attachment filesystem paths never appear in normal user-facing display text. */
 export function stripImagePathsForDisplay(
   text: string,

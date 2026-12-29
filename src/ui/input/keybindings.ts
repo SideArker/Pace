@@ -77,15 +77,6 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     allowInTextInput: true,
   },
   {
-    id: "focus.cycle",
-    scope: "global",
-    chords: [{ key: "f6", label: "F6" }],
-    label: "F6",
-    description: "Cycle focus between composer and conversation dock",
-    category: "Navigation",
-    allowInTextInput: true,
-  },
-  {
     id: "app.interrupt",
     scope: "global",
     chords: [{ key: "c", ctrl: true, label: "Ctrl+C" }],
@@ -127,6 +118,15 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     label: "Alt+D",
     description: "Cycle dock layout (auto, right, bottom, hidden) or restore hidden dock",
     category: "Session",
+    allowInTextInput: true,
+  },
+  {
+    id: "context.inspect",
+    scope: "global",
+    chords: [{ key: "c", meta: true, label: "Alt+C" }],
+    label: "Alt+C",
+    description: "Toggle context window inspector",
+    category: "Navigation",
     allowInTextInput: true,
   },
   {

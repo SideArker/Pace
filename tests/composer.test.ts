@@ -432,7 +432,8 @@ it("marks only registered commands in multiline input", () => {
   expect(commandRanges("/unknown and /usr/bin/python", registered)).toEqual([]);
   expect(isRegisteredCommand("/clear")).toBe(true);
   expect(isRegisteredCommand("/retry")).toBe(true);
-  expect(isRegisteredCommand("/help")).toBe(true);
+  expect(isRegisteredCommand("/usage")).toBe(true);
+  expect(isRegisteredCommand("/help")).toBe(false);
   expect(isRegisteredCommand("/caveman full", ["/caveman"])).toBe(true);
   expect(isRegisteredCommand("/unknown and /clear")).toBe(false);
 });
@@ -557,7 +558,7 @@ it("renders without duplicate React keys when value has leading or multiple spac
 
 it("removes the old file commands from registration, completion and highlighting", async () => {
   const { commandDescriptions, hiddenCommands } = await import("../src/components/app/commands.js");
-  for (const command of ["/diff", "/undo", "/redo"]) {
+  for (const command of ["/diff", "/undo", "/redo", "/context", "/stats", "/tasks", "/artifacts", "/debug", "/help", "/version", "/run-plan", "/turns", "/benchmark", "/remote"]) {
     expect(commands).not.toContain(command);
     expect(hiddenCommands).not.toContain(command);
     expect(isRegisteredCommand(command)).toBe(false);

@@ -132,7 +132,7 @@ it("captures final transport input separately from Vex and redacts secret values
   }];
   expect(trace.calls[0]?.input).toEqual([{ type: "text", text: "Actual input with artifact instruction" }]);
   expect(trace.calls[0]?.assembledPrompt).not.toContain("Vex-only");
-  expect(debugTurn(session)).toContain("NOT Codex input");
+  expect(debugTurn(session)).toContain("NOT agent input");
   expect(debugTurn(session)).toContain("none (fresh");
   expect(debugTurn(session)).toContain("Recent ACP failure diagnostics");
   expect(debugTurn(session)).toContain("safe-session-id");
@@ -160,11 +160,14 @@ it("passes available app skill guidance to the scout and the entire large valida
   expect(JSON.parse(handoff).findings).toHaveLength(25);
 });
 
-it("documents review in help without exposing the removed file commands or shortcuts", async () => {
-  const add = vi.fn();
-  await showCommandInfo("/help", [], { add } as Parameters<typeof showCommandInfo>[2]);
-  const help = add.mock.calls.map(([, text]) => text).join("\n");
-  expect(help).toContain("← file review");
-  expect(help).toContain("/convo");
-  for (const removed of ["/diff", "/undo", "/redo", "Ctrl+Z", "Ctrl+Y"]) expect(help).not.toContain(removed);
+it("excludes removed commands and shortcuts from the command registry and shortcut help", async () => {
+  const { COMMAND_REGISTRY } = await import("../src/components/app/commands.js");
+  const { DEFAULT_KEYBINDINGS } = await import("../src/ui/input/keybindings.js");
+  const names = COMMAND_REGISTRY.map(entry => entry.name);
+  expect(names).toContain("/convo");
+  for (const removed of ["/diff", "/undo", "/redo", "/help", "/context", "/stats", "/tasks", "/artifacts", "/debug", "/version", "/run-plan", "/turns", "/benchmark", "/remote"]) {
+    expect(names).not.toContain(removed);
+  }
+  const labels = DEFAULT_KEYBINDINGS.map(binding => binding.label);
+  expect(labels.some(label => label.includes("Ctrl+Z") || label.includes("Ctrl+Y"))).toBe(false);
 });

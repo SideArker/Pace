@@ -299,6 +299,7 @@ export function FullscreenShell({
     showConversations: sidebar.showConversations,
     hasConversationsData: true,
     tasksCount: sidebar.tasksSummary?.items.length ?? 0,
+    activeTasksCount: sidebar.activeTaskCounts?.total ?? 0,
     queuedCount: sidebar.queuedPrompts.length,
     usageDisplay: sidebar.usageDisplay,
   });
@@ -353,16 +354,17 @@ export function FullscreenShell({
   const footerMaxHeight = Math.max(0, bodyHeight - viewportHeight);
   const rightTasksCount = sidebar.tasksSummary?.items.length ?? 0;
   const rightHasActiveTasks = (sidebar.activeTaskCounts?.total ?? 0) > 0;
+  const rightShowTasks = rightTasksCount > 0 || rightHasActiveTasks;
   const rightQueuedCount = sidebar.queuedPrompts.length;
   const rightHasUsage = sidebar.usageDisplay?.mode !== "off";
   const rightCardCount = (sidebar.showConversations ? 1 : 0)
-    + (rightTasksCount ? 1 : 0)
+    + (rightShowTasks ? 1 : 0)
     + (rightQueuedCount > 0 ? 1 : 0)
     + (rightHasUsage ? 1 : 0);
   const rightTight = rightCardCount * 5 > bodyHeight;
   const rightGapRows = 0;
   const rightTasksMaxItems = rightTight ? 1 : 4;
-  const rightTasksRows = rightTasksCount ? 3 + Math.min(rightTasksMaxItems, rightTasksCount) + (rightTasksCount > rightTasksMaxItems ? 1 : 0) + (rightHasActiveTasks ? 1 : 0) : 0;
+  const rightTasksRows = rightShowTasks ? 3 + Math.min(rightTasksMaxItems, rightTasksCount) + (rightTasksCount > rightTasksMaxItems ? 1 : 0) + (rightHasActiveTasks ? 1 : 0) : 0;
   const rightQueuedMaxItems = rightTight ? 1 : 3;
   const rightQueuedRows = rightQueuedCount > 0 ? 3 + Math.min(rightQueuedMaxItems, rightQueuedCount) + (rightQueuedCount > rightQueuedMaxItems ? 1 : 0) : 0;
   const rightConversationReserve = sidebar.showConversations ? 5 : 0;
@@ -514,7 +516,7 @@ export function FullscreenShell({
                     focused={dockFocused && activeDockPanel === panel}
                   />
                 ) : null;
-                case "tasks": return sidebar.tasksSummary?.items.length ? (
+                case "tasks": return rightShowTasks ? (
                   <TasksDockCard
                     key={panel}
                     summary={sidebar.tasksSummary}

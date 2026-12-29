@@ -127,7 +127,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
       modeClear();
       return;
     }
-    transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one, or /artifacts view <id>.");
+    transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one.");
   };
   const handleArtifactAction = (meta: ArtifactCardMeta, action: ArtifactActionKind) => {
     const active = state.sessionRef.current;
@@ -215,6 +215,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   );
   const overlayFlags = {
     helpOpen: state.helpOpen,
+    contextOpen: state.contextOpen,
     inlineDetailsOpen: state.inlineDetailsOpen,
     settingsOpen: state.settingsOpen,
     modelsOpen: state.modelsOpen,
@@ -277,6 +278,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     showConversations: true,
     hasConversationsData: true,
     tasksCount: planTasksSummary?.items.length ?? 0,
+    activeTasksCount: activeTaskCounts.total,
     queuedCount: queue.queued.length,
     usageDisplay: state.config?.usageDisplay,
   });
@@ -528,7 +530,6 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear: modeClear, saveTheme, saveUsageDisplay,
     refreshUsage: usage.refreshUsage,
     usageProviders: usage.usageProviders,
-    liveTasks: sessionLiveTasks,
   });
   useDeferredTurns({
     state, transcript, queue,
@@ -550,7 +551,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
     pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
-    openPlanReader, handleArtifactAction, sessionArtifacts, activeTaskCounts, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
+    openPlanReader, handleArtifactAction, sessionArtifacts, activeTaskCounts, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, compactSession: execution.compact, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight, attachmentStripLayout,
     approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,

@@ -1,7 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
 import { COLOR_SCHEMES, ColorSchemeContext, getTheme, type ColorScheme } from "../shared/colors.js";
-import { DEFAULT_CONFIG, sameAgent } from "../shared/config.js";
+import { CURRENT_SETUP_VERSION, DEFAULT_CONFIG, sameAgent } from "../shared/config.js";
+import { PACE_VERSION } from "../shared/version.js";
+import { isDebugBuild } from "../core/build-mode.js";
+import { debugTurn, redactTrace } from "../core/prompt-trace.js";
+import { currentManifestSource, newerPaceVersion, refreshVersionManifest } from "../core/routing/pricing.js";
+import { copyTextToClipboard } from "../core/system/clipboard.js";
+import { artifactDirectory, listConversationArtifacts } from "../core/system/artifacts.js";
+import { openLink } from "../core/system/links.js";
+import { mkdir } from "node:fs/promises";
+import type { PaceStore } from "../core/sessions.js";
+import type { Session } from "../shared/types.js";
 import { agentLabel } from "../shared/agents.js";
 import type { ApprovalMode, Config, DockMode, NotificationMode, UiMode, UsageDisplayMode } from "../shared/types.js";
 import type { AgentSetup } from "../integrations/models.js";
@@ -29,7 +39,8 @@ export type SettingsCategoryId =
   | "memory"
   | "mcp"
   | "rules"
-  | "notifications";
+  | "notifications"
+  | "diagnostics";
 
 export type SettingsManagerTarget =
   | "theme"
@@ -122,6 +133,7 @@ export const SETTINGS_CATEGORIES: readonly CategoryMeta[] = [
   { id: "mcp", label: "MCP", subtitle: "External servers", keywords: "mcp servers stdio http sse oauth tools" },
   { id: "rules", label: "Rules", subtitle: "AGENTS.md (Codex)", keywords: "rules agents.md override codex instructions" },
   { id: "notifications", label: "Notifications", subtitle: "OS alerts & test", keywords: "notifications os notify toast alerts sound test", hasDefaults: true },
+  { id: "diagnostics", label: "Diagnostics & About", subtitle: "Version, artifacts, logs", keywords: "about version update diagnostics debug trace acp artifacts folder" },
 ];
 
 export type SettingsManagerServices = {
@@ -185,6 +197,8 @@ export function SettingsManager({
   baseDir,
   activeAgent,
   agentSetups = [],
+  session,
+  store,
   initialCategory = "appearance",
   initialSnapshot,
   initialPatch,
@@ -200,6 +214,8 @@ export function SettingsManager({
   baseDir: string;
   activeAgent?: string;
   agentSetups?: readonly AgentSetup[];
+  session?: Session;
+  store?: PaceStore;
   initialCategory?: SettingsCategoryId;
   initialSnapshot?: SettingsViewSnapshot;
   initialPatch?: SettingsDraftPatch;
@@ -227,6 +243,10 @@ export function SettingsManager({
   const [mcpSummary, setMcpSummary] = useState("Loading…");
   const [notifyResult, setNotifyResult] = useState<string>();
   const [notifyBusy, setNotifyBusy] = useState(false);
+  const [versionInfo, setVersionInfo] = useState<string>();
+  const [versionBusy, setVersionBusy] = useState(false);
+  const [artifactCount, setArtifactCount] = useState<string>("—");
+  const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
   const pendingSave = useRef(false);
   const mounted = useRef(true);
 
@@ -243,8 +263,13 @@ export function SettingsManager({
     void svc.loadMcpSummary(project)
       .then(text => { if (active) setMcpSummary(text); })
       .catch(err => { if (active) setMcpSummary(`Unavailable: ${String(err)}`); });
+    if (store && session) {
+      void listConversationArtifacts(store, session)
+        .then(items => { if (active) setArtifactCount(`${items.length} file${items.length === 1 ? "" : "s"}`); })
+        .catch(() => { if (active) setArtifactCount("Unavailable"); });
+    }
     return () => { active = false; };
-  }, [project, baseDir]);
+  }, [project, baseDir, store, session?.id]);
 
   const notifySupport = useMemo(() => svc.detectNotifications(), []);
   const draft = useMemo(() => applySettingsPatch(config, patch), [config, patch]);
@@ -694,8 +719,112 @@ export function SettingsManager({
           ...restoreRow,
         ];
       }
+      case "diagnostics": {
+        const recentAcpFailures = (session?.attempts ?? []).filter(attempt => attempt.acpFailure?.diagnostics).slice(-5);
+        const redactedDiagnostics = recentAcpFailures.length
+          ? JSON.stringify(redactTrace(recentAcpFailures.map(a => ({ at: a.startedAt, role: a.role, stage: a.stage, diagnostics: a.acpFailure!.diagnostics }))), null, 2)
+          : undefined;
+        return [
+          {
+            id: "about-version",
+            label: "Pace version",
+            value: PACE_VERSION,
+            description: versionInfo ?? "Check updates and price catalog date below.",
+            scope: "Read-only",
+            kind: "info",
+          },
+          {
+            id: "setup-version",
+            label: "Setup state",
+            value: `v${config.setupVersion ?? 0} / v${CURRENT_SETUP_VERSION}`,
+            description: (config.setupVersion ?? 0) >= CURRENT_SETUP_VERSION ? "One-time setup completed." : "Setup pending on next interactive launch.",
+            scope: "Read-only",
+            kind: "info",
+          },
+          {
+            id: "check-updates",
+            label: versionBusy ? "Checking catalog…" : "Check version & price catalog",
+            description: "Fetches latest release metadata and pricing timestamp on demand.",
+            kind: "action",
+            disabled: versionBusy,
+            onActivate: () => {
+              if (versionBusy) return;
+              setVersionBusy(true);
+              void refreshVersionManifest(fetch, undefined, true)
+                .then(manifest => {
+                  if (!mounted.current) return;
+                  const updateNote = newerPaceVersion(PACE_VERSION, manifest.pace.latest) ? ` (update available)` : " (up to date)";
+                  setVersionInfo(`${currentManifestSource()} catalog reports ${manifest.pace.latest}${updateNote} · prices checked ${manifest.pricing.checkedAt}`);
+                  setStatusMessage(`Catalog checked: ${manifest.pricing.checkedAt}`);
+                })
+                .catch(err => {
+                  if (mounted.current) setError(`Could not check updates: ${String(err)}`);
+                })
+                .finally(() => {
+                  if (mounted.current) setVersionBusy(false);
+                });
+            },
+          },
+          {
+            id: "artifacts-folder",
+            label: "Open conversation artifacts folder",
+            value: artifactCount,
+            description: store && session ? "Opens this conversation's artifact directory in your OS." : "Open a conversation to browse its artifacts.",
+            kind: "action",
+            disabled: !store || !session,
+            onActivate: () => {
+              if (!store || !session) return;
+              const directory = artifactDirectory(store, session);
+              void mkdir(directory, { recursive: true })
+                .then(() => openLink(directory))
+                .then(() => { if (mounted.current) setStatusMessage(`Opened artifacts folder.`); })
+                .catch(err => { if (mounted.current) setError(`Could not open artifacts folder: ${String(err)}`); });
+            },
+          },
+          {
+            id: "acp-diagnostics",
+            label: diagnosticsExpanded ? "Hide redacted ACP diagnostics" : "View redacted ACP diagnostics",
+            value: recentAcpFailures.length ? `${recentAcpFailures.length} recent` : "None",
+            description: "Redacted failure metadata only; no prompts, secrets, or transcript dumps.",
+            kind: "action",
+            disabled: !recentAcpFailures.length,
+            onActivate: () => setDiagnosticsExpanded(prev => !prev),
+          },
+          ...(redactedDiagnostics ? [{
+            id: "copy-diagnostics",
+            label: "Copy redacted ACP diagnostics",
+            description: "Copies redacted failure metadata to clipboard.",
+            kind: "action" as const,
+            onActivate: () => {
+              void copyTextToClipboard(redactedDiagnostics)
+                .then(res => {
+                  if (!mounted.current) return;
+                  if (res.ok) setStatusMessage("Copied redacted diagnostics to clipboard.");
+                  else setError(res.reason ?? "Clipboard unavailable.");
+                })
+                .catch(err => { if (mounted.current) setError(String(err)); });
+            },
+          }] : []),
+          ...(isDebugBuild && session?.turns.length ? [{
+            id: "copy-debug-trace",
+            label: "Copy latest turn debug trace (debug build)",
+            description: "Redacted prompt provenance and routing decisions for the last saved turn.",
+            kind: "action" as const,
+            onActivate: () => {
+              const trace = debugTurn(session, session.turns.length - 1);
+              void copyTextToClipboard(trace)
+                .then(res => {
+                  if (!mounted.current) return;
+                  if (res.ok) setStatusMessage("Copied redacted debug trace.");
+                  else setError(res.reason ?? "Clipboard unavailable.");
+                })
+                .catch(err => { if (mounted.current) setError(String(err)); });
+            },
+          }] : []),
+        ];
+      }
     }
-  }, [activeCategory, draft, enabledModels, acpOverrideCount, agentSetups, memorySummary, mcpSummary, activeAgent, notifySupport, notifyBusy, notifyResult, onOpenManager, dirty, categoryId, focusPane, pane, query]);
+  }, [activeCategory, draft, enabledModels, acpOverrideCount, agentSetups, memorySummary, mcpSummary, activeAgent, notifySupport, notifyBusy, notifyResult, onOpenManager, dirty, categoryId, focusPane, pane, query, versionInfo, versionBusy, artifactCount, diagnosticsExpanded, session, store]);
 
   const clampedRowIndex = Math.max(0, Math.min(rowIndex, Math.max(0, rows.length - 1)));
 
@@ -947,6 +1076,18 @@ export function SettingsManager({
       {showAppearancePreview ? (
         <Box flexDirection="column" marginTop={1} flexGrow={1} minHeight={0} overflowY="hidden">
           <ThemePreview scheme={previewScheme} width={detailWidth} compact={layout.bodyHeight < 27} />
+        </Box>
+      ) : null}
+      {activeCategory.id === "diagnostics" && diagnosticsExpanded && session ? (
+        <Box flexDirection="column" marginTop={1} flexShrink={1} borderStyle="round" borderColor={theme.border} paddingX={1} width={detailWidth} overflowY="hidden">
+          <Text color={theme.accent} bold wrap="truncate-end">Redacted ACP failure metadata</Text>
+          {JSON.stringify(
+            redactTrace((session.attempts ?? []).filter(a => a.acpFailure?.diagnostics).slice(-5).map(a => ({ at: a.startedAt, role: a.role, stage: a.stage, diagnostics: a.acpFailure!.diagnostics }))),
+            null,
+            2,
+          ).split("\n").slice(0, Math.max(3, layout.bodyHeight - 12)).map((line, i) => (
+            <Text key={i} color={theme.muted} wrap="truncate-end">{line}</Text>
+          ))}
         </Box>
       ) : null}
     </Box>

@@ -280,10 +280,14 @@ it("keeps the composer at 40 × 10 and requests resize below that boundary", asy
   expect(tooSmall.stdout.writes.join("")).toContain("Resize terminal to at least 40 × 10.");
 });
 
-it("dispatches information commands and the planning shortcut through the mounted application", async () => {
+it("dispatches Alt+C context inspector and the planning shortcut through the mounted application", async () => {
   const ui = await mount();
-  await ui.submit("/tasks");
-  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Codex has not published a plan"));
+  ui.stdin.write("\x1bc");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Context Window"));
+  ui.stdout.writes.length = 0;
+  ui.stdin.write("\x1bc");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Ask Pace"));
+  expect(ui.stdout.writes.join("")).not.toContain("Context Window");
   ui.stdin.write("\x1bp");
   await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(ui.save).toHaveBeenCalledWith(expect.objectContaining({ kind: "planning" })));
@@ -454,8 +458,8 @@ it("starts a fresh conversation after planning through the composed session acti
   expect(fresh.turns).toEqual([]);
   expect(ui.onClear).toHaveBeenCalledOnce();
 
-  await ui.submit("/tasks");
-  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Codex has not published a plan"));
+  ui.stdin.write("\x1bc");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Context Window"));
 });
 
 for (const command of ["/new", "/plan", "/execute"]) {
@@ -493,8 +497,8 @@ for (const command of ["/new", "/plan", "/execute"]) {
       await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("disk full"));
       expect(ui.onClear).not.toHaveBeenCalled();
       expect(turn).not.toHaveBeenCalled();
-      await ui.submit("/tasks");
-      await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Codex has not published a plan"));
+      ui.stdin.write("\x1bc");
+      await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Context Window"));
     } else {
       if (command === "/plan") {
         await vi.waitFor(() => expect(ui.save.mock.calls.some(([session]) => session.id === source.id && session.kind === "planning")).toBe(true));
@@ -949,8 +953,6 @@ it('lists an artifact and executes its ID from a normal conversation through the
     expect(source.kind ?? 'normal').toBe('normal');
     const id = artifactId(source.id, 'selected.md');
     await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain(`[${id}]`));
-    await ui.submit('/artifacts');
-    await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Use /execute <id> to run'));
     await ui.submit(`/execute ${id} Preserve tests`);
     await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(2));
     expect(turn.mock.calls[1]![0]).toContain('# Execute this exact artifact');

@@ -48,18 +48,20 @@ export function availableDockPanels({
   showConversations,
   hasConversationsData,
   tasksCount,
+  activeTasksCount = 0,
   queuedCount,
   usageDisplay,
 }: {
   showConversations: boolean;
   hasConversationsData: boolean;
   tasksCount: number;
+  activeTasksCount?: number;
   queuedCount: number;
   usageDisplay?: UsageDisplayConfig;
 }): DockPanelKind[] {
   const panels: DockPanelKind[] = [];
   if (usageDisplay?.mode !== "off") panels.push("usage");
-  if (tasksCount > 0) panels.push("tasks");
+  if (tasksCount > 0 || activeTasksCount > 0) panels.push("tasks");
   if (queuedCount > 0) panels.push("queue");
   if (showConversations && hasConversationsData) panels.push("conversations");
   return panels;
@@ -177,6 +179,7 @@ export const BottomPanel = memo(function BottomPanel({
     showConversations: hasConversations,
     hasConversationsData: !!conversations,
     tasksCount: tasksSummary?.items.length ?? 0,
+    activeTasksCount: activeTaskCounts?.total ?? 0,
     queuedCount: queuedPrompts.length,
     usageDisplay,
   });
@@ -208,7 +211,7 @@ export const BottomPanel = memo(function BottomPanel({
     const pills = panels.map(kind => ({
       kind,
       text: kind === "usage" ? "▸ Usage"
-        : kind === "tasks" ? `▸ Tasks (${tasksSummary!.doneCount}/${tasksSummary!.totalCount})`
+        : kind === "tasks" ? (tasksSummary?.items.length ? `▸ Tasks (${tasksSummary.doneCount}/${tasksSummary.totalCount})` : `▸ Tasks (${activeTaskCounts?.total ?? 0})`)
         : kind === "queue" ? `▸ Queue (${queuedPrompts.length})`
         : `▸ Conversations (${conversations!.choices.length})`,
     }));

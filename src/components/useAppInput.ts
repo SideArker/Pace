@@ -55,6 +55,8 @@ export function useAppInput(options: {
   selectApprovalMenuItem: (item: ApprovalMenuItem) => Promise<void>;
   usageMenu?: boolean;
   setUsageMenu?: Dispatch<SetStateAction<boolean>>;
+  usageMenuTab?: "quota" | "accounting";
+  setUsageMenuTab?: Dispatch<SetStateAction<"quota" | "accounting">>;
   usageMenuLength?: number;
   selectUsageMenuItem?: (index: number) => Promise<void>;
   manualMenu?: boolean;
@@ -97,6 +99,7 @@ export function useAppInput(options: {
   onOpenPlanReader?: () => void;
   onApplyVerification?: () => void;
   onToggleHelp?: () => void;
+  onToggleContext?: () => void;
   onOpenInlineDetails?: () => void;
   liveStatusExpanded?: boolean;
   liveStatusFocused?: boolean;
@@ -108,7 +111,6 @@ export function useAppInput(options: {
   onCycleDockMode?: () => void;
   onDismissNotice?: () => void;
   notify?: (severity: "info" | "success" | "warning" | "error", text: string, sessionId?: string) => void;
-  onCycleFocus?: () => boolean;
   inlineArtifactFocused?: boolean;
   onCloseInlineArtifacts?: () => void;
   onNavigateInlineArtifact?: (delta: -1 | 1) => void;
@@ -218,14 +220,13 @@ export function useAppInput(options: {
       options.onToggleHelp();
       return true;
     }
-    if (diffOpen || options.modalOpen) return;
-    if (options.onCycleFocus && matchesKeybinding("focus.cycle", input, key)) {
-      if (options.onCycleFocus()) {
-        consumePanelInput(options.inputConsumed);
-        clearEscape();
-        return true;
-      }
+    if (options.onToggleContext && matchesKeybinding("context.inspect", input, key)) {
+      consumePanelInput(options.inputConsumed);
+      clearEscape();
+      options.onToggleContext();
+      return true;
     }
+    if (diffOpen || options.modalOpen) return;
     const foreground = options.foreground ?? foregroundPanel(options);
     if (!["passive", "search", "question"].includes(foreground) || foreground === "question" && (key.escape || key.shift && key.tab)) consumePanelInput(options.inputConsumed);
     if (!key.escape) clearEscape();
@@ -577,9 +578,12 @@ export function useAppInput(options: {
     if (usageMenu) {
       const size = Math.max(1, usageMenuLength ?? 2);
       if (key.escape) setUsageMenu?.(false);
-      else if (key.upArrow || key.downArrow)
+      else if (key.tab || (!key.ctrl && !key.meta && input.toLowerCase() === "a")) {
+        options.setUsageMenuTab?.(prev => (prev === "quota" ? "accounting" : "quota"));
+      }
+      else if (options.usageMenuTab !== "accounting" && (key.upArrow || key.downArrow))
         setMenuIndex(value => (value + (key.upArrow ? -1 : 1) + size) % size);
-      else if (key.return) void selectUsageMenuItem?.(menuIndex);
+      else if (options.usageMenuTab !== "accounting" && key.return) void selectUsageMenuItem?.(menuIndex);
       return true;
     }
     if (manualMenu) {

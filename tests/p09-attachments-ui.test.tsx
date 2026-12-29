@@ -121,7 +121,7 @@ describe("atomic [Image #N] tokens in composer-editing", () => {
 });
 
 describe("Composer image paste + AttachmentStrip + ImagePreviewModal keyboard flow", () => {
-  it("pastes compact [Image #1] without paths, preserves text paste, and removes atomically via Backspace", async () => {
+  it("keeps pasted images out of the text input, preserves text paste, submits image-only drafts, and clears on Ctrl+C", async () => {
     const att: ImageAttachment = {
       id: "att-1",
       kind: "image",
@@ -132,6 +132,7 @@ describe("Composer image paste + AttachmentStrip + ImagePreviewModal keyboard fl
       height: 480,
     };
     const removedIds: string[] = [];
+    const submitted: string[] = [];
     let nextPaste: ImageAttachment | string = att;
 
     function Harness() {
@@ -142,7 +143,7 @@ describe("Composer image paste + AttachmentStrip + ImagePreviewModal keyboard fl
           <Composer
             value={value}
             onChange={setValue}
-            onSubmit={() => {}}
+            onSubmit={text => submitted.push(text)}
             attachments={attachments}
             onAttachmentsRemoved={ids => {
               removedIds.push(...ids);
@@ -164,15 +165,22 @@ describe("Composer image paste + AttachmentStrip + ImagePreviewModal keyboard fl
     }
 
     const ui = mountInteractive(<Harness />, 80, 12);
-    // Ctrl+V pastes image -> shows [Image #1], never filesystem path
+    // Ctrl+V pastes image -> attachment is kept in strip, NOT inserted into text input
     await ui.send("\x16");
-    await vi.waitFor(() => expect(ui.frame()).toContain("[Image #1]"));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(ui.frame()).not.toContain("[Image #1]");
     expect(ui.frame()).not.toContain("/private/store");
 
-    // Ctrl+V with text still works identically
+    // Image-only draft submits with empty text
+    await ui.send("\r");
+    await vi.waitFor(() => expect(submitted).toEqual([""]));
+
+    // Ctrl+V with text still works identically and Backspace on text keeps the image attachment
     nextPaste = "pasted text";
     await ui.send("\x16");
     await vi.waitFor(() => expect(ui.frame()).toContain("pasted text"));
+    await ui.send("\x7f");
+    expect(removedIds).toEqual([]);
 
     // Clear with Ctrl+C removes image attachment too
     await ui.send("\x03");
