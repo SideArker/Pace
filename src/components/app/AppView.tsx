@@ -245,7 +245,7 @@ export function AppView({ model }: { model: AppController }) {
     height={Math.max(1, terminalRows - 1)}
     onToggleModel={model.toggleModel}
     onToggleEffort={(key, effort) => model.toggleEffort(effort, key)}
-    onUseNativeDefaults={key => { void model.useNativeDefaultsForModel(key); }}
+    onUseNativeDefaults={key => { void model.applyNativeDefaultsForModel(key); }}
     onSelectManualRoute={route => { void model.selectManualRoute(route); }}
     onOpenAgents={() => { model.setModelsOpen(false); setAgentsOpen(true); onClear(); setTranscriptRevision(value => value + 1); }}
     onClose={() => closeToSettingsOrChat(() => model.setModelsOpen(false))}

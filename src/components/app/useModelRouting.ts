@@ -247,7 +247,7 @@ export function useModelRouting({
         ];
     void saveModels(models, `${modelLabel(discovered)} ${enabled ? "enabled" : "disabled"}.`);
   };
-  const useNativeDefaultsForModel = async (targetKey: string) => {
+  const applyNativeDefaultsForModel = async (targetKey: string) => {
     const base = latestConfig?.current ?? config;
     const route = modelFromKey(targetKey);
     const discovered = allModels.find(model => modelKey(model) === targetKey);
@@ -273,7 +273,7 @@ export function useModelRouting({
   };
   const toggleEffort = (effort: string, explicitModelKey?: string) => {
     if (effort === "Use native defaults") {
-      void useNativeDefaultsForModel(explicitModelKey ?? menuModel);
+      void applyNativeDefaultsForModel(explicitModelKey ?? menuModel);
       return;
     }
     const base = latestConfig?.current ?? config;
@@ -473,7 +473,7 @@ export function useModelRouting({
     availableModels, setKnownModels, modelCatalogStatus, agentCatalogStatus, publishAgentSetup,
     agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, saveNativeMode, clearNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
     setWorkflowOnly, manualWizard, setManualWizard, menuModel, setMenuModel, menuIndex, setMenuIndex,
-    menuModels, menuEfforts, effortsByModel, refreshModelCatalog, toggleModel, toggleEffort, useNativeDefaultsForModel, saveRouting, selectManualRoute,
+    menuModels, menuEfforts, effortsByModel, refreshModelCatalog, toggleModel, toggleEffort, applyNativeDefaultsForModel, saveRouting, selectManualRoute,
     enabledModels, manualRoutes, availableWorkflows, manualStage, manualOptions, saveWorkflow, selectManualOption, pendingRoutePreview,
   };
 }

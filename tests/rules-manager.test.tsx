@@ -41,10 +41,21 @@ it('discards an unsaved draft and allows switching to Memory from the file list'
 
 it('keeps a rejected draft editable and exposes the save error', async () => {
   const ui = await mount(); ui.service.save.mockRejectedValue(new Error('File changed elsewhere'));
-  await ui.send('\r'); await ui.send(' draft'); await ui.send('\x13');
-  expect(ui.frame()).toContain('File changed elsewhere');
-  await ui.send(' revised'); await ui.send('\x13');
-  expect(ui.service.save).toHaveBeenLastCalledWith(expect.anything(), 'First line draft revised');
+  await ui.send('\r'); await ui.send(' draft');
+  await vi.waitFor(() => expect(ui.frame()).toContain('First line draft'));
+  await ui.send('\x13');
+  await vi.waitFor(() => {
+    expect(ui.service.save).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'First line draft');
+    expect(ui.frame()).toContain('File changed elsewhere');
+  });
+  await ui.send(' revised');
+  // Wait for the editable draft to render before submitting the retry.
+  await vi.waitFor(() => expect(ui.frame()).toContain('First line draft revised'));
+  await ui.send('\x13');
+  await vi.waitFor(() => {
+    expect(ui.service.save).toHaveBeenCalledTimes(2);
+    expect(ui.service.save).toHaveBeenLastCalledWith(expect.anything(), 'First line draft revised');
+  });
   expect(ui.onClose).not.toHaveBeenCalled();
 });
 
