@@ -122,7 +122,7 @@ export class Orchestrator {
     if (intent === "execute_plan" && !session.executionSource && (session.kind === "planning" || session.plan || session.planArtifact)) {
       const argument = (queuedOperation?.text ?? prompt).replace(/^\/(?:execute|run-plan)(?:\s+|$)/, "").trim();
       const execution = await preparePlanExecution(this.store, session, config, argument || undefined, queuedOperation?.id);
-      return this.turn(execution.prompt, execution.session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation, usageProviders);
+      return this.turn(execution.prompt, execution.session, config, onProgress, signal, activateOnSave, intent, displayPrompt, queuedOperation, usageProviders, effectiveAttachments);
     }
     if (intent === "verify_plan" && queuedOperation?.text.startsWith("/verify")) {
       const argument = queuedOperation.text.replace(/^\/verify(?:\s+|$)/, "").trim();

@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   imageDimensions,
   imageDisplayLabel,
@@ -25,6 +25,7 @@ import {
   wrapPositionedGraphic,
 } from "../src/integrations/terminal-graphics.js";
 import { AcpRunner } from "../src/integrations/acp-runner.js";
+import { AgentRuntime } from "../src/integrations/agent-runtime.js";
 import { operation, validOperation } from "../src/core/operations.js";
 import { PromptQueue } from "../src/core/prompt-queue.js";
 import { parseSession } from "../src/core/session-record.js";
@@ -252,5 +253,28 @@ describe("ACP attachment delivery, queue, and resume persistence", () => {
       .toBe("Line 1\n  keep indent\nLine 4");
     expect(stripImageTokensForPrompt("[Image #1]", [{ number: 1 }])).toBe("");
     expect(stripImageTokensForPrompt("Keep [Image #1]", [])).toBe("Keep [Image #1]");
+  });
+
+  it("forwards image attachments through AgentRuntime.run to AcpRunner", async () => {
+    const att: ImageAttachment = {
+      id: "44444444-4444-4444-4444-444444444444",
+      kind: "image",
+      number: 1,
+      path: "/tmp/proj/.pace/img-runtime.png",
+      mimeType: "image/png",
+      width: 32,
+      height: 16,
+    };
+    const spy = vi.spyOn(AcpRunner.prototype, "run").mockResolvedValue({ result: "ok", completed: true });
+    try {
+      const runtime = new AgentRuntime();
+      const onProgress = () => {};
+      const res = await runtime.run("Describe [Image #1]", "/tmp/proj", route, undefined, onProgress, undefined, "main", undefined, "request-approval", undefined, undefined, undefined, [att]);
+      expect(res.result).toBe("ok");
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0]?.[12]).toEqual([att]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

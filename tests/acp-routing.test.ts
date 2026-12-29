@@ -75,3 +75,30 @@ it('switches an imported legacy Codex conversation with an active workflow to Co
   expect(seenThreads).toEqual(['native-codex-thread', undefined]);
   expect(session.agentSession).toEqual({ agent: 'agy', backend: 'acp', id: 'agy-fresh' });
 });
+
+it('preserves image attachments across recursive execute_plan dispatch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pace-acp-execute-attachments-')); roots.push(root);
+  const store = new PaceStore(root);
+  const route = { agent: 'agy', backend: 'acp', model: 'same-model', settings: { modeId: 'native-mode' } };
+  const config = { ...structuredClone(DEFAULT_CONFIG), models: [{ agent: 'agy', backend: 'acp', model: 'same-model', efforts: [] }], defaultRoute: route };
+  const att = {
+    id: '55555555-5555-4555-8555-555555555555',
+    kind: 'image' as const,
+    number: 1,
+    path: join(root, 'plan.png'),
+    mimeType: 'image/png' as const,
+    width: 32,
+    height: 16,
+  };
+  let seenAttachments: unknown;
+  const run = vi.fn<AgentRunner['run']>(async (_p, _cwd, selected, _id, progress, _signal, _mode, _roots, _approval, _dir, _mem, _policy, attachments) => {
+    seenAttachments = attachments;
+    await progress({ kind: 'thread', text: 'native-exec' });
+    return { result: 'Done', completed: true, threadId: 'native-exec', route: selected };
+  });
+  const source = newSession(root, 'manual', 'planning'); source.route = route; source.plan = '# Plan\nImplement';
+  await store.save(source);
+  await new Orchestrator(store, { run }).turn('/execute [Image #1]', source, config, () => {}, undefined, true, 'execute_plan', undefined, undefined, undefined, [att]);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(seenAttachments).toEqual([att]);
+});
