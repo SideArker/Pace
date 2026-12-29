@@ -546,7 +546,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
     { isActive: inputActive && state.searchOpen, scope: "transcript", trap: true, priority: 110 },
   );
 
-  // Focused transcript keyboard navigation (F6 -> transcript).
+  // Focused transcript keyboard navigation.
   useScopedInput(
     (input, key) => {
       if (!inputActive || !focused || state.searchOpen) return false;

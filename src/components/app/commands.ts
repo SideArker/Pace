@@ -14,7 +14,7 @@ export type CommandDefinition = {
 /**
  * Single typed source of truth for interactive Pace slash commands.
  * Contextual UI replaces /context (Alt+C), /stats (Usage Accounting tab),
- * /tasks (contextual Tasks dock + F6), /artifacts (artifact cards + Settings folder action),
+ * /tasks (contextual Tasks dock), /artifacts (artifact cards + Settings folder action),
  * /debug and /version (Settings → Diagnostics & About), and /help (F1 Commands & Shortcuts).
  */
 export const COMMAND_REGISTRY: readonly CommandDefinition[] = [

@@ -77,15 +77,6 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     allowInTextInput: true,
   },
   {
-    id: "focus.cycle",
-    scope: "global",
-    chords: [{ key: "f6", label: "F6" }],
-    label: "F6",
-    description: "Cycle focus between composer and conversation dock",
-    category: "Navigation",
-    allowInTextInput: true,
-  },
-  {
     id: "app.interrupt",
     scope: "global",
     chords: [{ key: "c", ctrl: true, label: "Ctrl+C" }],

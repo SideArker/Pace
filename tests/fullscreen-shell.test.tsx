@@ -238,8 +238,8 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(ui.getState().sessionViewports.current.get(firstSessionId)?.anchorBlockKey).toBe(savedAnchor);
     expect(ui.getState().sessionViewports.current.get(sessionA.id)?.autoFollow ?? true).toBe(true);
 
-    // Switch back via End/F6 without losing state
-    ui.stdin.write("\x1b[17~"); // F6 -> transcript
+    // Switch back via focused transcript End without losing state (F6 cycling removed)
+    ui.getState().setTranscriptFocused(true);
     await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
     ui.stdin.write("\x1b[F"); // End -> jump to latest (sets autoFollow true)
     await ui.instance.waitUntilRenderFlush();
@@ -278,7 +278,7 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(ui.stdout.writes.join("")).toContain("\u001b[?1006l\u001b[?1002l\u001b[?1000l");
   });
 
-  it("opens Ctrl+F history search, highlights matches, cycles F6 focus into transcript to expand +N Actions locally, and opens Alt+O details without clearing", async () => {
+  it("opens Ctrl+F history search, highlights matches, expands +N Actions in focused transcript, and opens Alt+O details without clearing", async () => {
     const ui = await mountFullscreen({ columns: 120, rows: 30 });
     const sessionId = ui.getState().session!.id;
 
@@ -309,8 +309,8 @@ describe("fullscreen shell and bounded viewport", () => {
     ui.stdin.write("\x1b"); // Esc closes search
     await vi.waitFor(() => expect(ui.getState().sessionViewports.current.get(sessionId)?.searchOpen).toBe(false));
 
-    // F6 cycles Composer -> Transcript; Enter/Space expands the collapsed +3 Actions group locally
-    ui.stdin.write("\x1b[17~"); // F6
+    // Focus transcript directly (F6 cycling removed); Enter/Space expands the collapsed +3 Actions group locally
+    ui.getState().setTranscriptFocused(true);
     await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
     ui.stdin.write(" "); // toggle first expandable/collapse target
     await ui.instance.waitUntilRenderFlush();
@@ -388,11 +388,9 @@ describe("fullscreen shell and bounded viewport", () => {
     const state = ui.getState();
     const activeId = state.session!.id;
 
-    // Focus dock via F6 -> F6 -> single ConversationPicker rendered in right dock (not duplicated below composer)
+    // Focus dock directly (F6 cycling removed) -> single ConversationPicker rendered in right dock (not duplicated below composer)
     ui.stdout.writes.length = 0;
-    ui.stdin.write("\x1b[17~"); // transcript
-    await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
-    ui.stdin.write("\x1b[17~"); // dock
+    ui.getState().setPickerFocused(true);
     await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
     await ui.instance.waitUntilRenderFlush();
     const latestNonEmpty = ui.stdout.writes.map(w => stripVTControlCharacters(w)).filter(s => s.includes("Conversations")).at(-1) ?? "";
@@ -539,10 +537,12 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(killShell2).not.toHaveBeenCalled();
     expect(killShellB).not.toHaveBeenCalled();
 
-    // 2. F6 opens useful live status details; initial selection is acp-tool-1 -> Alt+X must NOT kill any shell
-    ui.stdin.write("\x1b[17~");
+    // 2. Expand & focus live status details directly (F6 cycling removed); initial selection is acp-tool-1 -> Alt+X must NOT kill any shell
+    ui.getState().setLiveStatusExpanded(true);
+    ui.getState().setLiveStatusFocused(true);
+    ui.getState().setLiveStatusTaskKey(`${sessionA.id}:main:acp_tool:acp-tool-1`);
     await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
-    expect(ui.getState().liveStatusFocused).toBe(true);
+    await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     expect(ui.getState().liveStatusTaskKey).toContain("acp-tool-1");
     ui.stdin.write("\x1bx");
     await ui.instance.waitUntilRenderFlush();
@@ -562,8 +562,8 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(killShell1).not.toHaveBeenCalled();
     expect(killShell2).not.toHaveBeenCalled();
 
-    // 4. Re-focus via F6 and press Alt+X -> stops ONLY shell-2 (selected by stable ID), leaving shell-1 and session B's shell-b running
-    ui.stdin.write("\x1b[17~"); // F6 focuses expanded live status
+    // 4. Re-focus expanded live status directly and press Alt+X -> stops ONLY shell-2 (selected by stable ID), leaving shell-1 and session B's shell-b running
+    ui.getState().setLiveStatusFocused(true);
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     ui.stdin.write("\x1bx");
     await vi.waitFor(() => expect(killShell2).toHaveBeenCalledTimes(1));
@@ -658,8 +658,10 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(frame).toContain("Type next prompt to queue it");
     expect(frame).toContain("Request Approval");
 
-    // F6 opens live status details; navigate down to the 5th (overflowing) task
-    ui.stdin.write("\x1b[17~");
+    // Expand & focus live status details directly (F6 cycling removed); navigate down to the 5th (overflowing) task
+    ui.getState().setLiveStatusExpanded(true);
+    ui.getState().setLiveStatusFocused(true);
+    ui.getState().setLiveStatusTaskKey(`${state.session!.id}:main:acp_tool:proc-1`);
     await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
     for (let i = 0; i < 4; i++) {
       ui.stdin.write("\x1b[B");
@@ -673,10 +675,12 @@ describe("fullscreen shell and bounded viewport", () => {
     expect(frame).toContain("Request Approval");
     expect(frame).toContain("task-cmd-5");
 
-    // F6 moves from live task details to transcript, then dock; keep the observed details available during navigation.
-    ui.stdin.write("\x1b[17~"); // transcript
+    // Move focus to transcript, then dock directly while keeping observed details available.
+    ui.getState().setLiveStatusFocused(false);
+    ui.getState().setTranscriptFocused(true);
     await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
-    ui.stdin.write("\x1b[17~"); // dock
+    ui.getState().setTranscriptFocused(false);
+    ui.getState().setPickerFocused(true);
     await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
     ui.stdin.write("\x1b[C"); // -> Usage
     await ui.instance.waitUntilRenderFlush();
@@ -773,7 +777,9 @@ describe("fullscreen shell and bounded viewport", () => {
     }]);
 
     await vi.waitFor(() => expect(ui.text()).toContain("1 running"));
-    ui.stdin.write("\x1b[17~"); // F6 opens and focuses live status details
+    ui.getState().setLiveStatusExpanded(true);
+    ui.getState().setLiveStatusFocused(true);
+    ui.getState().setLiveStatusTaskKey(`${sessionId}:main:pace_shell:shell-secret`);
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     ui.stdin.write("\x1bx"); // Alt+X stop shell job
     await vi.waitFor(() => expect(killSpy).toHaveBeenCalledOnce());
@@ -891,10 +897,8 @@ describe("fullscreen shell and bounded viewport", () => {
     const initialOps = [...capturedPromptQueue.operations(sid)];
     expect(initialOps).toHaveLength(3);
 
-    // Focus dock -> switch to Queue -> select #2 ("Target middle item")
-    ui.stdin.write("\x1b[17~"); // transcript
-    await vi.waitFor(() => expect(ui.getState().transcriptFocused).toBe(true));
-    ui.stdin.write("\x1b[17~"); // dock
+    // Focus dock directly (F6 cycling removed) -> switch to Queue -> select #2 ("Target middle item")
+    ui.getState().setPickerFocused(true);
     await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
     ui.stdin.write("\x1b[C"); // -> Usage
     await ui.instance.waitUntilRenderFlush();
@@ -980,8 +984,10 @@ describe("fullscreen shell and bounded viewport", () => {
     ]);
     await vi.waitFor(() => expect(ui.text()).toContain("2 running"));
 
-    // Expand & focus live status, select the Pace shell
-    ui.stdin.write("\x1b[17~");
+    // Expand & focus live status directly (F6 cycling removed), select the Pace shell
+    st.setLiveStatusExpanded(true);
+    st.setLiveStatusFocused(true);
+    st.setLiveStatusTaskKey(`${sid}:main:acp_tool:acp-vis`);
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     ui.stdin.write("\x1b[B");
     await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-vis"));
@@ -1013,22 +1019,23 @@ describe("fullscreen shell and bounded viewport", () => {
       ui.stdin.write("\x1b");
       await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(false));
     }
-    ui.stdin.write("\x1b[17~");
+    st.setLiveStatusExpanded(true);
+    st.setLiveStatusFocused(true);
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     st.setDraft("line1\nline2\nline3\nline4\nline5");
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(false));
     await ui.instance.waitUntilRenderFlush();
 
-    // Attempt Alt+X -> must NOT kill shell; F6 cannot focus details that do not fit.
+    // Attempt Alt+X -> must NOT kill shell; invisible details stay unfocused.
     ui.stdin.write("\x1bx");
     await ui.instance.waitUntilRenderFlush();
     expect(killShell).not.toHaveBeenCalled();
-    ui.stdin.write("\x1b[17~"); // cannot expand into invisible tight space
+    ui.stdin.write("\x1b[17~"); // F6 cycling removed
     await ui.instance.waitUntilRenderFlush();
     expect(ui.getState().liveStatusFocused).toBe(false);
     expect(killShell).not.toHaveBeenCalled();
 
-    // After clearing the multiline draft and using a roomier frame, F6 exposes the real shell stop action.
+    // After clearing the multiline draft and using a roomier frame, verify dock focus & Escape return to composer.
     st.setDraft("");
     st.setLiveNotice(undefined);
     await vi.waitFor(() => {
@@ -1040,11 +1047,13 @@ describe("fullscreen shell and bounded viewport", () => {
     ui.stdout.rows = 24;
     ui.stdout.emit("resize");
     await ui.instance.waitUntilRenderFlush();
-    ui.stdin.write("\x1b[17~"); // cycle transcript focus to the dock
+    st.setPickerFocused(true);
     await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(true));
-    ui.stdin.write("\x1b[17~"); // return from the dock to composer focus
+    ui.stdin.write("\x1b"); // return from the dock to composer focus
     await vi.waitFor(() => expect(ui.getState().pickerFocused).toBe(false));
-    ui.stdin.write("\x1b[17~");
+    st.setLiveStatusExpanded(true);
+    st.setLiveStatusFocused(true);
+    st.setLiveStatusTaskKey(`${sid}:main:acp_tool:acp-vis`);
     await vi.waitFor(() => expect(ui.getState().liveStatusFocused).toBe(true));
     ui.stdin.write("\x1b[B");
     await vi.waitFor(() => expect(ui.getState().liveStatusTaskKey).toContain("shell-vis"));
@@ -1145,7 +1154,8 @@ describe("fullscreen shell and bounded viewport", () => {
       startedAt: Date.now() - (4 - i) * 1000,
     })));
     await vi.waitFor(() => expect(ui.text()).toContain("4 running"));
-    ui.stdin.write("\x1b[17~");
+    ui.getState().setLiveStatusExpanded(true);
+    ui.getState().setLiveStatusFocused(true);
     await vi.waitFor(() => expect(ui.getState().liveStatusExpanded).toBe(true));
 
     const frame = ui.stdout.writes

@@ -112,7 +112,8 @@ it("shows TasksDockCard only when plan items or active tasks exist", () => {
     { columns: 40 },
   ));
   expect(activeOnly).toContain("Active tasks");
-  expect(activeOnly).toContain("1 shell · 1 ACP · F6");
+  expect(activeOnly).toContain("1 shell · 1 ACP");
+  expect(activeOnly).not.toContain("F6");
   expect(activeOnly).not.toContain("/tasks");
 });
 

@@ -111,7 +111,6 @@ export function useAppInput(options: {
   onCycleDockMode?: () => void;
   onDismissNotice?: () => void;
   notify?: (severity: "info" | "success" | "warning" | "error", text: string, sessionId?: string) => void;
-  onCycleFocus?: () => boolean;
   inlineArtifactFocused?: boolean;
   onCloseInlineArtifacts?: () => void;
   onNavigateInlineArtifact?: (delta: -1 | 1) => void;
@@ -228,13 +227,6 @@ export function useAppInput(options: {
       return true;
     }
     if (diffOpen || options.modalOpen) return;
-    if (options.onCycleFocus && matchesKeybinding("focus.cycle", input, key)) {
-      if (options.onCycleFocus()) {
-        consumePanelInput(options.inputConsumed);
-        clearEscape();
-        return true;
-      }
-    }
     const foreground = options.foreground ?? foregroundPanel(options);
     if (!["passive", "search", "question"].includes(foreground) || foreground === "question" && (key.escape || key.shift && key.tab)) consumePanelInput(options.inputConsumed);
     if (!key.escape) clearEscape();

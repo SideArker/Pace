@@ -98,7 +98,7 @@ export function formatTasksOverview(
     if (sections.length) sections.push("");
     sections.push("Active tasks:");
     for (const task of shells) {
-      sections.push(`- [SHELL] ${task.title} (${task.status} · Pace-owned; F6 → Alt+X to stop)`);
+      sections.push(`- [SHELL] ${task.title} (${task.status} · Pace-owned; Alt+X when focused to stop)`);
     }
     for (const task of acpTools) {
       sections.push(`- [ACP] ${task.title} (${task.status} · read-only; Esc×2 cancels turn)`);

@@ -145,73 +145,6 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     rulesOpen: state.rulesOpen,
     hasSession: Boolean(state.session),
   });
-  const cycleFocus = () => {
-    if (overlayOpen) return false;
-    if (question || approval || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu || resumeMenu) return false;
-    if (!liveStatusExpanded && !transcriptFocused && !inlineArtifactFocused && !pickerFocused && statusLayoutRef.current.hasLiveStatus && statusLayoutRef.current.canExpand) {
-      setLiveStatusExpanded(true);
-      setLiveStatusFocused(true);
-      setLiveStatusTaskKey(sessionLiveTasks[0]?.key);
-      return true;
-    }
-    if (liveStatusExpanded && !liveStatusFocused && !transcriptFocused && !inlineArtifactFocused && !pickerFocused && statusLayoutRef.current.canExpand) {
-      setLiveStatusFocused(true);
-      if (!liveStatusTaskKey && sessionLiveTasks.length) setLiveStatusTaskKey(sessionLiveTasks[0]!.key);
-      return true;
-    }
-    if (liveStatusFocused) {
-      setLiveStatusFocused(false);
-      setLiveStatusExpanded(false);
-      setLiveStatusTaskKey(undefined);
-    }
-    if (uiMode === "inline" && sessionArtifacts.length > 0 && !inlineArtifactFocused && !pickerFocused) {
-      setInlineArtifactFocused(true);
-      setInlineArtifactIndex(sessionArtifacts.length - 1);
-      setInlineArtifactActionIndex(0);
-      return true;
-    }
-    if (inlineArtifactFocused) {
-      setInlineArtifactFocused(false);
-      if (dockPanels.length > 0 || sortedSessions.length > 0) {
-        const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
-        const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
-        setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
-        if (!dockPanels.includes(dockPanel)) setDockPanel(dockPanels[0] ?? "conversations");
-        setPickerFocused(true);
-      }
-      return true;
-    }
-    if (uiMode === "fullscreen") {
-      if (!transcriptFocused && !pickerFocused) {
-        setTranscriptFocused(true);
-        return true;
-      }
-      if (transcriptFocused) {
-        setTranscriptFocused(false);
-        if (dockPanels.length > 0 || sortedSessions.length > 0) {
-          const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
-          const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
-          setPickerIndex(pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current));
-          if (!dockPanels.includes(dockPanel)) setDockPanel(dockPanels[0] ?? "conversations");
-          setPickerFocused(true);
-        }
-        return true;
-      }
-    }
-    if (pickerFocused) {
-      setCompactDockOpen(undefined);
-      setPickerFocused(false);
-      return true;
-    }
-    const pendingIndex = sortedSessions.findIndex(item => item.id !== activeSessionId.current && (pendingApprovals.current.has(item.id) || pendingQuestions.current.has(item.id)));
-    const current = sortedSessions.findIndex(item => item.id === activeSessionId.current);
-    const nextIdx = pendingIndex >= 0 ? pendingIndex : sortedSessions.length > 1 && current >= 0 ? (current + 1) % sortedSessions.length : Math.max(0, current);
-    setPickerIndex(nextIdx);
-    state.setPickerSelectedId(sortedSessions[nextIdx]?.id);
-    if (!dockPanels.includes(dockPanel)) setDockPanel(dockPanels[0] ?? "conversations");
-    setPickerFocused(true);
-    return true;
-  };
   const cancelArmed = useAppInput({
     foreground, inputConsumed: state.inputConsumed,
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex: pickerSearch.trim() ? pickerIndex : resolveConversationSelectionIndex(conversations.pickerChoices, pickerSelectedId, pickerIndex), setPickerIndex, setPickerSelectedId: state.setPickerSelectedId,
@@ -405,7 +338,6 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     },
     onDismissNotice: state.dismissNotice,
     notify,
-    onCycleFocus: cycleFocus,
     inlineArtifactFocused: uiMode === "inline" && inlineArtifactFocused && sessionArtifacts.length > 0,
     onCloseInlineArtifacts: () => setInlineArtifactFocused(false),
     onNavigateInlineArtifact: (delta: -1 | 1) => {

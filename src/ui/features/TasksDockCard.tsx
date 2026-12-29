@@ -10,7 +10,7 @@ function formatActiveSummary(counts?: ActiveTaskCounts): string | undefined {
   if (counts.subagents > 0) parts.push(`${counts.subagents} subagent${counts.subagents === 1 ? "" : "s"}`);
   if (counts.shells > 0) parts.push(`${counts.shells} shell${counts.shells === 1 ? "" : "s"}`);
   if (counts.acpTools > 0) parts.push(`${counts.acpTools} ACP`);
-  return `${parts.join(" · ")} · F6`;
+  return parts.join(" · ");
 }
 
 /**
@@ -81,7 +81,7 @@ export const TasksDockCard = memo(function TasksDockCard({
       })}
       {hiddenCount > 0 ? (
         <Text color={theme.dim} wrap="truncate">
-          {focused ? `${start + 1}–${end} of ${items.length}` : `+${hiddenCount} more · F6`}
+          {focused ? `${start + 1}–${end} of ${items.length}` : `+${hiddenCount} more`}
         </Text>
       ) : null}
       {activeSummary ? (

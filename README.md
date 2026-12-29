@@ -39,7 +39,7 @@ Type `/` in the composer to browse slash commands (up to 8 visible matches) or p
 
 - **Context window (`Alt+C`)**: expandable occupancy inspector (unknown vs measured tokens, checkpoint state, compact action).
 - **Usage accounting (`/usage` → `Tab`)**: account quotas separated from per-turn/session API list-price estimates.
-- **Tasks dock (`F6`)**: shown only when plan entries or active Pace/ACP tasks exist.
+- **Tasks dock**: shown only when plan entries or active Pace/ACP tasks exist.
 - **Artifact cards**: inline/fullscreen cards with `View`, `Review`, `Execute`, and `Open` actions; browse the folder in Settings → Diagnostics & About.
 - **Diagnostics & About (`/settings diagnostics`)**: Pace version, update/price-catalog check, setup version, artifacts folder, and redacted ACP failure diagnostics (debug-build prompt trace only on debug builds).
 - **Retired commands**: `/benchmark`, `/remote`, `/context`, `/stats`, `/tasks`, `/artifacts`, `/debug`, `/version`, `/help`, `/run-plan`, and `/turns` have been removed from the interactive command registry. Use `pace --version` and `pace --help` on the CLI.
