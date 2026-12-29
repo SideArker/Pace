@@ -158,8 +158,8 @@ function LayoutPreview({ uiMode, dockMode, width }: { uiMode: UiMode; dockMode: 
       <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} width={safeW}>
         <Text color={theme.accent} bold wrap="truncate">Fullscreen · dock {dockMode}</Text>
         <Text color={theme.muted} wrap="truncate">Chat        │ Dock</Text>
-        <Text color={theme.dim} wrap="truncate">────────────┤ (auto hides</Text>
-        <Text color={theme.primary} wrap="truncate">› Composer  │  when narrow)</Text>
+        <Text color={theme.dim} wrap="truncate">────────────┤ {dockMode === "auto" ? "(bottom if narrow)" : "(stacks if narrow)"}</Text>
+        <Text color={theme.primary} wrap="truncate">› Composer  │</Text>
       </Box>
     );
   }
@@ -263,7 +263,13 @@ export function StartupSetup({
     return [];
   });
   const userToggledAgents = useRef(Boolean(initialDraft?.selectedAgents));
-  const [cursorIndex, setCursorIndex] = useState(0);
+  const [cursorIndex, setCursorIndex] = useState(() => {
+    if (initialStepId === "appearance") {
+      const scheme = initialDraft?.draftConfig.colorScheme ?? config.colorScheme ?? "default";
+      return Math.max(0, COLOR_SCHEMES.indexOf(scheme));
+    }
+    return 0;
+  });
   const [installBusy, setInstallBusy] = useState(false);
   const [installProgress, setInstallProgress] = useState<AgentInstallProgress | undefined>();
   const [installResult, setInstallResult] = useState<AgentPlanExecutionResult | undefined>();
