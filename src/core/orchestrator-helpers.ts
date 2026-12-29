@@ -4,6 +4,7 @@ import { resolvePaceHome } from "../shared/pace-home.js";
 import { resolve, isAbsolute, join, dirname } from "node:path";
 import type { Session, TurnSummary, Usage } from "../shared/types.js";
 import { sumUsage } from "../shared/usage.js";
+import { stripImageTokensForPrompt } from "../shared/attachments.js";
 import type { RoutingPrompts } from "./routing/routing-prompts.js";
 import type { StageRecord } from "./orchestrator.js";
 export async function awaitRouting<T>(
@@ -52,7 +53,7 @@ export function handoffPrompt(
   const objective = prompts.handoff.scoutObjective;
   const conversation = turns
     .slice(-10)
-    .map((turn) => ({ user: turn.prompt.slice(0, 1000), route: turn.route, artifacts: turn.artifacts, assistant: turn.result.slice(0, 1000) }));
+    .map((turn) => ({ user: stripImageTokensForPrompt(turn.prompt, turn.attachments ?? []).slice(0, 1000), route: turn.route, artifacts: turn.artifacts, assistant: turn.result.slice(0, 1000) }));
   return `${objective} ${prompts.handoff.instructions}\n\n${prompts.handoff.recentConversationLabel}\n${JSON.stringify(conversation)}\n\nTask goal and constraints:\n${JSON.stringify(task ? { goal: task.originalRequest, instructions: task.instructions, constraints: task.constraints, latestOutcome: task.latestOutcome, criteria: task.criteria } : undefined)}\n\n${prompts.handoff.originalRequestLabel}\n${request}${priorHandoff ? `\n\nVerified scout report to use when planning:\n${priorHandoff}` : ""}`;
 }
 export function retainedConversationPrompt(prompt: string, session: Session, role: "main" | "verifier" = "main"): string {
@@ -69,7 +70,7 @@ export function retainedConversationPrompt(prompt: string, session: Session, rol
       record?.state === "delivered" && !record.inactive && record.role === role && record.taskId === session.activeTask?.id,
     ).map(record => record!.text);
     const prompts = linked ?? turn.steeringPrompts;
-    return { route: turn.route, artifacts: turn.artifacts, user: turn.prompt.slice(0, 2000), ...(prompts?.length ? { steering: prompts } : {}), assistant: turn.result.slice(0, 3000) };
+    return { route: turn.route, artifacts: turn.artifacts, user: stripImageTokensForPrompt(turn.prompt, turn.attachments ?? []).slice(0, 2000), ...(prompts?.length ? { steering: prompts } : {}), assistant: turn.result.slice(0, 3000) };
   });
   if (!turns.length && !steering.length) return prompt;
   return `Continue this conversation using only the retained exchanges below. The current user request follows the history.\n\nTask goal and constraints:\n${JSON.stringify(session.activeTask)}\nOlder or excess text is omitted; read referenced artifacts and saved public evidence when needed.\n\nRetained conversation:\n${JSON.stringify(turns)}${steering.length ? `\n\nDelivered steering for the active task:\n${JSON.stringify(steering)}` : ""}\n\nCurrent user request:\n${prompt}`;

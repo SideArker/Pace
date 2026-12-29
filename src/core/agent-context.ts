@@ -1,4 +1,5 @@
 import type { AgentRole, AgentSessionRef, AgentSessionState, Route, Session } from "../shared/types.js";
+import { stripImageTokensForPrompt } from "../shared/attachments.js";
 import { sameAgent } from "../shared/config.js";
 
 /** Only public results cross harness boundaries; runtime tool state and reasoning stay native. */
@@ -24,7 +25,7 @@ export function agentHandoff(session: Session, role: AgentRole, state?: AgentSes
       intent: turn.intent,
       attemptIds: turn.attemptIds,
       route: turn.route,
-      user: excerpt(turn.prompt, 1200),
+      user: excerpt(stripImageTokensForPrompt(turn.prompt, turn.attachments ?? []), 1200),
       result: excerpt(turn.result, 1800),
       artifacts: turn.artifacts,
       ...(turn.attachments?.length ? { attachments: turn.attachments.map(item => `[Image #${item.number} (not transferred)]`) } : {}),

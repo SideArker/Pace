@@ -10,6 +10,7 @@ import {
   imageExtensionFromBytes,
   parseLegacyImageMarkers,
   stripImagePathsForDisplay,
+  stripImageTokensForPrompt,
   validImageAttachment,
   type ImageAttachment,
 } from "../src/shared/attachments.js";
@@ -157,8 +158,25 @@ describe("ACP attachment delivery, queue, and resume persistence", () => {
         height: 50,
       };
 
-      const res = await runner("images").run("Describe [Image #1]", dir, route, undefined, () => {}, undefined, "main", undefined, undefined, undefined, undefined, undefined, [att]);
+      const sentPrompts: unknown[] = [];
+      const res = await runner("images").run("Describe [Image #1]", dir, route, undefined, event => {
+        if (event.kind === "prompt") sentPrompts.push(event.input);
+      }, undefined, "main", undefined, undefined, undefined, undefined, undefined, [att]);
       expect(res.result).toBe('Fresh ["text","image"]');
+      expect(sentPrompts).toEqual([
+        [
+          { type: "text", text: "Describe" },
+          { type: "image", data: pngBytes.toString("base64"), mimeType: "image/png" },
+        ],
+      ]);
+
+      const imageOnlyPrompts: unknown[] = [];
+      await runner("images").run("[Image #1]", dir, route, undefined, event => {
+        if (event.kind === "prompt") imageOnlyPrompts.push(event.input);
+      }, undefined, "main", undefined, undefined, undefined, undefined, undefined, [att]);
+      expect(imageOnlyPrompts).toEqual([
+        [{ type: "image", data: pngBytes.toString("base64"), mimeType: "image/png" }],
+      ]);
 
       await expect(
         runner("no-images").run("Describe [Image #1]", dir, route, undefined, () => {}, undefined, "main", undefined, undefined, undefined, undefined, undefined, [att]),
@@ -219,6 +237,20 @@ describe("ACP attachment delivery, queue, and resume persistence", () => {
 
     const handoff = agentHandoff(parsed!, "main");
     expect(handoff).toContain("[Image #1 (not transferred)]");
+    expect(handoff).toContain('"user":"Check"');
     expect(handoff).not.toContain("/tmp/proj/.pace/img-1.png");
+  });
+
+  it("strips only attached visual [Image #N] tokens while keeping unrelated text and indentation", () => {
+    expect(stripImageTokensForPrompt("[Image #1] \nhow the heck do i even open this lol", [{ number: 1 }]))
+      .toBe("how the heck do i even open this lol");
+    expect(stripImageTokensForPrompt("Look at [Image #1] and [Image #2] please", [{ number: 1 }, { number: 2 }]))
+      .toBe("Look at and please");
+    expect(stripImageTokensForPrompt("Compare [Image #1] and [Image #99]", [{ number: 1 }]))
+      .toBe("Compare and [Image #99]");
+    expect(stripImageTokensForPrompt("Line 1\n  keep indent\n[Image #1]\nLine 4", [{ number: 1 }]))
+      .toBe("Line 1\n  keep indent\nLine 4");
+    expect(stripImageTokensForPrompt("[Image #1]", [{ number: 1 }])).toBe("");
+    expect(stripImageTokensForPrompt("Keep [Image #1]", [])).toBe("Keep [Image #1]");
   });
 });

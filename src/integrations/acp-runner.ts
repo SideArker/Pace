@@ -18,6 +18,7 @@ import {
   imageExtensionFromBytes,
   imageMimeFromExtension,
   imageMimeFromType,
+  stripImageTokensForPrompt,
   type ImageAttachment,
 } from "../shared/attachments.js";
 import { artifactPrompt } from "../core/system/artifacts.js";
@@ -1129,8 +1130,12 @@ export class AcpRunner implements AgentRunner {
       const audio = mode === "main" ? [...new Set([...current.matchAll(/\[Pace audio: ([^\]\n]+)\]/g)].map(match => match[1]!))] : [];
       if (audio.length && !init.agentCapabilities?.promptCapabilities?.audio) throw new Error("This agent does not support audio input");
       const resources = mode === "main" ? [...new Set([...current.matchAll(/\[Pace resource: ([^\]\n]+)\]/g)].map(match => match[1]!))] : [];
+      const cleanedPrompt = mode === "main"
+        ? stripImageTokensForPrompt(prompt, attachments ?? [])
+        : prompt;
+      const promptText = artifactPrompt(cleanedPrompt, artifactDirectory);
       const content: ContentBlock[] = [
-        { type: "text", text: artifactPrompt(prompt, artifactDirectory) },
+        ...(promptText ? [{ type: "text" as const, text: promptText }] : []),
         ...imageBlocks,
         ...await Promise.all(audio.map(async path => ({ type: "audio" as const, data: (await readFile(path)).toString("base64"), mimeType: ({ ".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".flac": "audio/flac", ".m4a": "audio/mp4" }[extname(path).toLowerCase()] ?? "application/octet-stream") }))),
         ...resources.map(uri => ({ type: "resource_link" as const, uri: new URL(uri).href, name: uri })),
