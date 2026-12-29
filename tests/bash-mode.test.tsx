@@ -172,7 +172,7 @@ it.skipIf(process.platform === "win32")("Ctrl+C stops Bash while keeping Pace an
     finish();
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Agent still finished"));
     await ui.submit("!");
-    await ui.submit("/stats");
+    await ui.submit("/usage");
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Bash mode off"));
   } finally { ui.instance.unmount(); finish?.(); }
 });

@@ -77,7 +77,7 @@ export function debugTurn(session: Session, index = session.turns.length - 1): s
   if (!turn) return diagnostics.length ? ["No saved turn selected.", ...diagnostics].join("\n\n") : "No saved turn selected.";
   const trace = turn.promptTrace;
   if (!trace) return redactTrace([
-    `Turn ${index + 1}: legacy turn; effective Codex input was not recorded.`,
+    `Turn ${index + 1}: legacy turn; effective agent input was not recorded.`,
     `User request:\n${turn.prompt}`,
     `Routing decisions:\n${JSON.stringify(turn.routing ?? [], null, 2)}`,
     ...diagnostics,
@@ -88,8 +88,8 @@ export function debugTurn(session: Session, index = session.turns.length - 1): s
     `Workflow: ${trace.workflow ?? "unavailable"}`,
     "Pace-added sections (source and exact changed text):",
     ...trace.sections.map(section => `${section.source}:\n${section.text}${section.replaced ? `\nReplaced:\n${section.replaced}` : ""}`),
-    ...trace.calls.map((call, i) => `Codex call ${i + 1} · ${call.mode} · ${call.route.model} / ${call.route.effort}\nResumed thread: ${call.resumedThreadId ?? "none (fresh; retained history may be in input)"}\nActual thread: ${call.threadId ?? "unavailable"}\nAssembled runner prompt:\n${call.assembledPrompt}\nActual turn/start input:\n${call.input ? JSON.stringify(call.input, null, 2) : "Unavailable: transport did not emit input; assembled prompt above is not proof of turn/start."}`),
-    "Vex request / validated decision (separate decision agent; this is NOT Codex input):",
+    ...trace.calls.map((call, i) => `Agent call ${i + 1} · ${call.mode} · ${call.route.model} / ${call.route.effort}\nResumed thread: ${call.resumedThreadId ?? "none (fresh; retained history may be in input)"}\nActual thread: ${call.threadId ?? "unavailable"}\nAssembled runner prompt:\n${call.assembledPrompt}\nActual turn/start input:\n${call.input ? JSON.stringify(call.input, null, 2) : "Unavailable: transport did not emit input; assembled prompt above is not proof of turn/start."}`),
+    "Vex request / validated decision (separate decision agent; this is NOT agent input):",
     JSON.stringify(trace.vex, null, 2),
     ...diagnostics,
   ].join("\n\n"));

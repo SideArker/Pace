@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 
 const workingTips = [
   "Type / to browse commands",
-  "Use /context to check thread size",
-  "Use /tasks to review current steps",
+  "Alt+C inspects context window",
+  "F1 opens commands & shortcuts",
   "Send another prompt to queue it",
   "Ctrl+O toggles command and reasoning details",
   "Use /models to adjust available routes",

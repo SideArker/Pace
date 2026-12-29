@@ -127,7 +127,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
       modeClear();
       return;
     }
-    transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one, or /artifacts view <id>.");
+    transcript.add("info", "No saved plan in this conversation yet. Use /plan to draft one.");
   };
   const handleArtifactAction = (meta: ArtifactCardMeta, action: ArtifactActionKind) => {
     const active = state.sessionRef.current;
@@ -530,7 +530,6 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     state, transcript, queue, routing, completion, sessions, planning, execution, openPlanReader, exit, onClear: modeClear, saveTheme, saveUsageDisplay,
     refreshUsage: usage.refreshUsage,
     usageProviders: usage.usageProviders,
-    liveTasks: sessionLiveTasks,
   });
   useDeferredTurns({
     state, transcript, queue,

@@ -3,11 +3,9 @@ import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PaceStore, newSession } from '../src/core/sessions.js';
-import { artifactDirectory, artifactId, artifactLabel, resolveArtifactId } from '../src/core/system/artifacts.js';
+import { artifactDirectory, artifactId, artifactLabel, listConversationArtifacts, resolveArtifactId } from '../src/core/system/artifacts.js';
 import { preparePlanExecution } from '../src/core/operations.js';
 import { DEFAULT_CONFIG } from '../src/shared/config.js';
-import { showCommandInfo } from '../src/components/app/info-commands.js';
-import * as links from '../src/core/system/links.js';
 
 let root: string;
 afterEach(async () => { vi.restoreAllMocks(); if (root) await rm(root, { recursive: true, force: true }); });
@@ -79,21 +77,11 @@ it('executes the selected artifact outside planning and preserves file, prompt a
   expect((await preparePlanExecution(store, session, DEFAULT_CONFIG, file)).prompt).toContain('# Explicit file');
   expect(await readFile(join(directory, 'implementation.md'), 'utf8')).toBe('# Implement selected artifact\n');
 });
-it('lists IDs and opens artifacts/folders using the existing OS opener, with visible errors', async () => {
+it('lists conversation artifacts and resolves IDs safely with explicit errors for unknown IDs', async () => {
   const { store, session, directory, id } = await fixture();
-  const add = vi.fn();
-  const open = vi.spyOn(links, 'openLink').mockResolvedValue();
-  const options = { session, store, add, installedVersion: 'test', setMcpOpen: vi.fn(), setKnownModels: vi.fn() };
-  await showCommandInfo('/artifacts', [], options);
-  expect(add).toHaveBeenLastCalledWith('info', expect.stringContaining(`[${id}]`));
-  await showCommandInfo('/artifacts', ['open', id], options);
-  expect(open).toHaveBeenLastCalledWith(join(directory, 'implementation.md'));
-  await showCommandInfo('/artifacts', ['folder'], options);
-  expect(open).toHaveBeenLastCalledWith(directory);
-  await showCommandInfo('/artifacts', ['open', 'a-deadbeef'], options);
-  expect(add).toHaveBeenLastCalledWith('error', expect.stringContaining('not found'));
-  expect(open).toHaveBeenCalledTimes(2);
-  open.mockRejectedValueOnce(new Error('no desktop handler'));
-  await showCommandInfo('/artifacts', ['open', id], options);
-  expect(add).toHaveBeenLastCalledWith('error', expect.stringContaining('no desktop handler'));
+  const items = await listConversationArtifacts(store, session);
+  expect(items.some(item => item.id === id && item.path === join(directory, 'implementation.md'))).toBe(true);
+  expect(await resolveArtifactId(store, session, id)).toBe(join(directory, 'implementation.md'));
+  expect(artifactDirectory(store, session)).toBe(directory);
+  await expect(resolveArtifactId(store, session, 'a-deadbeef')).rejects.toThrow(/not found/i);
 });

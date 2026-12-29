@@ -1,102 +1,83 @@
 import { isDebugBuild } from "../../core/build-mode.js";
 import { COLOR_SCHEMES } from "../../shared/colors.js";
 
-export const commands = [
-  "/plan",
-  "/execute",
-  "/verify",
-  "/settings",
-  "/theme",
-  "/ui",
-  "/dock",
-  "/usage",
-  "/models",
-  "/agents",
-  "/mcp",
-  "/memory",
-  "/rules",
-  "/version",
-  "/auto",
-  "/manual",
-  "/workflow",
-  "/new",
-  "/convo",
-  "/retry",
-  "/cancelretry",
-  "/artifacts",
-  "/links",
-  "/debug",
-  "/skills",
-  "/stats",
-  "/approval",
-  ...(isDebugBuild ? ["/feedback"] : []),
-  "/tasks",
-  "/compact",
-  "/context",
-  "/clear",
-  "/exit",
+export type CommandScope = "always" | "idle" | "debug";
+
+export type CommandDefinition = {
+  name: string;
+  args?: string;
+  description: string;
+  scope: CommandScope;
+  hidden?: boolean;
+};
+
+/**
+ * Single typed source of truth for interactive Pace slash commands.
+ * Contextual UI replaces /context (Alt+C), /stats (Usage Accounting tab),
+ * /tasks (contextual Tasks dock + F6), /artifacts (artifact cards + Settings folder action),
+ * /debug and /version (Settings → Diagnostics & About), and /help (F1 Commands & Shortcuts).
+ */
+export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
+  { name: "/plan", args: "[view|prompt|file]", description: "Start/toggle planning, view saved plan (/plan view), or load plan file", scope: "idle" },
+  { name: "/execute", args: "[id|file] [prompt]", description: "Execute a conversation artifact ID or plan file in a fresh session", scope: "idle" },
+  { name: "/verify", args: "[file] [prompt]", description: "Verify plan and propose changes (e.g. /verify [file] [focus prompt])", scope: "idle" },
+  { name: "/settings", args: "[category]", description: "Open Pace settings (appearance, layout, routing, diagnostics & about)", scope: "always" },
+  { name: "/theme", args: `[${COLOR_SCHEMES.join("|")}]`, description: "Preview themes with a diff and conversation, then save", scope: "always" },
+  { name: "/ui", args: "[fullscreen|inline]", description: "Set default interactive terminal UI mode (fullscreen or inline)", scope: "always" },
+  { name: "/dock", args: "[auto|right|bottom|hidden]", description: "Choose dock position (auto, right, bottom, or hidden)", scope: "always" },
+  { name: "/usage", args: "[smart|pinned|off|refresh]", description: "Inspect quotas and session accounting; configure dock usage bars", scope: "always" },
+  { name: "/models", args: "[manager]", description: "Choose model and reasoning effort", scope: "always" },
+  { name: "/agents", description: "Open the agent installation, readiness and authentication manager", scope: "idle" },
+  { name: "/mcp", args: "[list]", description: "Manage external MCP servers interactively", scope: "always" },
+  { name: "/memory", description: "Set up and manage optional project memory", scope: "idle" },
+  { name: "/rules", description: "Edit global and project AGENTS.md instructions; switch to Memory", scope: "idle" },
+  { name: "/auto", description: "Let Pace route models automatically", scope: "idle" },
+  { name: "/manual", args: "[model] [effort]", description: "Configure workflow stages, models, and effort", scope: "idle" },
+  { name: "/workflow", args: "[name|auto]", description: "Choose workflow strategy (single, scout, plan, scout-plan)", scope: "idle" },
+  { name: "/new", description: "Start a new conversation", scope: "always" },
+  { name: "/convo", description: "Browse and manage conversation turns", scope: "idle" },
+  { name: "/retry", description: "Retry the latest failed request in this conversation", scope: "idle" },
+  { name: "/cancelretry", description: "Cancel automatic retry and clear its queue", scope: "idle" },
+  { name: "/links", args: "[number]", description: "List transcript links; /links <number> opens a link", scope: "always" },
+  { name: "/skills", args: "[folder|enable|disable|auto|off]", description: "Discover and manage agent skills", scope: "always" },
+  { name: "/approval", args: "[mode]", description: "Set command approval mode", scope: "always" },
+  ...(isDebugBuild
+    ? [{ name: "/feedback", description: "Save this conversation locally for review, with an optional comment", scope: "debug" as const }]
+    : []),
+  { name: "/compact", description: "Compact conversation context to save tokens", scope: "always" },
+  { name: "/clear", description: "Clear screen and conversation", scope: "always" },
+  { name: "/exit", description: "Quit Pace", scope: "always" },
 ];
-export const hiddenCommands = ["/help", "/run-plan", "/turns"];
+
+export const commands: string[] = COMMAND_REGISTRY.filter(entry => !entry.hidden).map(entry => entry.name);
+export const hiddenCommands: string[] = COMMAND_REGISTRY.filter(entry => entry.hidden).map(entry => entry.name);
+
+export const commandArguments: Record<string, string> = Object.fromEntries(
+  COMMAND_REGISTRY.filter(entry => entry.args).map(entry => [entry.name, entry.args!]),
+);
+
+export const commandDescriptions: Record<string, string> = Object.fromEntries(
+  COMMAND_REGISTRY.map(entry => [entry.name, entry.description]),
+);
+
+const BUSY_ALLOWED_SET = new Set(
+  COMMAND_REGISTRY.filter(entry => entry.scope === "always" || entry.scope === "debug").map(entry => entry.name),
+);
+
+export const canRunWhileBusy = (text: string): boolean => {
+  const command = text.trim().split(/\s+/, 1)[0] ?? "";
+  return BUSY_ALLOWED_SET.has(command) || /^\/plan\s+(?:view|read)$/.test(text.trim());
+};
+
 export const isRegisteredCommand = (input: string, skillNames: readonly string[] = []): boolean => {
   const command = input.trim().split(/\s+/, 1)[0];
   return commands.includes(command) || hiddenCommands.includes(command) || skillNames.includes(command);
 };
-export const commandArguments: Record<string, string> = {
-  "/settings": "[category]",
-  "/theme": `[${COLOR_SCHEMES.join("|")}]`,
-  "/ui": "[fullscreen|inline]",
-  "/dock": "[auto|right|bottom|hidden]",
-  "/usage": "[smart|pinned|off|refresh]",
-  "/artifacts": "[view <id>|open <id>|folder]",
-  "/plan": "[view|prompt|file]",
-  "/execute": "[id|file] [prompt]",
-  "/verify": "[file] [prompt]",
-  "/manual": "[model] [effort]",
-  "/workflow": "[name|auto]",
-  "/approval": "[mode]",
-  "/models": "[manager]",
-  "/mcp": "[list]",
-  "/skills": "[folder|enable|disable|auto|off]",
-  "/links": "[number]",
-  "/debug": "[turn-number]",
-};
+
 export const skillArguments = (skillName: string): string => {
   if (skillName === "caveman") return "[mode]";
   return "[request]";
 };
-export const commandDescriptions: Record<string, string> = {
-  "/settings": "Open centralized Pace settings (appearance, layout, routing, notifications)",
-  "/theme": "Preview themes with a diff and conversation, then save",
-  "/ui": "Set default interactive terminal UI mode (fullscreen or inline)",
-  "/dock": "Choose dock position (auto, right, bottom, or hidden)",
-  "/usage": "Inspect quotas and choose which usage bars appear in the dock",
-  "/plan": "Start/toggle planning, view saved plan (/plan view), or load plan file",
-  "/execute": "Execute a conversation artifact ID or plan file in a fresh session",
-  "/verify": "Verify plan and propose changes (e.g. /verify [file] [focus prompt])",
-  "/agents": "Open the interactive agent installation, readiness and authentication manager",
-  "/models": "Choose model and reasoning effort",
-  "/mcp": "Manage external MCP servers interactively",
-  "/memory": "Set up and manage optional project memory",
-  "/rules": "Edit global and project AGENTS.md instructions; switch to Memory",
-  "/version": "Show Pace and price catalog versions",
-  "/auto": "Let Pace route models automatically",
-  "/manual": "Configure workflow stages, models, and effort",
-  "/workflow": "Choose workflow strategy (single, scout, plan, scout-plan)",
-  "/new": "Start a new conversation",
-  "/convo": "Browse and manage conversation turns",
-  "/retry": "Retry the latest failed request in this conversation",
-  "/cancelretry": "Cancel automatic retry and clear its queue",
-  "/artifacts": "Show generated artifacts",
-  "/links": "List transcript links; /links <number> opens a link",
-  "/debug": "Inspect local prompt provenance and separate routing decisions",
-  "/skills": "Discover and manage agent skills",
-  "/stats": "Show conversation stats and token costs",
-  "/approval": "Set command approval mode",
-  ...(isDebugBuild ? { "/feedback": "Save this conversation locally for review, with an optional comment" } : {}),
-  "/tasks": "Show background agent tasks",
-  "/compact": "Compact conversation context to save tokens",
-  "/context": "Show context window usage breakdown",
-  "/clear": "Clear screen and conversation",
-  "/exit": "Quit Pace",
-};
-export const normalizeNewCommand = (input: string) => input.trim().replace(/^(?:\.\/(?!clear(?=\s|$))|\/\.)(new|clear|approval)(?=\s|$)/, "/$1");
+
+export const normalizeNewCommand = (input: string) =>
+  input.trim().replace(/^(?:\.\/(?!clear(?=\s|$))|\/\.)(new|clear|approval)(?=\s|$)/, "/$1");

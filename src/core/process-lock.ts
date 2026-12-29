@@ -91,7 +91,7 @@ export async function acquireProcessLock(input: string, wait = false, idle = fal
       continue;
     }
 
-    if (!wait || Date.now() >= deadline) throw new Error(`Session execution is owned by another process (${path}); wait for its Pace/App Server to finish`);
+    if (!wait || Date.now() >= deadline) throw new Error(`Session execution is owned by another process (${path}); wait for its Pace process to finish`);
     await delay(10);
   }
 }
