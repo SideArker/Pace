@@ -1,6 +1,7 @@
 import { COLOR_SCHEMES, type ColorScheme } from "./colors.js";
 import { validateCatalogEntry } from "./agent-catalog.js";
 import type { Config, Effort, ModelOption, NotificationConfig, NotificationMode, Route, TranscriptConfig, UsageDisplayConfig, UsageDisplayMode } from "./types.js";
+export const CURRENT_SETUP_VERSION = 1;
 export const EFFORTS: readonly Effort[] = [
   "minimal",
   "low",
@@ -151,6 +152,8 @@ export function parseConfig(value: unknown): Config {
     throw new Error("dockMode must be auto, right, bottom, or hidden");
   if (value.seasonalThemeApplied !== undefined && typeof value.seasonalThemeApplied !== "string")
     throw new Error("seasonalThemeApplied must be a string");
+  if (value.setupVersion !== undefined && (typeof value.setupVersion !== "number" || !Number.isInteger(value.setupVersion) || value.setupVersion < 0))
+    throw new Error("setupVersion must be a non-negative integer");
   let usageDisplay: UsageDisplayConfig | undefined;
   if (value.usageDisplay !== undefined) {
     if (!isRecord(value.usageDisplay)) throw new Error("usageDisplay must be an object");
@@ -212,6 +215,7 @@ export function parseConfig(value: unknown): Config {
   }
   return {
     schemaVersion: 2,
+    ...(value.setupVersion !== undefined ? { setupVersion: value.setupVersion as number } : {}),
     ...(value.uiMode ? { uiMode: value.uiMode as Config["uiMode"] } : {}),
     ...(value.dockMode ? { dockMode: value.dockMode as Config["dockMode"] } : {}),
     colorScheme: (value.colorScheme ?? "christmas") as Config["colorScheme"],
