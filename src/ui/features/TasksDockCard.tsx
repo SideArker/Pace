@@ -14,8 +14,8 @@ function formatActiveSummary(counts?: ActiveTaskCounts): string | undefined {
 }
 
 /**
- * Contextual ACP plan progress card matching the P06 Tasks mockup.
- * Hidden automatically when no meaningful plan items exist.
+ * Contextual plan and active-task card matching the P06 Tasks mockup.
+ * Hidden automatically when no meaningful plan items or active tasks exist.
  */
 export const TasksDockCard = memo(function TasksDockCard({
   summary,
@@ -33,13 +33,15 @@ export const TasksDockCard = memo(function TasksDockCard({
   selectedIndex?: number;
 }) {
   const theme = useTheme();
-  if (!summary || !summary.items.length) return null;
-
-  const clampedIndex = Math.min(Math.max(0, selectedIndex), summary.items.length - 1);
-  const { start, end } = menuWindow(summary.items.length, focused ? clampedIndex : 0, Math.max(1, maxItems));
-  const visible = summary.items.slice(start, end);
-  const hiddenCount = Math.max(0, summary.items.length - visible.length);
+  const hasPlan = Boolean(summary && summary.items.length > 0);
   const activeSummary = formatActiveSummary(activeCounts);
+  if (!hasPlan && !activeSummary) return null;
+
+  const items = summary?.items ?? [];
+  const clampedIndex = items.length ? Math.min(Math.max(0, selectedIndex), items.length - 1) : 0;
+  const { start, end } = items.length ? menuWindow(items.length, focused ? clampedIndex : 0, Math.max(1, maxItems)) : { start: 0, end: 0 };
+  const visible = items.slice(start, end);
+  const hiddenCount = Math.max(0, items.length - visible.length);
 
   return (
     <Box
@@ -52,10 +54,10 @@ export const TasksDockCard = memo(function TasksDockCard({
     >
       <Box justifyContent="space-between" width="100%">
         <Text color={theme.accent} bold wrap="truncate">
-          {summary.title}
+          {hasPlan ? summary!.title : "Active tasks"}
         </Text>
         <Text color={theme.muted} dimColor>
-          {summary.doneCount}/{summary.totalCount}
+          {hasPlan ? `${summary!.doneCount}/${summary!.totalCount}` : `${activeCounts!.total} active`}
         </Text>
       </Box>
       {visible.map((item, index) => {
@@ -79,7 +81,7 @@ export const TasksDockCard = memo(function TasksDockCard({
       })}
       {hiddenCount > 0 ? (
         <Text color={theme.dim} wrap="truncate">
-          {focused ? `${start + 1}–${end} of ${summary.items.length} · /tasks` : `+${hiddenCount} more tasks · /tasks`}
+          {focused ? `${start + 1}–${end} of ${items.length}` : `+${hiddenCount} more · F6`}
         </Text>
       ) : null}
       {activeSummary ? (

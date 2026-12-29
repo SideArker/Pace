@@ -2,7 +2,8 @@ import { BatchedStatic } from "../BatchedStatic.js";
 import { useTheme } from "../../shared/colors.js";
 import { retiredOperation } from "../../core/operations.js";
 import { useFocusScope } from "../../ui/input/index.js";
-import { ShortcutHelpModal } from "../../ui/features/ShortcutHelpModal.js";
+import { ShortcutHelpModal, type HelpCommandEntry } from "../../ui/features/ShortcutHelpModal.js";
+import { ContextInspector } from "../../ui/features/ContextInspector.js";
 import { StaticGroupDetailPanel } from "../../ui/features/StaticGroupDetailPanel.js";
 import { TransientNoticeBar, type TransientNotice } from "../../ui/features/TransientNoticeBar.js";
 import { extractPlanTasks } from "../../ui/features/live-tasks.js";
@@ -96,6 +97,7 @@ export function AppView({ model }: { model: AppController }) {
     showConversations: true,
     hasConversationsData: true,
     tasksCount: planTasksSummary?.items.length ?? 0,
+    activeTasksCount: model.activeTaskCounts.total,
     queuedCount: queued.length,
     usageDisplay: config?.usageDisplay,
   });
@@ -114,9 +116,10 @@ export function AppView({ model }: { model: AppController }) {
 
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
-  const overlayOpen = (model.helpOpen || model.inlineDetailsOpen || Boolean(model.previewAttachment)) && !tooSmall;
+  const overlayOpen = (model.helpOpen || model.contextOpen || model.inlineDetailsOpen || Boolean(model.previewAttachment)) && !tooSmall;
   const overlayFlags = {
     helpOpen: model.helpOpen,
+    contextOpen: model.contextOpen,
     inlineDetailsOpen: model.inlineDetailsOpen,
     settingsOpen: model.settingsOpen,
     modelsOpen: model.modelsOpen,
@@ -191,6 +194,8 @@ export function AppView({ model }: { model: AppController }) {
     baseDir={store.baseDir}
     activeAgent={session?.route.agent}
     agentSetups={model.agentSetups}
+    session={session}
+    store={store}
     initialCategory={model.settingsCategory}
     initialSnapshot={model.settingsSnapshotRef.current}
     initialPatch={model.settingsPatchRef.current}
@@ -335,7 +340,7 @@ export function AppView({ model }: { model: AppController }) {
   const menusSlot = <>
     {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} agentCatalogStatus={model.agentCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
     {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} items={approvalMenuItems} title={approvalMenuTitle(model.approvalMenuStep)} summaryLines={model.approvalSummaryLines} width={chatWidth} maxHeight={approvalMenuMaxHeight} /> : null}
-    {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
+    {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} session={session} tab={model.usageMenuTab} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
     {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}
     {foreground === "conversation" && session ? <ConvoMenu turns={session.turns} selectedIndex={menuIndex} /> : null}
     {foreground === "queue" && session ? <QueueMenu prompts={queued} selectedIndex={model.resolvedQueueMenuIndex} /> : null}
@@ -436,6 +441,7 @@ export function AppView({ model }: { model: AppController }) {
       editingQueueLabel={editingQueueLabel}
       transcriptFocused={model.transcriptFocused && !pickerFocused && !fullScreen}
       transcriptScrolled={!model.viewportState.autoFollow}
+      contextOpen={model.contextOpen}
       routingOverride={pendingRoutePreview && pendingRoutePreview.sessionId === session?.id && pendingRoutePreview.sessionId === model.activeSessionId.current ? pendingRoutePreview : undefined}
     >
       {!shellMode && model.draftAttachments.length > 0 ? (
@@ -753,6 +759,14 @@ export function AppView({ model }: { model: AppController }) {
       width={terminalColumns}
       height={Math.max(1, terminalRows - 1)}
       initialScope={helpInitialScope}
+      commands={registeredCommands
+        .filter(cmd => !cmd.startsWith("@"))
+        .map((cmd): HelpCommandEntry => ({
+          command: cmd,
+          args: commandArgsWithSkills[cmd] || undefined,
+          description: commandDescriptionsWithSkills[cmd] ?? "",
+          source: skillCommands.includes(cmd) ? "skill" : model.nativeCommands.includes(cmd) ? "acp" : "pace",
+        }))}
       onClose={() => {
         model.setHelpOpen(false);
         if (model.settingsReturnPendingRef.current) {
@@ -763,6 +777,20 @@ export function AppView({ model }: { model: AppController }) {
         setTranscriptRevision(value => value + 1);
       }}
     /> : null}
+    {model.contextOpen && session && !tooSmall ? (
+      <Box width={terminalColumns} height={Math.max(1, terminalRows - 1)} alignItems="center" justifyContent="center">
+        <ContextInspector
+          session={session}
+          busy={busy}
+          width={Math.min(terminalColumns, 72)}
+          onClose={() => {
+            model.setContextOpen(false);
+            if (!isFullscreen) { onClear(); setTranscriptRevision(value => value + 1); }
+          }}
+          onCompact={model.compactSession}
+        />
+      </Box>
+    ) : null}
     {model.inlineDetailsOpen && !tooSmall ? <StaticGroupDetailPanel
       lines={lines}
       width={terminalColumns}

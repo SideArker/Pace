@@ -130,6 +130,15 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     allowInTextInput: true,
   },
   {
+    id: "context.inspect",
+    scope: "global",
+    chords: [{ key: "c", meta: true, label: "Alt+C" }],
+    label: "Alt+C",
+    description: "Toggle context window inspector",
+    category: "Navigation",
+    allowInTextInput: true,
+  },
+  {
     id: "session.togglePlan",
     scope: "global",
     chords: [

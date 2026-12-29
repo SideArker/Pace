@@ -51,6 +51,7 @@ export function composerStatusHint({
   if (transcriptScrolled) return width >= 64 ? `↑ Scrolled · End Latest · ${helpHint}` : `↑ Scrolled · ${helpHint}`;
   if (shellMode) return `cwd: ${shellCwd ?? projectPath ?? ""} · ${helpHint}`;
   if (isPlanning && width >= 68) return `/execute · /verify · ${helpHint}`;
+  if (width >= 76) return `${keybindingLabel("context.inspect")} Context · ${helpHint}`;
   return helpHint;
 }
 
@@ -69,6 +70,7 @@ export const ComposerFrame = React.memo(function ComposerFrame({
   editingQueueLabel,
   transcriptFocused = false,
   transcriptScrolled = false,
+  contextOpen = false,
   routingOverride,
 }: {
   children: React.ReactNode;
@@ -85,6 +87,7 @@ export const ComposerFrame = React.memo(function ComposerFrame({
   editingQueueLabel?: string;
   transcriptFocused?: boolean;
   transcriptScrolled?: boolean;
+  contextOpen?: boolean;
   routingOverride?: { routingMode: Session["routingMode"]; route: Route; manualWorkflow?: ManualWorkflow };
 }) {
   const theme = useTheme(session?.kind);
@@ -140,7 +143,9 @@ export const ComposerFrame = React.memo(function ComposerFrame({
             ) : (
               <>
                 <Box flexShrink={1}>
-                  <Text color={theme.muted} wrap="truncate">{`${metaPrefix} · `}</Text>
+                  <Text color={theme.muted} wrap="truncate">{`${isPlanning ? "◈ PLANNING · " : ""}${mode} · `}</Text>
+                  <Text color={contextOpen ? theme.focus : theme.muted} bold={contextOpen} wrap="truncate">{contextLabel(session)}</Text>
+                  <Text color={theme.muted} wrap="truncate"> · </Text>
                   <Text color={fullAccess ? theme.warning : theme.muted} bold={fullAccess} wrap="truncate">{approval}</Text>
                 </Box>
                 <Box flexShrink={0}>

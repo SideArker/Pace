@@ -215,6 +215,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   );
   const overlayFlags = {
     helpOpen: state.helpOpen,
+    contextOpen: state.contextOpen,
     inlineDetailsOpen: state.inlineDetailsOpen,
     settingsOpen: state.settingsOpen,
     modelsOpen: state.modelsOpen,
@@ -277,6 +278,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     showConversations: true,
     hasConversationsData: true,
     tasksCount: planTasksSummary?.items.length ?? 0,
+    activeTasksCount: activeTaskCounts.total,
     queuedCount: queue.queued.length,
     usageDisplay: state.config?.usageDisplay,
   });
@@ -550,7 +552,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   return {
     ...state, ...routing, ...conversations, ...queue, ...completion, ...transcript, ...keyboard, ...usage,
     pickerIndex: resolvedPickerIndex, foreground, terminalDimensions, workingTip, memoryStatus, submit, submitReviewComment,
-    openPlanReader, handleArtifactAction, sessionArtifacts, activeTaskCounts, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
+    openPlanReader, handleArtifactAction, sessionArtifacts, activeTaskCounts, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, compactSession: execution.compact, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight, attachmentStripLayout,
     approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,

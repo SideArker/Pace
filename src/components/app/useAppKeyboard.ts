@@ -42,7 +42,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
 }) {
   const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSelectedId, pickerSearch, setPickerSearch,
     approval, approvalDetailsOffset, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
-    setTranscriptRevision, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, latestConfig, setConfig, resumeMenu, setResumeMenu,
+    setTranscriptRevision, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, usageMenuTab, setUsageMenuTab, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
     transcriptFocused, setTranscriptFocused,
@@ -70,6 +70,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     showConversations: true,
     hasConversationsData: true,
     tasksCount: planTasks?.items.length ?? 0,
+    activeTasksCount: sessionLiveTasks.length,
     queuedCount: queued.length,
     usageDisplay: latestConfig.current?.usageDisplay,
   });
@@ -131,6 +132,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   };
   const overlayOpen = isAnyOverlayOpen({
     helpOpen: state.helpOpen,
+    contextOpen: state.contextOpen,
     inlineDetailsOpen,
     settingsOpen: state.settingsOpen,
     modelsOpen: state.modelsOpen,
@@ -271,12 +273,13 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     usageMenu, setUsageMenu: (value) => {
       const next = typeof value === "function" ? value(usageMenu) : value;
       setUsageMenu(next);
+      if (!next) setUsageMenuTab("quota");
       if (!next && state.settingsReturnPendingRef.current) {
         state.settingsReturnPendingRef.current = false;
         state.setSettingsOpen(true);
         if (uiMode === "inline") { onClear(); setTranscriptRevision(v => v + 1); }
       }
-    }, usageMenuLength: usageItems.length, selectUsageMenuItem,
+    }, usageMenuTab, setUsageMenuTab, usageMenuLength: usageItems.length, selectUsageMenuItem,
     manualMenu, setManualMenu, manualRoutes, selectManualRoute, manualOptions, selectManualOption,
     menuIndex, setMenuIndex, setMenuModel, toggleModel, toggleEffort,
     resumeMenu, setResumeMenu, resumeChoices, missingProjectPaths, add,
@@ -327,6 +330,14 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
           state.settingsReturnPendingRef.current = false;
           state.setSettingsOpen(true);
         }
+        return !prev;
+      });
+    },
+    onToggleContext: () => {
+      if (!state.session) return;
+      if (uiMode === "inline") onClear();
+      state.setContextOpen(prev => {
+        if (prev && uiMode === "inline") setTranscriptRevision(value => value + 1);
         return !prev;
       });
     },
@@ -422,7 +433,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       return true;
     },
     inlineMode: uiMode === "inline",
-    diffOpen, modalOpen: state.helpOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
+    diffOpen, modalOpen: state.helpOpen || state.contextOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
   });
   const focusQueueMenu = () => {
     if (!queueOps.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
