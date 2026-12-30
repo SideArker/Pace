@@ -1,4 +1,5 @@
 import { foregroundPanel, consumePanelInput } from "./foreground-panel.js";
+import { nextExpansionLevel, type TranscriptExpansionLevel } from "../ui/features/transcript-projection.js";
 import { matchesKeybinding, useScopedInput, type ScopedKey } from "../ui/input/index.js";
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { ArtifactActionKind } from "../core/system/artifacts.js";
@@ -45,6 +46,7 @@ export function useAppInput(options: {
   jobs: MutableRefObject<Map<string, TurnJob>>;
   outputsExpanded: boolean;
   setOutputsExpanded: Dispatch<SetStateAction<boolean>>;
+  setExpansionLevel?: Dispatch<SetStateAction<TranscriptExpansionLevel>>;
   redrawTranscript: () => void;
   modelMenu: "models" | "efforts" | "functions" | undefined;
   approvalMenu: boolean;
@@ -293,7 +295,8 @@ export function useAppInput(options: {
     }
     if (matchesKeybinding("transcript.toggleOutputs", input, key)) {
       if (options.inlineMode !== false) redrawTranscript();
-      setOutputsExpanded(value => !value);
+      if (options.setExpansionLevel) options.setExpansionLevel(nextExpansionLevel);
+      else setOutputsExpanded(value => !value);
       return true;
     }
     if (options.inlineArtifactFocused && !pickerFocused && !approval && !question && !modelMenu && !approvalMenu && !usageMenu && !manualMenu && !resumeMenu && !convoMenu && !queueMenu) {

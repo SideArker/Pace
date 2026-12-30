@@ -14,8 +14,10 @@ import {
   formatAcpContentSummary,
   formatActivityTitle,
   buildViewportSlice,
+  isQuestionTranscriptLine,
   MAX_VISIBLE_COMPLETED_ACTIONS,
   projectTranscript,
+  questionDisplayLines,
   TranscriptProjectionCache,
   TranscriptViewportCache,
   type ActivityItemRowWindow,
@@ -478,6 +480,15 @@ const ActivityGroupView = memo(function ActivityGroupView({
 
   return (
     <Box flexDirection="column" marginTop={leadingGapRows} width={width}>
+      {toggleVisible ? (
+        <Box paddingLeft={2} width={width}>
+          <Text color={toggleFocused ? theme.focus : theme.muted} bold={toggleFocused}>
+            {group.expanded
+              ? `▾ Collapse ${Math.max(0, group.items.length - MAX_VISIBLE_COMPLETED_ACTIONS)} earlier actions`
+              : `▸ +${group.hiddenCount} Action${group.hiddenCount === 1 ? "" : "s"} · Expand`}
+          </Text>
+        </Box>
+      ) : null}
       {visibleItems.map(({ item, startRow, rowWindow: itemRowWindow }) => {
         const itemExpanded = globalExpanded || !!expandedActionKeys?.has(item.key);
         const preview = livePreview && !itemExpanded;
@@ -496,15 +507,6 @@ const ActivityGroupView = memo(function ActivityGroupView({
           />
         );
       })}
-      {toggleVisible ? (
-        <Box paddingLeft={2} width={width}>
-          <Text color={toggleFocused ? theme.focus : theme.muted} bold={toggleFocused}>
-            {group.expanded
-              ? `▾ Collapse ${Math.max(0, group.items.length - MAX_VISIBLE_COMPLETED_ACTIONS)} earlier actions`
-              : `▸ +${group.hiddenCount} Action${group.hiddenCount === 1 ? "" : "s"} · Expand`}
-          </Text>
-        </Box>
-      ) : null}
     </Box>
   );
 }, (previous, next) => previous.group === next.group &&
@@ -529,6 +531,8 @@ const EntryRow = memo(function EntryRow({
   expanded,
   highlighted = false,
   focusedActionIndex = 0,
+  padBefore,
+  padAfter = 0,
   selection,
   rowWindow,
 }: {
@@ -537,11 +541,13 @@ const EntryRow = memo(function EntryRow({
   expanded: boolean;
   highlighted?: boolean;
   focusedActionIndex?: number;
+  padBefore?: number;
+  padAfter?: number;
   selection?: BlockSelection;
   rowWindow?: { offset: number; rows: number; totalRows: number };
 }) {
   const theme = useTheme();
-  const baseRow = line.spaceBefore ? 1 : 0;
+  const baseRow = padBefore ?? (line.spaceBefore ? 1 : 0);
   if (rowWindow && (rowWindow.offset > 0 || rowWindow.rows < rowWindow.totalRows) && line.role === "artifact") {
     const marginRows = line.spaceBefore ? 1 : 0;
     const leadingRows = Math.max(0, marginRows - rowWindow.offset);
@@ -671,16 +677,46 @@ const EntryRow = memo(function EntryRow({
       );
     }
 
+    if (isQuestionTranscriptLine(line)) {
+      const qRows = questionDisplayLines(line.text, width);
+      const qOffset = Math.min(contentOffset, qRows.length);
+      const qVisible = qRows.slice(qOffset, qOffset + contentRows);
+      const trailingGap = padAfter > 0 && rowWindow.offset + rowWindow.rows >= rowWindow.totalRows ? padAfter : 0;
+      return (
+        <Box flexDirection="column" marginTop={leadingRows} marginBottom={trailingGap} width={width}>
+          {qVisible.map((row, idx) => (
+            <Box key={idx} width={width}>
+              <Text wrap="truncate-end">
+                {row.kind === "question" ? (
+                  <>
+                    <Text color={theme.accent} bold>{row.first ? "? " : "  "}</Text>
+                    <Text color={theme.foreground}>{renderSelectionSpan(row.text, selectionSpanForRow(selection, baseRow + qOffset + idx), theme.focus)}</Text>
+                  </>
+                ) : row.kind === "answer" ? (
+                  <>
+                    <Text color={theme.success} bold>{row.first ? "  ✓ " : "    "}</Text>
+                    <Text color={theme.foreground}>{renderSelectionSpan(row.text, selectionSpanForRow(selection, baseRow + qOffset + idx), theme.focus)}</Text>
+                  </>
+                ) : (
+                  <Text color={theme.muted}>{"    "}{renderSelectionSpan(row.text, selectionSpanForRow(selection, baseRow + qOffset + idx), theme.focus)}</Text>
+                )}
+              </Text>
+            </Box>
+          ))}
+        </Box>
+      );
+    }
+
     const safeSource = sanitizeDetailText(trimBlankLines(line.text));
-    const prefix = line.role === "question" ? "? Clarification: " : line.role === "verify-actions" ? "◇ Weryfikacja " : "";
-    const contentWidth = Math.max(1, width - (line.role === "question" ? 17 : line.role === "verify-actions" ? 16 : 0));
+    const prefix = line.role === "verify-actions" ? "◇ Weryfikacja " : "";
+    const contentWidth = Math.max(1, width - (line.role === "verify-actions" ? 16 : 0));
     const totalRows = countWrappedDisplayText(safeSource, contentWidth, line);
     const sourceOffset = Math.min(contentOffset, totalRows);
     const rows = wrapDisplayTextWindow(safeSource, contentWidth, sourceOffset, contentRows, line);
     return (
       <Box gap={prefix && sourceOffset === 0 ? 1 : 0} marginTop={leadingRows} width={width}>
         {prefix && sourceOffset === 0 ? <Text color={theme.muted} bold>{prefix.trimEnd()}</Text> : null}
-        <Text color={line.role === "verify-actions" || line.role === "question" ? theme.muted : theme.dim}>
+        <Text color={line.role === "verify-actions" ? theme.muted : theme.dim}>
           {renderSelectedLines(rows, baseRow + sourceOffset, selection, theme.focus)}
         </Text>
       </Box>
@@ -690,7 +726,7 @@ const EntryRow = memo(function EntryRow({
   const displaySource = formatAcpContentSummary(line);
 
   return (
-    <Box flexDirection="column" marginTop={line.spaceBefore ? 1 : 0} width={width}>
+    <Box flexDirection="column" marginTop={baseRow} marginBottom={padAfter} width={width}>
       {line.role === "plan" || line.role === "handoff" || line.role === "debug" ? (
         <Box
           flexDirection="column"
@@ -819,32 +855,30 @@ const EntryRow = memo(function EntryRow({
             <MarkdownText owner={line} source={line.text} color={theme.error} width={Math.max(1, width - 8)} selection={selection} selectionRowOffset={baseRow} />
           </Box>
         </Box>
-      ) : line.role === "question" || (line.role === "info" && line.text.includes("\nYou:")) ? (
+      ) : isQuestionTranscriptLine(line) ? (
         (() => {
-          const newlineIdx = line.text.indexOf("\nYou:");
-          const question = newlineIdx >= 0 ? line.text.slice(0, newlineIdx).trim() : line.text;
-          const answer = newlineIdx >= 0 ? line.text.slice(newlineIdx + 5).trim() : undefined;
-          const questionRows = wrapDisplayText(sanitizeDetailText(trimBlankLines(question)), Math.max(1, width - 17), { allowOverflow: true });
+          const qRows = questionDisplayLines(line.text, width);
           return (
             <Box flexDirection="column" width={width}>
-              <Box gap={1} width={width}>
-                <Box flexShrink={0}>
-                  <Text color={theme.accent} bold>? Clarification:</Text>
+              {qRows.map((row, idx) => (
+                <Box key={idx} width={width}>
+                  <Text wrap="truncate-end">
+                    {row.kind === "question" ? (
+                      <>
+                        <Text color={theme.accent} bold>{row.first ? "? " : "  "}</Text>
+                        <Text color={theme.foreground}>{renderSelectionSpan(row.text, selectionSpanForRow(selection, baseRow + idx), theme.focus)}</Text>
+                      </>
+                    ) : row.kind === "answer" ? (
+                      <>
+                        <Text color={theme.success} bold>{row.first ? "  ✓ " : "    "}</Text>
+                        <Text color={theme.foreground}>{renderSelectionSpan(row.text, selectionSpanForRow(selection, baseRow + idx), theme.focus)}</Text>
+                      </>
+                    ) : (
+                      <Text color={theme.muted}>{"    "}{renderSelectionSpan(row.text, selectionSpanForRow(selection, baseRow + idx), theme.focus)}</Text>
+                    )}
+                  </Text>
                 </Box>
-                <Box flexGrow={1} flexShrink={1}>
-                  <WrappedText text={question} width={Math.max(1, width - 17)} color={theme.muted} selection={selection} startRow={baseRow} />
-                </Box>
-              </Box>
-              {answer ? (
-                <Box gap={1} marginLeft={2} width={Math.max(1, width - 2)}>
-                  <Box flexShrink={0}>
-                    <Text color={theme.primary} bold>❯ You:</Text>
-                  </Box>
-                  <Box flexGrow={1} flexShrink={1}>
-                    <WrappedText text={answer} width={Math.max(1, width - 9)} color={undefined} selection={selection} startRow={baseRow + questionRows.length} />
-                  </Box>
-                </Box>
-              ) : null}
+              ))}
             </Box>
           );
         })()
@@ -949,6 +983,8 @@ export function TranscriptBlocksView({
             expanded={expanded || !!expandedActionKeys?.has(block.key)}
             highlighted={focusedTargetKey === block.key || !!highlightedBlockKeys?.has(block.key)}
             focusedActionIndex={focusedTargetKey === block.key ? focusedArtifactActionIndex : 0}
+            padBefore={block.padBefore}
+            padAfter={block.padAfter}
             selection={selection}
             rowWindow={rowWindow}
           />
@@ -965,6 +1001,7 @@ export function Transcript({
   lines,
   outputsExpanded,
   detailsExpanded,
+  expandAllGroups = false,
   livePreview = false,
   width = 80,
   tick,
@@ -978,6 +1015,7 @@ export function Transcript({
   lines: Line[];
   outputsExpanded: boolean;
   detailsExpanded: boolean;
+  expandAllGroups?: boolean;
   livePreview?: boolean;
   width?: number;
   tick?: number;
@@ -993,12 +1031,13 @@ export function Transcript({
   const lastProjection = useRef<{
     linesRevision: number;
     expandedGroupKeys?: ReadonlySet<string>;
+    expandAllGroups: boolean;
     outputsExpanded: boolean;
     blocks: readonly TranscriptBlock[];
     revision: number;
     changedBlockIndex: number;
   } | undefined>(undefined);
-  const projectionOptions = { expandedGroupKeys, outputsExpanded: outputsExpanded || detailsExpanded };
+  const projectionOptions = { expandedGroupKeys, expandAllGroups, outputsExpanded: outputsExpanded || detailsExpanded };
   let blocks: readonly TranscriptBlock[];
   let projectionRevision = 0;
   let changedBlockIndex = 0;
@@ -1006,6 +1045,7 @@ export function Transcript({
     const previous = lastProjection.current;
     if (previous?.linesRevision === linesRevision &&
       previous.expandedGroupKeys === expandedGroupKeys &&
+      previous.expandAllGroups === expandAllGroups &&
       previous.outputsExpanded === projectionOptions.outputsExpanded) {
       blocks = previous.blocks;
       projectionRevision = previous.revision;
@@ -1018,6 +1058,7 @@ export function Transcript({
       lastProjection.current = {
         linesRevision,
         expandedGroupKeys,
+        expandAllGroups,
         outputsExpanded: projectionOptions.outputsExpanded,
         blocks,
         revision: projection.revision,

@@ -180,7 +180,7 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     scope: "transcript",
     chords: [{ key: "o", ctrl: true, label: "Ctrl+O" }],
     label: "Ctrl+O",
-    description: "Expand or collapse tool outputs and details",
+    description: "Cycle expansion: default → activities → activities & outputs",
     category: "Transcript",
     allowInTextInput: true,
   },

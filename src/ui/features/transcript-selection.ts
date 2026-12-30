@@ -7,7 +7,9 @@ import { markdownRows, trimBlankLines, type MarkdownRow } from "../../components
 import {
   formatAcpContentSummary,
   formatActivityTitle,
+  isQuestionTranscriptLine,
   MAX_VISIBLE_COMPLETED_ACTIONS,
+  questionDisplayLines,
   type MeasuredBlock,
   type TranscriptBlock,
 } from "./transcript-projection.js";
@@ -86,6 +88,7 @@ export type SelectionSnapshotEnv = {
   width: number;
   activitySpacingRows?: number;
   outputsExpanded: boolean;
+  expandAllGroups?: boolean;
   options: SelectableOptions;
 };
 
@@ -94,6 +97,7 @@ export type SelectionSnapshot = {
   width: number;
   activitySpacingRows?: number;
   outputsExpanded: boolean;
+  expandAllGroups?: boolean;
   /** Contiguous keys and content signatures from startBlockIndex through endBlockIndex. */
   blocks: readonly { key: string; signature: string }[];
 };
@@ -155,6 +159,7 @@ export function captureSelectionSnapshot(
     width: env.width,
     activitySpacingRows: env.activitySpacingRows,
     outputsExpanded: env.outputsExpanded,
+    expandAllGroups: env.expandAllGroups,
     blocks: spanned,
   };
 }
@@ -170,7 +175,8 @@ export function isSelectionSnapshotValid(
     snapshot.sessionKey !== env.sessionKey ||
     snapshot.width !== env.width ||
     snapshot.activitySpacingRows !== env.activitySpacingRows ||
-    snapshot.outputsExpanded !== env.outputsExpanded
+    snapshot.outputsExpanded !== env.outputsExpanded ||
+    snapshot.expandAllGroups !== env.expandAllGroups
   ) {
     return false;
   }
@@ -322,6 +328,13 @@ export function extractBlockSelectableRows(
     for (let i = 0; i < space; i++) {
       rows.push({ blockKey: block.key, blockRow: rows.length, prefix: "", displayPrefix: "", content: "", gutterWidth: 0, hardBreak: true, visualPad: true });
     }
+    const hasToggle = block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS);
+    if (hasToggle) {
+      const label = block.expanded
+        ? `▾ Collapse ${Math.max(0, block.items.length - MAX_VISIBLE_COMPLETED_ACTIONS)} earlier actions`
+        : `▸ +${block.hiddenCount} Action${block.hiddenCount === 1 ? "" : "s"} · Expand`;
+      rows.push({ blockKey: block.key, blockRow: rows.length, prefix: "  ", displayPrefix: "  ", content: label, gutterWidth: 2, hardBreak: true, visualPad: true });
+    }
     for (const item of block.visibleItems) {
       const line = item.line;
       const act = line.activity;
@@ -377,22 +390,17 @@ export function extractBlockSelectableRows(
         }
       }
     }
-    const hasToggle = block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS);
-    if (!rows.length || hasToggle) {
-      const label = hasToggle
-        ? (block.expanded
-          ? `▾ Collapse ${Math.max(0, block.items.length - MAX_VISIBLE_COMPLETED_ACTIONS)} earlier actions`
-          : `▸ +${block.hiddenCount} Action${block.hiddenCount === 1 ? "" : "s"} · Expand`)
-        : "";
-      rows.push({ blockKey: block.key, blockRow: rows.length, prefix: "  ", displayPrefix: "  ", content: label, gutterWidth: 2, hardBreak: true, visualPad: true });
+    if (!rows.length) {
+      rows.push({ blockKey: block.key, blockRow: rows.length, prefix: "  ", displayPrefix: "  ", content: "", gutterWidth: 2, hardBreak: true, visualPad: true });
     }
     return rows;
   }
 
   const line = block.line;
   const rows: SelectableRow[] = [];
-  if (line.spaceBefore) {
-    rows.push({ blockKey: block.key, blockRow: 0, prefix: "", displayPrefix: "", content: "", gutterWidth: 0, hardBreak: true, visualPad: true });
+  const leadPad = block.padBefore ?? (line.spaceBefore ? 1 : 0);
+  for (let i = 0; i < leadPad; i++) {
+    rows.push({ blockKey: block.key, blockRow: i, prefix: "", displayPrefix: "", content: "", gutterWidth: 0, hardBreak: true, visualPad: true });
   }
   const startRow = rows.length;
 
@@ -463,13 +471,26 @@ export function extractBlockSelectableRows(
     return rows;
   }
 
-  if (line.role === "question" || (line.role === "info" && line.text.includes("\nYou:"))) {
-    const idx = line.text.indexOf("\nYou:");
-    const question = idx >= 0 ? line.text.slice(0, idx).trim() : line.text;
-    const answer = idx >= 0 ? line.text.slice(idx + 5).trim() : undefined;
-    rows.push(...wrapIntoSelectableRows(block.key, rows.length, question, Math.max(1, width - 17), "? Clarification: ", 17, true));
-    if (answer) {
-      rows.push(...wrapIntoSelectableRows(block.key, rows.length, answer, Math.max(1, width - 9), "  ❯ You: ", 9, true));
+  if (isQuestionTranscriptLine(line)) {
+    const qRows = questionDisplayLines(line.text, width);
+    qRows.forEach(row => {
+      const prefix = row.kind === "question"
+        ? (row.first ? "? " : "  ")
+        : row.kind === "answer"
+          ? (row.first ? "  ✓ " : "    ")
+          : "    ";
+      rows.push({
+        blockKey: block.key,
+        blockRow: rows.length,
+        prefix,
+        displayPrefix: prefix,
+        content: row.text,
+        gutterWidth: row.kind === "question" ? 2 : 4,
+        hardBreak: true,
+      });
+    });
+    for (let i = 0; i < (block.padAfter ?? 0); i++) {
+      rows.push({ blockKey: block.key, blockRow: rows.length, prefix: "", displayPrefix: "", content: "", gutterWidth: 0, hardBreak: true, visualPad: true });
     }
     return rows;
   }

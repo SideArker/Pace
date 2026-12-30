@@ -306,13 +306,16 @@ describe("application keyboard input", () => {
     expect(events.setModelMenu).not.toHaveBeenCalled();
   });
 
-  it("Ctrl+O redraws and toggles output details", async () => {
-    const { options, events } = fixture();
+  it("Ctrl+O redraws and cycles three-state expansion", async () => {
+    const setExpansionLevel = vi.fn();
+    const { options, events } = fixture({ setExpansionLevel });
     const ui = await mount(options);
     await ui.key("o", { ctrl: true });
     expect(events.redrawTranscript).toHaveBeenCalledOnce();
-    expect(events.setOutputsExpanded.mock.calls[0]![0](false)).toBe(true);
-    expect(events.setOutputsExpanded.mock.calls[0]![0](true)).toBe(false);
+    const updater = setExpansionLevel.mock.calls[0]![0];
+    expect(updater(0)).toBe(1);
+    expect(updater(1)).toBe(2);
+    expect(updater(2)).toBe(0);
   });
 
   it("model menu wraps navigation, selects a model, and enters effort selection", async () => {
@@ -613,7 +616,7 @@ describe("application keyboard input", () => {
     await ui.key("", { return: true });
     expect(events.setDraft).toHaveBeenCalledWith("second");
     expect(events.setConvoMenu).toHaveBeenCalledWith(false);
-    expect(events.setHistory).toHaveBeenCalledWith(session.turns.map(turn => turn.prompt));
+    expect(events.setHistory).toHaveBeenCalledWith(session.turns.map(turn => ({ text: turn.prompt })));
     expect(events.renderSessionTurns).toHaveBeenCalledWith(session);
   });
 
@@ -627,7 +630,7 @@ describe("application keyboard input", () => {
     const ui = await mount(options);
     await ui.key("", { delete: true });
     expect(session.turns.map(turn => turn.prompt)).toEqual(["first", "third"]);
-    expect(events.setHistory).toHaveBeenCalledWith(["first", "third"]);
+    expect(events.setHistory).toHaveBeenCalledWith([{ text: "first" }, { text: "third" }]);
     expect(events.setMenuIndex).toHaveBeenCalledWith(1);
   });
 

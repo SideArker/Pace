@@ -536,8 +536,13 @@ it('shows the execution plan preview and toggles the full handoff with Ctrl+O', 
   expect(ui.stdout.writes.join('')).not.toContain('Execution requirement 10');
   expect(turn.mock.calls[0]?.[0]).toContain(source.plan);
   ui.stdout.writes.length=0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+  // State 1 expands activity histories while keeping plans/outputs collapsed
+  expect(ui.stdout.writes.join('')).not.toContain('Execution requirement 15');
+  ui.stdout.writes.length=0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+  // State 2 expands activities AND plans/outputs
   await vi.waitFor(()=>expect(ui.stdout.writes.join('')).toContain('Execution requirement 15'));
   ui.stdout.writes.length=0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+  // State 0 returns to default collapsed view
   expect(ui.stdout.writes.join('')).not.toContain('Execution requirement 15');
 });
 
@@ -555,6 +560,11 @@ it.each([false, true])('Ctrl+O expands entries inline and preserves composer inp
     ui.stdin.write('KeepDraft'); await ui.instance.waitUntilRenderFlush();
     expect(ui.stdout.writes.join('')).not.toContain('InlineDetailMarker');
     ui.stdout.writes.length = 0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+    // State 1 expands activity groups while keeping tool outputs collapsed
+    expect(ui.stdout.writes.join('')).not.toContain('InlineDetailMarker');
+    expect(ui.stdout.writes.join('')).toContain('KeepDraft');
+    ui.stdout.writes.length = 0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+    // State 2 expands both activities and tool outputs
     const expanded = ui.stdout.writes.join('');
     expect(expanded).toContain('InlineDetailMarker');
     expect(expanded).toContain('KeepDraft'); expect(expanded).toContain('Codex Usage');
@@ -562,6 +572,7 @@ it.each([false, true])('Ctrl+O expands entries inline and preserves composer inp
     ui.stdin.write('x'); await ui.instance.waitUntilRenderFlush();
     expect(ui.stdout.writes.join('')).toContain('KeepDraftx');
     ui.stdout.writes.length = 0; ui.stdin.write('\x0f'); await ui.instance.waitUntilRenderFlush();
+    // State 0 collapses both back to default
     expect(ui.stdout.writes.join('')).not.toContain('InlineDetailMarker');
     ui.stdin.write('y'); await ui.instance.waitUntilRenderFlush();
     expect(ui.stdout.writes.join('')).toContain('KeepDraftxy');
@@ -1311,7 +1322,7 @@ it.each(["inline", "fullscreen"] as const)("keeps existing transcript and sideba
   await ui.submit("ask");
   await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Which layout?"));
   const questionFrame = ui.stdout.writes.filter(chunk => chunk.includes("Which layout?")).at(-1) ?? "";
-  expect(questionFrame).toContain("Note (optional):");
+  expect(questionFrame).toContain("Optional comment:");
   expect(questionFrame).not.toContain("The agent has a question.");
   expect(questionFrame).toContain("Enter Continue · Esc Cancel");
   if (mode === "fullscreen") {
@@ -1323,23 +1334,23 @@ it.each(["inline", "fullscreen"] as const)("keeps existing transcript and sideba
   }
 
   ui.stdout.writes.length = 0;
-  ui.stdin.write("\r"); // confirm Adaptive -> auto-focus Note
+  ui.stdin.write("\r"); // confirm Adaptive -> auto-focus Optional comment
   await new Promise(resolve => setTimeout(resolve, 20));
   await ui.instance.waitUntilRenderFlush();
-  expect(ui.stdout.writes.join("")).toContain("❯ Note (optional):");
+  expect(ui.stdout.writes.join("")).toContain("  ▌");
   expect(ui.stdout.writes.join("")).toContain("Enter Submit · Esc Back");
 
   ui.stdin.write("Keep it compact");
   await ui.instance.waitUntilRenderFlush();
   ui.stdout.writes.length = 0;
-  ui.stdin.write("\x1b"); // Esc inside Note returns to options without arming cancel
+  ui.stdin.write("\x1b"); // Esc inside Optional comment returns to options without arming cancel
   await new Promise(resolve => setTimeout(resolve, 70));
   await ui.instance.waitUntilRenderFlush();
   expect(ui.stdout.writes.join("")).not.toContain("Press Esc again to cancel the turn");
-  expect(ui.stdout.writes.join("")).toContain("Note (optional): Keep it compact");
+  expect(ui.stdout.writes.join("")).toContain("Keep it compact");
   expect(submitted).toBeUndefined();
 
-  ui.stdin.write("\r"); // re-enter Note
+  ui.stdin.write("\r"); // re-enter Optional comment
   await new Promise(resolve => setTimeout(resolve, 20));
   await ui.instance.waitUntilRenderFlush();
   ui.stdin.write("\r"); // submit answer + note together
@@ -1347,6 +1358,42 @@ it.each(["inline", "fullscreen"] as const)("keeps existing transcript and sideba
     layout: { answers: ["adaptive"] },
     other: { answers: ["Keep it compact"] },
   }));
-  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Adaptive · Note: Keep it compact"));
+  await vi.waitFor(() => {
+    const out = ui.stdout.writes.join("");
+    expect(out).toContain("✓ Adaptive");
+    expect(out).toContain("Keep it compact");
+  });
+  expect(ui.stdout.writes.join("")).not.toContain("Clarification:");
   expect(ui.stdout.writes.join("")).not.toContain("not in elicitation schema");
+});
+
+it("cycles Ctrl+O across default, expanded activities, expanded outputs, and back in fullscreen", async () => {
+  const ui = await mount({ columns: 100, rows: 28 }, [], "fullscreen");
+  vi.spyOn(Orchestrator.prototype, "turn").mockImplementation(async (_prompt, session, _config, progress) => {
+    for (let i = 1; i <= 7; i++) {
+      progress({ kind: "activity", id: `act-${i}`, category: "tool", toolKind: "read", title: `step-${i}.ts`, detail: i === 7 ? "OutputSecretLine" : undefined, completed: true });
+    }
+    return { session, result: "Cycle complete", route: session.route, note: "Mock", durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+  await ui.submit("go");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("+2 Actions · Expand"));
+  expect(ui.stdout.writes.join("")).not.toContain("step-1.ts");
+  expect(ui.stdout.writes.join("")).not.toContain("OutputSecretLine");
+
+  // State 0 -> 1: expands activity histories, keeps outputs collapsed
+  ui.stdout.writes.length = 0;
+  ui.stdin.write("\x0f");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("step-1.ts"));
+  expect(ui.stdout.writes.join("")).not.toContain("OutputSecretLine");
+
+  // State 1 -> 2: expands activity histories AND outputs
+  ui.stdout.writes.length = 0;
+  ui.stdin.write("\x0f");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("OutputSecretLine"));
+
+  // State 2 -> 0: returns to default collapsed view
+  ui.stdout.writes.length = 0;
+  ui.stdin.write("\x0f");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("+2 Actions · Expand"));
+  expect(ui.stdout.writes.join("")).not.toContain("OutputSecretLine");
 });

@@ -26,14 +26,15 @@ function layoutQuestionPanel(
   const hasNativeNote = !!question && !!question.noteField;
   const focusArea = current?.focusArea ?? (question?.options.length ? 'options' : 'other');
   const bodyWidth = Math.max(2, width - 4);
-  const showNoteRow = hasNativeNote && maxHeight >= 6;
+  const showNoteRow = hasNativeNote && maxHeight >= 7;
+  const noteSpacerRows = showNoteRow && maxHeight >= 11 ? 1 : 0;
   const hasNextQuestion = state.index < questions.length - 1;
   const hints = focusArea === 'note'
     ? (hasNextQuestion ? 'Enter Continue · Esc Back' : 'Enter Submit · Esc Back')
     : ((hasNativeNote || hasNextQuestion) ? 'Enter Continue · Esc Cancel' : 'Enter Submit · Esc Cancel');
   const hintRows = wrapDisplayText(hints, bodyWidth, { allowOverflow: true }).length;
   const showDivider = maxHeight >= 9;
-  const extraInputRows = (allowsText ? 1 : 0) + (showNoteRow ? 1 : 0);
+  const extraInputRows = (allowsText ? 1 : 0) + (showNoteRow ? 2 + noteSpacerRows : 0);
   const noticeRows = state.notice ? 1 : 0;
   const chromeRows = 3 + (showDivider ? 1 : 0) + hintRows + extraInputRows + noticeRows;
   const viewportRows = Math.max(1, maxHeight - chromeRows);
@@ -70,7 +71,7 @@ function layoutQuestionPanel(
     }
   }
   const naturalHeight = Math.min(maxHeight, chromeRows + Math.max(1, body.length));
-  return { question, current, allowsText, hasNativeNote, focusArea, bodyWidth, showNoteRow, hints, showDivider, viewportRows, optionRows, body, naturalHeight };
+  return { question, current, allowsText, hasNativeNote, focusArea, bodyWidth, showNoteRow, noteSpacerRows, hints, showDivider, viewportRows, optionRows, body, naturalHeight };
 }
 
 /** Measure content-sized height for the bottom-anchored question panel, bounded by maxHeight. */
@@ -110,7 +111,7 @@ export function QuestionPanel({
   const state = draftState ?? local.current.state;
   const [, render] = useState(0);
   const redraw = () => render(value => value + 1);
-  const { question, current, allowsText, hasNativeNote, focusArea, bodyWidth, showNoteRow, hints, showDivider, viewportRows, optionRows, body } =
+  const { question, current, allowsText, hasNativeNote, focusArea, bodyWidth, showNoteRow, noteSpacerRows, hints, showDivider, viewportRows, optionRows, body } =
     layoutQuestionPanel(questions, message, width, state, height);
   if (current) {
     current.offset = Math.max(0, Math.min(current.offset, Math.max(0, body.length - viewportRows)));
@@ -304,10 +305,10 @@ export function QuestionPanel({
   const answerLabel = `${question.options.length ? 'Other: ' : 'Answer: '}${question.isSecret ? '•'.repeat(current.text.length) : current.text}${focusArea === 'other' ? '▌' : ''}`;
   const answerRows = allowsText ? wrapDisplayText(answerLabel, Math.max(1, bodyWidth - answerPrefix.length), { allowOverflow: true }) : [];
 
-  const notePrefix = focusArea === 'note' ? '❯ ' : '  ';
+  const notePrefix = '  ';
   const noteSecret = question.isSecret || !!question.noteField?.isSecret;
   const noteText = noteSecret ? '•'.repeat(current.note.length) : current.note.replace(/\n/g, ' ↵ ');
-  const noteLabel = `Note (optional): ${noteText}${focusArea === 'note' ? '▌' : ''}`;
+  const noteLabel = `${noteText}${focusArea === 'note' ? '▌' : ''}`;
   const noteRows = showNoteRow ? wrapDisplayText(noteLabel, Math.max(1, bodyWidth - notePrefix.length), { allowOverflow: true }) : [];
 
   const headerLabel = question.header && question.header !== question.question ? ` · ${question.header}` : '';
@@ -338,9 +339,13 @@ export function QuestionPanel({
         </Text>
       ) : null}
       {showNoteRow ? (
-        <Text color={focusArea === 'note' ? theme.primary : theme.muted}>
-          {`${notePrefix}${noteRows.at(-1) || ''}`}
-        </Text>
+        <>
+          {noteSpacerRows ? <Text> </Text> : null}
+          <Text color={focusArea === 'note' ? theme.foreground : theme.muted}>  Optional comment:</Text>
+          <Text color={focusArea === 'note' ? theme.primary : theme.muted}>
+            {`${notePrefix}${noteRows.at(-1) || ''}`}
+          </Text>
+        </>
       ) : null}
       {state.notice ? <Text color={theme.warning}>{state.notice}</Text> : null}
     </Dialog>

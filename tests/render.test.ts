@@ -94,13 +94,16 @@ describe("activity transcript", () => {
 
   it("renders clarification question and user response with distinct styling", () => {
     const output = renderToString(React.createElement(Transcript, {
-      lines: [{ id: 1, role: "question", text: "Vex is unsure about the deliverable.\nYou: Run as single agent", spaceBefore: false }],
+      lines: [{ id: 1, role: "question", text: "Vex is unsure about the deliverable.\nYou: (Recommended) Run as single agent\nKeep it concise", spaceBefore: false }],
       outputsExpanded: false, detailsExpanded: false,
     }), { columns: 80 });
-    expect(output).toContain("? Clarification:");
-    expect(output).toContain("Vex is unsure about the deliverable.");
-    expect(output).toContain("❯ You:");
-    expect(output).toContain("Run as single agent");
+    expect(output).toContain("? Vex is unsure about the deliverable.");
+    expect(output).toContain("✓ Run as single agent");
+    expect(output).toContain("Keep it concise");
+    expect(output).not.toContain("Clarification:");
+    expect(output).not.toContain("You:");
+    expect(output).not.toContain("(Recommended)");
+    expect(output).not.toContain("Note:");
   });
 
   it("renders multiline command text on one row", () => {

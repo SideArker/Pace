@@ -46,6 +46,11 @@ export function formatQuestionAnswerLabels(question: UserQuestion, values: reado
   }).join(', ');
 }
 
+function stripRecommendationBadge(label: string): string {
+  if (label === '[hidden]' || label === '[skipped]') return label;
+  return label.replace(/\s*\(recommended\)\s*/gi, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
 /** Format a logical question's selected option labels plus its optional native note field for transcripts. */
 export function formatQuestionTranscriptAnswer(
   question: UserQuestion,
@@ -54,10 +59,12 @@ export function formatQuestionTranscriptAnswer(
   if (question.isSecret) return '[hidden]';
   const values = answers[question.id]?.answers ?? [];
   const noteValues = question.noteField ? (answers[question.noteField.id]?.answers ?? []) : [];
-  const answerLabel = values.length ? formatQuestionAnswerLabels(question, values) : (noteValues.length ? '' : '[skipped]');
+  const answerLabel = values.length
+    ? stripRecommendationBadge(formatQuestionAnswerLabels(question, values))
+    : (noteValues.length ? '' : '[skipped]');
   if (!noteValues.length) return answerLabel;
-  const noteLabel = question.noteField?.isSecret ? '[hidden]' : noteValues.join(', ');
-  return answerLabel ? `${answerLabel} · Note: ${noteLabel}` : `Note: ${noteLabel}`;
+  const noteLabel = question.noteField?.isSecret ? '[hidden]' : noteValues.join('\n');
+  return answerLabel ? `${answerLabel}\n${noteLabel}` : `\n${noteLabel}`;
 }
 
 function normalizeAssociationText(text: string): string {

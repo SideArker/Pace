@@ -72,6 +72,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   height,
   tick,
   outputsExpanded,
+  expandAllGroups = false,
   focused,
   inputActive,
   state,
@@ -94,6 +95,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   height: number;
   tick?: number;
   outputsExpanded: boolean;
+  expandAllGroups?: boolean;
   focused: boolean;
   inputActive: boolean;
   state: TranscriptViewportState;
@@ -148,8 +150,8 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   }, [stdout]);
 
   const projection = useMemo(
-    () => projectionCache.current.project(lines, { expandedGroupKeys: state.expandedGroupKeys, outputsExpanded, includeHeader: showLogo }, linesChangedFrom),
-    [lines, linesRevision, linesChangedFrom, state.expandedGroupKeys, outputsExpanded, showLogo],
+    () => projectionCache.current.project(lines, { expandedGroupKeys: state.expandedGroupKeys, expandAllGroups, outputsExpanded, includeHeader: showLogo }, linesChangedFrom),
+    [lines, linesRevision, linesChangedFrom, state.expandedGroupKeys, expandAllGroups, outputsExpanded, showLogo],
   );
   const blocks = projection.blocks;
   const blockOrder = useMemo(() => new Map(blocks.map((block, index) => [block.key, index])), [blocks, projection.revision]);
@@ -185,9 +187,10 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
       width,
       activitySpacingRows,
       outputsExpanded,
+      expandAllGroups,
       options: selectableOptions,
     }),
-    [sessionKey, width, activitySpacingRows, outputsExpanded, selectableOptions],
+    [sessionKey, width, activitySpacingRows, outputsExpanded, expandAllGroups, selectableOptions],
   );
   selectionEnvRef.current = { blocks, blockOrder, env: snapshotEnv };
 

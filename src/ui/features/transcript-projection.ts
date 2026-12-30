@@ -1,14 +1,21 @@
 import { stripVTControlCharacters } from "node:util";
+import stringWidth from "string-width";
 import type { ImageAttachment, NoticeDurability, SystemNoticeIntent } from "../../shared/types.js";
 import { parseArtifactLineFallback, type ArtifactCardMeta } from "../../core/system/artifacts.js";
 import { acpContentText } from "../../integrations/acp-content.js";
-import { countWrappedDisplayText } from "../../components/display-wrap.js";
-import { summarizeCommand, truncateCommandPreview } from "../../components/shell-runner.js";
+import { countWrappedDisplayText, wrapDisplayText } from "../../components/display-wrap.js";
+import { summarizeCommand, truncateActivityPayload } from "../../components/shell-runner.js";
 import { markdownRows, trimBlankLines } from "../../components/TranscriptMarkdown.js";
 import { measureArtifactCardRows } from "./ArtifactCard.js";
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
 
 export const MAX_VISIBLE_COMPLETED_ACTIONS = 5;
+
+export type TranscriptExpansionLevel = 0 | 1 | 2;
+
+export function nextExpansionLevel(level: TranscriptExpansionLevel): TranscriptExpansionLevel {
+  return level === 0 ? 1 : level === 1 ? 2 : 0;
+}
 
 export type TranscriptLine = {
   id: number;
@@ -79,6 +86,8 @@ export type TranscriptEntryBlock = {
   kind: "entry";
   key: string;
   line: TranscriptLine;
+  padBefore?: number;
+  padAfter?: number;
 };
 
 export type TranscriptHeaderBlock = {
@@ -134,6 +143,68 @@ export function formatAcpContentSummary(line: Pick<TranscriptLine, "text" | "con
   return line.text.includes(suffix) ? line.text : `${line.text}\n${suffix}`;
 }
 
+export function isQuestionTranscriptLine(line: Pick<TranscriptLine, "role" | "text">): boolean {
+  return line.role === "question" || (line.role === "info" && line.text.includes("\nYou:"));
+}
+
+/** Parse live or legacy saved question blocks into clean question/answer/comment parts. */
+export function parseResolvedQuestion(text: string): {
+  question: string;
+  answer?: string;
+  comment?: string;
+} {
+  const idx = text.indexOf("\nYou:");
+  if (idx < 0) return { question: trimBlankLines(text) };
+  const question = trimBlankLines(text.slice(0, idx));
+  const rest = text.slice(idx + 5).replace(/^[ \t]+/, "").trimEnd();
+  const nlIdx = rest.indexOf("\n");
+  let answerPart = nlIdx >= 0 ? rest.slice(0, nlIdx).trim() : rest.trim();
+  let commentPart = nlIdx >= 0 ? rest.slice(nlIdx + 1).trim() : "";
+  if (!commentPart) {
+    const legacyNoteIdx = answerPart.indexOf(" · Note: ");
+    if (legacyNoteIdx >= 0) {
+      commentPart = answerPart.slice(legacyNoteIdx + 9).trim();
+      answerPart = answerPart.slice(0, legacyNoteIdx).trim();
+    }
+  }
+  const cleanAnswer = answerPart === "[hidden]" || answerPart === "[skipped]"
+    ? answerPart
+    : answerPart.replace(/\s*\(recommended\)\s*/gi, " ").replace(/\s{2,}/g, " ").trim();
+  return {
+    question,
+    ...(cleanAnswer ? { answer: cleanAnswer } : {}),
+    ...(commentPart ? { comment: commentPart } : {}),
+  };
+}
+
+export function questionDisplayLines(text: string, width: number): Array<{ kind: "question" | "answer" | "comment"; text: string; first: boolean }> {
+  const parsed = parseResolvedQuestion(text);
+  const out: Array<{ kind: "question" | "answer" | "comment"; text: string; first: boolean }> = [];
+  const qLines = wrapDisplayText(sanitizeForMeasure(parsed.question), Math.max(1, width - 2), { allowOverflow: true });
+  qLines.forEach((line, i) => out.push({ kind: "question", text: line, first: i === 0 }));
+  if (parsed.answer) {
+    const aLines = wrapDisplayText(sanitizeForMeasure(parsed.answer), Math.max(1, width - 4), { allowOverflow: true });
+    aLines.forEach((line, i) => out.push({ kind: "answer", text: line, first: i === 0 }));
+  }
+  if (parsed.comment) {
+    const cLines = wrapDisplayText(sanitizeForMeasure(parsed.comment), Math.max(1, width - 4), { allowOverflow: true });
+    cLines.forEach((line, i) => out.push({ kind: "comment", text: line, first: i === 0 }));
+  }
+  return out;
+}
+
+function activityPayloadBudget(width: number, label: string): number {
+  return Math.max(1, width - 2 - (stringWidth(label) + 4));
+}
+
+function isAskQuestionToolLine(line: TranscriptLine): boolean {
+  if (line.role !== "activity" || !line.activity) return false;
+  const dataName = line.activity.data && typeof line.activity.data === "object" && "name" in line.activity.data
+    ? String((line.activity.data as { name?: unknown }).name ?? "")
+    : "";
+  return /\bask_(?:user_)?question\b/i.test(`${line.text} ${dataName}`);
+}
+
 export function formatActivityTitle(line: TranscriptLine, width: number, full = false, now = Date.now()): string {
   const activity = line.activity;
   if (!activity) return line.text;
@@ -141,11 +212,11 @@ export function formatActivityTitle(line: TranscriptLine, width: number, full = 
     const cleanBody = stripCommandPrefixes(line.text);
     const label = commandVerb(activity);
     if (full) return `${label}(${cleanBody.replace(/\s+/g, " ")})`;
-    return `${label}(${truncateCommandPreview(cleanBody)})`;
+    return `${label}(${truncateActivityPayload(cleanBody, activityPayloadBudget(width, label))})`;
   }
   if (activity.toolKind) {
-    const label = Object.hasOwn(toolKindLabels, activity.toolKind) ? toolKindLabels[activity.toolKind] : "Tool";
-    return `${label}(${line.text})`;
+    const label = Object.hasOwn(toolKindLabels, activity.toolKind) ? toolKindLabels[activity.toolKind]! : "Tool";
+    return `${label}(${full ? line.text : truncateActivityPayload(line.text, activityPayloadBudget(width, label))})`;
   }
   const text = line.text.replace(/^(?:Running|Ran|Failed): /, "");
   if (activity.category === "thinking") {
@@ -163,21 +234,32 @@ export function formatActivityTitle(line: TranscriptLine, width: number, full = 
     const read = /^(?:cat|head|tail)[ \t]+([^\n|;&]+)$/.exec(body);
     const readTarget = read?.[1]?.trim();
     if (readTarget && !readTarget.startsWith("-")) {
-      return `Read(${full ? readTarget : truncateCommandPreview(readTarget)})`;
+      return `Read(${full ? readTarget : truncateActivityPayload(readTarget, activityPayloadBudget(width, "Read"))})`;
     }
     const label = commandVerb(activity);
     if (body.includes("\n") && !full) {
-      return `${label}(${truncateCommandPreview(summarizeCommand(body, 30))})`;
+      return `${label}(${truncateActivityPayload(summarizeCommand(body, 50), activityPayloadBudget(width, label))})`;
     }
     const cleanBody = body.trim().replace(/\s+/g, " ");
-    return `${label}(${full ? cleanBody : truncateCommandPreview(cleanBody)})`;
+    return `${label}(${full ? cleanBody : truncateActivityPayload(cleanBody, activityPayloadBudget(width, label))})`;
   }
-  if (activity.category === "files") return `Edit(${text.replace(/^(?:Edited|Failed to edit)\s+/, "")})`;
-  if (activity.category === "search") return `Search(${text.replace(/^Web search:\s*/, "")})`;
+  if (activity.category === "files") {
+    const target = text.replace(/^(?:Edited|Failed to edit)\s+/, "");
+    return `Edit(${full ? target : truncateActivityPayload(target, activityPayloadBudget(width, "Edit"))})`;
+  }
+  if (activity.category === "search") {
+    const query = text.replace(/^Web search:\s*/, "");
+    return `Search(${full ? query : truncateActivityPayload(query, activityPayloadBudget(width, "Search"))})`;
+  }
   if (activity.category === "tool") {
-    return /^(?:Read|Edit|Bash|Search|Tool|Ran|Running|Failed)\(/.test(text)
-      ? text
-      : `Tool(${text.replace(/^Tool\s+/, "").replace(/:\s*(?:in_progress|completed|failed)$/, "")})`;
+    const wrapped = /^(Read|Edit|Bash|Search|Tool|Ran|Running|Failed)\(([\s\S]*)\)$/.exec(text);
+    if (wrapped) {
+      const label = wrapped[1]!;
+      const body = wrapped[2]!;
+      return `${label}(${full ? body : truncateActivityPayload(body, activityPayloadBudget(width, label))})`;
+    }
+    const body = text.replace(/^Tool\s+/, "").replace(/:\s*(?:in_progress|completed|failed)$/, "");
+    return `Tool(${full ? body : truncateActivityPayload(body, activityPayloadBudget(width, "Tool"))})`;
   }
   return text;
 }
@@ -261,10 +343,6 @@ function buildActivityGroup(
     else hiddenItems.push(item);
   });
 
-  // The collapsed preview reads like a live activity feed; canonical and expanded
-  // history keep their original event order.
-  visibleItems.reverse();
-
   return {
     kind: "activity-group",
     key,
@@ -318,6 +396,20 @@ function projectInto(
   let pendingActivities: TranscriptLine[] = [];
   let pendingActivityIndexes: number[] = [];
 
+  const allLines = lines;
+  const turnHasQuestion = (atIndex: number): boolean => {
+    for (let i = atIndex - 1; i >= 0; i -= 1) {
+      const candidate = allLines[i]!;
+      if (candidate.role === "you" || candidate.role === "divider") break;
+      if (isQuestionTranscriptLine(candidate)) return true;
+    }
+    for (let i = atIndex; i < allLines.length; i += 1) {
+      const candidate = allLines[i]!;
+      if (candidate.role === "you" || candidate.role === "divider") break;
+      if (isQuestionTranscriptLine(candidate)) return true;
+    }
+    return false;
+  };
   const append = (block: TranscriptBlock, indexes: number[]) => {
     const blockIndex = blocks.length;
     blocks.push(block);
@@ -326,11 +418,28 @@ function projectInto(
   };
   const flushActivities = () => {
     if (!pendingActivities.length) return;
-    const previous = blocks.at(-1);
-    const afterMessage = previous?.kind === "entry" && (previous.line.role === "codex" || previous.line.role === "side");
-    append(buildActivityGroup(pendingActivities, options?.expandedGroupKeys, options?.expandAllGroups, afterMessage), pendingActivityIndexes);
+    const filtered: TranscriptLine[] = [];
+    const filteredIndexes: number[] = [];
+    for (let i = 0; i < pendingActivities.length; i += 1) {
+      const actLine = pendingActivities[i]!;
+      const absIdx = pendingActivityIndexes[i]!;
+      const suppress = isAskQuestionToolLine(actLine)
+        && actLine.activity?.completed === true
+        && actLine.activity.outcome !== "failure"
+        && turnHasQuestion(absIdx - offset);
+      if (!suppress) {
+        filtered.push(actLine);
+        filteredIndexes.push(absIdx);
+      } else {
+        tracking.lineBlockIndexes[absIdx] = blocks.length;
+      }
+    }
     pendingActivities = [];
     pendingActivityIndexes = [];
+    if (!filtered.length) return;
+    const previous = blocks.at(-1);
+    const afterMessage = previous?.kind === "entry" && (previous.line.role === "codex" || previous.line.role === "side");
+    append(buildActivityGroup(filtered, options?.expandedGroupKeys, options?.expandAllGroups, afterMessage), filteredIndexes);
   };
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -371,7 +480,19 @@ function projectInto(
       continue;
     }
     flushActivities();
-    append({ kind: "entry", key: lineStableKey(line), line }, [absoluteIndex]);
+    const prevBlock = blocks.at(-1);
+    const isQuestion = isQuestionTranscriptLine(line);
+    const padBefore = isQuestion && prevBlock && prevBlock.kind !== "header" && !(prevBlock.kind === "entry" && prevBlock.line.role === "divider")
+      ? 1
+      : line.spaceBefore ? 1 : 0;
+    const nextNonTransient = lines.slice(index + 1).find(item => item.durability !== "transient");
+    const padAfter = isQuestion && nextNonTransient && nextNonTransient.role !== "divider" && !nextNonTransient.spaceBefore ? 1 : 0;
+    append({
+      kind: "entry",
+      key: lineStableKey(line),
+      line,
+      ...(isQuestion ? { padBefore, padAfter } : {}),
+    }, [absoluteIndex]);
     tracking.lastSystemTextAfter[absoluteIndex] = tracking.lastSystemText;
   }
   flushActivities();
@@ -409,7 +530,8 @@ export class TranscriptProjectionCache {
     let startLine = 0;
     let startBlock = 0;
     let appendAfterStableBlock = false;
-    const full = !this.lines || !sameOptions || changedFrom <= 0 || lines.length < this.lines.length || !this.lines.length;
+    const full = !this.lines || !sameOptions || changedFrom <= 0 || lines.length < this.lines.length || !this.lines.length ||
+      lines.slice(Math.max(0, changedFrom)).some(isQuestionTranscriptLine);
 
     if (!full) {
       const oldLength = this.lines!.length;
@@ -579,9 +701,11 @@ export function activityGroupTargetRowOffset(
   let offset = block.afterMessage
     ? Math.max(1, Math.min(2, activitySpacingRows))
     : block.items[0]?.line.spaceBefore ? 1 : 0;
+  const hasToggle = block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS);
   if (targetKey === block.key) {
-    return offset + block.visibleItems.reduce((rows, item) => rows + estimateActivityItemRows(item, width, options), 0);
+    return hasToggle ? offset : undefined;
   }
+  if (hasToggle) offset += 1;
   for (const item of block.visibleItems) {
     if (item.key === targetKey) return offset;
     offset += estimateActivityItemRows(item, width, options);
@@ -630,11 +754,10 @@ export function measureTranscriptBlock(
     const extraAttachmentRows = line.role === "you" && line.attachments?.length ? 1 : 0;
     return space + markdownRows(sanitizeForMeasure(text), Math.max(1, width - labelWidth), line).length + extraAttachmentRows;
   }
-  if (line.role === "question" || (line.role === "info" && line.text.includes("\nYou:"))) {
-    const idx = line.text.indexOf("\nYou:");
-    const question = idx >= 0 ? line.text.slice(0, idx).trim() : line.text;
-    const answer = idx >= 0 ? line.text.slice(idx + 5).trim() : undefined;
-    return space + wrapCount(question, Math.max(1, width - 17), line) + (answer ? wrapCount(answer, Math.max(1, width - 9), line) : 0);
+  if (isQuestionTranscriptLine(line)) {
+    const padBefore = block.padBefore ?? space;
+    const padAfter = block.padAfter ?? 0;
+    return padBefore + Math.max(1, questionDisplayLines(line.text, width).length) + padAfter;
   }
   if (line.role === "system") return space + wrapCount(line.text, Math.max(1, width - 9), line);
   if (line.role === "error") return space + markdownRows(sanitizeForMeasure(line.text), Math.max(1, width - 8), line).length;
@@ -672,8 +795,10 @@ function measureActivityGroup(
     ? Math.max(1, Math.min(2, options.activitySpacingRows ?? 1))
     : block.items[0]?.line.spaceBefore ? 1 : 0;
   const expanded = Boolean(options.outputsExpanded || options.detailsExpanded);
+  const hasToggle = block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS);
+  const activityToggleOffset = hasToggle ? space : undefined;
   const activityItems: ActivityItemMeasurement[] = [];
-  let nextRow = space;
+  let nextRow = space + (hasToggle ? 1 : 0);
   for (const item of block.visibleItems) {
     const rowCount = estimateActivityItemRows(item, width, {
       expanded,
@@ -683,11 +808,10 @@ function measureActivityGroup(
     activityItems.push({ item, startRow: nextRow, rowCount });
     nextRow += rowCount;
   }
-  const hasToggle = block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS);
   return {
-    rowCount: space + Math.max(1, nextRow - space + (hasToggle ? 1 : 0)),
+    rowCount: space + Math.max(1, nextRow - space),
     activityItems,
-    ...(hasToggle ? { activityToggleOffset: nextRow } : {}),
+    ...(activityToggleOffset !== undefined ? { activityToggleOffset } : {}),
   };
 }
 
@@ -867,8 +991,9 @@ function changedSetKeys(previous?: ReadonlySet<string>, next?: ReadonlySet<strin
 function expandableTargetsForBlock(block: TranscriptBlock): string[] {
   if (block.kind === "header") return [];
   if (block.kind === "activity-group") {
-    const targets = block.visibleItems.flatMap(item => item.line.activity?.detail ? [item.key] : []);
+    const targets: string[] = [];
     if (block.hiddenCount > 0 || (block.expanded && block.items.length > MAX_VISIBLE_COMPLETED_ACTIONS)) targets.push(block.key);
+    for (const item of block.visibleItems) if (item.line.activity?.detail) targets.push(item.key);
     return targets;
   }
   return block.line.role === "plan" || block.line.role === "handoff" || block.line.role === "debug" ||

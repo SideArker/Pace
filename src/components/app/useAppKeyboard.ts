@@ -41,7 +41,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
   onArtifactAction?: (meta: ArtifactCardMeta, action: ArtifactActionKind) => void;
 }) {
   const { uiMode, pickerFocused, setPickerFocused, pickerIndex, setPickerIndex, pickerSelectedId, pickerSearch, setPickerSearch,
-    approval, approvalDetailsOffset, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
+    approval, approvalDetailsOffset, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, pendingApprovals, pendingQuestions, activeSessionId, jobs, expansionLevel, setExpansionLevel, outputsExpanded, setOutputsExpanded,
     setTranscriptRevision, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, usageMenuTab, setUsageMenuTab, latestConfig, setConfig, resumeMenu, setResumeMenu,
     resumeChoices, missingProjectPaths, convoMenu, setConvoMenu, session, setSession, draft, setDraft,
     setHistory, queueMenu, setQueueMenu, setQueueVersion, diffOpen, mcpOpen, notify,
@@ -150,7 +150,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     interrupt, cancelRetry, pickerFocused, setPickerFocused, pickerIndex: pickerSearch.trim() ? pickerIndex : resolveConversationSelectionIndex(conversations.pickerChoices, pickerSelectedId, pickerIndex), setPickerIndex, setPickerSelectedId: state.setPickerSelectedId,
     pickerSearch, setPickerSearch,
     openSessions: sortedSessions, pickerChoices: conversations.pickerChoices, activateSession, approval, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, focusPicker, pendingApprovals,
-    activeSessionId, jobs, outputsExpanded, setOutputsExpanded,
+    activeSessionId, jobs, outputsExpanded, setOutputsExpanded, setExpansionLevel,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
     modelMenu, setModelMenu, menuModels, menuEfforts, nativeModes: routing.nativeModes, selectNativeMode: routing.selectNativeMode,
     approvalMenu, setApprovalMenu: (value) => {

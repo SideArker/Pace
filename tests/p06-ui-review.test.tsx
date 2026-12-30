@@ -392,18 +392,17 @@ it("sanitizes raw control sequences on Ctrl+O output expansion and keeps group v
   expect(groupOnly).not.toContain("col1  red");
 });
 
-it("truncates command previews at word boundary (20-30 chars + …) and cleans ACP tool presentations", () => {
-  const preview = truncateCommandPreview("npm run test:integration -- --reporter=verbose");
+it("truncates command previews with 30-soft/50-hard column word-aware limits and cleans ACP tool presentations", () => {
+  expect(truncateCommandPreview("npm run test:integration -- --reporter=verbose")).toBe("npm run test:integration -- --reporter=verbose");
+  const preview = truncateCommandPreview("npx vitest run tests/sessions/all transcript-projection.test.ts --reporter=verbose");
   expect(preview.endsWith("…")).toBe(true);
-  const body = preview.slice(0, -1);
-  expect(body.length).toBeGreaterThanOrEqual(20);
-  expect(body.length).toBeLessThanOrEqual(30);
-  expect(preview).toBe("npm run test:integration --…");
+  expect(preview.length).toBeLessThanOrEqual(50);
+  expect(preview).toBe("npx vitest run tests/sessions/all…");
 
-  const status = formatCommandStatus("Ran: git status --short --branch --untracked-files=all");
-  expect(status).toBe("Ran(git status --short --branch…)");
-  const formatted = formatCommandActivity("Ran: git status --short --branch --untracked-files=all");
-  expect(formatted.title).toContain("git status --short --branch --untracked-files=all");
+  const status = formatCommandStatus("Ran: git status --short --branch --untracked-files=all --ignored");
+  expect(status).toBe("Ran(git status --short --branch --untracked-files=all…)");
+  const formatted = formatCommandActivity("Ran: git status --short --branch --untracked-files=all --ignored");
+  expect(formatted.title).toContain("git status --short --branch --untracked-files=all --ignored");
 
   const presentation = acpToolPresentation({
     toolCallId: "cmd-1",

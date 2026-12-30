@@ -34,6 +34,7 @@ export type FullscreenShellProps = {
   sessionKey?: string;
   tick?: number;
   outputsExpanded: boolean;
+  expandAllGroups?: boolean;
   transcriptFocused: boolean;
   transcriptInputActive: boolean;
   viewportState: TranscriptViewportState;
@@ -276,6 +277,7 @@ export function FullscreenShell({
   sessionKey,
   tick,
   outputsExpanded,
+  expandAllGroups = false,
   transcriptFocused,
   transcriptInputActive,
   viewportState,
@@ -434,6 +436,7 @@ export function FullscreenShell({
                 height={viewportHeight}
                 tick={tick}
                 outputsExpanded={outputsExpanded}
+                expandAllGroups={expandAllGroups}
                 focused={transcriptFocused}
                 inputActive={transcriptInputActive}
                 state={viewportState}

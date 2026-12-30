@@ -137,7 +137,7 @@ it('focuses native optional Note after Enter, preserves draft on Esc, and submit
   };
   await instance.waitUntilRenderFlush();
   const initialFrame = stdout.writes.join('');
-  expect(initialFrame).toContain('Note (optional):');
+  expect(initialFrame).toContain('Optional comment:');
   expect(initialFrame).not.toContain('not in schema');
   expect(initialFrame).not.toContain('The agent has a question.');
   expect(initialFrame).toContain('Enter Continue · Esc Cancel');
@@ -145,19 +145,21 @@ it('focuses native optional Note after Enter, preserves draft on Esc, and submit
   await send('2'); // numeric toggle Deep review
   await send('n'); // must NOT open note shortcut
   expect(onSubmit).not.toHaveBeenCalled();
-  expect(stdout.writes.join('')).not.toContain('❯ Note (optional):');
+  expect(stdout.writes.join('')).not.toContain('  ▌');
 
-  await send('\r'); // confirm option -> auto-focus Note field below options
-  expect(stdout.writes.join('')).toContain('❯ Note (optional):');
+  await send('\r'); // confirm option -> auto-focus Optional comment below options
+  expect(stdout.writes.join('')).toContain('Optional comment:');
+  expect(stdout.writes.join('')).toContain('  ▌');
   expect(stdout.writes.join('')).toContain('Enter Submit · Esc Back');
 
   await send('Prefer thorough checks');
   await send('\x1b'); // return to options preserving draft
-  expect(stdout.writes.join('')).toContain('Note (optional): Prefer thorough checks');
+  expect(stdout.writes.join('')).toContain('Prefer thorough checks');
+  expect(stdout.writes.join('')).not.toContain('Prefer thorough checks▌');
   expect(stdout.writes.join('')).toContain('Enter Continue · Esc Cancel');
   expect(onSubmit).not.toHaveBeenCalled();
 
-  await send('\r'); // re-enter Note field
+  await send('\r'); // re-enter Optional comment
   await send('\r'); // submit both original fields in ONE call
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
     mode: { answers: ['2'] },
@@ -171,7 +173,7 @@ it('omits the Note input when no native companion field exists and skips empty n
     options: [{ label: 'One', value: '1', description: '' }],
     required: true, isOther: false, isSecret: false,
   }]} onSubmit={() => {}} width={76} height={14} />, { columns: 76 });
-  expect(withoutNote).not.toContain('Note (optional):');
+  expect(withoutNote).not.toContain('Optional comment:');
   expect(withoutNote).toContain('Enter Submit · Esc Cancel');
 
   const onSubmit = vi.fn();

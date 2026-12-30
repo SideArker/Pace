@@ -54,7 +54,11 @@ it('groups AGY optional free-form companion fields without merging unrelated opt
   expect(formatQuestionTranscriptAnswer(grouped[0]!, {
     layout: { answers: ['adaptive'] },
     other: { answers: ['Keep it compact'] },
-  })).toBe('Adaptive · Note: Keep it compact');
+  })).toBe('Adaptive\nKeep it compact');
+  expect(formatQuestionTranscriptAnswer({ ...grouped[0]!, options: [{ label: '(Recommended) Adaptive', value: 'adaptive', description: '' }] }, {
+    layout: { answers: ['adaptive'] },
+    other: { answers: ['Keep it compact'] },
+  })).toBe('Adaptive\nKeep it compact');
   expect(formatQuestionTranscriptAnswer({ ...grouped[0]!, isSecret: true }, {
     layout: { answers: ['adaptive'] },
     other: { answers: ['secret note'] },
@@ -62,5 +66,5 @@ it('groups AGY optional free-form companion fields without merging unrelated opt
   expect(formatQuestionTranscriptAnswer({ ...grouped[0]!, noteField: { ...other, isSecret: true } }, {
     layout: { answers: ['adaptive'] },
     other: { answers: ['secret note'] },
-  })).toBe('Adaptive · Note: [hidden]');
+  })).toBe('Adaptive\n[hidden]');
 });

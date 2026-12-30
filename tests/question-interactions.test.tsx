@@ -110,7 +110,7 @@ describe("agent question keyboard interaction", () => {
       layout: { answers: ["adaptive"] },
       other: { answers: ["Compact spacing"] },
     });
-    expect(addFor).toHaveBeenCalledExactlyOnceWith("session-1", "question", "Which layout?\nYou: Adaptive · Note: Compact spacing");
+    expect(addFor).toHaveBeenCalledExactlyOnceWith("session-1", "question", "Which layout?\nYou: Adaptive\nCompact spacing");
   });
 
   it("submits the first choice by default", async () => {

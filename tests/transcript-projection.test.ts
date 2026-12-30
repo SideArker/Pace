@@ -3,14 +3,20 @@ import { renderToString } from "ink";
 import { describe, expect, it } from "vitest";
 import { acpContentText, acpToolDetail } from "../src/integrations/acp-content.js";
 import { ActiveActivityIndex } from "../src/components/active-activity-index.js";
+import { truncateActivityPayload } from "../src/components/shell-runner.js";
+import { linesFromSession } from "../src/components/session-transcript.js";
+import { newSession } from "../src/core/sessions.js";
 import { Transcript, TranscriptBlocksView } from "../src/components/Transcript.js";
 import { TranscriptHistory } from "../src/components/transcript-history.js";
 import { countWrappedDisplayText, wrapDisplayText, wrapDisplayTextWindow } from "../src/components/display-wrap.js";
 import {
   buildViewportSlice,
   activityGroupTargetRowOffset,
+  formatActivityTitle,
   measureTranscriptBlock,
   measureProjectedActivityItem,
+  nextExpansionLevel,
+  parseResolvedQuestion,
   projectTranscript,
   searchTranscriptBlocks,
   TranscriptExpandableTargetCache,
@@ -341,19 +347,19 @@ describe("shared transcript projection", () => {
     ]);
     expect(firstGroup.hiddenItems.map(i => i.line.text)).toEqual(["src/a.ts", "src/c.ts"]);
     expect(firstGroup.visibleItems.map(i => i.line.text)).toEqual([
-      "src/running.ts",
-      "src/i.ts",
-      "src/h.ts",
-      "src/g.ts",
-      "src/f.ts",
-      "src/e.ts",
-      "src/d.ts",
       "src/b.ts",
+      "src/d.ts",
+      "src/e.ts",
+      "src/f.ts",
+      "src/g.ts",
+      "src/h.ts",
+      "src/i.ts",
+      "src/running.ts",
     ]);
     expect(firstGroup.afterMessage).toBe(false);
-    expect(activityGroupTargetRowOffset(firstGroup, firstGroup.visibleItems[0]!.key, 100, { expanded: false, livePreview: true }, 2)).toBe(0);
-    expect(activityGroupTargetRowOffset(firstGroup, firstGroup.key, 100, { expanded: false, livePreview: true }, 2))
-      .toBe(firstGroup.visibleItems.reduce((rows, item) => rows + measureProjectedActivityItem(item, 100, { expanded: false, livePreview: true }), 0));
+    // Toggle indicator sits above visible actions in chronological bottom-growing order
+    expect(activityGroupTargetRowOffset(firstGroup, firstGroup.key, 100, { expanded: false, livePreview: true }, 2)).toBe(0);
+    expect(activityGroupTargetRowOffset(firstGroup, firstGroup.visibleItems[0]!.key, 100, { expanded: false, livePreview: true }, 2)).toBe(1);
 
     const expandedBlocks = projectTranscript(lines, { expandedGroupKeys: new Set([firstGroup.key]) });
     const expandedGroup = expandedBlocks[1]!;
@@ -373,6 +379,9 @@ describe("shared transcript projection", () => {
     expect(rendered).toContain("src/b.ts");
     expect(rendered).toContain("src/d.ts");
     expect(rendered).toContain("src/running.ts");
+    expect(rendered.indexOf("+2 Actions · Expand")).toBeLessThan(rendered.indexOf("src/b.ts"));
+    expect(rendered.indexOf("src/b.ts")).toBeLessThan(rendered.indexOf("src/i.ts"));
+    expect(rendered.indexOf("src/i.ts")).toBeLessThan(rendered.indexOf("src/running.ts"));
     expect(rendered.indexOf("src/running.ts")).toBeLessThan(rendered.indexOf("Inspection finished."));
   });
 
@@ -395,7 +404,7 @@ describe("shared transcript projection", () => {
     expect(updated).toEqual(projectTranscript(lines));
     const group = updated[1]!;
     if (group.kind !== "activity-group") throw new Error("Expected activity group");
-    expect(group.visibleItems.map(item => item.line.text)).toEqual(["second", "first"]);
+    expect(group.visibleItems.map(item => item.line.text)).toEqual(["first", "second"]);
     const expanded = projectTranscript(lines, { expandedGroupKeys: new Set([group.key]) })[1]!;
     if (expanded.kind !== "activity-group") throw new Error("Expected activity group");
     expect(expanded.visibleItems.map(item => item.line.text)).toEqual(["first", "second"]);
@@ -686,5 +695,115 @@ describe("shared transcript projection", () => {
     }), { columns: 80 });
     expect(rendered).toContain("const mask = flags | enabled;");
     expect(rendered).not.toContain("│");
+  });
+
+  it("renders resolved questions cleanly, strips recommendation badges/prefixes, suppresses successful ask_question tools, and preserves failures", () => {
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "you", text: "Start", spaceBefore: false },
+      { id: 2, role: "activity", sourceId: "ask-ok", text: "Run ask_question", spaceBefore: false, activity: { category: "tool", completed: true, outcome: "success" } },
+      { id: 3, role: "question", text: "What should I do?\nYou: (Recommended) Code review\nFocus on performance", spaceBefore: false },
+      { id: 4, role: "codex", text: "Proceeding.", spaceBefore: false },
+      { id: 5, role: "you", text: "Second", spaceBefore: false },
+      { id: 6, role: "activity", sourceId: "ask-fail", text: "Run ask_question", spaceBefore: false, activity: { category: "tool", completed: true, outcome: "failure" } },
+      { id: 7, role: "question", text: "Legacy?\nYou: Fast draft, Deep review · Note: Keep checks", spaceBefore: false },
+    ];
+    const blocks = projectTranscript(lines);
+    const questionBlock = blocks.find(b => b.kind === "entry" && b.line.id === 3);
+    expect(questionBlock?.kind === "entry" ? questionBlock.padBefore : 0).toBe(1);
+    expect(questionBlock?.kind === "entry" ? questionBlock.padAfter : 0).toBe(1);
+    const rendered = renderToString(React.createElement(Transcript, {
+      lines,
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 80,
+    }), { columns: 80 });
+    expect(rendered).toContain("? What should I do?");
+    expect(rendered).toContain("✓ Code review");
+    expect(rendered).toContain("Focus on performance");
+    expect(rendered).not.toContain("Clarification:");
+    expect(rendered).not.toContain("(Recommended)");
+    expect(rendered).not.toContain("Note:");
+    // Successful ask_question suppressed; failed ask_question preserved
+    expect(rendered.match(/ask_question/g)).toHaveLength(1);
+    // Legacy format parsed cleanly on reload
+    expect(parseResolvedQuestion("Legacy?\nYou: (recommended) Fast draft · Note: Keep checks")).toEqual({
+      question: "Legacy?",
+      answer: "Fast draft",
+      comment: "Keep checks",
+    });
+
+    const session = newSession("/project", "manual");
+    session.turns.push({
+      prompt: "Ask",
+      result: "Done",
+      at: new Date().toISOString(),
+      publicTranscript: [
+        { id: "q1", at: session.createdAt, role: "main", kind: "question", text: "Pick one?\nYou: (Recommended) Adaptive\nUse Ocean" },
+      ],
+    });
+    const reloaded = linesFromSession(JSON.parse(JSON.stringify(session)), 1, text => text).lines;
+    const reloadedText = renderToString(React.createElement(Transcript, {
+      lines: reloaded,
+      outputsExpanded: false,
+      detailsExpanded: false,
+      width: 80,
+    }), { columns: 80 });
+    expect(reloadedText).toContain("? Pick one?");
+    expect(reloadedText).toContain("✓ Adaptive");
+    expect(reloadedText).toContain("Use Ocean");
+    expect(reloadedText).not.toContain("Clarification:");
+    expect(reloadedText).not.toContain("(Recommended)");
+  });
+
+  it("truncates collapsed activity payloads at 30-soft / 50-hard terminal columns with Unicode safety while keeping expanded titles full", () => {
+    expect(truncateActivityPayload("git status")).toBe("git status");
+    expect(truncateActivityPayload("src/components/QuestionPanel.tsx")).toBe("src/components/QuestionPanel.tsx");
+    expect(truncateActivityPayload("a".repeat(50))).toBe("a".repeat(50));
+    expect(truncateActivityPayload("a".repeat(51))).toBe(`${"a".repeat(49)}…`);
+    expect(truncateActivityPayload("npx vitest run tests/sessions/all transcript-projection.test.ts")).toBe("npx vitest run tests/sessions/all…");
+    // No whitespace boundary in [30, 49] -> hard cut at 49 cols + ellipsis (50 cols total)
+    expect(truncateActivityPayload("npx vitest run tests/sessions transcript-projection.test.ts")).toBe("npx vitest run tests/sessions transcript-projecti…");
+    // CJK wide chars count as 2 columns each (24 * 2 + 1 = 49 <= 50)
+    const cjk = truncateActivityPayload("你".repeat(30));
+    expect(cjk).toBe(`${"你".repeat(24)}…`);
+    // Narrow terminal width trims payload further without counting wrapper text against the 50-col limit
+    const narrow = formatActivityTitle({
+      id: 1, role: "activity", text: "Ran: git status --short --branch --untracked-files=all --ignored", spaceBefore: false,
+      activity: { category: "command", completed: true, outcome: "success" },
+    }, 32, false);
+    expect(narrow.startsWith("Ran(")).toBe(true);
+    expect(narrow.endsWith("…)")).toBe(true);
+    expect(narrow.length).toBeLessThanOrEqual(32);
+    const full = formatActivityTitle({
+      id: 1, role: "activity", text: "Ran: git status --short --branch --untracked-files=all --ignored", spaceBefore: false,
+      activity: { category: "command", completed: true, outcome: "success" },
+    }, 32, true);
+    expect(full).toBe("Ran(git status --short --branch --untracked-files=all --ignored)");
+  });
+
+  it("cycles expansion levels 0 -> 1 -> 2 -> 0 while preserving scroll anchoring across expansion and resize", () => {
+    expect(nextExpansionLevel(0)).toBe(1);
+    expect(nextExpansionLevel(1)).toBe(2);
+    expect(nextExpansionLevel(2)).toBe(0);
+
+    const lines: TranscriptLine[] = [
+      { id: 1, role: "you", text: "Anchor message", sourceId: "anchor", spaceBefore: false },
+      ...Array.from({ length: 8 }, (_, idx) => activity(idx + 2, `src/file-${idx}.ts`, { detail: `detail-line-${idx}` })),
+      { id: 10, role: "codex", text: "Done", sourceId: "done", spaceBefore: false },
+    ];
+    const level0 = projectTranscript(lines, { expandAllGroups: false, outputsExpanded: false });
+    const level1 = projectTranscript(lines, { expandAllGroups: true, outputsExpanded: false });
+    const level2 = projectTranscript(lines, { expandAllGroups: true, outputsExpanded: true });
+
+    const s0 = buildViewportSlice(level0, 80, 6, { autoFollow: false, anchorBlockKey: "src:anchor", anchorLineOffset: 0 }, { outputsExpanded: false, detailsExpanded: false });
+    const s1 = buildViewportSlice(level1, 80, 6, { autoFollow: false, anchorBlockKey: s0.anchorBlockKey, anchorLineOffset: s0.anchorLineOffset }, { outputsExpanded: false, detailsExpanded: false });
+    const s2 = buildViewportSlice(level2, 80, 6, { autoFollow: false, anchorBlockKey: s1.anchorBlockKey, anchorLineOffset: s1.anchorLineOffset }, { outputsExpanded: true, detailsExpanded: true });
+    const resized = buildViewportSlice(level2, 48, 8, { autoFollow: false, anchorBlockKey: s2.anchorBlockKey, anchorLineOffset: s2.anchorLineOffset }, { outputsExpanded: true, detailsExpanded: true });
+    expect(s0.anchorBlockKey).toBe("src:anchor");
+    expect(s1.anchorBlockKey).toBe("src:anchor");
+    expect(s2.anchorBlockKey).toBe("src:anchor");
+    expect(resized.anchorBlockKey).toBe("src:anchor");
+    expect(s1.totalRows).toBeGreaterThan(s0.totalRows);
+    expect(s2.totalRows).toBeGreaterThan(s1.totalRows);
   });
 });

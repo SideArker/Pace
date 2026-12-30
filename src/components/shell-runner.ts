@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import stringWidth from "string-width";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,28 +63,55 @@ export function displayCommand(command: string): string {
   return `${shell}: ${script || args.trim()}`;
 }
 
-export function truncateCommandPreview(command: string, maxLength = 28): string {
-  const clean = command.replace(/\s+/g, " ").trim();
-  const cap = Math.max(20, Math.min(30, maxLength));
-  if (clean.length <= cap) return clean;
-  const slice = clean.slice(0, cap + 1);
-  let cut = -1;
-  for (let i = Math.min(cap, slice.length - 1); i >= 20; i--) {
-    if (slice[i] === " ") {
-      cut = i;
+export const ACTIVITY_PAYLOAD_SOFT_LIMIT = 30;
+export const ACTIVITY_PAYLOAD_HARD_LIMIT = 50;
+
+/**
+ * Word-aware truncation for collapsed activity payloads using terminal column widths.
+ * Short payloads stay unchanged; prefers the first whitespace boundary at or after
+ * `softLimit`, otherwise cuts cleanly at `hardLimit` with a single ellipsis inside the cap.
+ */
+export function truncateActivityPayload(
+  payload: string,
+  availableWidth?: number,
+  softLimit = ACTIVITY_PAYLOAD_SOFT_LIMIT,
+  hardLimit = ACTIVITY_PAYLOAD_HARD_LIMIT,
+): string {
+  const clean = payload.replace(/\s+/g, " ").trim();
+  const hard = availableWidth !== undefined
+    ? Math.max(1, Math.min(hardLimit, Math.floor(availableWidth)))
+    : hardLimit;
+  if (stringWidth(clean) <= hard) return clean;
+  if (hard <= 1) return "…";
+  const soft = Math.min(softLimit, hard - 1);
+  const maxContentCols = hard - 1;
+
+  let col = 0;
+  let offset = 0;
+  let hardCut = 0;
+  let firstBoundary: number | undefined;
+  let inWhitespace = false;
+
+  for (const ch of clean) {
+    const chWidth = stringWidth(ch);
+    const isWs = /\s/.test(ch);
+    if (isWs && !inWhitespace && col >= soft && col <= maxContentCols) {
+      firstBoundary = offset;
       break;
     }
+    inWhitespace = isWs;
+    if (col + chWidth > maxContentCols) break;
+    col += chWidth;
+    offset += ch.length;
+    hardCut = offset;
   }
-  if (cut < 0) {
-    for (let i = Math.min(cap, slice.length - 1); i >= 20; i--) {
-      if ("/=-,:;".includes(slice[i]!)) {
-        cut = i;
-        break;
-      }
-    }
-  }
-  if (cut < 0) cut = cap;
-  return `${clean.slice(0, cut).trimEnd()}…`;
+
+  const cutIndex = firstBoundary ?? hardCut;
+  return `${clean.slice(0, cutIndex).trimEnd()}…`;
+}
+
+export function truncateCommandPreview(command: string, maxLength = ACTIVITY_PAYLOAD_HARD_LIMIT): string {
+  return truncateActivityPayload(command, maxLength);
 }
 
 export function formatCommandStatus(title: string): string {

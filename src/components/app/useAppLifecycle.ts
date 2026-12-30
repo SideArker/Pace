@@ -96,7 +96,7 @@ export function useAppLifecycle({ state, transcript, queue }: {
       setConfig(loaded);
       latestConfig.current = loaded;
       if (loaded.transcript?.expandOutputs !== undefined) {
-        state.setOutputsExpanded(loaded.transcript.expandOutputs);
+        state.setExpansionLevel(loaded.transcript.expandOutputs ? 2 : 0);
       }
       try { setSkills(await configuredSkills(loaded)); }
       catch (error) { add("error", `Could not discover skills: ${String(error)}`); }

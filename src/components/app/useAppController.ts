@@ -69,7 +69,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     state.latestConfig.current = merged;
     state.setConfig(merged);
     if (merged.transcript?.expandOutputs !== undefined) {
-      state.setOutputsExpanded(merged.transcript.expandOutputs);
+      state.setExpansionLevel(merged.transcript.expandOutputs ? 2 : 0);
     }
   };
   const terminalDimensions = useTerminalDimensions(() => {

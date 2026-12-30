@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Progress } from "../../core/agent.js";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
@@ -20,6 +20,7 @@ import {
 } from "../../ui/features/TransientNoticeBar.js";
 import type { SettingsCategoryId, SettingsDraftPatch, SettingsViewSnapshot } from "../SettingsManager.js";
 import type { FileReviewViewState } from "../diff-rows.js";
+import type { TranscriptExpansionLevel } from "../../ui/features/transcript-projection.js";
 import { CompletionNotifier } from "../../core/completion-events.js";
 import type { DockPanelKind } from "../BottomPanel.js";
 
@@ -71,7 +72,15 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [previewAttachment, setPreviewAttachment] = useState<ImageAttachment | undefined>(undefined);
   const [history, setHistory] = useState<PromptHistoryEntry[]>([]);
-  const [outputsExpanded, setOutputsExpanded] = useState(false);
+  const [expansionLevel, setExpansionLevel] = useState<TranscriptExpansionLevel>(0);
+  const outputsExpanded = expansionLevel === 2;
+  const expandAllGroups = expansionLevel >= 1;
+  const setOutputsExpanded: Dispatch<SetStateAction<boolean>> = value => {
+    setExpansionLevel(prev => {
+      const next = typeof value === "function" ? value(prev === 2) : value;
+      return next ? 2 : 0;
+    });
+  };
   const [diffOpen, setDiffOpen] = useState(false);
   const fileReviewBySession = useRef(new Map<string, FileReviewViewState>());
   const [planReaderTarget, setPlanReaderTarget] = useState<{ path?: string; fallback?: string; sessionId?: string }>();
@@ -286,7 +295,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     attachmentsFocused, setAttachmentsFocused, attachmentIndex, setAttachmentIndex,
     previewAttachment, setPreviewAttachment,
     history, setHistory,
-    outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, fileReviewBySession, planReaderTarget, setPlanReaderTarget,
+    expansionLevel, setExpansionLevel, expandAllGroups, outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, fileReviewBySession, planReaderTarget, setPlanReaderTarget,
     settingsOpen, setSettingsOpen, settingsCategory, setSettingsCategory,
     settingsSnapshotRef, settingsReturnPendingRef, settingsPatchRef, modelsOpen, setModelsOpen,
     themeOpen, setThemeOpen, mcpOpen,
