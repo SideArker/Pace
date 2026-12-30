@@ -27,17 +27,17 @@ it.each([[40, 18], [60, 18], [80, 23], [120, 39], [140, 30]])('shows theme selec
     onSave={async () => {}} onClose={() => {}} />, { columns: width! }));
   const rows = output.trimEnd().split('\n');
   expect(rows).toHaveLength(height!);
-  expect(output).toMatch(/› ocean\s+✓/);
-  expect(output).toContain('Git diff · sample');
-  expect(output).toContain('Conversation · sample');
+  expect(output).toMatch(/❯ Ocean\s+✓/);
+  expect(output).toContain('Live preview · ocean');
   expect(output).toContain('❯ You');
-  expect(output).toContain('greeting.');
+  expect(output).toContain('Read(greet.ts)');
   expect(output).toContain('Enter save');
   expect(output).toContain('Esc cancel');
   if (width! >= 78) {
-    expect(rows.some(row => row.indexOf('Git diff') > row.indexOf('default') && row.includes('default'))).toBe(true);
+    expect(rows.some(row => row.includes('Live preview') && row.includes('THEME'))).toBe(true);
+    expect(rows.some(row => row.includes('Default') && row.includes('│'))).toBe(true);
   } else {
-    expect(output).toContain('default');
+    expect(output).toContain('Ocean');
   }
   for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(width!);
 });
@@ -101,19 +101,21 @@ it('renders christmas logo decorations and candy-cane composer rules without ove
 it.each(COLOR_SCHEMES)('renders %s with a selected marker and both sample previews', scheme => {
   const output = stripVTControlCharacters(renderToString(<ThemeManager scheme={scheme} width={120} height={30}
     onSave={async () => {}} onClose={() => {}} />, { columns: 120 }));
-  expect(output).toMatch(new RegExp(`› ${scheme}\\s+✓`));
+  const label = scheme[0]!.toUpperCase() + scheme.slice(1);
+  expect(output).toMatch(new RegExp(`❯ ${label}\\s+✓`));
   expect(output).toContain(`Live preview · ${scheme}`);
-  expect(output).toContain('Git diff · sample');
+  expect(output).toContain('src/greet.ts · Modified');
   expect(output).toContain('-  return "Hello";');
-  expect(output).toContain('+  return "Hello, world!";');
-  expect(output).toContain('Conversation · sample');
-  expect(output).toContain('◆ Pace');
+  expect(output).toContain('+  return `Hello, ${name}!`;');
+  expect(output).toContain('Summary');
+  expect(output).toContain('Ask Pace or type /');
 });
 
 it.each(COLOR_SCHEMES)('keeps the selected %s theme visible in a short terminal', scheme => {
   const output = stripVTControlCharacters(renderToString(<ThemeManager scheme={scheme} width={40} height={10}
     onSave={async () => {}} onClose={() => {}} />, { columns: 40 }));
-  expect(output).toMatch(new RegExp(`› ${scheme}\\s+✓`));
+  const label = scheme[0]!.toUpperCase() + scheme.slice(1);
+  expect(output).toMatch(new RegExp(`❯ ${label}\\s+✓`));
   expect(output).toContain('Enter save');
   expect(output).toContain('Esc cancel');
   expect(output.trimEnd().split('\n')).toHaveLength(10);

@@ -93,10 +93,9 @@ export function RulesManager({ project, width, height, onClose, onMemory, onNewC
   const navItems: ManagerNavItem[] = [
     ...files.map((file, idx) => ({
       id: `${idx}-${file.path}`,
-      label: `${file.scope} · ${basename(file.path)}`,
-      subtitle: layout.compact ? undefined : (file.error ? "unavailable" : file.shadowedBy ? "overridden" : file.content === null ? "create" : file.content.trim() ? "present" : "empty"),
-      badge: file.shadowedBy ? "overridden" : file.error ? "err" : undefined,
-      badgeTone: file.shadowedBy ? "warning" as const : file.error ? "error" as const : undefined,
+      label: `${file.scope} · ${basename(file.path)}${file.agent && file.agent !== "Shared" ? ` (${file.agent})` : ""}`,
+      badge: file.shadowedBy ? "overridden" : file.error ? "err" : file.content?.trim() ? undefined : "empty",
+      badgeTone: file.shadowedBy ? "warning" as const : file.error ? "error" as const : "muted" as const,
     })),
     { id: "__memory__", label: "Open Memory" },
     { id: "__new__", label: "New conversation" },
@@ -107,9 +106,9 @@ export function RulesManager({ project, width, height, onClose, onMemory, onNewC
     <Box flexDirection="column" width={detailWidth} minHeight={0} overflowY="hidden">
       <Box flexDirection="row" justifyContent="space-between" width={detailWidth} flexShrink={0}>
         <Text color={theme.accent} bold wrap="truncate-end">
-          {selected ? `Agent instructions · ${basename(selected.path)}` : "Rules · AGENTS.md"}
+          {selected ? `Instructions · ${basename(selected.path)}` : "Rules"}
         </Text>
-        <StatusBadge label="Codex only" tone="muted" />
+        <StatusBadge label={selected?.agent ?? "Codex · AGY"} tone="muted" />
       </Box>
       {selected ? <Text color={theme.muted} wrap={compact ? "truncate" : "wrap"}>{selected.path}</Text> : null}
       <Divider width={detailWidth} />
@@ -139,7 +138,7 @@ export function RulesManager({ project, width, height, onClose, onMemory, onNewC
         <Box flexDirection="column" flexGrow={1} minHeight={0} overflowY="hidden">
           {!compact ? (
             <>
-              <Text wrap="wrap">Global rules apply across Codex projects. Project rules apply along the path from the Git root to this working directory. AGY manages its own rules separately.</Text>
+              <Text wrap="wrap">Shared project AGENTS.md and agent-specific native files (Codex AGENTS.md / AGENTS.override.md, AGY GEMINI.md). Pace edits files directly and never injects duplicate copies into prompts.</Text>
               <Text color={theme.muted} wrap="wrap">A non-empty AGENTS.override.md takes precedence over AGENTS.md in the same directory.</Text>
             </>
           ) : null}
@@ -160,7 +159,7 @@ export function RulesManager({ project, width, height, onClose, onMemory, onNewC
   return (
     <ManagerShell
       title="Settings"
-      breadcrumb="Rules · AGENTS.md"
+      breadcrumb="Rules"
       backLabel="Esc Back"
       width={width}
       height={height}

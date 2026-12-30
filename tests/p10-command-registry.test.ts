@@ -43,6 +43,8 @@ it("derives command lists, metadata, and busy permissions from one typed registr
   expect(infoCommands).toEqual(["/agents", "/links", "/mcp"]);
   expect(canRunWhileBusy("/usage")).toBe(true);
   expect(canRunWhileBusy("/settings diagnostics")).toBe(true);
+  expect(canRunWhileBusy("/config appearance")).toBe(true);
+  expect(isRegisteredCommand("/config")).toBe(true);
   expect(canRunWhileBusy("/plan view")).toBe(true);
   expect(canRunWhileBusy("/new")).toBe(true);
   expect(canRunWhileBusy("/plan build something")).toBe(false);

@@ -7,7 +7,17 @@ import { promisify } from 'node:util';
 import { acquireProcessLock } from './process-lock.js';
 
 const run = promisify(execFile);
-export type RuleFile = { path: string; scope: 'Global' | 'Project'; content: string | null; mode?: number; error?: string; shadowedBy?: string };
+export type RuleFile = {
+  path: string;
+  scope: 'Global' | 'Project';
+  agent?: 'Shared' | 'Codex' | 'AGY';
+  content: string | null;
+  mode?: number;
+  error?: string;
+  shadowedBy?: string;
+};
+
+const ALLOWED_RULE_NAMES = ['AGENTS.md', 'AGENTS.override.md', 'GEMINI.md'] as const;
 
 async function readRule(path: string): Promise<Pick<RuleFile, 'content' | 'mode'>> {
   try {
@@ -20,33 +30,54 @@ async function readRule(path: string): Promise<Pick<RuleFile, 'content' | 'mode'
   }
 }
 
-export async function loadRules(project: string, codexHome = process.env.CODEX_HOME ?? join(homedir(), '.codex')): Promise<RuleFile[]> {
+export async function loadRules(
+  project: string,
+  codexHome = process.env.CODEX_HOME ?? join(homedir(), '.codex'),
+  agyHome = process.env.GEMINI_HOME ?? join(homedir(), '.gemini'),
+): Promise<RuleFile[]> {
   const cwd = await realpath(project);
   let root = cwd;
   try { root = await realpath((await run('git', ['rev-parse', '--show-toplevel'], { cwd, timeout: 5000 })).stdout.trim()); }
-  catch { /* Outside Git, Codex checks only the working directory. */ }
-  const directories = [{ directory: resolve(codexHome), scope: 'Global' as const }, { directory: root, scope: 'Project' as const }];
+  catch { /* Outside Git, check only the working directory. */ }
+  const projectDirs = [root];
   const nested = relative(root, cwd);
   if (nested && nested !== '..' && !nested.startsWith(`..${sep}`)) {
     let directory = root;
-    for (const part of nested.split(sep)) { directory = join(directory, part); directories.push({ directory, scope: 'Project' }); }
+    for (const part of nested.split(sep)) { directory = join(directory, part); projectDirs.push(directory); }
   }
   const files: RuleFile[] = [];
-  for (const { directory, scope } of directories) {
-    const pair = await Promise.all(['AGENTS.override.md', 'AGENTS.md'].map(async (name): Promise<RuleFile> => {
+  // Global Codex rules
+  const globalCodex = await Promise.all(['AGENTS.override.md', 'AGENTS.md'].map(async (name): Promise<RuleFile> => {
+    const path = join(resolve(codexHome), name);
+    try { return { path, scope: 'Global', agent: 'Codex', ...await readRule(path) }; }
+    catch (error) { return { path, scope: 'Global', agent: 'Codex', content: null, error: String(error) }; }
+  }));
+  if (globalCodex[0]!.content?.trim()) globalCodex[1]!.shadowedBy = globalCodex[0]!.path;
+  files.push(globalCodex[1]!, globalCodex[0]!);
+
+  // Global AGY / Gemini rules
+  const globalAgyPath = join(resolve(agyHome), 'GEMINI.md');
+  try { files.push({ path: globalAgyPath, scope: 'Global', agent: 'AGY', ...await readRule(globalAgyPath) }); }
+  catch (error) { files.push({ path: globalAgyPath, scope: 'Global', agent: 'AGY', content: null, error: String(error) }); }
+
+  // Project shared AGENTS.md / AGENTS.override.md + AGY GEMINI.md
+  for (const directory of projectDirs) {
+    const [override, standard, gemini] = await Promise.all(['AGENTS.override.md', 'AGENTS.md', 'GEMINI.md'].map(async (name): Promise<RuleFile> => {
       const path = join(directory, name);
-      try { return { path, scope, ...await readRule(path) }; }
-      catch (error) { return { path, scope, content: null, error: String(error) }; }
+      const agent = name === 'GEMINI.md' ? 'AGY' as const : 'Shared' as const;
+      try { return { path, scope: 'Project', agent, ...await readRule(path) }; }
+      catch (error) { return { path, scope: 'Project', agent, content: null, error: String(error) }; }
     }));
-    const [override, standard] = pair;
     if (override!.content?.trim()) standard!.shadowedBy = override!.path;
-    files.push(standard!, override!);
+    files.push(standard!, override!, gemini!);
   }
   return files;
 }
 
 export async function saveRule(file: RuleFile, content: string): Promise<void> {
-  if (!['AGENTS.md', 'AGENTS.override.md'].includes(basename(file.path))) throw new Error('Select an AGENTS.md instruction file.');
+  if (!ALLOWED_RULE_NAMES.includes(basename(file.path) as typeof ALLOWED_RULE_NAMES[number])) {
+    throw new Error('Select an AGENTS.md, AGENTS.override.md, or GEMINI.md instruction file.');
+  }
   if (file.error) throw new Error(file.error);
   await mkdir(dirname(file.path), { recursive: true, mode: 0o700 });
   const lock = await acquireProcessLock(`${file.path}.pace-lock`);

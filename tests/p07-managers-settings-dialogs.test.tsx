@@ -336,7 +336,7 @@ describe("SettingsManager & ModelsManager", () => {
     dockMode: "auto",
   };
 
-  it("lists all 11 categories, omits Max usage bars, uses Off/Always notifications, guards unsaved child navigation, and merges patches cleanly", async () => {
+  it("lists all 12 categories, omits Max usage bars, generalizes Rules, autosaves preferences, and confirms default reset", async () => {
     const onSave = vi.fn(async () => {});
     const onClose = vi.fn();
     const onOpenManager = vi.fn();
@@ -374,7 +374,7 @@ describe("SettingsManager & ModelsManager", () => {
     );
     await ui.settle();
     const first = ui.frame();
-    expect(SETTINGS_CATEGORIES).toHaveLength(11);
+    expect(SETTINGS_CATEGORIES).toHaveLength(12);
     expect(first).toContain("Live preview · default");
 
     // Usage section must NOT expose Max usage bars.
@@ -384,28 +384,25 @@ describe("SettingsManager & ModelsManager", () => {
     await vi.waitFor(() => expect(ui.frame()).toContain("Usage dock mode"));
     expect(ui.frame()).not.toContain("Max usage bars");
 
-    // Rules section stays honest for AGY sessions.
+    // Rules section covers both Codex and AGY native files (AGENTS.md & GEMINI.md).
     await ui.send("\x1b");
     await ui.send("/");
     await ui.send("rules");
     await ui.send("\r");
-    await vi.waitFor(() => expect(ui.frame()).toContain("manages its own rules"));
+    await vi.waitFor(() => expect(ui.frame()).toContain("AGENTS.md · GEMINI.md"));
 
-    // Notifications offers Off / Always (no background-only fake detection) and tests delivery.
+    // Notifications offers Off / Always and autosaves changes immediately.
     await ui.send("\x1b");
     await ui.send("/");
     await ui.send("notif");
     await ui.send("\r");
     await ui.send("\t"); // Focus detail rows
-    await ui.send("\r"); // Cycle mode: off -> always
-    expect(ui.frame()).toContain("always");
-    expect(ui.frame()).toContain("Unsaved changes");
-    await ui.send("\x13"); // Ctrl+S save
+    await ui.send("\r"); // Cycle mode: off -> always (autosaves)
     await vi.waitFor(() => expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ notifications: expect.objectContaining({ mode: "always" }) }),
       expect.objectContaining({ notifications: expect.objectContaining({ mode: "always" }) }),
     ));
-    await vi.waitFor(() => expect(ui.frame()).toContain("Settings saved."));
+    await vi.waitFor(() => expect(ui.frame()).toContain("Saved."));
 
     // Move to Send test notification row (index 4).
     await ui.send("\x1b[B");
@@ -416,24 +413,20 @@ describe("SettingsManager & ModelsManager", () => {
     await vi.waitFor(() => expect(sendTestNotification).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(ui.frame()).toContain("Sent via notify-send"));
 
-    // Dirty navigation guard before opening child manager.
-    await ui.send("\x1b[A");
-    await ui.send("\x1b[A");
-    await ui.send("\x1b[A");
-    await ui.send("\x1b[A");
-    await ui.send("\r"); // always -> off (dirty)
+    // Restore defaults prompts for confirmation before resetting.
+    await ui.send("r");
+    await vi.waitFor(() => expect(ui.frame()).toContain("Restore Notifications defaults?"));
+    await ui.send("\x1b");
+    await vi.waitFor(() => expect(ui.frame()).toContain("Host OS notifications"));
+    expect(ui.frame().split("Restore Notifications defaults?").at(-1)).toContain("Host OS notifications");
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    // Opening child manager directly works cleanly once autosaved.
     await ui.send("\x1b"); // Clear filter
     await ui.send("/");
     await ui.send("appear");
     await ui.send("\r");
     await ui.send("\x1b[B"); // Open standalone Theme preview row
-    await ui.send("\r");
-    await vi.waitFor(() => expect(ui.frame()).toContain("Unsaved settings"));
-    expect(onOpenManager).not.toHaveBeenCalled();
-    await ui.send("\r"); // Default button: Cancel
-    expect(onOpenManager).not.toHaveBeenCalled();
-    await ui.send("\r"); // Re-open prompt
-    await ui.send("\x1b[C"); // Move to Save & Open
     await ui.send("\r");
     await vi.waitFor(() => expect(onOpenManager).toHaveBeenCalledWith(
       "theme",
@@ -442,9 +435,12 @@ describe("SettingsManager & ModelsManager", () => {
     ));
   });
 
-  it("blocks edits and navigation while an asynchronous settings save is in flight", async () => {
-    let resolveSave!: () => void;
-    const onSave = vi.fn(() => new Promise<void>(resolve => { resolveSave = resolve; }));
+  it("serializes asynchronous autosave patches and preserves state until saved", async () => {
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const onSave = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>(resolve => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { resolveSecond = resolve; }));
     const onClose = vi.fn();
     const ui = createInteractive(
       <SettingsManager
@@ -462,25 +458,18 @@ describe("SettingsManager & ModelsManager", () => {
     );
     await ui.settle();
     await ui.send("\t"); // Focus Appearance detail
-    await ui.send("\r"); // Cycle colorScheme: default -> next
-    expect(ui.frame()).toContain("Unsaved changes");
-    await ui.send("\x13"); // Start async save
+    await ui.send("\r"); // Cycle colorScheme -> queues save 1
     await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(ui.frame()).toContain("Saving settings…"));
-
-    const savedArg = (onSave.mock.calls[0] as unknown as [Config, Record<string, unknown>])[0];
-    // Attempt edits and exit while save is still running.
-    await ui.send("\r");
-    await ui.send("\x1b[B");
-    await ui.send("\x1b");
-    await ui.settle();
-    expect(onClose).not.toHaveBeenCalled();
+    await ui.send("\r"); // Cycle again -> queued behind save 1
+    expect(onSave).toHaveBeenCalledTimes(1);
     expect(ui.frame()).toContain("Saving settings…");
 
-    resolveSave();
-    await vi.waitFor(() => expect(ui.frame()).toContain("Settings saved."));
-    expect(ui.frame()).toContain("Saved");
-    expect(ui.frame()).toContain(savedArg.colorScheme);
+    resolveFirst();
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    const secondArg = (onSave.mock.calls[1] as unknown as [Config, Record<string, unknown>])[0];
+    resolveSecond();
+    await vi.waitFor(() => expect(ui.frame()).toContain("Saved."));
+    expect(ui.frame()).toContain(secondArg.colorScheme);
   });
 
   it("shows all supported efforts (including disabled ones) and applies Use native defaults in ModelsManager", async () => {

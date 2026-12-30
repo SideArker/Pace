@@ -14,16 +14,24 @@ async function fixture() {
   return { root, project, home };
 }
 
-it('respects CODEX_HOME and reports non-empty overrides without combining their contents', async () => {
-  const { project, home } = await fixture(); vi.stubEnv('CODEX_HOME', home);
+it('respects CODEX_HOME, GEMINI_HOME and reports non-empty overrides without combining their contents', async () => {
+  const { root, project, home } = await fixture();
+  const geminiHome = join(root, 'gemini');
+  await mkdir(geminiHome);
+  vi.stubEnv('CODEX_HOME', home);
+  vi.stubEnv('GEMINI_HOME', geminiHome);
   await writeFile(join(home, 'AGENTS.md'), 'Global rules');
   await writeFile(join(home, 'AGENTS.override.md'), 'Temporary rules');
+  await writeFile(join(geminiHome, 'GEMINI.md'), 'AGY global rules');
   await writeFile(join(project, 'AGENTS.md'), 'Project rules');
   await writeFile(join(project, 'AGENTS.override.md'), '  \n');
+  await writeFile(join(project, 'GEMINI.md'), 'AGY project rules');
   const files = await loadRules(project);
-  expect(files).toHaveLength(4);
-  expect(files[0]).toMatchObject({ scope: 'Global', content: 'Global rules', shadowedBy: join(home, 'AGENTS.override.md') });
-  expect(files[2]).toMatchObject({ scope: 'Project', content: 'Project rules' }); expect(files[2]!.shadowedBy).toBeUndefined();
+  expect(files).toHaveLength(6);
+  expect(files[0]).toMatchObject({ scope: 'Global', agent: 'Codex', content: 'Global rules', shadowedBy: join(home, 'AGENTS.override.md') });
+  expect(files[2]).toMatchObject({ scope: 'Global', agent: 'AGY', content: 'AGY global rules' });
+  expect(files[3]).toMatchObject({ scope: 'Project', agent: 'Shared', content: 'Project rules' }); expect(files[3]!.shadowedBy).toBeUndefined();
+  expect(files[5]).toMatchObject({ scope: 'Project', agent: 'AGY', content: 'AGY project rules' });
 });
 
 it('lists the Git root to working-directory chain, without unrelated sibling rules', async () => {
@@ -32,9 +40,9 @@ it('lists the Git root to working-directory chain, without unrelated sibling rul
   await writeFile(join(project, 'src', 'AGENTS.md'), 'Source rules');
   const files = await loadRules(cwd, home);
   expect(files.filter(file => file.scope === 'Project').map(file => file.path)).toEqual([
-    join(project, 'AGENTS.md'), join(project, 'AGENTS.override.md'),
-    join(project, 'src', 'AGENTS.md'), join(project, 'src', 'AGENTS.override.md'),
-    join(cwd, 'AGENTS.md'), join(cwd, 'AGENTS.override.md'),
+    join(project, 'AGENTS.md'), join(project, 'AGENTS.override.md'), join(project, 'GEMINI.md'),
+    join(project, 'src', 'AGENTS.md'), join(project, 'src', 'AGENTS.override.md'), join(project, 'src', 'GEMINI.md'),
+    join(cwd, 'AGENTS.md'), join(cwd, 'AGENTS.override.md'), join(cwd, 'GEMINI.md'),
   ]);
 });
 

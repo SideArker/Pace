@@ -9,7 +9,7 @@ import { enabledSkills, skillCommand, skillOption, skillRequest } from "../../co
 import { oneOffShellCommand } from "../shell-runner.js";
 import { queuedOperationBlockReason, steerQueuedPrompt } from "../queue-steering.js";
 import { SETTINGS_CATEGORIES, type SettingsCategoryId } from "../SettingsManager.js";
-import { canRunWhileBusy, commands, isRegisteredCommand, normalizeNewCommand } from "./commands.js";
+import { canRunWhileBusy, commands, isRegisteredCommand, normalizeNewCommand, resolveCommandAlias } from "./commands.js";
 import { infoCommands, showCommandInfo } from "./info-commands.js";
 import { configureRouting } from "./routing-commands.js";
 import { configureCommand } from "./configuration-commands.js";
@@ -154,7 +154,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       return;
     }
     if (/^\/memory(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/memory') add('error', 'Type /memory without arguments.'); else state.setMemoryOpen(true); return; }
-    if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else if (session?.route.agent !== 'codex') notify('info', 'AGY manages its own rules and customizations; the Pace rules editor currently supports Codex.', session.id); else state.setRulesOpen(true); return; }
+    if (/^\/rules(?:\s|$)/.test(text)) { setDraft(''); if (text !== '/rules') add('error', 'Type /rules without arguments.'); else state.setRulesOpen(true); return; }
     const retired = retiredOperation(text);
     if (retired) { setDraft(""); add("error", retired); return; }
     const commandOperation = operation(text, session.id, session.activeTask?.id, !shellMode && activeAttachments.length ? activeAttachments : undefined);
@@ -213,9 +213,10 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       return;
     }
     if (text.startsWith("/") && isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!)) {
-      const [command, ...parts] = text.split(/\s+/);
+      const [rawCommand, ...parts] = text.split(/\s+/);
+      const command = resolveCommandAlias(rawCommand!);
       if (!commands.includes(command) && !skillCommand(text, enabledSkills(skills, config))) {
-        add("error", `Unknown command ${command}. Type / to browse commands.`);
+        add("error", `Unknown command ${rawCommand}. Type / to browse commands.`);
         return;
       }
       setDraft("");

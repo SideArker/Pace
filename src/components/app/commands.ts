@@ -30,7 +30,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
   { name: "/agents", description: "Open the agent installation, readiness and authentication manager", scope: "idle" },
   { name: "/mcp", args: "[list]", description: "Manage external MCP servers interactively", scope: "always" },
   { name: "/memory", description: "Set up and manage optional project memory", scope: "idle" },
-  { name: "/rules", description: "Edit global and project AGENTS.md instructions; switch to Memory", scope: "idle" },
+  { name: "/rules", description: "Edit shared AGENTS.md and agent rule files (Codex/AGY); switch to Memory", scope: "idle" },
   { name: "/auto", description: "Let Pace route models automatically", scope: "idle" },
   { name: "/manual", args: "[model] [effort]", description: "Configure workflow stages, models, and effort", scope: "idle" },
   { name: "/workflow", args: "[name|auto]", description: "Choose workflow strategy (single, scout, plan, scout-plan)", scope: "idle" },
@@ -60,18 +60,26 @@ export const commandDescriptions: Record<string, string> = Object.fromEntries(
   COMMAND_REGISTRY.map(entry => [entry.name, entry.description]),
 );
 
+export const COMMAND_ALIASES: Readonly<Record<string, string>> = {
+  "/config": "/settings",
+};
+
+export const resolveCommandAlias = (command: string): string =>
+  COMMAND_ALIASES[command] ?? command;
+
 const BUSY_ALLOWED_SET = new Set(
   COMMAND_REGISTRY.filter(entry => entry.scope === "always" || entry.scope === "debug").map(entry => entry.name),
 );
 
 export const canRunWhileBusy = (text: string): boolean => {
-  const command = text.trim().split(/\s+/, 1)[0] ?? "";
+  const command = resolveCommandAlias(text.trim().split(/\s+/, 1)[0] ?? "");
   return BUSY_ALLOWED_SET.has(command) || /^\/plan\s+(?:view|read)$/.test(text.trim());
 };
 
 export const isRegisteredCommand = (input: string, skillNames: readonly string[] = []): boolean => {
-  const command = input.trim().split(/\s+/, 1)[0];
-  return commands.includes(command) || hiddenCommands.includes(command) || skillNames.includes(command);
+  const raw = input.trim().split(/\s+/, 1)[0] ?? "";
+  const command = resolveCommandAlias(raw);
+  return commands.includes(command) || hiddenCommands.includes(command) || skillNames.includes(raw);
 };
 
 export const skillArguments = (skillName: string): string => {

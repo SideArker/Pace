@@ -131,7 +131,7 @@ export const SETTINGS_CATEGORIES: readonly CategoryMeta[] = [
   { id: "permissions", label: "Permissions", subtitle: "Approval defaults", keywords: "permissions approval mode bash acp policy safety", hasDefaults: true },
   { id: "memory", label: "Memory", subtitle: "Project & global", keywords: "memory basic-memory notes preferences" },
   { id: "mcp", label: "MCP", subtitle: "External servers", keywords: "mcp servers stdio http sse oauth tools" },
-  { id: "rules", label: "Rules", subtitle: "AGENTS.md (Codex)", keywords: "rules agents.md override codex instructions" },
+  { id: "rules", label: "Rules", subtitle: "AGENTS.md & GEMINI.md", keywords: "rules agents.md gemini.md override codex agy instructions" },
   { id: "notifications", label: "Notifications", subtitle: "OS alerts & test", keywords: "notifications os notify toast alerts sound test", hasDefaults: true },
   { id: "diagnostics", label: "Diagnostics & About", subtitle: "Version, artifacts, logs", keywords: "about version update diagnostics debug trace acp artifacts folder" },
 ];
@@ -238,6 +238,7 @@ export function SettingsManager({
   const [statusMessage, setStatusMessage] = useState<string>();
   const [error, setError] = useState<string>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState<CategoryMeta | undefined>(undefined);
   const [pendingNavigate, setPendingNavigate] = useState<{ target: SettingsManagerTarget; choice: "cancel" | "save" | "discard" } | undefined>(undefined);
   const [memorySummary, setMemorySummary] = useState("Loading…");
   const [mcpSummary, setMcpSummary] = useState("Loading…");
@@ -248,6 +249,11 @@ export function SettingsManager({
   const [artifactCount, setArtifactCount] = useState<string>("—");
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
   const pendingSave = useRef(false);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const latestConfigRef = useRef(config);
+  latestConfigRef.current = applySettingsPatch(config, patch);
+  const fieldSeqRef = useRef(new Map<string, number>());
+  const inFlightRef = useRef(0);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -319,22 +325,59 @@ export function SettingsManager({
     onOpenManager(target, snapshot(), {});
   };
 
+  const enqueuePatchSave = (nextDelta: SettingsDraftPatch, label?: string) => {
+    const keys = Object.keys(nextDelta) as Array<keyof SettingsDraftPatch>;
+    if (!keys.length) return;
+    const versions = new Map<string, number>();
+    for (const key of keys) {
+      const seq = (fieldSeqRef.current.get(key) ?? 0) + 1;
+      fieldSeqRef.current.set(key, seq);
+      versions.set(key, seq);
+    }
+    setPatch(prev => ({ ...prev, ...nextDelta }));
+    setError(undefined);
+    setStatusMessage(undefined);
+    inFlightRef.current += 1;
+    setSaving(true);
+    const run = saveQueueRef.current.then(async () => {
+      const nextConfig = applySettingsPatch(latestConfigRef.current, nextDelta);
+      await onSave(nextConfig, nextDelta);
+      latestConfigRef.current = nextConfig;
+      if (mounted.current) {
+        setPatch(prev => {
+          const remaining = { ...prev };
+          for (const key of keys) {
+            if (fieldSeqRef.current.get(key) === versions.get(key)) {
+              delete remaining[key];
+            }
+          }
+          return remaining;
+        });
+        setStatusMessage(label ?? "Saved.");
+      }
+    }).catch(failure => {
+      if (mounted.current) {
+        setError(`Could not save settings: ${String(failure)}`);
+      }
+    }).finally(() => {
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (mounted.current && inFlightRef.current === 0) setSaving(false);
+    });
+    saveQueueRef.current = run;
+  };
+
   const rows: SettingsRow[] = useMemo(() => {
     if (!activeCategory) return [];
     const stagePatch = (next: SettingsDraftPatch) => {
-      if (pendingSave.current) return;
-      setPatch(prev => ({ ...prev, ...next }));
-      setError(undefined);
-      setStatusMessage(undefined);
+      enqueuePatchSave(next);
     };
     const restoreRow: SettingsRow[] = activeCategory.hasDefaults ? [{
       id: "restore-defaults",
       label: `Restore ${activeCategory.label} defaults`,
-      description: "Stages default values in the draft until saved.",
+      description: "Resets this section to default values after confirmation.",
       kind: "action",
       onActivate: () => {
-        stagePatch(defaultsPatchForCategory(activeCategory.id));
-        setStatusMessage(`Staged defaults for ${activeCategory.label}. Press Ctrl+S to save.`);
+        setConfirmRestore(activeCategory);
       },
     }] : [];
 
@@ -345,7 +388,7 @@ export function SettingsManager({
             id: "colorScheme",
             label: "Color scheme",
             value: draft.colorScheme ?? "default",
-            description: "Live preview updates below; Ctrl+S persists.",
+            description: "Updates live and saves automatically.",
             scope: "Global",
             kind: "cycle",
             onActivate: dir => stagePatch({ colorScheme: cycleValue(COLOR_SCHEMES, draft.colorScheme ?? "default", dir) }),
@@ -619,23 +662,21 @@ export function SettingsManager({
           }] : []),
         ];
       case "rules": {
-        const isCodex = !activeAgent || activeAgent === "codex";
         return [
           {
             id: "rulesScope",
-            label: "Rules editor support",
-            value: isCodex ? "Codex · AGENTS.md" : `${agentLabel(activeAgent)} manages its own rules`,
-            description: "Pace edits global and project AGENTS.md files for Codex only.",
+            label: "Rule files",
+            value: "AGENTS.md · GEMINI.md",
+            description: "Shared project AGENTS.md and agent-specific native files for Codex and AGY. Never injected twice into prompts.",
             scope: "Project",
             kind: "info",
           },
           ...(onOpenManager ? [{
             id: "open-rules",
-            label: isCodex ? "Open Rules manager" : "Rules manager (Codex sessions only)",
-            description: isCodex ? "Edit global and repository AGENTS.md files (/rules)." : "Switch to a Codex session to edit AGENTS.md rules.",
+            label: "Open Rules manager",
+            description: "Edit global and repository instruction files (/rules).",
             kind: "action" as const,
-            disabled: !isCodex,
-            onActivate: () => { if (isCodex) requestOpenManager("rules"); },
+            onActivate: () => requestOpenManager("rules"),
           }] : []),
         ];
       }
@@ -857,8 +898,8 @@ export function SettingsManager({
 
   useFocusScope("manager");
   useScopedInput((input, key) => {
-    if (pendingSave.current || saving) return true;
-    if (confirmDiscard) return false;
+    if (pendingSave.current) return true;
+    if (confirmDiscard || confirmRestore) return false;
     if (pendingNavigate) {
       const order: readonly ("cancel" | "save" | "discard")[] = ["cancel", "save", "discard"];
       if (key.escape || (key.ctrl && input === "c")) {
@@ -994,8 +1035,7 @@ export function SettingsManager({
       return true;
     }
     if (input.toLowerCase() === "r" && activeCategory?.hasDefaults) {
-      setPatch(prev => ({ ...prev, ...defaultsPatchForCategory(activeCategory.id) }));
-      setStatusMessage(`Staged defaults for ${activeCategory.label}. Press Ctrl+S to save.`);
+      setConfirmRestore(activeCategory);
       return true;
     }
     return false;
@@ -1004,7 +1044,6 @@ export function SettingsManager({
   const navItems: ManagerNavItem[] = filteredCategories.map(cat => ({
     id: cat.id,
     label: cat.label,
-    subtitle: layout.compact ? undefined : cat.subtitle,
   }));
 
   const headerRow = (
@@ -1013,7 +1052,11 @@ export function SettingsManager({
         {searching ? `Search: ${query}▌` : query ? `Filter: ${query} (/ to edit · Esc clear)` : "Press / to search categories"}
       </Text>
       <Box flexShrink={0} gap={1}>
-        {dirty ? <StatusBadge label="Unsaved changes" tone="warning" /> : <StatusBadge label="Saved" tone="success" />}
+        {saving
+          ? <StatusBadge label="Saving…" tone="warning" />
+          : dirty
+            ? <StatusBadge label="Unsaved changes" tone="warning" />
+            : <StatusBadge label="Saved" tone="success" />}
       </Box>
     </Box>
   );
@@ -1094,6 +1137,29 @@ export function SettingsManager({
   ) : (
     <Text color={theme.muted}>No category matches “{query}”.</Text>
   );
+
+  if (confirmRestore) {
+    return (
+      <ColorSchemeContext value={previewScheme}>
+        <Box width={width} height={height} alignItems="center" justifyContent="center">
+          <ConfirmDialog
+            title={`Restore ${confirmRestore.label} defaults?`}
+            message={`This resets ${confirmRestore.label} preferences to Pace defaults and saves immediately.`}
+            confirmLabel="Restore defaults"
+            cancelLabel="Cancel"
+            tone="warning"
+            width={Math.min(width - 2, 62)}
+            onConfirm={() => {
+              const target = confirmRestore;
+              setConfirmRestore(undefined);
+              enqueuePatchSave(defaultsPatchForCategory(target.id), `Restored ${target.label} defaults.`);
+            }}
+            onCancel={() => setConfirmRestore(undefined)}
+          />
+        </Box>
+      </ColorSchemeContext>
+    );
+  }
 
   if (confirmDiscard) {
     return (
@@ -1197,8 +1263,8 @@ export function SettingsManager({
         }
         footer={
           layout.contentWidth < 56
-            ? "↑↓ Nav · Enter · ^S Save · Esc"
-            : "↑/↓ Navigate · Tab Focus · ←/→/Enter Change · / Search · Ctrl+S Save · Esc Back"
+            ? "↑↓ Nav · Enter · / Search · Esc"
+            : "↑/↓ Navigate · Tab Focus · ←/→/Enter Change (autosave) · / Search · Esc Back"
         }
       />
     </ColorSchemeContext>
