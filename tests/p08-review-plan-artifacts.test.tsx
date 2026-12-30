@@ -213,7 +213,7 @@ describe("FileDiffPanel P08 enhancements", () => {
 
       // Side-by-side toggle
       await ui.send("s");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Side-by-side Diff"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Side-by-side"));
       await ui.send("s");
       await vi.waitFor(() => expect(ui.frame()).toContain("Old"));
 
@@ -224,15 +224,15 @@ describe("FileDiffPanel P08 enhancements", () => {
       await ui.send("y");
       await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith("line twenty-two"));
 
-      // Queue two comments with Shift+C and submit together with Shift+S
+      // Batch two comments (default) and submit together with Shift+S
       await ui.send("C");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Queue comment"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
       await ui.send("First note");
       await ui.send("\r");
       await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
       await ui.send("p"); // jump to hunk 1
       await ui.send("C");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Queue comment"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
       await ui.send("Second note");
       await ui.send("\r");
       await vi.waitFor(() => expect(ui.frame()).toContain("2 queued"));
@@ -406,17 +406,17 @@ describe("FileDiffPanel side-by-side hunk jump, Tab focus, and locked comment qu
 
       // Side-by-side hunk jump updates offset & hunk counter
       await ui.send("s");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Side-by-side Diff"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Side-by-side"));
       await ui.send("n");
       await vi.waitFor(() => expect(ui.frame()).toContain("Hunk 2/2"));
       expect(ui.frame()).toContain("value28 = 280;");
 
       // Locked session still shows Shift+S send queued once a comment is queued
       await ui.send("C");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Queue comment"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
       await ui.send("Check locked queue");
       await ui.send("\r");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Shift+S send queued"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Shift+S send"));
       await ui.send("S");
       await vi.waitFor(() => expect(onComment).toHaveBeenCalledTimes(1));
       expect(onComment.mock.calls[0]![0]).toContain("Check locked queue");
@@ -745,19 +745,19 @@ describe("P08 carryover fixes", () => {
 
       // Unfocused copy labels diff hunk lines honestly (not complete file contents)
       await ui.send("y");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Copied diff hunk lines"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Copied diff code"));
       expect(ui.frame()).not.toContain("clean file code");
 
       // Enter side-by-side and focus diff
       await ui.send("s");
       await ui.send("\t");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Side-by-side Diff"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Side-by-side"));
       await ui.send("h"); // select old side on first pair
-      await vi.waitFor(() => expect(ui.frame()).toContain("old side"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("· old"));
       await ui.send("y");
       await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith("const a = 1;"));
       await ui.send("l"); // select new side on first pair
-      await vi.waitFor(() => expect(ui.frame()).toContain("new side"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("· new"));
       await ui.send("y");
       await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith("const a = 10;"));
 
@@ -767,20 +767,22 @@ describe("P08 carryover fixes", () => {
       await vi.waitFor(() => expect(onCopy).toHaveBeenLastCalledWith(""));
       expect(ui.frame()).toContain("Copied empty line");
 
-      // Comment on old side targets only old line 2 (not new line 2)
+      // Comment on old side targets only old line 2 (not new line 2) and batches until Shift+S
       await ui.send("h");
       await ui.send("c");
       await vi.waitFor(() => expect(ui.frame()).toContain("old line 2"));
       expect(ui.frame()).not.toContain("new line 2");
       await ui.send("Keep this line");
       await ui.send("\r");
+      await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
+      await ui.send("S");
       await vi.waitFor(() => expect(onComment).toHaveBeenCalledTimes(1));
       expect(onComment.mock.calls[0]![0]).toContain("old line 2");
       expect(onComment.mock.calls[0]![0]).not.toContain("new line 2");
 
       // Queue a comment, close -> cancel, discard, and send paths
       await ui.send("C");
-      await vi.waitFor(() => expect(ui.frame()).toContain("Queue comment"));
+      await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
       await ui.send("Pending note");
       await ui.send("\r");
       await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));

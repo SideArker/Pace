@@ -587,7 +587,7 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     scope: "manager",
     chords: [{ key: "a", shift: true, label: "Shift+A" }],
     label: "Shift+A",
-    description: "Accept all pending changes for the selected file",
+    description: "Accept all pending changes in this conversation",
     category: "Full-Screen Managers",
   },
   {
@@ -595,7 +595,7 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingDefinition[] = [
     scope: "manager",
     chords: [{ key: "r", shift: true, label: "Shift+R" }],
     label: "Shift+R",
-    description: "Reject all pending changes for the selected file",
+    description: "Reject all pending changes in this conversation",
     category: "Full-Screen Managers",
   },
   {

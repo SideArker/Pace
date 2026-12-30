@@ -80,6 +80,12 @@ export function useConversations(state: AppState) {
       }
       return changed ? next : old;
     });
+    for (const id of unloadedIds) {
+      const review = state.fileReviewBySession.current.get(id);
+      if (review && !review.comments.length && !review.commentDraft.trim()) {
+        state.fileReviewBySession.current.delete(id);
+      }
+    }
     setOpenSessions(old => old.map(record => metadata.get(record.id) ?? record));
   }, [openSessions, runningIds, approval, question, pendingRevision, state.session?.id]);
   const getSessionState = (sessionId: string): "running" | "approval" | "question" | "failed" | "interrupted" | "ready" | "done" => {

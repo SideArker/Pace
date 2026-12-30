@@ -8,6 +8,9 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { render } from "ink";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { displayFileLabels, validateCommentAnchor, type FileReviewViewState } from "../src/components/diff-rows.js";
+import { languageForPath } from "../src/components/markdown/code-highlight.js";
 import { FileDiffPanel, parseDiffRows } from "../src/components/FileDiffPanel.js";
 import { beginFileEdits, FileEdits } from "../src/core/file-edits.js";
 import { newSession, PaceStore } from "../src/core/sessions.js";
@@ -56,7 +59,7 @@ async function mount(props: Partial<React.ComponentProps<typeof FileDiffPanel>> 
 it("shows a colored patch and rejects and undoes the selected file from the keyboard", async () => {
   const ui = await mount();
   expect(ui.frame()).toContain("+after");
-  expect(ui.frame()).toContain("All file changes in this conversation so far.");
+  expect(ui.frame()).toContain("[Session]");
   await ui.key("r");
   await vi.waitFor(() => expect(ui.onChange).toHaveBeenCalledTimes(1));
   expect(await readFile(join(project, "a.txt"), "utf8")).toBe("before\n");
@@ -120,7 +123,7 @@ it.each(["A", "R"])("requires confirmation for %s on the entire conversation and
   expect(ui.onChange).not.toHaveBeenCalled();
   await ui.key(key);
   await ui.key("", { escape: true });
-  await vi.waitFor(() => expect(ui.frame()).toContain("a accept file"));
+  await vi.waitFor(() => expect(ui.frame()).toContain("a accept"));
   expect(ui.onClose).not.toHaveBeenCalled();
   await ui.key(key);
   await ui.key("y");
@@ -174,10 +177,13 @@ it("blocks Accept/Reject/Undo for an active agent while retaining browsing and c
   await ui.key("c");
   await vi.waitFor(() => expect(ui.frame()).toContain("Select a line"));
   await ui.key("c");
-  await vi.waitFor(() => expect(ui.frame()).toContain("Comment to agent"));
+  await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
   await ui.key("Please add a regression test");
   await vi.waitFor(() => expect(ui.frame()).toContain("Please add a regression test"));
   await ui.key("", { return: true });
+  await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
+  expect(ui.onComment).not.toHaveBeenCalled();
+  await ui.key("S", { shift: true });
   await vi.waitFor(() => expect(ui.onComment).toHaveBeenCalledExactlyOnceWith("Review comment for conversation, file b.txt, new line 1:\nCode: +added line 0\n\nPlease add a regression test"));
   await ui.key("", { escape: true });
   await vi.waitFor(() => expect(ui.onClose).toHaveBeenCalledOnce());
@@ -200,10 +206,12 @@ it("shows empty history and still supports comments and Escape", async () => {
   for (const key of ["a", "r", "u"]) await ui.key(key);
   expect(ui.onChange).not.toHaveBeenCalled();
   await ui.key("c");
-  await vi.waitFor(() => expect(ui.frame()).toContain("Comment to agent"));
+  await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
   await ui.key("Inspect the workspace");
   await vi.waitFor(() => expect(ui.frame()).toContain("Inspect the workspace"));
   await ui.key("", { return: true });
+  await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
+  await ui.key("S", { shift: true });
   await vi.waitFor(() => expect(ui.onComment).toHaveBeenCalledWith("Review comment:\nInspect the workspace"));
   await ui.key("", { escape: true });
   await vi.waitFor(() => expect(ui.onClose).toHaveBeenCalledOnce());
@@ -395,7 +403,7 @@ it("shows overlapping edits during the first turn and after reopening, with brow
   try {
     ui = await mount();
     expect(ui.frame()).toContain("+overlapping content");
-    expect(ui.frame()).toContain("Workspace changes · overlapping conversations");
+    expect(ui.frame()).toContain("overlapping conversations");
     expect(ui.frame()).toContain("Accept/Reject/Undo disabled");
   } finally {
     ui?.instance.unmount();
@@ -412,8 +420,10 @@ it("shows overlapping edits during the first turn and after reopening, with brow
   expect(reopened.onChange).not.toHaveBeenCalled();
   expect(await readFile(join(project, "a.txt"), "utf8")).toBe("overlapping content\n");
   await reopened.key("c"); await reopened.key("c");
-  await vi.waitFor(() => expect(reopened.frame()).toContain("Comment to agent"));
+  await vi.waitFor(() => expect(reopened.frame()).toContain("Batch comment"));
   await reopened.key("Check this diff"); await reopened.key("", { return: true });
+  await vi.waitFor(() => expect(reopened.frame()).toContain("1 queued"));
+  await reopened.key("S", { shift: true });
   await vi.waitFor(() => expect(reopened.onComment).toHaveBeenCalledOnce());
   await reopened.key("", { rightArrow: true });
   expect(reopened.onClose).toHaveBeenCalledOnce();
@@ -441,7 +451,7 @@ it.each([" ", "\r"])("Enter/Space focuses the diff so arrows select lines instea
   expect(ui.frame()).toContain("2/2 files · b.txt");
   expect(ui.frame()).toContain("new 2");
   await ui.key("", { pageDown: true });
-  expect(ui.frame()).toContain("new 16");
+  expect(ui.frame()).toContain("new 20");
   expect(ui.onClose).not.toHaveBeenCalled();
   await ui.key("", { leftArrow: true });
   await ui.key("", { upArrow: true });
@@ -456,8 +466,10 @@ it.each([false, true])("comments on a selected source line with its side, number
   await vi.waitFor(() => expect(ui.frame()).toContain("Select a line"));
   if (addition) await ui.key("", { downArrow: true });
   await ui.key("c");
-  await vi.waitFor(() => expect(ui.frame()).toContain("Comment to agent"));
+  await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
   await ui.key("Please check this line"); await ui.key("", { return: true });
+  await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
+  await ui.key("S", { shift: true });
   await vi.waitFor(() => expect(ui.onComment).toHaveBeenCalledExactlyOnceWith(
     `Review comment for conversation, file a.txt, ${addition ? "new" : "old"} line 1:\nCode: ${addition ? "+after" : "-before"}\n\nPlease check this line`,
   ));
@@ -468,13 +480,80 @@ it("freezes the comment target while active edits refresh behind the editor", as
   const ui = await mount();
   try {
     await ui.key("c"); await ui.key("", { downArrow: true }); await ui.key("c");
-    await vi.waitFor(() => expect(ui.frame()).toContain("Comment to agent"));
+    await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
     await ui.key("Check the original selection");
     await writeFile(join(project, "a.txt"), "revised\nsecond line\n");
     await vi.waitFor(() => expect(ui.frame()).toContain("+revised"), { timeout: 4000 });
     await ui.key("", { return: true });
+    await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
+    await ui.key("S", { shift: true });
     await vi.waitFor(() => expect(ui.onComment).toHaveBeenCalledExactlyOnceWith(
       "Review comment for conversation, file a.txt, new line 1:\nCode: +after\n\nCheck the original selection",
     ));
   } finally { ui.instance.unmount(); await capture.finish(); }
+});
+
+it("disambiguates duplicate basenames and detects stale comment anchors", () => {
+  expect(displayFileLabels(["src/a/index.ts", "src/b/index.ts", "README.md"])).toEqual([
+    "a/index.ts",
+    "b/index.ts",
+    "README.md",
+  ]);
+  expect(languageForPath("src/app.tsx")).toBe("tsx");
+  expect(languageForPath("notes.txt")).toBeUndefined();
+  const rows = parseDiffRows("@@ -1,2 +1,2 @@\n same\n+new line\n");
+  expect(validateCommentAnchor({ id: "1", source: "session", path: "a.ts", newLine: 2, snippet: "+new line", label: "x", text: "ok" }, rows)).toBe("valid");
+  expect(validateCommentAnchor({ id: "2", source: "session", path: "a.ts", newLine: 2, snippet: "+old line", label: "x", text: "stale" }, rows)).toBe("stale");
+});
+
+it("supports Git diff mode read-only protection, batched comment edit/remove, and state persistence across reopen", async () => {
+  execFileSync("git", ["init"], { cwd: project, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: project, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: project, stdio: "ignore" });
+  execFileSync("git", ["add", "a.txt"], { cwd: project, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: project, stdio: "ignore" });
+  await writeFile(join(project, "a.txt"), "git modified\n");
+  await writeFile(join(project, "untracked.ts"), "export const hello = 1;\n");
+
+  let saved: FileReviewViewState | undefined;
+  const ui = await mount({ onStateChange: next => { saved = next; } });
+  // Batch a comment on session diff, then manage/edit/keep across close
+  await ui.key("c");
+  await ui.key("c");
+  await vi.waitFor(() => expect(ui.frame()).toContain("Batch comment"));
+  await ui.key("First draft");
+  await ui.key("", { return: true });
+  await vi.waitFor(() => expect(ui.frame()).toContain("1 queued"));
+  await ui.key("m");
+  await vi.waitFor(() => expect(ui.frame()).toContain("Queued comments (1)"));
+  await ui.key("e");
+  await vi.waitFor(() => expect(ui.frame()).toContain("Edit queued comment"));
+  await ui.key("!");
+  await ui.key("", { return: true });
+  await vi.waitFor(() => expect(ui.frame()).toContain("Updated queued comment"));
+  // Close with K keep & close preserves comment
+  await ui.key("", { escape: true });
+  await vi.waitFor(() => expect(ui.frame()).toContain("K keep & close"));
+  await ui.key("k");
+  await vi.waitFor(() => expect(ui.onClose).toHaveBeenCalledOnce());
+  expect(saved?.comments[0]?.text).toBe("First draft!");
+  ui.instance.unmount();
+
+  // Reopen restores comment and switches to Git diff mode (read-only)
+  const reopened = await mount({ initialState: saved, onStateChange: next => { saved = next; } });
+  expect(reopened.frame()).toContain("1 queued");
+  await reopened.key("g");
+  await vi.waitFor(() => expect(reopened.frame()).toContain("[Git]"));
+  await vi.waitFor(() => expect(reopened.frame()).toContain("untracked.ts"));
+  expect(reopened.frame()).toContain("read-only");
+  // Destructive actions must be blocked in Git diff mode
+  for (const key of ["a", "r", "u", "A", "R"]) await reopened.key(key);
+  expect(reopened.onChange).not.toHaveBeenCalled();
+  expect(await readFile(join(project, "a.txt"), "utf8")).toBe("git modified\n");
+  // Remove the queued comment in manager
+  await reopened.key("m");
+  await vi.waitFor(() => expect(reopened.frame()).toContain("First draft!"));
+  await reopened.key("d");
+  await vi.waitFor(() => expect(reopened.frame()).toContain("Removed queued comment."));
+  expect(saved?.comments).toHaveLength(0);
 });

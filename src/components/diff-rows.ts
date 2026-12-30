@@ -7,9 +7,34 @@ export type SideBySideRow = {
   right?: DiffRow;
 };
 
+export type ReviewComment = {
+  id: string;
+  path?: string;
+  previousPath?: string;
+  source: "session" | "git";
+  oldLine?: number;
+  newLine?: number;
+  side?: "left" | "right" | "unified";
+  snippet?: string;
+  label: string;
+  text: string;
+};
+
+export type FileReviewViewState = {
+  mode: "session" | "git";
+  filePath?: string;
+  viewMode: "unified" | "side-by-side";
+  offset: number;
+  lineIndex: number;
+  sbsRowIndex: number;
+  sbsSide: "left" | "right";
+  comments: ReviewComment[];
+  commentDraft: string;
+};
+
 export function parseDiffRows(patch: string): DiffRow[] {
   let oldLine = 0, newLine = 0, oldRemaining = 0, newRemaining = 0;
-  return patch.split("\n").map(text => {
+  return patch.replace(/\r\n?/g, "\n").split("\n").map(text => {
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
     if (hunk) {
       oldLine = Number(hunk[1]); newLine = Number(hunk[3]);
@@ -88,4 +113,43 @@ export function toSideBySideRows(rows: readonly DiffRow[]): SideBySideRow[] {
   }
   flush();
   return result;
+}
+
+/** Return basename-first labels, adding only the trailing parent directories needed to disambiguate duplicates. */
+export function displayFileLabels(paths: readonly string[]): string[] {
+  const split = paths.map(p => p.split("/").filter(Boolean));
+  const counts = (depth: number) => {
+    const map = new Map<string, number>();
+    for (const parts of split) {
+      const label = parts.slice(-depth).join("/") || "";
+      map.set(label, (map.get(label) ?? 0) + 1);
+    }
+    return map;
+  };
+  const labels = split.map(parts => parts.at(-1) ?? "");
+  const maxDepth = Math.max(1, ...split.map(parts => parts.length));
+  for (let depth = 1; depth <= maxDepth; depth++) {
+    const seen = counts(depth);
+    let updated = false;
+    for (let i = 0; i < split.length; i++) {
+      if ((seen.get(labels[i]!) ?? 0) > 1 && depth < split[i]!.length) {
+        labels[i] = split[i]!.slice(-(depth + 1)).join("/");
+        updated = true;
+      }
+    }
+    if (!updated) break;
+  }
+  return labels.map((label, i) => label || paths[i]!);
+}
+
+export function validateCommentAnchor(entry: ReviewComment, rows: readonly DiffRow[]): "valid" | "stale" | "missing" {
+  if (!entry.path || (entry.oldLine === undefined && entry.newLine === undefined)) return "valid";
+  if (!rows.length) return "missing";
+  const row = rows.find(item =>
+    (entry.newLine !== undefined && item.newLine === entry.newLine)
+    || (entry.oldLine !== undefined && item.oldLine === entry.oldLine),
+  );
+  if (!row) return "stale";
+  if (entry.snippet !== undefined && row.text !== entry.snippet) return "stale";
+  return "valid";
 }

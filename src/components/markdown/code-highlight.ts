@@ -246,6 +246,13 @@ const LANG_MAP: Record<string, LangSpec> = {
   toml: YAML_SPEC,
 };
 
+export function languageForPath(filePath: string): string | undefined {
+  const dot = filePath.lastIndexOf(".");
+  if (dot < 0 || dot === filePath.length - 1) return undefined;
+  const ext = filePath.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(LANG_MAP, ext) ? ext : undefined;
+}
+
 const TOKEN_COLORS: Record<CodeTokenKind, keyof ThemePalette | undefined> = {
   plain: "foreground",
   keyword: "codeKeyword",

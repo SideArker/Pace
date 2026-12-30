@@ -278,7 +278,14 @@ export function AppView({ model }: { model: AppController }) {
     onSetup={model.publishAgentSetup}
   />;
 
-  if (diffOpen && session) return <FileDiffPanel store={store} session={session} width={terminalColumns} height={Math.max(1, terminalRows - 1)}
+  if (diffOpen && session) return <FileDiffPanel
+    key={session.id}
+    store={store}
+    session={session}
+    width={terminalColumns}
+    height={Math.max(1, terminalRows - 1)}
+    initialState={model.fileReviewBySession.current.get(session.id)}
+    onStateChange={next => { model.fileReviewBySession.current.set(session.id, next); }}
     onClose={() => { setDiffOpen(false); onClear(); setTranscriptRevision(value => value + 1); }}
     onChange={updated => { setSession({ ...updated }); rememberSession(updated); }}
     onBusyChange={value => { model.historyBusy.current = value; model.setHistoryChanging(value); }}
