@@ -615,7 +615,7 @@ it.each([false, true])("opens review only after Left reaches the beginning of th
   await ui.instance.waitUntilRenderFlush();
   ui.stdin.write("\x1b[D");
   await ui.instance.waitUntilRenderFlush();
-  expect(ui.stdout.writes.join("")).not.toContain("File review");
+  expect(ui.stdout.writes.join("")).not.toContain("Review [Session]");
   ui.stdin.write("!");
   await ui.instance.waitUntilRenderFlush();
   expect(ui.stdout.writes.join("")).toContain(multiline ? "secon!d" : "draf!t");
@@ -625,19 +625,19 @@ it.each([false, true])("opens review only after Left reaches the beginning of th
   if (multiline) {
     ui.stdin.write("\x1b[D");
     await ui.instance.waitUntilRenderFlush();
-    expect(ui.stdout.writes.join("")).not.toContain("File review");
+    expect(ui.stdout.writes.join("")).not.toContain("Review [Session]");
     ui.stdin.write("\x1b[H");
     await ui.instance.waitUntilRenderFlush();
   }
-  expect(ui.stdout.writes.join("")).not.toContain("File review");
+  expect(ui.stdout.writes.join("")).not.toContain("Review [Session]");
   ui.stdin.write("\x1b[D");
-  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("File review"));
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Review [Session]"));
 });
 
 it("opens review with Left from an empty chat input", async () => {
   const ui = await mount();
   ui.stdin.write("\x1b[D");
-  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("File review"));
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Review [Session]"));
 });
 
 it.each([
@@ -660,7 +660,7 @@ it.each([
   ui.stdin.write(draft); await ui.instance.waitUntilRenderFlush();
   ui.stdin.write("\x1b[H"); await ui.instance.waitUntilRenderFlush();
   ui.stdin.write("\x1b[D");
-  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("File review"));
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Review [Session]"));
   expect(turn).toHaveBeenCalledOnce();
   expect(signal?.aborted).toBe(false);
   ui.stdout.writes.length = 0; ui.stdin.write(closeKey);
@@ -715,7 +715,7 @@ it.each([
     ui.stdin.write("preserved chat draft"); await ui.instance.waitUntilRenderFlush();
     ui.stdin.write("\x1b[H"); await ui.instance.waitUntilRenderFlush();
     ui.stdin.write("\x1b[D");
-    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("File review"));
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Review [Session]"));
     if (lineComment) await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("+after"));
     ui.stdin.write("c");
     if (lineComment) {
@@ -723,9 +723,11 @@ it.each([
       ui.stdin.write("\x1b[B"); await ui.instance.waitUntilRenderFlush();
       ui.stdin.write("c");
     }
-    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Comment to agent"));
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Batch comment"));
     ui.stdin.write("Please cover this edge case"); await ui.instance.waitUntilRenderFlush();
     ui.stdin.write("\r");
+    await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("1 queued"));
+    ui.stdin.write("S");
     const text = lineComment ? "Review comment for conversation, file target.ts, new line 9:\nCode: +after\n\nPlease cover this edge case" : "Review comment:\nPlease cover this edge case";
     if (mode === "idle") {
       await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
@@ -748,14 +750,20 @@ it.each([
       expect(turn).toHaveBeenCalledOnce();
       if (mode === "unavailable") expect(steer).not.toHaveBeenCalled();
       else expect(saved?.steeringRecords?.[0]?.state).toBe("unknown");
-      // Leave the comment editor, then leave review.
+      // Return to chat cleanly after failed/unavailable steering (batch remains queued in review).
       ui.stdout.writes.length = 0; ui.stdin.write("\x1b");
       await vi.waitFor(() => {
-        expect(ui.stdout.writes.join("")).toContain("File review");
-        expect(ui.stdout.writes.join("")).not.toContain("Comment to agent");
+        expect(ui.stdout.writes.join("")).toContain("S send & close");
       });
+      ui.stdin.write("k");
+      await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("preserved chat draft"));
+      if (mode !== "idle") {
+        complete();
+        await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Comment task finished"));
+      }
+      return;
     }
-    if (mode === "idle" || mode === "steering") await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Comment sent to the agent"));
+    if (mode === "idle" || mode === "steering") await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Sent 1 review comment"));
     ui.stdout.writes.length = 0; ui.stdin.write("\x1b");
     await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("preserved chat draft"));
     if (mode !== "idle") {
@@ -772,7 +780,7 @@ it('changes themes through the mounted command route and keeps the previous sche
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ colorScheme: 'ocean' })));
   expect(ui.onClear).toHaveBeenCalledOnce();
   await ui.submit('/theme');
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(/› ocean\s+✓/));
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(/❯ Ocean\s+✓/));
   ui.stdin.write('\x1b'); await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(ui.onClear).toHaveBeenCalledTimes(3));
   await ui.submit('/theme invalid');
@@ -782,7 +790,7 @@ it('changes themes through the mounted command route and keeps the previous sche
   await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Could not save color scheme: Error: disk full'));
   ui.stdout.writes.length = 0;
   await ui.submit('/theme');
-  expect(ui.stdout.writes.join('')).toMatch(/› ocean\s+✓/);
+  expect(ui.stdout.writes.join('')).toMatch(/❯ Ocean\s+✓/);
   expect(ui.onClear).toHaveBeenCalledTimes(4);
 });
 
@@ -792,7 +800,8 @@ it.each(['forest', 'rose', 'violet', 'amber', 'slate', 'christmas'])('saves %s t
   await ui.submit(`/theme ${scheme}`);
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ colorScheme: scheme })));
   await ui.submit('/theme');
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(new RegExp(`› ${scheme}\\s+✓`)));
+  const label = scheme[0]!.toUpperCase() + scheme.slice(1);
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(new RegExp(`❯ ${label}\\s+✓`)));
 });
 
 it('scrolls through every theme in a short terminal and saves a new palette from the picker', async () => {
@@ -804,7 +813,8 @@ it('scrolls through every theme in a short terminal and saves a new palette from
       ui.stdout.writes.length = 0;
       ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush();
     }
-    expect(ui.stdout.writes.join('')).toContain(`› ${scheme}`);
+    const label = scheme[0]!.toUpperCase() + scheme.slice(1);
+    expect(ui.stdout.writes.join('')).toContain(`❯ ${label}`);
     expect(ui.stdout.writes.join('')).toContain('Enter save');
     expect(ui.stdout.writes.join('')).toContain('Esc cancel');
   }
@@ -819,15 +829,15 @@ it('previews themes without saving and applies the selected palette from the ded
   const ui = await mount();
   const saveConfig = vi.spyOn(PaceStore.prototype, 'saveConfig').mockResolvedValue();
   await ui.submit('/theme');
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Git diff · sample'));
-  expect(ui.stdout.writes.join('')).toContain('Conversation · sample');
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('src/greet.ts · Modified'));
+  expect(ui.stdout.writes.join('')).toContain('Read(greet.ts)');
   ui.stdout.writes.length = 0;
   ui.stdin.write('\x1b[B'); await ui.instance.waitUntilRenderFlush();
   expect(ui.stdout.writes.join('')).toContain('Live preview · ocean');
   expect(saveConfig).not.toHaveBeenCalled();
   ui.stdout.columns = 40; ui.stdout.rows = 19; ui.stdout.emit('resize');
   await ui.instance.waitUntilRenderFlush();
-  expect(ui.stdout.writes.join('')).toContain('Conversation · sample');
+  expect(ui.stdout.writes.join('')).toContain('Read(greet.ts)');
   expect(ui.stdout.writes.join('')).toContain('Live preview · ocean');
   // Chat shortcuts must not change the conversation behind this screen.
   ui.stdin.write('\x1bp'); await ui.instance.waitUntilRenderFlush();
@@ -836,7 +846,7 @@ it('previews themes without saving and applies the selected palette from the ded
   await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ colorScheme: 'ocean' })));
   await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Color scheme: ocean.'));
   await ui.submit('/theme');
-  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(/› ocean\s+✓/));
+  await vi.waitFor(() => expect(ui.stdout.writes.join('')).toMatch(/❯ Ocean\s+✓/));
 });
 
 it('cancels theme previews and retains the saved palette when saving fails, with retry available', async () => {
@@ -850,14 +860,14 @@ it('cancels theme previews and retains the saved palette when saving fails, with
   expect(saveConfig).not.toHaveBeenCalled();
   ui.stdout.writes.length = 0;
   await ui.submit('/theme');
-  expect(ui.stdout.writes.join('')).toMatch(/› default\s+✓/);
+  expect(ui.stdout.writes.join('')).toMatch(/❯ Default\s+✓/);
   ui.stdin.write('\t'); await ui.instance.waitUntilRenderFlush();
   saveConfig.mockRejectedValueOnce(new Error('disk full'));
   ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Could not save color scheme: Error: disk full'));
   ui.stdout.writes.length = 0;
   ui.stdin.write('\x1b[Z'); await ui.instance.waitUntilRenderFlush();
-  expect(ui.stdout.writes.join('')).toMatch(/› default\s+✓/);
+  expect(ui.stdout.writes.join('')).toMatch(/❯ Default\s+✓/);
   ui.stdin.write('\t'); await ui.instance.waitUntilRenderFlush();
   ui.stdin.write('\r'); await ui.instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({ colorScheme: 'ocean' })));
@@ -877,7 +887,7 @@ it('lets a running turn continue when a theme preview is cancelled', async () =>
     await ui.submit('Keep working during theme preview');
     await vi.waitFor(() => expect(turn).toHaveBeenCalledOnce());
     await ui.submit('/theme');
-    await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('Git diff · sample'));
+    await vi.waitFor(() => expect(ui.stdout.writes.join('')).toContain('src/greet.ts · Modified'));
     ui.stdin.write('\x1b');
     await vi.waitFor(() => expect(ui.onClear).toHaveBeenCalledTimes(2));
     expect(aborted).toBe(false);
