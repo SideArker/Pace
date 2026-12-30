@@ -371,14 +371,17 @@ export async function listUnmigratedCodexViews(options: {
   codexHome?: string;
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
   env?: NodeJS.ProcessEnv;
+  codexEntries?: Awaited<ReturnType<typeof readCodexConfigMcpEntries>>["entries"];
 } = {}): Promise<McpServerView[]> {
   const env = options.env ?? process.env;
-  const [registry, codex] = await Promise.all([
+  const [registry, entries] = await Promise.all([
     loadMcpRegistry(options.baseDir),
-    readCodexConfigMcpEntries(options.codexHome),
+    options.codexEntries
+      ? Promise.resolve(options.codexEntries)
+      : readCodexConfigMcpEntries(options.codexHome).then(res => res.entries),
   ]);
   const existing = new Set(registry.servers.map(s => s.name.toLowerCase()));
-  return codex.entries
+  return entries
     .filter(entry => !existing.has(entry.name.toLowerCase()) && !RESERVED_MCP_NAMES.has(entry.name.toLowerCase()))
     .map(entry => ({
       name: entry.name,
@@ -405,11 +408,18 @@ export async function listUnmigratedCodexViews(options: {
 export async function migrateCodexMcpServers(options: {
   baseDir?: string;
   codexHome?: string;
+  onlyNames?: readonly string[];
 } = {}): Promise<McpMigrationResult> {
   const { sourcePath, entries, warnings } = await readCodexConfigMcpEntries(options.codexHome);
+  const filter = options.onlyNames?.length
+    ? new Set(options.onlyNames.map(name => name.trim().toLowerCase()).filter(Boolean))
+    : undefined;
+  const selectedEntries = filter
+    ? entries.filter(entry => filter.has(entry.name.toLowerCase()))
+    : entries;
   const result: McpMigrationResult = {
     sourcePath,
-    found: entries.length,
+    found: selectedEntries.length,
     imported: [],
     skippedExisting: [],
     skippedReserved: [],
@@ -422,7 +432,7 @@ export async function migrateCodexMcpServers(options: {
   const initialRegistry = await loadMcpRegistry(options.baseDir);
   const existing = new Set(initialRegistry.servers.map(s => s.name.toLowerCase()));
 
-  for (const entry of entries) {
+  for (const entry of selectedEntries) {
     if (entry.unsupportedOptions?.length) {
       result.unsupportedOptions[entry.name] = [...entry.unsupportedOptions];
     }

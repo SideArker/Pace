@@ -90,8 +90,7 @@ async function manager(
 
 it('adds a stdio server with scope/agent selection, literal arguments, and masked secret env input', async () => {
   const ui = await manager();
-  expect(ui.frame()).toContain('No external MCP servers configured');
-  expect(ui.frame()).toContain('capabilities not yet negotiated'); // Honest unknown when not provided
+  expect(ui.frame()).toContain('No MCP servers configured');
   await ui.send('\r'); // Add server
   await ui.field('local-server');
   await ui.send('\x1b[B'); await ui.send('\r'); // Scope: Project only
@@ -107,7 +106,7 @@ it('adds a stdio server with scope/agent selection, literal arguments, and maske
   await ui.send('\r'); // No more environment variables
   expect(ui.frame()).toContain('Save local-server');
   expect(ui.frame()).toContain('Scope: project');
-  expect(ui.frame()).toContain('Agents: codex');
+  expect(ui.frame()).toContain('Agents: Codex');
   expect(ui.frame()).toContain('TEST_TOKEN');
   expect(ui.frame()).not.toContain('private-value-999');
   expect(ui.run).not.toHaveBeenCalled();
@@ -115,7 +114,7 @@ it('adds a stdio server with scope/agent selection, literal arguments, and maske
   expect(ui.run).toHaveBeenCalledWith([
     'add', 'local-server', '--scope', 'project', '--agent', 'codex', '--env', 'TEST_TOKEN=private-value-999', '--', '/path with spaces/node', 'one argument with spaces; $(never-run)',
   ], '/project', expect.objectContaining({ signal: expect.any(AbortSignal), onOutput: expect.any(Function) }));
-  expect(ui.frame()).toContain('Server changes apply to the next turn');
+  expect(ui.frame()).toContain('Changes apply on the next turn');
   expect(ui.list).toHaveBeenCalledTimes(2);
 });
 
@@ -123,7 +122,7 @@ it('adds an HTTP server and validates the bearer environment variable before rev
   const ui = await manager([], 100, 34, {
     capabilitiesByAgent: { codex: { http: true, sse: false }, agy: { http: true, sse: false } },
   });
-  expect(ui.frame()).toContain('Codex negotiated transports: stdio, HTTP (SSE unsupported)');
+  expect(ui.frame()).toContain('0 in Pace');
   await ui.send('\r'); await ui.field('remote-server');
   await ui.send('\r'); // Global scope
   await ui.send('\r'); // All compatible agents
@@ -177,16 +176,21 @@ it('distinguishes configured, verified independently, attached (unverified), ver
   });
 
   // Passing ACP descriptors is honestly labeled attached (tools unverified), distinct from verified_in_session!
-  expect(ui.frame()).toContain('attached to active session (tools unverified)');
+  expect(ui.frame()).toContain('attached to session (tools unverified)');
   expect(ui.frame()).not.toContain('existing · http · enabled · pace/global · available in session');
-  expect(ui.frame()).toContain('verified available in session');
-  expect(ui.frame()).toContain('auth required (expired)');
-
   // Test existing -> verified independently alongside session attachment
   await ui.send('\r'); // Open actions for existing
   await ui.send('\r'); // Test connection (index 0)
   expect(testFn).toHaveBeenCalledWith('existing', expect.objectContaining({ signal: expect.any(AbortSignal) }));
-  expect(ui.frame()).toContain('verified independently (1 tools)');
+  expect(ui.frame()).toContain('verified independently (1 tool)');
+
+  // Verify verified-live and needs-auth statuses show when selected in server-first detail pane
+  await ui.send('\x1b[B');
+  expect(ui.frame()).toContain('verified available in session');
+  await ui.send('\x1b[B');
+  expect(ui.frame()).toContain('auth required (expired)');
+  await ui.send('\x1b[A');
+  await ui.send('\x1b[A');
 
   // Edit existing URL -> calls edit command AND invalidates BOTH verification AND session attachment!
   ui.setServers([
@@ -200,7 +204,7 @@ it('distinguishes configured, verified independently, attached (unverified), ver
   await ui.field('https://c.example.com/mcp');
   expect(ui.run.mock.calls[0]?.[0]).toEqual(['edit', 'existing', '--url', 'https://c.example.com/mcp']);
   expect(ui.frame()).not.toContain('verified independently');
-  expect(ui.frame()).toContain('session attachment stale (config changed)');
+  expect(ui.frame()).toContain('session stale (config changed)');
 
   // Opening a different session (sess-2) MUST NOT show sess-1's attached status!
   const otherSessionUi = await manager([view({ name: 'existing' })], 100, 34, {
@@ -218,9 +222,7 @@ it('distinguishes configured, verified independently, attached (unverified), ver
   expect(otherSessionUi.frame()).toContain('configured');
   expect(otherSessionUi.frame()).not.toContain('attached');
 
-  // Switch agent view to AGY and confirm removal requires explicit confirmation
-  await ui.send('\x1b[C');
-  expect(ui.frame()).toContain('[AGY]');
+  // Confirm removal requires explicit confirmation
   await ui.send('\r'); // Open actions for existing: Test(0), Edit(1), Disable(2), Login(3), Logout(4), Remove(5)
   for (let i = 0; i < 5; i++) await ui.send('\x1b[B');
   await ui.send('\r'); // Remove server
@@ -232,7 +234,7 @@ it('distinguishes configured, verified independently, attached (unverified), ver
   expect(ui.run.mock.calls[1]?.[0]).toEqual(['remove', 'existing']);
 });
 
-it('streams OAuth output, cancels pending login with Escape, and supports migrating unmigrated Codex entries', async () => {
+it('streams OAuth output, cancels pending login with Escape, and supports selective import of unmigrated Codex entries', async () => {
   const ui = await manager([
     view({ name: 'remote', transport: { type: 'http', url: 'https://example.com/mcp' } }),
     view({ name: 'legacy-codex', owner: 'codex-config', transport: { type: 'http', url: 'https://legacy.example.com/mcp' }, authStatus: 'auth_required' }),
@@ -251,10 +253,10 @@ it('streams OAuth output, cancels pending login with Escape, and supports migrat
   expect(ui.frame()).toContain('MCP operation cancelled');
   expect(ui.onClose).not.toHaveBeenCalled();
 
-  // Select legacy-codex -> Migrate to Pace
+  // Select legacy-codex -> Import to Pace (selective single-server import!)
   ui.run.mockResolvedValueOnce('Imported: legacy-codex');
   await ui.send('\x1b[B'); await ui.send('\r'); await ui.send('\r');
-  expect(ui.run.mock.calls[1]?.[0]).toEqual(['migrate']);
+  expect(ui.run.mock.calls[1]?.[0]).toEqual(['migrate', 'legacy-codex']);
 });
 
 it.each([40, 80, 140])('keeps MCP choices and navigation visible at %i columns', async width => {

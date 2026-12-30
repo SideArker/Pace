@@ -204,7 +204,11 @@ export class AcpRunner implements AgentRunner {
         agent: this.identity.agent as AcpAgent,
         capabilities: init.agentCapabilities?.mcpCapabilities,
         project,
+        signal,
       });
+      for (const notice of externalMcp.notices) {
+        await onProgress({ kind: "system", intent: "mcp", durability: "durable", dedupeKey: `mcp:${notice}`, text: notice });
+      }
       const loaded = await req(connection.agent.request(methods.agent.session.load, { sessionId, cwd: project, mcpServers: externalMcp.servers }));
       active = false;
       if (loaded.configOptions?.length) { replayDelta.configOptions = loaded.configOptions; changed = true; }
@@ -285,7 +289,7 @@ export class AcpRunner implements AgentRunner {
         continue;
       }
       const meta = outcome.failure;
-      if (meta.interrupted && outcome.activeSessionId) {
+      if (outcome.activeSessionId && (meta.interrupted || outcome.attachedMcp?.length)) {
         await onProgress({
           kind: "mcpSession",
           sessionId: outcome.activeSessionId,
@@ -1032,6 +1036,7 @@ export class AcpRunner implements AgentRunner {
         capabilities: init.agentCapabilities?.mcpCapabilities,
         project,
         reservedNames,
+        signal,
       });
       mcpServers.push(...externalMcp.servers);
       for (const notice of externalMcp.notices) await onProgress({ kind: "system", intent: "mcp", durability: "durable", dedupeKey: `mcp:${notice}`, text: notice });

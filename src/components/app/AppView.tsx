@@ -330,6 +330,7 @@ export function AppView({ model }: { model: AppController }) {
       initialAgent={session.route.agent === "agy" ? "agy" : "codex"}
       capabilitiesByAgent={capabilitiesByAgent}
       sessionMcp={model.sessionMcpBySession[session.id]}
+      verificationsCache={model.mcpVerifications.current}
       width={terminalColumns}
       height={Math.max(1, terminalRows - 1)}
       onClose={() => closeToSettingsOrChat(() => setMcpOpen(false))}

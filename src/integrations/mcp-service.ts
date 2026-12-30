@@ -32,6 +32,7 @@ import {
   mcpConfigFingerprint,
   mcpCredentialBinding,
   migrateCodexMcpServers,
+  readCodexConfigMcpEntries,
   readCodexNativeMcpMap,
   readConsistentMcpSnapshot,
   redactMcpSecrets,
@@ -896,7 +897,13 @@ export async function listAllMcpViews(options: {
   includeUnmigratedCodex?: boolean;
   nowMs?: number;
 } = {}): Promise<McpServerView[]> {
-  const codexCollisions = await readCodexNativeMcpMap(options.codexHome);
+  const codex = await readCodexConfigMcpEntries(options.codexHome);
+  const codexCollisions = new Map<string, "enabled" | "disabled">();
+  for (const entry of codex.entries) {
+    if (!RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) {
+      codexCollisions.set(entry.name.toLowerCase(), entry.enabled ? "enabled" : "disabled");
+    }
+  }
   const paceViews = await listMcpServerViews({
     baseDir: options.baseDir,
     project: options.project,
@@ -910,6 +917,7 @@ export async function listAllMcpViews(options: {
     baseDir: options.baseDir,
     codexHome: options.codexHome,
     capabilitiesByAgent: options.capabilitiesByAgent,
+    codexEntries: codex.entries,
   });
   return [...paceViews, ...unmigrated];
 }
@@ -941,7 +949,7 @@ Usage:
   pace mcp remove <name>
   pace mcp test <name>
   pace mcp login <name> | logout <name>
-  pace mcp migrate`;
+  pace mcp migrate [name ...]`;
 
 const MCP_ADD_HELP = `Add an external MCP server to Pace's registry
 
@@ -1200,7 +1208,12 @@ export async function executePaceMcpCommand(
       return { code: 0, stdout: msg, stderr: "" };
     }
     if (sub === "migrate") {
-      const res = await migrateCodexMcpServers({ baseDir: options.baseDir, codexHome: options.codexHome });
+      const onlyNames = rest.filter(Boolean);
+      const res = await migrateCodexMcpServers({
+        baseDir: options.baseDir,
+        codexHome: options.codexHome,
+        ...(onlyNames.length ? { onlyNames } : {}),
+      });
       const lines = [
         `Scanned ${res.sourcePath} (${res.found} server${res.found === 1 ? "" : "s"} found; source file preserved unchanged).`,
         res.imported.length ? `Imported: ${res.imported.join(", ")}` : "Imported: none",
