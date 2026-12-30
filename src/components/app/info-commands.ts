@@ -42,7 +42,7 @@ export async function showCommandInfo(command: string, parts: string[], {
   if (command === "/links") {
     const sources = session.turns.flatMap(turn => [turn.prompt, turn.result, ...(turn.stages ?? []).flatMap(stage => stage.handoff ? [stage.handoff] : [])]);
     if (session.executionSource) sources.push(session.executionSource.plan);
-    const links = sources.flatMap(source => markdownLinks(source));
+    const links = sources.flatMap(source => markdownLinks(source, session.projectPath));
     if (!parts.length) {
       add("info", links.length
         ? links.map((link, i) => `${i + 1}. ${link.label} → ${link.target}`).join("\n") + "\nOpen with /links <number>."

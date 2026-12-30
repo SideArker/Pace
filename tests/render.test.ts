@@ -308,7 +308,9 @@ describe("Markdown transcript", () => {
 
   it("renders headings, rules, nested lists, tasks, and code blocks in one message", () => {
     const output = withoutAnsi(renderMarkdown("### Important\n\n---\n- first\n  - nested\n1. ordered\n- [x] done\n- [ ] todo\n```md\n- literal\n### literal\n```"));
-    expect(output).toContain("▎ Important");
+    expect(output).toContain("Important");
+    expect(output).not.toContain("▎ Important");
+    expect(output).not.toMatch(/\n {0,7}\n {0,7}\n/);
     expect(output).toMatch(/─{20,}/);
     expect(output).toContain("• first");
     expect(output).toContain("  • nested");
@@ -387,8 +389,8 @@ describe("Markdown transcript", () => {
       source: "## A very long heading that wraps across multiple lines",
       width: 25,
     }), { columns: 25 })).split("\n");
-    expect(heading[0]).toMatch(/^◆ A /);
-    for (const row of heading.slice(1)) expect(row).toMatch(/^ {2}\S/);
+    expect(heading[0]).toMatch(/^A /);
+    for (const row of heading.slice(1)) expect(row).toMatch(/^\S/);
 
     const list = withoutAnsi(renderToString(React.createElement(MarkdownText, {
       source: "12. A very long numbered list item that wraps cleanly",
@@ -437,6 +439,69 @@ describe("Markdown transcript", () => {
 
   it("keeps internal blank lines and indented unfenced lines while stripping outer blank lines", () => {
     const rows = withoutAnsi(renderMarkdown("\n\nFiles:\n  src/a.ts\n\nDone.\n\n", 40)).split("\n");
-    expect(rows).toEqual(["◆ Pace Files:", "         src/a.ts", "", "       Done."]);
+    expect(rows.map(row => row.trimEnd())).toEqual(["◆ Pace Files:", "         src/a.ts", "", "       Done."]);
+  });
+
+  it("emits valid OSC 8 hyperlinks for plain URLs, baseDir-resolved relative links, and partial selections", () => {
+    const source = "Visit https://example.com/wiki/Foo_(bar). Not `https://ignored.example` and [guide](docs/readme.md).";
+    const output = renderToString(React.createElement(MarkdownText, {
+      source,
+      width: 120,
+      baseDir: "/tmp/pace-proj",
+    }), { columns: 120 });
+    expect(output).not.toContain("\u0007");
+    expect(output).toContain("\u001b]8;;https://example.com/wiki/Foo_(bar)\u001b\\https://example.com/wiki/Foo_(bar)\u001b]8;;\u001b\\.");
+    expect(output).not.toContain("\u001b]8;;https://ignored.example");
+    expect(output).toContain("\u001b]8;;file:///tmp/pace-proj/docs/readme.md\u001b\\guide\u001b]8;;\u001b\\");
+
+    const selected = renderToString(React.createElement(MarkdownText, {
+      source: "[alpha beta gamma](https://example.com/sel)",
+      width: 40,
+      selection: {
+        blockIndex: 0,
+        startBlockIndex: 0,
+        endBlockIndex: 0,
+        startRow: 0,
+        startCol: 6,
+        endRow: 0,
+        endCol: 10,
+      },
+    }), { columns: 40 });
+    expect(selected).toContain("\u001b]8;;https://example.com/sel\u001b\\alpha \u001b]8;;\u001b\\");
+    expect(selected).toContain("\u001b]8;;https://example.com/sel\u001b\\ gamma\u001b]8;;\u001b\\");
+  });
+
+  it("emits OSC 8 hyperlinks in live render output with ST terminators", async () => {
+    const { PassThrough, Writable } = await import("node:stream");
+    const chunks: string[] = [];
+    const stream = Object.assign(new Writable({
+      write(chunk, _encoding, callback) {
+        chunks.push(chunk.toString("utf8"));
+        callback();
+      },
+    }), {
+      columns: 80,
+      rows: 10,
+      isTTY: true,
+      hasColors: () => true,
+      getColorDepth: () => 24,
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode() {},
+      ref() {},
+      unref() {},
+    });
+    const { render } = await import("ink");
+    const app = render(React.createElement(MarkdownText, {
+      source: "Open [Pace docs](https://example.com/pace) or https://example.com/raw.",
+      width: 80,
+    }), { stdout: stream as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false });
+    await app.waitUntilRenderFlush();
+    app.unmount();
+    const joined = chunks.join("");
+    expect(joined).toContain("\u001b]8;;https://example.com/pace\u001b\\Pace docs\u001b]8;;\u001b\\");
+    expect(joined).toContain("\u001b]8;;https://example.com/raw\u001b\\https://example.com/raw\u001b]8;;\u001b\\");
+    expect(joined).not.toContain("\u0007");
   });
 });

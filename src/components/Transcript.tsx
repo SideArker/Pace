@@ -533,6 +533,7 @@ const EntryRow = memo(function EntryRow({
   focusedActionIndex = 0,
   padBefore,
   padAfter = 0,
+  baseDir,
   selection,
   rowWindow,
 }: {
@@ -543,6 +544,7 @@ const EntryRow = memo(function EntryRow({
   focusedActionIndex?: number;
   padBefore?: number;
   padAfter?: number;
+  baseDir?: string;
   selection?: BlockSelection;
   rowWindow?: { offset: number; rows: number; totalRows: number };
 }) {
@@ -594,7 +596,7 @@ const EntryRow = memo(function EntryRow({
         <Box flexGrow={1} flexShrink={1} flexDirection="column">
           {line.role === "system"
             ? <Text color={theme.muted}>{renderSelectedLines(wrapDisplayTextWindow(sanitizeDetailText(trimBlankLines(source)), contentWidth, contentOffset, contentRows, line), baseRow + contentOffset, selection, theme.focus)}</Text>
-            : <MarkdownText owner={line} source={sanitizeDetailText(source)} rowWindow={{ offset: contentOffset, rows: Math.max(0, contentRows - (line.role === "you" && line.attachments?.length && contentOffset + contentRows > mdRowCount ? 1 : 0)) }} color={line.role === "side" ? theme.muted : line.role === "error" ? color : undefined} width={contentWidth} selection={selection} selectionRowOffset={baseRow} />}
+            : <MarkdownText owner={line} source={sanitizeDetailText(source)} rowWindow={{ offset: contentOffset, rows: Math.max(0, contentRows - (line.role === "you" && line.attachments?.length && contentOffset + contentRows > mdRowCount ? 1 : 0)) }} color={line.role === "side" ? theme.muted : line.role === "error" ? color : undefined} width={contentWidth} selection={selection} selectionRowOffset={baseRow} baseDir={baseDir} />}
           {line.role === "you" && line.attachments?.length && contentOffset + contentRows > mdRowCount ? (
             <AttachmentChipRow attachments={line.attachments} width={contentWidth} />
           ) : null}
@@ -646,7 +648,7 @@ const EntryRow = memo(function EntryRow({
           ) : null}
           {bodyRows > 0
             ? line.role === "plan"
-              ? <MarkdownText owner={line} source={safeBody} rowWindow={{ offset: bodyOffset, rows: bodyRows }} width={bodyWidth} selection={selection} selectionRowOffset={baseRow + 1} />
+              ? <MarkdownText owner={line} source={safeBody} rowWindow={{ offset: bodyOffset, rows: bodyRows }} width={bodyWidth} selection={selection} selectionRowOffset={baseRow + 1} baseDir={baseDir} />
               : <Text color={theme.muted}>{renderSelectedLines(visibleBody, baseRow + 1 + bodyOffset, selection, theme.focus)}</Text>
             : null}
           {foldVisible ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
@@ -752,7 +754,7 @@ const EntryRow = memo(function EntryRow({
             const planLines = normalized.split("\n", 10);
             return (
               <>
-                <MarkdownText owner={line} source={expanded ? normalized : planLines.slice(0, 9).join("\n")} width={Math.max(1, width - 2)} selection={selection} selectionRowOffset={baseRow + 1} />
+                <MarkdownText owner={line} source={expanded ? normalized : planLines.slice(0, 9).join("\n")} width={Math.max(1, width - 2)} selection={selection} selectionRowOffset={baseRow + 1} baseDir={baseDir} />
                 {!expanded && planLines.length > 9 ? <Text dimColor>More content folded · Ctrl+O to reveal</Text> : null}
               </>
             );
@@ -777,7 +779,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1} flexDirection="column">
-            <MarkdownText owner={line} source={displaySource} color={undefined} width={Math.max(1, width - 6)} selection={selection} selectionRowOffset={baseRow} />
+            <MarkdownText owner={line} source={displaySource} color={undefined} width={Math.max(1, width - 6)} selection={selection} selectionRowOffset={baseRow} baseDir={baseDir} />
             {line.attachments?.length ? <AttachmentChipRow attachments={line.attachments} width={Math.max(1, width - 6)} /> : null}
           </Box>
         </Box>
@@ -795,7 +797,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText owner={line} source={displaySource} width={Math.max(1, width - 7)} selection={selection} selectionRowOffset={baseRow} />
+            <MarkdownText owner={line} source={displaySource} width={Math.max(1, width - 7)} selection={selection} selectionRowOffset={baseRow} baseDir={baseDir} />
           </Box>
         </Box>
       ) : line.role === "side" ? (
@@ -806,7 +808,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText owner={line} source={displaySource} color={theme.muted} width={Math.max(1, width - 7)} selection={selection} selectionRowOffset={baseRow} />
+            <MarkdownText owner={line} source={displaySource} color={theme.muted} width={Math.max(1, width - 7)} selection={selection} selectionRowOffset={baseRow} baseDir={baseDir} />
           </Box>
         </Box>
       ) : line.role === "divider" ? (
@@ -852,7 +854,7 @@ const EntryRow = memo(function EntryRow({
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1}>
-            <MarkdownText owner={line} source={line.text} color={theme.error} width={Math.max(1, width - 8)} selection={selection} selectionRowOffset={baseRow} />
+            <MarkdownText owner={line} source={line.text} color={theme.error} width={Math.max(1, width - 8)} selection={selection} selectionRowOffset={baseRow} baseDir={baseDir} />
           </Box>
         </Box>
       ) : isQuestionTranscriptLine(line) ? (
@@ -922,6 +924,7 @@ export function TranscriptBlocksView({
   focusedArtifactActionIndex = 0,
   highlightedBlockKeys,
   activitySpacingRows = 1,
+  baseDir,
   rowWindows,
   selectionView,
 }: {
@@ -936,6 +939,7 @@ export function TranscriptBlocksView({
   focusedArtifactActionIndex?: number;
   highlightedBlockKeys?: ReadonlySet<string>;
   activitySpacingRows?: number;
+  baseDir?: string;
   rowWindows?: ReadonlyMap<string, {
     offset: number;
     rows: number;
@@ -985,6 +989,7 @@ export function TranscriptBlocksView({
             focusedActionIndex={focusedTargetKey === block.key ? focusedArtifactActionIndex : 0}
             padBefore={block.padBefore}
             padAfter={block.padAfter}
+            baseDir={baseDir}
             selection={selection}
             rowWindow={rowWindow}
           />
@@ -1008,6 +1013,7 @@ export function Transcript({
   expandedGroupKeys,
   expandedActionKeys,
   activitySpacingRows = 1,
+  baseDir,
   maxRows,
   linesRevision,
   linesChangedFrom = 0,
@@ -1022,6 +1028,7 @@ export function Transcript({
   expandedGroupKeys?: ReadonlySet<string>;
   expandedActionKeys?: ReadonlySet<string>;
   activitySpacingRows?: number;
+  baseDir?: string;
   maxRows?: number;
   linesRevision?: number;
   linesChangedFrom?: number;
@@ -1096,6 +1103,7 @@ export function Transcript({
       tick={tick}
       expandedActionKeys={expandedActionKeys}
       activitySpacingRows={activitySpacingRows}
+      baseDir={baseDir}
       rowWindows={rowWindows}
     />
   );

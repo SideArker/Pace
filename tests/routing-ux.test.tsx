@@ -93,7 +93,11 @@ it("keeps planning native progress/questions in the runtime contract alongside c
 });
 
 it("opens the numbered supported link using an argument array and never a shell", async () => {
-  expect(markdownLinks("[docs](https://example.com/a_(b)) [bad](javascript:alert(1)) ` [code](https://ignored)`")).toEqual([{ label: "docs", target: "https://example.com/a_(b)" }]);
+  expect(markdownLinks("[docs](https://example.com/a_(b)) https://example.com/bare. [rel](docs/a.md) [bad](javascript:alert(1)) ` [code](https://ignored)`", "/project")).toEqual([
+    { label: "docs", target: "https://example.com/a_(b)" },
+    { label: "https://example.com/bare", target: "https://example.com/bare" },
+    { label: "rel", target: "file:///project/docs/a.md" },
+  ]);
   const target = "https://example.com/$(touch%20bad);anything";
   expect(linkOpenCommand(target, "linux")).toEqual(["xdg-open", [target]]);
   expect(() => linkOpenCommand("javascript:alert(1)")).toThrow();

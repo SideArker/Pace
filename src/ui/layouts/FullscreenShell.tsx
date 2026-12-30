@@ -43,6 +43,7 @@ export type FullscreenShellProps = {
   onArtifactAction?: (meta: ArtifactCardMeta, action: ArtifactActionKind) => void;
   copyOnSelect?: boolean;
   onCopyResult?: (result: ClipboardResult, text: string) => void;
+  onLinkResult?: (ok: boolean, label: string, error?: string) => void;
   showChat: boolean;
   liveNotice?: TransientNotice;
   noticeQueueCount?: number;
@@ -286,6 +287,7 @@ export function FullscreenShell({
   onArtifactAction,
   copyOnSelect,
   onCopyResult,
+  onLinkResult,
   showChat,
   liveNotice,
   noticeQueueCount = 0,
@@ -447,6 +449,8 @@ export function FullscreenShell({
                 originRow={headerRows + 1}
                 copyOnSelect={copyOnSelect}
                 onCopyResult={onCopyResult}
+                baseDir={session?.projectPath ?? project}
+                onLinkResult={onLinkResult}
                 emptyState={emptyState}
               />
             </Box>

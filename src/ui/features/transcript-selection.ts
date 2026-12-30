@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import stringWidth from "string-width";
 import { formatAttachmentSummary } from "../../shared/attachments.js";
 import { parseArtifactLineFallback } from "../../core/system/artifacts.js";
+import { terminalLinkTarget } from "../../core/system/links.js";
 import { wrapDisplayText } from "../../components/display-wrap.js";
 import { markdownRows, trimBlankLines, type MarkdownRow } from "../../components/TranscriptMarkdown.js";
 import {
@@ -569,6 +570,76 @@ export function resolveVisibleSelectionPoint(
   const contentCol = Math.max(0, viewportX - row.gutterWidth);
   const col = snapColumnToGrapheme(row.content, contentCol);
   return { blockKey: targetMeasured.block.key, blockRow: clampedRow, col };
+}
+
+/** Resolve a safe hyperlink destination under a 0-based viewport `(x, y)` coordinate using cached Markdown rows. */
+export function resolveVisibleLinkTarget(
+  sliceBlocks: readonly MeasuredBlock[],
+  viewportY: number,
+  viewportX: number,
+  width: number,
+  options: SelectableOptions = {},
+  baseDir?: string,
+): { label: string; target: string } | undefined {
+  if (!sliceBlocks.length || viewportY < 0 || viewportX < 0) return undefined;
+  let cursorY = 0;
+  let targetMeasured: MeasuredBlock | undefined;
+  let localRowOffset = 0;
+
+  for (const measured of sliceBlocks) {
+    const visibleRows = measured.visibleRows ?? measured.rowCount;
+    if (viewportY < cursorY + visibleRows) {
+      targetMeasured = measured;
+      localRowOffset = Math.max(0, viewportY - cursorY);
+      break;
+    }
+    cursorY += visibleRows;
+  }
+  if (!targetMeasured || targetMeasured.block.kind !== "entry") return undefined;
+  const block = targetMeasured.block;
+  const line = block.line;
+  const blockRow = (targetMeasured.rowOffset ?? 0) + localRowOffset;
+  const expanded = Boolean(options.outputsExpanded || options.detailsExpanded || options.expandedActionKeys?.has(block.key));
+  const leadPad = block.padBefore ?? (line.spaceBefore ? 1 : 0);
+  const contentRow = blockRow - leadPad;
+  if (contentRow < 0) return undefined;
+
+  let mdSource: string | undefined;
+  let labelWidth = 0;
+  let mdRowIndex = contentRow;
+  if (line.role === "you" || line.role === "codex" || line.role === "side") {
+    mdSource = formatAcpContentSummary(line);
+    labelWidth = line.role === "you" ? 6 : 7;
+  } else if (line.role === "error") {
+    mdSource = line.text;
+    labelWidth = 8;
+  } else if (line.role === "plan") {
+    const normalized = trimBlankLines(line.text);
+    mdSource = expanded ? normalized : normalized.split("\n", 10).slice(0, 9).join("\n");
+    labelWidth = 2;
+    mdRowIndex = contentRow - 1;
+    if (mdRowIndex < 0) return undefined;
+  } else {
+    return undefined;
+  }
+
+  const x = viewportX - labelWidth;
+  if (x < 0) return undefined;
+  const mdRows = markdownRows(sanitizeDisplay(mdSource), Math.max(1, width - labelWidth), line);
+  const mdRow = mdRows[mdRowIndex];
+  if (!mdRow || mdRow.codeBlock || mdRow.rule) return undefined;
+
+  let col = 0;
+  for (const run of mdRow.runs) {
+    const runWidth = stringWidth(run.text);
+    if (x >= col && x < col + runWidth) {
+      if (!run.url) return undefined;
+      const target = terminalLinkTarget(run.url, baseDir);
+      return target ? { label: run.text, target } : undefined;
+    }
+    col += runWidth;
+  }
+  return undefined;
 }
 
 export function sameSelectionPoint(a: SelectionPoint | undefined, b: SelectionPoint | undefined): boolean {

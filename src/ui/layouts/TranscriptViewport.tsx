@@ -11,6 +11,7 @@ import {
 } from "../input/index.js";
 import { artifactActionsFor, parseArtifactLineFallback, type ArtifactActionKind, type ArtifactCardMeta } from "../../core/system/artifacts.js";
 import { copyTextToClipboard, type ClipboardResult } from "../../core/system/clipboard.js";
+import { openLink } from "../../core/system/links.js";
 import { HeaderLogo } from "../../components/Header.js";
 import { TranscriptBlocksView, type Line } from "../../components/Transcript.js";
 import {
@@ -27,6 +28,7 @@ import {
   extractSelectionText,
   isSelectionSnapshotValid,
   normalizeSelection,
+  resolveVisibleLinkTarget,
   resolveVisibleSelectionPoint,
   sameSelectionPoint,
   type SelectionPoint,
@@ -86,6 +88,9 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   copyOnSelect = true,
   onCopy,
   onCopyResult,
+  baseDir,
+  onOpenLink,
+  onLinkResult,
 }: {
   lines: readonly Line[];
   linesRevision?: number;
@@ -110,6 +115,9 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   copyOnSelect?: boolean;
   onCopy?: (text: string) => Promise<ClipboardResult>;
   onCopyResult?: (result: ClipboardResult, text: string) => void;
+  baseDir?: string;
+  onOpenLink?: (target: string, label: string) => Promise<void>;
+  onLinkResult?: (ok: boolean, label: string, error?: string) => void;
 }) {
   const theme = useTheme();
   const { internal_eventEmitter } = useStdin() as { internal_eventEmitter?: { on?: (event: string, listener: (data: unknown) => void) => void; off?: (event: string, listener: (data: unknown) => void) => void; removeListener?: (event: string, listener: (data: unknown) => void) => void } };
@@ -131,6 +139,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
   const draggingRef = useRef(false);
   const movedDuringDragRef = useRef(false);
   const dragAnchorRef = useRef<SelectionPoint | undefined>(undefined);
+  const pressModRef = useRef<{ ctrl: boolean; meta: boolean } | undefined>(undefined);
   const pendingFocusRef = useRef<SelectionPoint | undefined>(undefined);
   const dragTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
@@ -230,6 +239,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
     draggingRef.current = false;
     movedDuringDragRef.current = false;
     dragAnchorRef.current = undefined;
+    pressModRef.current = undefined;
     dragSnapshotRef.current = undefined;
     pendingFocusRef.current = undefined;
   };
@@ -323,6 +333,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
         draggingRef.current = true;
         movedDuringDragRef.current = false;
         dragAnchorRef.current = anchor;
+        pressModRef.current = { ctrl: event.ctrl, meta: event.meta };
         dragSnapshotRef.current = captureSelectionSnapshot(blocks, blockOrder, { anchor, focus: anchor }, snapshotEnv);
         pendingFocusRef.current = anchor;
         if (dragTimerRef.current) {
@@ -382,11 +393,25 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
           dragTimerRef.current = undefined;
         }
         const anchor = dragAnchorRef.current;
+        const pressMod = pressModRef.current;
         const anchorValid = isSelectionSnapshotValid(dragSnapshotRef.current, blocks, blockOrder, snapshotEnv);
         const focus = pendingFocusRef.current ?? selectionRef.current?.focus ?? anchor;
         const didDrag = movedDuringDragRef.current;
         cancelDrag();
-        if (!anchorValid || !didDrag || !anchor || !focus || sameSelectionPoint(anchor, focus)) {
+        if (!didDrag) {
+          clearSelection();
+          const wantsOpen = event.ctrl || event.meta || pressMod?.ctrl || pressMod?.meta;
+          if (wantsOpen) {
+            const hit = resolveVisibleLinkTarget(slice.blocks, localY, localX, width, selectableOptions, baseDir);
+            if (hit) {
+              void Promise.resolve(onOpenLink ? onOpenLink(hit.target, hit.label) : openLink(hit.target))
+                .then(() => { if (mountedRef.current) onLinkResult?.(true, hit.label); })
+                .catch(error => { if (mountedRef.current) onLinkResult?.(false, hit.label, error instanceof Error ? error.message : String(error)); });
+            }
+          }
+          continue;
+        }
+        if (!anchorValid || !anchor || !focus || sameSelectionPoint(anchor, focus)) {
           clearSelection();
           continue;
         }
@@ -711,6 +736,7 @@ export const TranscriptViewport = React.memo(function TranscriptViewport({
               focusedArtifactActionIndex={focused ? state.focusedArtifactActionIndex : 0}
               highlightedBlockKeys={highlightedBlockKeys}
               activitySpacingRows={activitySpacingRows}
+              baseDir={baseDir}
               rowWindows={rowWindows}
               selectionView={selectionView}
             />

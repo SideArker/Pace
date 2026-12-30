@@ -19,6 +19,7 @@ import { projectTranscript } from "../src/ui/features/transcript-projection.js";
 import {
   extractBlockCopyText,
   extractSelectionText,
+  resolveVisibleLinkTarget,
   sliceGraphemesByColumns,
 } from "../src/ui/features/transcript-selection.js";
 import {
@@ -582,5 +583,120 @@ describe("TranscriptViewport simultaneous wheel scrolling and drag selection", (
     } finally {
       chalk.level = prevChalkLevel;
     }
+  });
+
+  it("opens Markdown, plain, and baseDir-relative links on Ctrl/Meta+Click while preserving plain click, drag copy, and wheel scroll", async () => {
+    const onCopy = vi.fn(async () => ({ ok: true as const, method: "osc52" as const }));
+    const onOpenLink = vi.fn(async () => {});
+    const onLinkResult = vi.fn();
+    const lines: Line[] = [
+      {
+        id: 1,
+        role: "codex",
+        text: "See [a wrapped docs link](https://example.com/docs), visit https://example.com/wiki/Foo_(bar)., open [local guide](docs/guide.md), and ignore [bad](javascript:alert(1)).",
+        spaceBefore: false,
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: idx + 2,
+        role: "codex" as const,
+        text: `Filler row ${idx + 1}`,
+        spaceBefore: false,
+      })),
+    ];
+
+    const blocks = projectTranscript(lines, {});
+    const measured = [{ block: blocks[0]!, height: 6, rowCount: 6, rowOffset: 0, visibleRows: 6 }];
+    const wrappedHit = resolveVisibleLinkTarget(measured, 0, 12, 34, {}, "/tmp/pace-proj");
+    expect(wrappedHit).toEqual({ label: "a wrapped docs link", target: "https://example.com/docs" });
+    // Wrapped continuation row of the same Markdown link still resolves its target.
+    const wrappedLineBlocks = projectTranscript([{ id: 98, role: "codex", text: "See [a wrapped docs link](https://example.com/docs)", spaceBefore: false }], {});
+    const wrappedLineMeasured = [{ block: wrappedLineBlocks[0]!, height: 3, rowCount: 3, rowOffset: 0, visibleRows: 3 }];
+    expect(resolveVisibleLinkTarget(wrappedLineMeasured, 1, 8, 22, {}, "/tmp/pace-proj")).toEqual({ label: "docs link", target: "https://example.com/docs" });
+    expect(resolveVisibleLinkTarget(measured, 0, 2, 34, {}, "/tmp/pace-proj")).toBeUndefined();
+    const unsafeBlocks = projectTranscript([{ id: 99, role: "codex", text: "[bad](javascript:alert(1))", spaceBefore: false }], {});
+    expect(resolveVisibleLinkTarget([{ block: unsafeBlocks[0]!, height: 1, rowCount: 1, rowOffset: 0, visibleRows: 1 }], 0, 8, 60, {}, "/tmp/pace-proj")).toBeUndefined();
+
+    function Harness() {
+      const [vp, setVp] = React.useState(() => createTranscriptViewportState());
+      return (
+        <FocusProvider initialRegion="transcript">
+          <TranscriptViewport
+            lines={lines}
+            sessionKey="link-click-test"
+            width={72}
+            height={16}
+            outputsExpanded={false}
+            focused
+            inputActive
+            state={vp}
+            onStateChange={setVp}
+            onReturnToComposer={() => {}}
+            showLogo={false}
+            originCol={1}
+            originRow={1}
+            copyOnSelect
+            onCopy={onCopy}
+            baseDir="/tmp/pace-proj"
+            onOpenLink={onOpenLink}
+            onLinkResult={onLinkResult}
+          />
+        </FocusProvider>
+      );
+    }
+
+    const ui = mountViewport(<Harness />, 72, 16);
+    const cleanFrame = () => stripVTControlCharacters(ui.raw().replace(/\u001b\]8;;[^\u001b]*\u001b\\/g, ""));
+    await vi.waitFor(() => expect(cleanFrame()).toContain("local guide"));
+    expect(ui.raw()).toContain("\u001b]8;;https://example.com/wiki/Foo_(bar)\u001b\\https://example.com/wiki/Foo_(bar)\u001b]8;;\u001b\\");
+    expect(ui.raw()).toContain("\u001b]8;;file:///tmp/pace-proj/docs/guide.md\u001b\\local guide\u001b]8;;\u001b\\");
+
+    const rows = cleanFrame().split("\n");
+    const docsRow = rows.findIndex(r => r.includes("a wrapped docs link"));
+    expect(docsRow).toBeGreaterThanOrEqual(0);
+    const docsCol = rows[docsRow]!.indexOf("wrapped") + 1;
+
+    // Plain unmodified click does NOT open link.
+    await ui.send(`\x1b[<0;${docsCol};${docsRow + 1}M\x1b[<0;${docsCol};${docsRow + 1}m`);
+    await new Promise(r => setTimeout(r, 20));
+    expect(onOpenLink).not.toHaveBeenCalled();
+
+    // Ctrl+Click opens wrapped Markdown link and reports success.
+    await ui.send(`\x1b[<16;${docsCol};${docsRow + 1}M\x1b[<16;${docsCol};${docsRow + 1}m`);
+    await vi.waitFor(() => expect(onOpenLink).toHaveBeenCalledWith("https://example.com/docs", "a wrapped docs link"));
+    await vi.waitFor(() => expect(onLinkResult).toHaveBeenCalledWith(true, "a wrapped docs link"));
+
+    // Plain URL trims trailing punctuation and preserves balanced parens on Meta+Click (even if release drops Meta bit).
+    const plainRow = rows.findIndex(r => r.includes("Foo_(bar)"));
+    expect(plainRow).toBeGreaterThanOrEqual(0);
+    const plainCol = rows[plainRow]!.indexOf("Foo_(bar)") + 1;
+    await ui.send(`\x1b[<8;${plainCol};${plainRow + 1}M\x1b[<0;${plainCol};${plainRow + 1}m`);
+    await vi.waitFor(() => expect(onOpenLink).toHaveBeenCalledWith("https://example.com/wiki/Foo_(bar)", "https://example.com/wiki/Foo_(bar)"));
+
+    // Relative local file link resolves against baseDir.
+    const guideRow = rows.findIndex(r => r.includes("local guide"));
+    expect(guideRow).toBeGreaterThanOrEqual(0);
+    const guideCol = rows[guideRow]!.indexOf("local guide") + 1;
+    await ui.send(`\x1b[<16;${guideCol};${guideRow + 1}M\x1b[<16;${guideCol};${guideRow + 1}m`);
+    await vi.waitFor(() => expect(onOpenLink).toHaveBeenCalledWith("file:///tmp/pace-proj/docs/guide.md", "local guide"));
+
+    // Unsafe javascript: scheme is ignored.
+    const badRow = rows.findIndex(r => r.includes("bad"));
+    expect(badRow).toBeGreaterThanOrEqual(0);
+    const badCol = rows[badRow]!.indexOf("bad") + 1;
+    await ui.send(`\x1b[<16;${badCol};${badRow + 1}M\x1b[<16;${badCol};${badRow + 1}m`);
+    await new Promise(r => setTimeout(r, 20));
+    expect(onOpenLink).toHaveBeenCalledTimes(3);
+
+    // Drag selection still copies text without opening links.
+    const dragStart = rows[docsRow]!.indexOf("wrapped") + 1;
+    const dragEnd = dragStart + "wrapped".length;
+    await ui.send(`\x1b[<0;${dragStart};${docsRow + 1}M\x1b[<32;${dragEnd};${docsRow + 1}M\x1b[<0;${dragEnd};${docsRow + 1}m`);
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith("wrapped"));
+    expect(onOpenLink).toHaveBeenCalledTimes(3);
+
+    // Wheel event still works without opening links.
+    await ui.send(`\x1b[<64;10;5M`);
+    await new Promise(r => setTimeout(r, 20));
+    expect(onOpenLink).toHaveBeenCalledTimes(3);
   });
 });

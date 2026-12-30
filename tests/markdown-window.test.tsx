@@ -42,15 +42,38 @@ it('keeps links accessible, list markers muted, and inline code understated whil
   const runs = rows.flatMap(row => row.runs);
   expect(runs.find(run => run.text === '• ')?.color).toBe('muted');
   expect(runs.filter(run => run.code).every(run => run.color === 'foreground')).toBe(true);
-  expect(runs.filter(run => run.url).every(run => run.color === 'secondary' && run.underline === true)).toBe(true);
+  expect(runs.filter(run => run.url).every(run => run.color === 'accent' && run.underline === true)).toBe(true);
   expect(runs.find(run => run.url)?.url).toBe('https://example.com/long/path');
   expect(rows.slice(1).every(row => row.runs.map(run => run.text).join('').startsWith('    '))).toBe(true);
 });
 
-it('separates headings at normal widths and remains compact at narrow widths', () => {
-  const source = 'Previous paragraph\n## Next section';
-  expect(markdownRows(source, 60).map(row => row.runs.map(run => run.text).join(''))).toEqual(['Previous paragraph', ' ', '◆ Next section']);
-  expect(markdownRows(source, 30).map(row => row.runs.map(run => run.text).join(''))).toEqual(['Previous paragraph', '◆ Next section']);
+it('separates headings and sections at normal widths, keeps lists compact, avoids double blanks, and stays compact when narrow', () => {
+  const source = '# Title\nIntro\n\n\n## Next section\n- item 1\n  - nested\n- item 2\n```ts\nconst x = 1;\n```\nAfter';
+  const rows = markdownRows(source, 60).map(row => row.runs.map(run => run.text).join(''));
+  expect(rows).toEqual([
+    'Title',
+    ' ',
+    'Intro',
+    ' ',
+    'Next section',
+    ' ',
+    '• item 1',
+    '  • nested',
+    '• item 2',
+    ' ',
+    '  const x = 1;',
+    ' ',
+    'After',
+  ]);
+  const h1 = markdownRows('# H1', 60)[0]!.runs.find(run => run.text === 'H1')!;
+  const h2 = markdownRows('## H2', 60)[0]!.runs.find(run => run.text === 'H2')!;
+  const h3 = markdownRows('### H3', 60)[0]!.runs.find(run => run.text === 'H3')!;
+  const h4 = markdownRows('#### H4', 60)[0]!.runs.find(run => run.text === 'H4')!;
+  expect([h1.bold, h1.color]).toEqual([true, 'primary']);
+  expect([h2.bold, h2.color]).toEqual([true, 'secondary']);
+  expect([h3.bold, h3.color]).toEqual([true, 'foreground']);
+  expect([h4.bold, h4.color]).toEqual([true, 'foreground']);
+  expect(markdownRows('Previous paragraph\n## Next section', 30).map(row => row.runs.map(run => run.text).join(''))).toEqual(['Previous paragraph', 'Next section']);
 });
 
 it.each(['codex', 'you', 'side', 'error', 'plan'] as const)('uses the same Markdown geometry in %s measurement and viewport rendering', role => {

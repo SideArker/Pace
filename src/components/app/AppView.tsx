@@ -676,6 +676,10 @@ export function AppView({ model }: { model: AppController }) {
             model.notify("error", result.reason ?? "Clipboard unavailable.", session?.id);
           }
         }}
+        onLinkResult={(ok, label, error) => {
+          if (ok) model.notify("info", `Opened ${label}`, session?.id);
+          else model.notify("error", `Could not open link: ${error ?? label}`, session?.id);
+        }}
         showChat={showChat}
         liveNotice={effectiveLiveNotice}
         noticeQueueCount={model.noticeQueueCount}
@@ -723,7 +727,7 @@ export function AppView({ model }: { model: AppController }) {
     // Ink clears the terminal on every update when the live frame exceeds the viewport.
     <Box flexDirection="column" paddingX={1} width={terminalColumns} maxHeight={Math.max(1, terminalRows - 1)} overflowY="hidden">
       <Box flexDirection="column" flexShrink={1} minHeight={0} overflowY="hidden">
-        {showChat ? <Transcript lines={liveLines} linesRevision={lineRevision} linesChangedFrom={liveChangedFrom} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} expandAllGroups={model.expandAllGroups} livePreview width={contentWidth} maxRows={Math.max(1, layoutBudget.viewportHeight)} activitySpacingRows={terminalRows >= 20 && contentWidth >= 100 ? 2 : 1} /> : null}
+        {showChat ? <Transcript lines={liveLines} linesRevision={lineRevision} linesChangedFrom={liveChangedFrom} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} expandAllGroups={model.expandAllGroups} livePreview width={contentWidth} maxRows={Math.max(1, layoutBudget.viewportHeight)} activitySpacingRows={terminalRows >= 20 && contentWidth >= 100 ? 2 : 1} baseDir={session?.projectPath ?? project} /> : null}
       </Box>
       <Box flexDirection="column" flexShrink={0} overflowY="hidden">
         {menusSlot}
@@ -780,7 +784,7 @@ export function AppView({ model }: { model: AppController }) {
           ? <HeaderLogo key="logo" width={contentWidth} />
           : item.kind === "status"
             ? <HeaderStatus key="status" project={session?.projectPath ?? project} vexState={vexState} sessionKind={session?.kind} width={contentWidth} />
-            : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} expandAllGroups={model.expandAllGroups} width={contentWidth} activitySpacingRows={terminalRows >= 20 && contentWidth >= 100 ? 2 : 1} />}
+            : <Transcript key={index} lines={item.group} outputsExpanded={outputsExpanded} detailsExpanded={outputsExpanded} expandAllGroups={model.expandAllGroups} width={contentWidth} activitySpacingRows={terminalRows >= 20 && contentWidth >= 100 ? 2 : 1} baseDir={session?.projectPath ?? project} />}
       </BatchedStatic>
     </Box> : null}
     {model.helpOpen && !tooSmall ? <ShortcutHelpModal
