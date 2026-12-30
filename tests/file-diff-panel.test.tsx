@@ -557,3 +557,37 @@ it("supports Git diff mode read-only protection, batched comment edit/remove, an
   await vi.waitFor(() => expect(reopened.frame()).toContain("Removed queued comment."));
   expect(saved?.comments).toHaveLength(0);
 });
+
+it("hides raw @@ hunk headers in unified and side-by-side diffs while preserving hunk separators and navigation", async () => {
+  const localProject = join(directory, "multi-project");
+  await mkdir(localProject);
+  const localSession = newSession(localProject, "manual");
+  const edits = new FileEdits(store, localSession);
+  const original = Array.from({ length: 40 }, (_, i) => `export const line${i + 1} = ${i + 1};\n`).join("");
+  await writeFile(join(localProject, "multi.ts"), original);
+  const before = await edits.capture();
+  await writeFile(
+    join(localProject, "multi.ts"),
+    original.replace("line2 = 2", "line2 = 200").replace("line35 = 35", "line35 = 350"),
+  );
+  const id = await edits.record(before, await edits.capture());
+  localSession.turns.push({ prompt: "Edit two hunks", result: "done", at: new Date().toISOString(), fileEdits: id });
+
+  const ui = await mount({ session: localSession, width: 120, height: 28 });
+  await vi.waitFor(() => expect(ui.frame()).toContain("Hunk 1/2"));
+  expect(ui.frame()).not.toContain("@@");
+  expect(ui.frame()).toContain("⋯");
+
+  await ui.key("n");
+  await vi.waitFor(() => expect(ui.frame()).toContain("Hunk 2/2"));
+  expect(ui.frame()).not.toContain("@@");
+  expect(ui.frame()).toContain("line35 = 350");
+
+  await ui.key("s");
+  await vi.waitFor(() => expect(ui.frame()).toContain("Side-by-side"));
+  expect(ui.frame()).not.toContain("@@");
+  await ui.key("p");
+  await vi.waitFor(() => expect(ui.frame()).toContain("Hunk 1/2"));
+  expect(ui.frame()).not.toContain("@@");
+  expect(ui.frame()).toContain("⋯");
+});

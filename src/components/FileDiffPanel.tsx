@@ -102,7 +102,7 @@ function renderDiffCodeContent(
   theme: ThemePalette,
 ) {
   if (line.kind === "hunk") {
-    return <Text color={theme.accent}>{line.text || " "}</Text>;
+    return <Text color={theme.dim}>⋯</Text>;
   }
   if (line.kind === "meta") {
     return <Text color={theme.muted}>{line.text || " "}</Text>;
@@ -812,16 +812,29 @@ export function FileDiffPanel({
       );
     }
     if (showSideBySide) {
+      const firstSbsHunk = sbsHunks[0];
+      const visibleSbsRows: Array<{ entry: (typeof sideBySideRows)[number]; absIdx: number }> = [];
+      for (let absIdx = offset; absIdx < sideBySideRows.length && visibleSbsRows.length < patchRows; absIdx++) {
+        const entry = sideBySideRows[absIdx]!;
+        if (entry.kind === "hunk" && absIdx === firstSbsHunk) continue;
+        visibleSbsRows.push({ entry, absIdx });
+      }
       return (
         <Box flexDirection="column" width={paneWidth} flexShrink={0} paddingLeft={split ? 1 : 0} overflowY="hidden">
           <Text bold color={diffFocused ? theme.primary : theme.muted} wrap="truncate-end">
             Side-by-side · {file ? `Hunk ${activeHunkPosition || 0}/${hunks.length}` : ""}{diffFocused ? ` · ${activeSelection.side === "left" ? "old" : "new"}` : ""}
           </Text>
-          {sideBySideRows.slice(offset, offset + patchRows).map((entry, idx) => {
-            const absIdx = offset + idx;
-            if (entry.kind === "hunk" || entry.kind === "meta") {
+          {visibleSbsRows.map(({ entry, absIdx }) => {
+            if (entry.kind === "hunk") {
               return (
-                <Text key={absIdx} color={entry.kind === "hunk" ? theme.accent : theme.muted} wrap="truncate-end">
+                <Text key={absIdx} color={theme.dim} wrap="truncate-end">
+                  {" ".repeat(halfCol)} │ ⋯
+                </Text>
+              );
+            }
+            if (entry.kind === "meta") {
+              return (
+                <Text key={absIdx} color={theme.muted} wrap="truncate-end">
                   {entry.text || " "}
                 </Text>
               );
@@ -870,11 +883,26 @@ export function FileDiffPanel({
         </Box>
       );
     }
+    const firstHunk = hunks[0];
+    const visibleRows: Array<{ line: DiffRow; absIdx: number }> = [];
+    for (let absIdx = offset; absIdx < rows.length && visibleRows.length < patchRows; absIdx++) {
+      const line = rows[absIdx]!;
+      if (line.kind === "hunk" && absIdx === firstHunk) continue;
+      visibleRows.push({ line, absIdx });
+    }
     return (
       <Box flexDirection="column" width={paneWidth} flexShrink={0} paddingLeft={split ? 1 : 0} overflowY="hidden">
         <Text bold color={diffFocused ? theme.primary : theme.muted}>  {"Old".padStart(digits)} {"New".padStart(digits)} │ Diff</Text>
-        {rows.slice(offset, offset + patchRows).map((line, index) => {
-          const absIdx = offset + index;
+        {visibleRows.map(({ line, absIdx }) => {
+          if (line.kind === "hunk") {
+            return (
+              <Box key={absIdx} width={Math.max(1, paneWidth - (split ? 1 : 0))}>
+                <Text color={theme.dim} wrap="truncate-end">
+                  {" ".repeat(digits * 2 + 3)} │ ⋯
+                </Text>
+              </Box>
+            );
+          }
           const selected = diffFocused && absIdx === lineIndex;
           const hasComment = (line.oldLine !== undefined && commentedLines.oldSet.has(line.oldLine))
             || (line.newLine !== undefined && commentedLines.newSet.has(line.newLine));

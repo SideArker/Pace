@@ -21,21 +21,26 @@ const SAMPLE_MARKDOWN = [
 
 function highlightPreviewDiff(rows: readonly DiffRow[], theme: ThemePalette) {
   const state = createHighlightState();
-  return rows.map((row, idx) => {
+  let seenHunk = false;
+  return rows.flatMap((row, idx) => {
     if (row.kind === "hunk") {
       state.inBlockComment = false;
       state.quote = undefined;
-      return (
+      if (!seenHunk) {
+        seenHunk = true;
+        return [];
+      }
+      return [
         <Box key={idx} flexShrink={0}>
-          <Text color={theme.accent} wrap="truncate-end">{row.text}</Text>
-        </Box>
-      );
+          <Text color={theme.dim} wrap="truncate-end">     │ ⋯</Text>
+        </Box>,
+      ];
     }
     const tokens = highlightCodeLine(row.text.slice(1), "ts", state);
     const marker = row.text[0] ?? " ";
     const markerColor = row.kind === "addition" ? theme.diffAdd : row.kind === "deletion" ? theme.diffRemove : theme.dim;
     const bg = row.kind === "addition" ? theme.diffAddBg : row.kind === "deletion" ? theme.diffRemoveBg : theme.codeBg;
-    return (
+    return [
       <Box key={idx} flexShrink={0} backgroundColor={bg}>
         <Text wrap="truncate-end">
           <Text color={theme.dim}>{String(row.oldLine ?? "").padStart(2)} {String(row.newLine ?? "").padStart(2)} │ </Text>
@@ -44,8 +49,8 @@ function highlightPreviewDiff(rows: readonly DiffRow[], theme: ThemePalette) {
             <Text key={ti} color={token.color ? theme[token.color] : theme.foreground}>{token.text}</Text>
           ))}
         </Text>
-      </Box>
-    );
+      </Box>,
+    ];
   });
 }
 
@@ -113,7 +118,7 @@ export function ThemePreview({
         </Box>
         <Box flexDirection="column" flexShrink={0} marginTop={compact || tightHeight ? 0 : 1}>
           {!compact ? <Text color={theme.muted} wrap="truncate-end">src/greet.ts · Modified</Text> : null}
-          {highlightPreviewDiff(compact ? SAMPLE_PATCH.slice(1, 4) : tightHeight ? SAMPLE_PATCH.slice(0, 4) : SAMPLE_PATCH, theme)}
+          {highlightPreviewDiff(compact ? SAMPLE_PATCH.slice(1, 4) : SAMPLE_PATCH, theme)}
         </Box>
         {showComposer ? (
           <Box flexShrink={0} marginTop={tightHeight ? 0 : 1} borderStyle="round" borderColor={theme.border} paddingX={1} width={safeWidth}>
