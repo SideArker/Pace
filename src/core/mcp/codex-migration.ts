@@ -1,17 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentName } from "../../shared/usage.js";
-import {
-  MCP_NAME_PATTERN,
-  McpStorageError,
-  RESERVED_MCP_NAMES,
-  addMcpServer,
-  loadMcpRegistry,
-  mcpCompatibilityForAgents,
-  withMcpLock,
-} from "./registry.js";
-import type { McpAgentCapabilities, McpMigrationResult, McpServerView, McpTransportConfig } from "./types.js";
+import { MCP_NAME_PATTERN, McpStorageError, RESERVED_MCP_NAMES } from "./registry.js";
+import type { McpTransportConfig } from "./types.js";
 
 const SUPPORTED_CODEX_MCP_KEYS = new Set([
   "command",
@@ -263,7 +254,7 @@ export function parseCodexMcpToml(
     }
     const unsupportedOptions = [...unsupportedSet].sort();
     if (unsupportedOptions.length) {
-      warnings.push(`Codex MCP server "${name}" has unsupported option(s) not migrated to Pace: ${unsupportedOptions.join(", ")}.`);
+      warnings.push(`Codex MCP server "${name}" has unsupported option(s): ${unsupportedOptions.join(", ")}.`);
     }
 
     const enabled = data.enabled !== false;
@@ -360,119 +351,4 @@ export async function readCodexNativeMcpMap(codexHome?: string): Promise<Map<str
     }
   }
   return map;
-}
-
-/**
- * List read-only Codex config MCP servers that have not yet been migrated into Pace's registry.
- * Pure file read — zero native CLI invocations. Surfaces unreadable config errors instead of swallowing them.
- */
-export async function listUnmigratedCodexViews(options: {
-  baseDir?: string;
-  codexHome?: string;
-  capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
-  env?: NodeJS.ProcessEnv;
-  codexEntries?: Awaited<ReturnType<typeof readCodexConfigMcpEntries>>["entries"];
-} = {}): Promise<McpServerView[]> {
-  const env = options.env ?? process.env;
-  const [registry, entries] = await Promise.all([
-    loadMcpRegistry(options.baseDir),
-    options.codexEntries
-      ? Promise.resolve(options.codexEntries)
-      : readCodexConfigMcpEntries(options.codexHome).then(res => res.entries),
-  ]);
-  const existing = new Set(registry.servers.map(s => s.name.toLowerCase()));
-  return entries
-    .filter(entry => !existing.has(entry.name.toLowerCase()) && !RESERVED_MCP_NAMES.has(entry.name.toLowerCase()))
-    .map(entry => ({
-      name: entry.name,
-      enabled: entry.enabled,
-      owner: "codex-config" as const,
-      scope: "global" as const,
-      transport: structuredClone(entry.transport),
-      authStatus: entry.transport.type === "stdio"
-        ? "not_required" as const
-        : entry.transport.bearerTokenEnvVar
-          ? (env[entry.transport.bearerTokenEnvVar]?.trim() ? "env_configured" as const : "env_missing" as const)
-          : entry.requiresReauth
-            ? "auth_required" as const
-            : "not_required" as const,
-      verification: { status: "not_verified" as const },
-      compatibility: mcpCompatibilityForAgents(entry.transport.type, undefined, options.capabilitiesByAgent),
-    }));
-}
-
-/**
- * Explicit, non-destructive, idempotent migration of `[mcp_servers.*]` from `~/.codex/config.toml`
- * into Pace's owned MCP registry. Never modifies `~/.codex/config.toml` and never copies foreign OAuth tokens.
- */
-export async function migrateCodexMcpServers(options: {
-  baseDir?: string;
-  codexHome?: string;
-  onlyNames?: readonly string[];
-} = {}): Promise<McpMigrationResult> {
-  const { sourcePath, entries, warnings } = await readCodexConfigMcpEntries(options.codexHome);
-  const filter = options.onlyNames?.length
-    ? new Set(options.onlyNames.map(name => name.trim().toLowerCase()).filter(Boolean))
-    : undefined;
-  const selectedEntries = filter
-    ? entries.filter(entry => filter.has(entry.name.toLowerCase()))
-    : entries;
-  const result: McpMigrationResult = {
-    sourcePath,
-    found: selectedEntries.length,
-    imported: [],
-    skippedExisting: [],
-    skippedReserved: [],
-    needsReauth: [],
-    unsupportedOptions: {},
-    warnings: [...warnings],
-  };
-
-  // Check existing Pace registry under lock before per-server transactions (no nested lock).
-  const initialRegistry = await loadMcpRegistry(options.baseDir);
-  const existing = new Set(initialRegistry.servers.map(s => s.name.toLowerCase()));
-
-  for (const entry of selectedEntries) {
-    if (entry.unsupportedOptions?.length) {
-      result.unsupportedOptions[entry.name] = [...entry.unsupportedOptions];
-    }
-    if (RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) {
-      result.skippedReserved.push(entry.name);
-      continue;
-    }
-    if (existing.has(entry.name.toLowerCase())) {
-      result.skippedExisting.push(entry.name);
-      continue;
-    }
-    try {
-      await addMcpServer({
-        name: entry.name,
-        enabled: entry.enabled,
-        scope: "global",
-        transport: entry.transport,
-        envSecrets: entry.envSecrets,
-        headers: entry.headers,
-        migratedFrom: "codex",
-        requiresReauth: entry.requiresReauth,
-      }, options.baseDir);
-      existing.add(entry.name.toLowerCase());
-      result.imported.push(entry.name);
-      if (entry.requiresReauth) result.needsReauth.push(entry.name);
-    } catch (error) {
-      if (error instanceof Error && /already exists/i.test(error.message)) {
-        existing.add(entry.name.toLowerCase());
-        result.skippedExisting.push(entry.name);
-        continue;
-      }
-      throw error;
-    }
-  }
-
-  if (result.imported.length) {
-    result.warnings.push(
-      `Source ${sourcePath} was kept unchanged. Codex continues loading its native config.toml entries directly (Pace avoids duplicate ACP registrations on Codex) while sharing migrated servers with compatible agents like AGY.`,
-    );
-  }
-
-  return result;
 }

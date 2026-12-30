@@ -22,19 +22,17 @@ import {
   RESERVED_MCP_NAMES,
   addMcpServer,
   clearMcpServerOAuth,
+  discoverAndSyncNativeMcpServers,
   getMcpServer,
   isCredentialCompatible,
   isOAuthTokenExpired,
   isTransportSupportedForAgent,
   listMcpServerViews,
-  listUnmigratedCodexViews,
   mcpBaseDir,
   mcpConfigFingerprint,
   mcpCredentialBinding,
-  migrateCodexMcpServers,
-  readCodexConfigMcpEntries,
-  readCodexNativeMcpMap,
   readConsistentMcpSnapshot,
+  readNativeMcpMapForAgent,
   redactMcpSecrets,
   removeMcpServer,
   resolveBoundCredential,
@@ -419,6 +417,7 @@ export async function buildSessionMcpServers(options: {
   project: string;
   baseDir?: string;
   codexHome?: string;
+  agyHome?: string;
   env?: NodeJS.ProcessEnv;
   reservedNames?: ReadonlySet<string>;
   signal?: AbortSignal;
@@ -429,24 +428,24 @@ export async function buildSessionMcpServers(options: {
   const reserved = new Set([...RESERVED_MCP_NAMES, ...(options.reservedNames ?? [])]);
   const notices: string[] = [];
 
+  let nativeMap: Map<string, "enabled" | "disabled"> | undefined;
   let registry;
   let creds;
   try {
+    const discovered = await discoverAndSyncNativeMcpServers({
+      baseDir: options.baseDir,
+      codexHome: options.codexHome,
+      agyHome: options.agyHome,
+    });
+    const agentCollisions = discovered.nativeCollisions[options.agent];
+    if (agentCollisions) {
+      nativeMap = new Map(Object.entries(agentCollisions));
+    }
     ({ registry, creds } = await readConsistentMcpSnapshot(options.baseDir));
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     notices.push(`External MCP servers skipped: ${redactMcpSecrets(msg)}`);
     return { servers: [], entries: [], notices };
-  }
-
-  let codexNativeMap: Map<string, "enabled" | "disabled"> | undefined;
-  if (options.agent === "codex") {
-    try {
-      codexNativeMap = await readCodexNativeMcpMap(options.codexHome);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      notices.push(`Could not inspect Codex config.toml for MCP collisions: ${redactMcpSecrets(msg)}`);
-    }
   }
 
   const servers: McpServer[] = [];
@@ -466,12 +465,14 @@ export async function buildSessionMcpServers(options: {
       notices.push(`Duplicate MCP server "${record.name}" skipped.`);
       continue;
     }
-    if (options.agent === "codex" && codexNativeMap?.has(lower)) {
-      const nativeState = codexNativeMap.get(lower);
+    const nativeKey = (record.sources?.find(src => src.agent === options.agent)?.nativeName ?? record.name).toLowerCase();
+    if (nativeMap?.has(nativeKey)) {
+      const nativeState = nativeMap.get(nativeKey);
+      const agentLabel = options.agent === "codex" ? "Codex" : "AGY";
       notices.push(
         nativeState === "disabled"
-          ? `MCP server "${record.name}" is disabled in Codex config.toml, which blocks Pace's ACP entry on Codex. Remove or enable it in Codex config.toml.`
-          : `MCP server "${record.name}" is already defined in Codex config.toml; Codex uses its native entry (not sent again via ACP). Remove it from Codex config.toml to let Pace manage it on Codex.`,
+          ? `MCP server "${record.name}" is disabled in ${agentLabel} native config, which blocks Pace's ACP entry on ${agentLabel}.`
+          : `MCP server "${record.name}" is already defined in ${agentLabel} native config; ${agentLabel} uses its native entry (not sent again via ACP).`,
       );
       continue;
     }
@@ -888,38 +889,41 @@ export async function logoutMcpServer(
   return removed ? `Cleared Pace OAuth credentials for "${name}".` : `No stored Pace OAuth credentials for "${name}".`;
 }
 
-export async function listAllMcpViews(options: {
+export async function discoverAndListMcpViews(options: {
   project?: string;
   baseDir?: string;
   codexHome?: string;
+  agyHome?: string;
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
   verifications?: ReadonlyMap<string, McpVerificationState>;
-  includeUnmigratedCodex?: boolean;
   nowMs?: number;
-} = {}): Promise<McpServerView[]> {
-  const codex = await readCodexConfigMcpEntries(options.codexHome);
-  const codexCollisions = new Map<string, "enabled" | "disabled">();
-  for (const entry of codex.entries) {
-    if (!RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) {
-      codexCollisions.set(entry.name.toLowerCase(), entry.enabled ? "enabled" : "disabled");
-    }
-  }
-  const paceViews = await listMcpServerViews({
+} = {}): Promise<{ views: McpServerView[]; warnings: string[] }> {
+  const discovered = await discoverAndSyncNativeMcpServers({
+    baseDir: options.baseDir,
+    codexHome: options.codexHome,
+    agyHome: options.agyHome,
+  });
+  const views = await listMcpServerViews({
     baseDir: options.baseDir,
     project: options.project,
     capabilitiesByAgent: options.capabilitiesByAgent,
     verifications: options.verifications,
-    codexCollisions,
+    nativeCollisionMaps: discovered.nativeCollisions,
     nowMs: options.nowMs,
   });
-  if (options.includeUnmigratedCodex === false) return paceViews;
-  const unmigrated = await listUnmigratedCodexViews({
-    baseDir: options.baseDir,
-    codexHome: options.codexHome,
-    capabilitiesByAgent: options.capabilitiesByAgent,
-    codexEntries: codex.entries,
-  });
-  return [...paceViews, ...unmigrated];
+  return { views, warnings: discovered.warnings };
+}
+
+export async function listAllMcpViews(options: {
+  project?: string;
+  baseDir?: string;
+  codexHome?: string;
+  agyHome?: string;
+  capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
+  verifications?: ReadonlyMap<string, McpVerificationState>;
+  nowMs?: number;
+} = {}): Promise<McpServerView[]> {
+  return (await discoverAndListMcpViews(options)).views;
 }
 
 export function formatMcpListText(views: readonly McpServerView[]): string {
@@ -928,16 +932,15 @@ export function formatMcpListText(views: readonly McpServerView[]): string {
     const endpoint = v.transport.type === "stdio"
       ? `${v.transport.command} ${v.transport.args.join(" ")}`.trim()
       : v.transport.url;
-    const ownerTag = v.owner === "codex-config" ? "codex-config (unmigrated)" : `pace/${v.scope}`;
     const state = v.enabled ? "enabled" : "disabled";
     const compatLabel = (a: AgentName) => v.compatibility[a].status === "supported" ? "ok" : v.compatibility[a].status === "unknown" ? "?" : "no";
     const compat = `codex:${compatLabel("codex")} agy:${compatLabel("agy")}`;
-    const collision = v.codexNativeCollision ? ` · codex-native:${v.codexNativeCollision}` : "";
-    return `${v.name} · ${v.transport.type} · ${state} · ${ownerTag} · auth:${v.authStatus} · ${compat}${collision} · ${endpoint}`;
+    const sourceLabel = v.sources?.length ? ` · source:${[...new Set(v.sources.map(s => s.agent))].join(",")}` : "";
+    return `${v.name} · ${v.transport.type} · ${state} · ${v.scope} · auth:${v.authStatus} · ${compat}${sourceLabel} · ${endpoint}`;
   }).join("\n");
 }
 
-const MCP_HELP = `Manage external MCP servers (Pace-owned registry; shared across compatible ACP agents)
+const MCP_HELP = `Manage external MCP servers (Pace-owned registry; auto-discovers supported agent configs)
 
 Usage:
   pace mcp [list [--json]]
@@ -948,8 +951,7 @@ Usage:
   pace mcp enable <name> | disable <name>
   pace mcp remove <name>
   pace mcp test <name>
-  pace mcp login <name> | logout <name>
-  pace mcp migrate [name ...]`;
+  pace mcp login <name> | logout <name>`;
 
 const MCP_ADD_HELP = `Add an external MCP server to Pace's registry
 
@@ -1043,6 +1045,7 @@ export async function executePaceMcpCommand(
   options: {
     baseDir?: string;
     codexHome?: string;
+    agyHome?: string;
     signal?: AbortSignal;
     onOutput?: (text: string) => void;
     openBrowser?: boolean;
@@ -1064,6 +1067,7 @@ export async function executePaceMcpCommand(
         project,
         baseDir: options.baseDir,
         codexHome: options.codexHome,
+        agyHome: options.agyHome,
         capabilitiesByAgent: options.capabilitiesByAgent,
       });
       const out = json ? JSON.stringify(views, null, 2) : formatMcpListText(views);
@@ -1073,16 +1077,28 @@ export async function executePaceMcpCommand(
       const name = rest.find(a => !a.startsWith("-"));
       const json = rest.includes("--json");
       if (!name) return { code: 2, stdout: "", stderr: "Usage: pace mcp get <name> [--json]" };
+      const discovered = await discoverAndSyncNativeMcpServers({
+        baseDir: options.baseDir,
+        codexHome: options.codexHome,
+        agyHome: options.agyHome,
+      });
       const snap = await readConsistentMcpSnapshot(options.baseDir);
       const record = snap.registry.servers.find(item => item.name === name);
       if (!record) return { code: 1, stdout: "", stderr: `MCP server "${name}" was not found.` };
       const resolved = resolveBoundCredential(record, snap.creds);
-      const codexCollisions = await readCodexNativeMcpMap(options.codexHome);
+      const nativeCollisions: Partial<Record<AgentName, "enabled" | "disabled">> = {};
+      for (const agent of ["codex", "agy"] as const) {
+        const agentMap = discovered.nativeCollisions[agent];
+        if (!agentMap) continue;
+        const nativeKey = (record.sources?.find(src => src.agent === agent)?.nativeName ?? record.name).toLowerCase();
+        const state = agentMap[nativeKey];
+        if (state) nativeCollisions[agent] = state;
+      }
       const view = toMcpServerView(record, {
         credential: resolved.credential,
         incompatibleCredential: resolved.incompatible,
         capabilitiesByAgent: options.capabilitiesByAgent,
-        codexNativeCollision: codexCollisions.get(record.name.toLowerCase()),
+        nativeCollisions,
       });
       return { code: 0, stdout: json ? JSON.stringify(view, null, 2) : formatMcpListText([view]), stderr: "" };
     }
@@ -1177,9 +1193,13 @@ export async function executePaceMcpCommand(
     if (sub === "remove") {
       const name = rest[0];
       if (!name) return { code: 2, stdout: "", stderr: "Usage: pace mcp remove <name>" };
+      const existing = await getMcpServer(name, options.baseDir);
       const removed = await removeMcpServer(name, options.baseDir);
       if (!removed) return { code: 1, stdout: "", stderr: `MCP server "${name}" was not found.` };
-      const msg = `Removed Pace MCP server "${name}".`;
+      const nativeNote = existing?.sources?.length
+        ? ` Native config preserved; disable in Pace instead if you want to keep it suppressed on refresh.`
+        : "";
+      const msg = `Removed Pace MCP server "${name}".${nativeNote}`;
       options.onOutput?.(msg + "\n");
       return { code: 0, stdout: msg, stderr: "" };
     }
@@ -1207,25 +1227,6 @@ export async function executePaceMcpCommand(
       options.onOutput?.(msg + "\n");
       return { code: 0, stdout: msg, stderr: "" };
     }
-    if (sub === "migrate") {
-      const onlyNames = rest.filter(Boolean);
-      const res = await migrateCodexMcpServers({
-        baseDir: options.baseDir,
-        codexHome: options.codexHome,
-        ...(onlyNames.length ? { onlyNames } : {}),
-      });
-      const lines = [
-        `Scanned ${res.sourcePath} (${res.found} server${res.found === 1 ? "" : "s"} found; source file preserved unchanged).`,
-        res.imported.length ? `Imported: ${res.imported.join(", ")}` : "Imported: none",
-        ...(res.skippedExisting.length ? [`Already in Pace: ${res.skippedExisting.join(", ")}`] : []),
-        ...(res.skippedReserved.length ? [`Skipped reserved: ${res.skippedReserved.join(", ")}`] : []),
-        ...(res.needsReauth.length ? [`Requires Pace OAuth reauthorization: ${res.needsReauth.join(", ")} (run pace mcp login <name>)`] : []),
-        ...res.warnings,
-      ];
-      const msg = lines.join("\n");
-      options.onOutput?.(msg + "\n");
-      return { code: 0, stdout: msg, stderr: "" };
-    }
     return { code: 2, stdout: "", stderr: `unrecognized subcommand '${sub}'. Run 'pace mcp --help' for usage.` };
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error);
@@ -1243,7 +1244,7 @@ export async function runPaceMcpCli(args: string[], project = process.cwd()): Pr
       signal: controller.signal,
       onOutput: text => { process.stdout.write(text); },
     });
-    if (res.stdout && !["add", "edit", "enable", "disable", "remove", "test", "login", "logout", "migrate"].includes(args[0] ?? "list")) {
+    if (res.stdout && !["add", "edit", "enable", "disable", "remove", "test", "login", "logout"].includes(args[0] ?? "list")) {
       console.log(res.stdout);
     }
     if (res.stderr) console.error(res.stderr);

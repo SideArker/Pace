@@ -10,6 +10,7 @@ import {
   McpStorageError,
   addMcpServer,
   clearMcpServerOAuth,
+  discoverAndSyncNativeMcpServers,
   getMcpServer,
   isCredentialCompatible,
   listMcpServerViews,
@@ -19,7 +20,7 @@ import {
   mcpCredentialBinding,
   mcpCredentialsPath,
   mcpRegistryPath,
-  migrateCodexMcpServers,
+  parseAgyMcpJson,
   parseCodexMcpToml,
   readConsistentMcpSnapshot,
   redactMcpSecrets,
@@ -549,10 +550,11 @@ it("preserves WAL journal when rollback or post-rename steps fail and recovers c
   expect(existsSync(txFile)).toBe(false);
 });
 
-it("migrates Codex config.toml non-destructively, preserves public HTTP servers without false OAuth, and reports unsupported options", async () => {
-  const base = await mkdtemp(join(tmpdir(), "pace-mcp-mig-"));
+it("auto-discovers Codex and AGY native configs non-destructively, merges identical servers, isolates collisions, and respects user edits/disabled states", async () => {
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-disc-"));
   const codexHome = await mkdtemp(join(tmpdir(), "pace-codex-home-"));
-  dirs.push(base, codexHome);
+  const agyHome = await mkdtemp(join(tmpdir(), "pace-agy-home-"));
+  dirs.push(base, codexHome, agyHome);
 
   const originalToml = [
     'model = "gpt-6.1-sol"',
@@ -568,6 +570,7 @@ it("migrates Codex config.toml non-destructively, preserves public HTTP servers 
     "[mcp_servers.github]",
     'url = "https://api.githubcopilot.com/mcp"',
     'bearer_token_env_var = "GITHUB_MCP_TOKEN"',
+    'enabled = false',
     "",
     "[mcp_servers.public_docs]",
     'url = "https://docs.example.com/mcp"',
@@ -580,48 +583,100 @@ it("migrates Codex config.toml non-destructively, preserves public HTTP servers 
     'url = "http://127.0.0.1:1234/mcp"',
     "",
   ].join("\n");
-  const configPath = join(codexHome, "config.toml");
-  await writeFile(configPath, originalToml, "utf8");
+  const codexPath = join(codexHome, "config.toml");
+  await writeFile(codexPath, originalToml, "utf8");
 
-  // Pure parser keeps literal args and flags unsupported options explicitly.
-  const parsed = parseCodexMcpToml(originalToml);
-  expect(parsed.entries.map(e => e.name).sort()).toEqual([
-    "argent", "github", "oauth_scoped", "pace_memory", "public_docs",
-  ]);
-  expect(parsed.entries.find(e => e.name === "argent")?.unsupportedOptions).toEqual(["cwd", "enabled_tools"]);
-  expect(parsed.entries.find(e => e.name === "public_docs")?.requiresReauth).toBeUndefined();
-  expect(parsed.entries.find(e => e.name === "oauth_scoped")?.requiresReauth).toBe(true);
+  // Fake Codex OAuth credentials file must NEVER be copied into Pace!
+  await writeFile(join(codexHome, ".credentials.json"), JSON.stringify({
+    mcp_oauth: {
+      oauth_scoped: { server_name: "oauth_scoped", access_token: "foreign-oauth-secret-999" },
+    },
+  }), "utf8");
 
-  const { listUnmigratedCodexViews } = await import("../src/core/mcp/index.js");
-  // Unmigrated preview shows 4 read-only entries (excluding reserved pace_memory), with honest auth status.
-  const preview = await listUnmigratedCodexViews({ baseDir: base, codexHome, capabilitiesByAgent: NEGOTIATED_CAPS });
-  expect(preview.map(v => `${v.owner}:${v.name}`).sort()).toEqual([
-    "codex-config:argent", "codex-config:github", "codex-config:oauth_scoped", "codex-config:public_docs",
-  ]);
-  expect(preview.find(v => v.name === "public_docs")?.authStatus).toBe("not_required");
-  expect(preview.find(v => v.name === "oauth_scoped")?.authStatus).toBe("auth_required");
+  // AGY global config: identical `argent`, colliding unrelated `public_docs`, AGY-only `trello`, unsupported `broken`.
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(join(agyHome, "config"), { recursive: true });
+  const agyConfigPath = join(agyHome, "config", "mcp_config.json");
+  const originalAgyConfig = JSON.stringify({
+    mcpServers: {
+      argent: { command: "/usr/local/bin/argent", args: ["--stdio", "hello world"], trust: true },
+      public_docs: { serverUrl: "https://agy-docs.example.com/mcp" },
+      trello: { serverUrl: "https://trello.example.com/mcp", oauth: { token: "foreign-agy-token" } },
+      broken: { args: ["--no-command"] },
+    },
+  }, null, 2);
+  await writeFile(agyConfigPath, originalAgyConfig, "utf8");
 
-  // Explicit migration imports 4 entries, skips reserved, flags ONLY oauth_scoped for re-auth, reports unsupported options.
-  const first = await migrateCodexMcpServers({ baseDir: base, codexHome });
-  expect(first.imported.sort()).toEqual(["argent", "github", "oauth_scoped", "public_docs"]);
+  // Duplicate AGY definition in settings.json must NOT duplicate `argent`.
+  const agySettingsPath = join(agyHome, "settings.json");
+  const originalAgySettings = JSON.stringify({
+    mcpServers: {
+      argent: { command: "/usr/local/bin/argent", args: ["--stdio", "hello world"], trust: true },
+    },
+  }, null, 2);
+  await writeFile(agySettingsPath, originalAgySettings, "utf8");
+
+  // Pure parsers keep literal args and flag unsupported options explicitly.
+  const parsedCodex = parseCodexMcpToml(originalToml);
+  expect(parsedCodex.entries.find(e => e.name === "argent")?.unsupportedOptions).toEqual(["cwd", "enabled_tools"]);
+  expect(parsedCodex.entries.find(e => e.name === "public_docs")?.requiresReauth).toBeUndefined();
+  expect(parsedCodex.entries.find(e => e.name === "oauth_scoped")?.requiresReauth).toBe(true);
+  const parsedAgy = parseAgyMcpJson(originalAgyConfig, agyConfigPath);
+  expect(parsedAgy.entries.map(e => e.name).sort()).toEqual(["argent", "public_docs", "trello"]);
+  expect(parsedAgy.entries.find(e => e.name === "trello")?.requiresReauth).toBe(true);
+  expect(parsedAgy.warnings.some(w => w.includes("broken"))).toBe(true);
+
+  // Existing Pace-owned server must NOT be narrowed or overwritten by discovery.
+  await addMcpServer({
+    name: "pace_custom",
+    transport: { type: "http", url: "https://custom.example.com/mcp" },
+  }, base);
+
+  // First auto-discovery registers Codex + AGY entries into Pace's empty/existing registry.
+  const first = await discoverAndSyncNativeMcpServers({ baseDir: base, codexHome, agyHome });
+  expect(first.added.sort()).toEqual(["argent", "github", "oauth_scoped", "public_docs", "public_docs-agy", "trello"]);
+  expect(first.merged).toEqual(["argent", "argent"]);
   expect(first.skippedReserved).toEqual(["pace_memory"]);
-  expect(first.needsReauth).toEqual(["oauth_scoped"]);
-  expect(first.unsupportedOptions.argent).toEqual(["cwd", "enabled_tools"]);
-  expect(first.unsupportedOptions.oauth_scoped).toEqual(["scopes"]);
-  expect(first.warnings.some(w => w.includes("cwd") && w.includes("enabled_tools"))).toBe(true);
+  expect(first.needsReauth.sort()).toEqual(["oauth_scoped", "trello"]);
+  expect(first.warnings.some(w => w.includes("public_docs") && w.includes("public_docs-agy"))).toBe(true);
 
-  // Second run is 100% idempotent (zero duplicates).
-  const second = await migrateCodexMcpServers({ baseDir: base, codexHome });
-  expect(second.imported).toEqual([]);
-  expect(second.skippedExisting.sort()).toEqual(["argent", "github", "oauth_scoped", "public_docs"]);
+  // Foreign OAuth tokens were NEVER copied into Pace storage.
+  const credsText = await readFile(mcpCredentialsPath(base), "utf8");
+  expect(credsText).not.toContain("foreign-oauth-secret-999");
+  expect(credsText).not.toContain("foreign-agy-token");
 
-  // Original Codex config.toml is completely untouched (non-destructive).
-  expect(await readFile(configPath, "utf8")).toBe(originalToml);
+  // Native files are completely untouched.
+  expect(await readFile(codexPath, "utf8")).toBe(originalToml);
+  expect(await readFile(agyConfigPath, "utf8")).toBe(originalAgyConfig);
+  expect(await readFile(agySettingsPath, "utf8")).toBe(originalAgySettings);
 
-  // Public HTTP server stays not_required; oauth_scoped reports auth_required.
-  expect(await listUnmigratedCodexViews({ baseDir: base, codexHome })).toEqual([]);
+  // Verify preserved agent scopes, disabled state, merged identical server, and collision isolation.
   const views = await listMcpServerViews({ baseDir: base, capabilitiesByAgent: NEGOTIATED_CAPS, env: { GITHUB_MCP_TOKEN: "ghp_test" } });
-  expect(views.find(v => v.name === "github")?.authStatus).toBe("env_configured");
-  expect(views.find(v => v.name === "public_docs")?.authStatus).toBe("not_required");
+  expect(views.find(v => v.name === "pace_custom")?.agents).toBeUndefined();
+  expect(views.find(v => v.name === "argent")?.agents?.sort()).toEqual(["agy", "codex"]);
+  expect(views.find(v => v.name === "github")).toMatchObject({ enabled: false, agents: ["codex"], authStatus: "env_configured" });
+  expect(views.find(v => v.name === "public_docs")).toMatchObject({ agents: ["codex"], authStatus: "not_required" });
+  expect(views.find(v => v.name === "public_docs-agy")).toMatchObject({ agents: ["agy"], authStatus: "not_required" });
+  expect(views.find(v => v.name === "public_docs-agy")?.sources?.[0]?.nativeName).toBe("public_docs");
   expect(views.find(v => v.name === "oauth_scoped")?.authStatus).toBe("auth_required");
+  expect(views.find(v => v.name === "trello")?.authStatus).toBe("auth_required");
+  expect(views.every(v => v.owner === "pace")).toBe(true);
+
+  // User edits (`argent` restricted to Codex only, `public_docs` disabled) must survive repeated discovery & restart.
+  await updateMcpServer("argent", { agents: ["codex"] }, base);
+  await updateMcpServer("public_docs", { enabled: false }, base);
+  const beforeReg = await readFile(mcpRegistryPath(base), "utf8");
+  const second = await discoverAndSyncNativeMcpServers({ baseDir: base, codexHome, agyHome });
+  expect(second.added).toEqual([]);
+  expect(second.merged).toEqual([]);
+  // No unnecessary write when nothing changed.
+  expect(await readFile(mcpRegistryPath(base), "utf8")).toBe(beforeReg);
+  expect((await getMcpServer("argent", base))?.agents).toEqual(["codex"]);
+  expect((await getMcpServer("public_docs", base))?.enabled).toBe(false);
+  expect((await getMcpServer("github", base))?.enabled).toBe(false);
+
+  // Corrupt AGY config emits a concise warning without breaking Codex discovery.
+  await writeFile(agySettingsPath, "{ invalid json", "utf8");
+  const third = await discoverAndSyncNativeMcpServers({ baseDir: base, codexHome, agyHome });
+  expect(third.warnings.some(w => w.includes("settings.json"))).toBe(true);
 });

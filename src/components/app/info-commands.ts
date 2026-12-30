@@ -64,7 +64,7 @@ export async function showCommandInfo(command: string, parts: string[], {
     try {
       const views = await listAllMcpViews({ project: session.projectPath });
       const servers = formatMcpListText(views);
-      add("info", `Configured external MCP servers (Pace-managed registry; session availability depends on negotiated ACP capabilities):\n${servers}\nManage servers in a terminal with pace mcp add|edit|enable|disable|remove|test|login|logout|migrate. Changes apply to the next turn; active turns keep their connections. Pace Memory and Vex are managed separately.`);
+      add("info", `Configured external MCP servers (Pace-managed registry; session availability depends on negotiated ACP capabilities):\n${servers}\nManage servers in a terminal with pace mcp add|edit|enable|disable|remove|test|login|logout. Changes apply to the next turn; active turns keep their connections. Pace Memory and Vex are managed separately.`);
     } catch (error) { add("error", `Could not list MCP servers: ${String(error)}`); }
     return;
   }

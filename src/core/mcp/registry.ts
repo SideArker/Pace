@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { acquireProcessLock } from "../process-lock.js";
 import type { AgentName } from "../../shared/usage.js";
 import type {
+  DiscoveredMcpEntry,
   McpAgentCapabilities,
   McpAgentCompatibility,
   McpAuthStatus,
@@ -12,6 +13,7 @@ import type {
   McpCredentialRecord,
   McpCredentialsFile,
   McpOAuthTokensRecord,
+  McpProvenance,
   McpRegistryFile,
   McpServerRecord,
   McpServerScope,
@@ -623,6 +625,20 @@ export function computeMcpAuthStatus(
   return "not_required";
 }
 
+export function sameMcpTransport(left: McpTransportConfig, right: McpTransportConfig): boolean {
+  if (left.type !== right.type) return false;
+  if (left.type === "stdio" && right.type === "stdio") {
+    return left.command.trim() === right.command.trim()
+      && left.args.length === right.args.length
+      && left.args.every((arg, idx) => arg === right.args[idx]);
+  }
+  try {
+    return canonicalMcpEndpoint(left) === canonicalMcpEndpoint(right);
+  } catch {
+    return false;
+  }
+}
+
 export function toMcpServerView(
   record: McpServerRecord,
   options: {
@@ -630,7 +646,7 @@ export function toMcpServerView(
     incompatibleCredential?: boolean;
     verification?: McpVerificationState;
     capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
-    codexNativeCollision?: "enabled" | "disabled";
+    nativeCollisions?: Partial<Record<AgentName, "enabled" | "disabled">>;
     env?: NodeJS.ProcessEnv;
     nowMs?: number;
   } = {},
@@ -656,7 +672,8 @@ export function toMcpServerView(
     }),
     verification,
     ...(record.migratedFrom ? { migratedFrom: record.migratedFrom } : {}),
-    ...(options.codexNativeCollision ? { codexNativeCollision: options.codexNativeCollision } : {}),
+    ...(record.sources?.length ? { sources: record.sources.map(src => ({ ...src })) } : {}),
+    ...(options.nativeCollisions && Object.keys(options.nativeCollisions).length ? { nativeCollisions: { ...options.nativeCollisions } } : {}),
     fingerprint,
     compatibility: mcpCompatibilityForAgents(record.transport.type, record.agents, options.capabilitiesByAgent),
   };
@@ -677,7 +694,8 @@ export async function addMcpServer(input: {
   enabled?: boolean;
   envSecrets?: Record<string, string>;
   headers?: Record<string, string>;
-  migratedFrom?: "codex";
+  migratedFrom?: AgentName;
+  sources?: McpProvenance[];
   requiresReauth?: boolean;
 }, baseDir?: string): Promise<McpServerRecord> {
   const name = validateMcpServerName(input.name);
@@ -705,6 +723,7 @@ export async function addMcpServer(input: {
       ...(input.agents?.length ? { agents: [...new Set(input.agents)] } : {}),
       transport,
       ...(input.migratedFrom ? { migratedFrom: input.migratedFrom } : {}),
+      ...(input.sources?.length ? { sources: input.sources.map(src => ({ ...src })) } : {}),
       ...(input.requiresReauth ? { requiresReauth: true } : {}),
       credentialRevision: hasSecrets ? 1 : 0,
       createdAt: now,
@@ -1061,13 +1080,178 @@ export async function clearMcpServerOAuth(
   });
 }
 
+/**
+ * Atomically register newly discovered native MCP configurations in Pace's existing registry.
+ * - Matches existing records by provenance first so repeated runs never duplicate or overwrite edits/disabled states.
+ * - Merges identical-transport discoveries from multiple native configs/agents into one entry preserving original scope.
+ * - Renames colliding unrelated servers (`<name>-<agent>`) instead of silently merging them.
+ * - Writes nothing when no new server or provenance entry needs to be recorded.
+ */
+export async function syncDiscoveredMcpServers(
+  entries: readonly DiscoveredMcpEntry[],
+  baseDir?: string,
+): Promise<{
+  added: string[];
+  merged: string[];
+  skippedReserved: string[];
+  needsReauth: string[];
+  warnings: string[];
+}> {
+  if (!entries.length) {
+    return { added: [], merged: [], skippedReserved: [], needsReauth: [], warnings: [] };
+  }
+  return withMcpTransaction(baseDir, (registry, creds) => {
+    const added: string[] = [];
+    const merged: string[] = [];
+    const skippedReserved: string[] = [];
+    const needsReauth: string[] = [];
+    const warnings: string[] = [];
+    let saveRegistry = false;
+    let saveCredentials = false;
+
+    const usedNames = new Set(registry.servers.map(s => s.name.toLowerCase()));
+    const matchesProvenance = (record: McpServerRecord, entry: DiscoveredMcpEntry): boolean =>
+      Boolean(record.sources?.some(src =>
+        src.agent === entry.agent
+        && src.sourcePath === entry.sourcePath
+        && (src.nativeName ?? record.name).toLowerCase() === entry.name.toLowerCase(),
+      ));
+
+    const allocateUniqueName = (baseName: string, agent: AgentName): string => {
+      if (!usedNames.has(baseName.toLowerCase()) && !RESERVED_MCP_NAMES.has(baseName.toLowerCase())) {
+        return baseName;
+      }
+      const prefixed = `${baseName}-${agent}`;
+      if (!usedNames.has(prefixed.toLowerCase()) && !RESERVED_MCP_NAMES.has(prefixed.toLowerCase())) {
+        return prefixed;
+      }
+      for (let suffix = 2; ; suffix++) {
+        const candidate = `${prefixed}-${suffix}`;
+        if (!usedNames.has(candidate.toLowerCase()) && !RESERVED_MCP_NAMES.has(candidate.toLowerCase())) {
+          return candidate;
+        }
+      }
+    };
+
+    for (const entry of entries) {
+      if (RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) {
+        skippedReserved.push(entry.name);
+        continue;
+      }
+      let validatedTransport: McpTransportConfig;
+      const envSecrets = entry.envSecrets
+        ? Object.fromEntries(Object.entries(entry.envSecrets).filter(([k]) => MCP_ENV_NAME_PATTERN.test(k)))
+        : undefined;
+      const headers = entry.headers
+        ? Object.fromEntries(Object.entries(entry.headers).filter(([k]) => k.trim().length > 0))
+        : undefined;
+      try {
+        validatedTransport = validateMcpTransport(
+          entry.transport.type === "stdio"
+            ? { ...entry.transport, envKeys: [...new Set([...(entry.transport.envKeys ?? []), ...Object.keys(envSecrets ?? {})])] }
+            : { ...entry.transport, headerNames: [...new Set([...(entry.transport.headerNames ?? []), ...Object.keys(headers ?? {})])] },
+        );
+      } catch (error) {
+        warnings.push(`Skipped ${entry.agent} MCP server "${entry.name}": ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+
+      // 1. Exact provenance match: already discovered from this exact source & native key.
+      if (registry.servers.some(record => matchesProvenance(record, entry))) {
+        continue;
+      }
+
+      // 2. Same logical name + identical transport: merge provenance safely without overwriting user edits/disabled state.
+      const sameTransportMatch = registry.servers.find(record =>
+        record.name.toLowerCase() === entry.name.toLowerCase()
+        && sameMcpTransport(record.transport, validatedTransport),
+      );
+      if (sameTransportMatch) {
+        const isPaceCreated = !sameTransportMatch.sources?.length && !sameTransportMatch.migratedFrom;
+        if (isPaceCreated) {
+          // Never narrow or convert a manually created Pace server into a discovered one.
+          continue;
+        }
+        const prevSources = sameTransportMatch.sources ?? [];
+        const hadAgentSource = prevSources.some(src => src.agent === entry.agent)
+          || sameTransportMatch.migratedFrom === entry.agent;
+        const nextSource: McpProvenance = {
+          agent: entry.agent,
+          sourcePath: entry.sourcePath,
+          ...(sameTransportMatch.name !== entry.name ? { nativeName: entry.name } : {}),
+          ...(entry.unsupportedOptions?.length ? { unsupportedOptions: [...entry.unsupportedOptions] } : {}),
+        };
+        sameTransportMatch.sources = [...prevSources, nextSource];
+        // Only broaden agent scope when discovering this identical server from a genuinely new agent source;
+        // if that agent's source was already recorded and the user later narrowed scope, respect the user's choice.
+        if (!hadAgentSource && sameTransportMatch.agents?.length && !sameTransportMatch.agents.includes(entry.agent)) {
+          sameTransportMatch.agents = [...sameTransportMatch.agents, entry.agent];
+        }
+        saveRegistry = true;
+        merged.push(sameTransportMatch.name);
+        continue;
+      }
+
+      // 3. New server or name collision with an unrelated server (never silently merge unrelated servers).
+      const targetName = allocateUniqueName(entry.name, entry.agent);
+      const renamed = targetName.toLowerCase() !== entry.name.toLowerCase();
+      if (renamed) {
+        warnings.push(`MCP server "${entry.name}" from ${entry.agent} conflicts with a different server of the same name; registered as "${targetName}".`);
+      }
+      const now = new Date().toISOString();
+      const scope: McpServerScope = entry.scope;
+      const hasSecrets = Boolean((envSecrets && Object.keys(envSecrets).length) || (headers && Object.keys(headers).length));
+      const record: McpServerRecord = {
+        id: randomUUID(),
+        name: targetName,
+        enabled: entry.enabled,
+        scope,
+        ...(scope === "project" && entry.projectPath ? { projectPath: resolve(entry.projectPath) } : {}),
+        agents: [entry.agent],
+        transport: validatedTransport,
+        sources: [{
+          agent: entry.agent,
+          sourcePath: entry.sourcePath,
+          ...(renamed ? { nativeName: entry.name } : {}),
+          ...(entry.unsupportedOptions?.length ? { unsupportedOptions: [...entry.unsupportedOptions] } : {}),
+        }],
+        ...(entry.requiresReauth ? { requiresReauth: true } : {}),
+        credentialRevision: hasSecrets ? 1 : 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      registry.servers.push(record);
+      usedNames.add(targetName.toLowerCase());
+      saveRegistry = true;
+      added.push(targetName);
+      if (entry.requiresReauth) needsReauth.push(targetName);
+
+      if (hasSecrets) {
+        creds.credentials[record.id] = {
+          binding: mcpCredentialBinding(record),
+          revision: 1,
+          ...(envSecrets && Object.keys(envSecrets).length ? { envSecrets } : {}),
+          ...(headers && Object.keys(headers).length ? { headers } : {}),
+        };
+        saveCredentials = true;
+      }
+    }
+
+    return {
+      saveRegistry,
+      saveCredentials,
+      result: { added, merged, skippedReserved, needsReauth, warnings },
+    };
+  });
+}
+
 export async function listMcpServerViews(options: {
   baseDir?: string;
   project?: string;
   includeAllProjects?: boolean;
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
   verifications?: ReadonlyMap<string, McpVerificationState>;
-  codexCollisions?: ReadonlyMap<string, "enabled" | "disabled">;
+  nativeCollisionMaps?: Partial<Record<AgentName, Record<string, "enabled" | "disabled">>>;
   env?: NodeJS.ProcessEnv;
   nowMs?: number;
 } = {}): Promise<McpServerView[]> {
@@ -1076,12 +1260,22 @@ export async function listMcpServerViews(options: {
     .filter(record => options.includeAllProjects || !options.project || serverAppliesToProject(record, options.project))
     .map(record => {
       const resolved = resolveBoundCredential(record, creds);
+      const nativeCollisions: Partial<Record<AgentName, "enabled" | "disabled">> = {};
+      if (options.nativeCollisionMaps) {
+        for (const agent of ["codex", "agy"] as const) {
+          const agentMap = options.nativeCollisionMaps[agent];
+          if (!agentMap) continue;
+          const nativeKey = (record.sources?.find(src => src.agent === agent)?.nativeName ?? record.name).toLowerCase();
+          const state = agentMap[nativeKey];
+          if (state) nativeCollisions[agent] = state;
+        }
+      }
       return toMcpServerView(record, {
         credential: resolved.credential,
         incompatibleCredential: resolved.incompatible,
         verification: options.verifications?.get(record.name),
         capabilitiesByAgent: options.capabilitiesByAgent,
-        codexNativeCollision: options.codexCollisions?.get(record.name.toLowerCase()),
+        nativeCollisions,
         env: options.env,
         nowMs: options.nowMs,
       });

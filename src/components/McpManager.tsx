@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
 import { PasswordInput, TextInput } from "@inkjs/ui";
@@ -17,7 +18,7 @@ import {
   type McpSessionAttachment,
   type McpVerificationState,
 } from "../core/mcp/index.js";
-import { executePaceMcpCommand, listAllMcpViews, testMcpServer } from "../integrations/mcp-service.js";
+import { discoverAndListMcpViews, executePaceMcpCommand, testMcpServer } from "../integrations/mcp-service.js";
 import type { AgentName } from "../shared/usage.js";
 
 export type McpManagerService = {
@@ -27,13 +28,21 @@ export type McpManagerService = {
     verifications?: ReadonlyMap<string, McpVerificationState>,
     capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>,
   ) => Promise<McpServerView[]>;
+  listWithWarnings?: (
+    project: string,
+    signal?: AbortSignal,
+    verifications?: ReadonlyMap<string, McpVerificationState>,
+    capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>,
+  ) => Promise<{ views: McpServerView[]; warnings: string[] }>;
   run: (args: string[], project: string, options?: { signal?: AbortSignal; onOutput?: (text: string) => void }) => Promise<string>;
   test?: (name: string, options?: { signal?: AbortSignal }) => Promise<McpVerificationState>;
 };
 
 const defaultService: McpManagerService = {
-  list: (project, _signal, verifications, capabilitiesByAgent) =>
-    listAllMcpViews({ project, verifications, capabilitiesByAgent }),
+  list: async (project, _signal, verifications, capabilitiesByAgent) =>
+    (await discoverAndListMcpViews({ project, verifications, capabilitiesByAgent })).views,
+  listWithWarnings: (project, _signal, verifications, capabilitiesByAgent) =>
+    discoverAndListMcpViews({ project, verifications, capabilitiesByAgent }),
   run: async (args, project, options) => {
     const res = await executePaceMcpCommand(args, project, options);
     if (res.code !== 0) throw new Error(res.stderr || res.stdout || "MCP operation failed.");
@@ -128,7 +137,7 @@ function attachmentLabel(
   item: McpServerView,
   agent?: AgentName,
 ): string | undefined {
-  if (!attachment || item.owner !== "pace") return undefined;
+  if (!attachment) return undefined;
   const entry = attachment.servers.find(s => s.name === item.name);
   if (!entry) return undefined;
   const prefix = agent ? `${agentDisplayName(agent)}: ` : "";
@@ -148,7 +157,7 @@ function allAttachmentLabels(
   sessionId: string | undefined,
   item: McpServerView,
 ): string[] {
-  if (!sessionMcp || item.owner !== "pace") return [];
+  if (!sessionMcp) return [];
   const results: string[] = [];
   for (const agent of AGENT_NAMES) {
     const raw = sessionMcp[agent];
@@ -163,30 +172,29 @@ function shortListStatus(
   item: McpServerView,
   sessionMcp: Partial<Record<AgentName, McpSessionAttachment>> | undefined,
   sessionId: string | undefined,
-): string {
-  if (item.owner === "codex-config") return "discovered · Codex";
-  if (!item.enabled) return "disabled";
-  if (item.verification.status === "failed") return "failed";
+): { label: string; tone: BadgeTone } {
+  if (!item.enabled) return { label: "Disabled", tone: "muted" };
+  if (item.verification.status === "failed") return { label: "Failed", tone: "error" };
   if (
     item.verification.status === "auth_required"
     || item.authStatus === "auth_required"
     || item.authStatus === "oauth_expired"
     || item.authStatus === "env_missing"
   ) {
-    return item.authStatus === "oauth_expired" ? "auth expired" : "auth required";
+    return { label: item.authStatus === "oauth_expired" ? "Auth expired" : "Auth required", tone: "warning" };
   }
-  if (item.verification.status === "verified_in_session") return "verified";
+  if (item.verification.status === "verified_in_session") return { label: "Verified", tone: "success" };
   if (item.verification.status === "verified_independent") {
     const count = item.verification.tools?.length ?? 0;
-    return `tested (${count} ${count === 1 ? "tool" : "tools"})`;
+    return { label: count ? `Tested (${count})` : "Tested", tone: "success" };
   }
   const attached = allAttachmentLabels(sessionMcp, sessionId, item);
   if (attached.length) {
-    if (attached.some(a => a.includes("stale"))) return "session stale";
-    if (attached.some(a => a.includes("interrupted"))) return "interrupted";
-    return "attached";
+    if (attached.some(a => a.includes("stale"))) return { label: "Stale", tone: "warning" };
+    if (attached.some(a => a.includes("interrupted"))) return { label: "Interrupted", tone: "warning" };
+    return { label: "Attached", tone: "warning" };
   }
-  return "configured";
+  return { label: "Enabled", tone: "muted" };
 }
 
 function detailStatusSummary(
@@ -195,7 +203,7 @@ function detailStatusSummary(
   sessionId: string | undefined,
 ): string {
   const parts: string[] = [];
-  if (item.owner === "codex-config") return "Discovered in Codex config (not imported)";
+  if (!item.enabled) return "disabled";
   if (item.verification.status === "failed") {
     parts.push("failed");
   } else if (
@@ -214,13 +222,13 @@ function detailStatusSummary(
     } else if (item.verification.status === "verified_in_session") {
       parts.push("verified available in session");
     }
-    if (!parts.length) parts.push("configured");
+    if (!parts.length) parts.push("configured (not verified)");
   }
   return parts.join(" · ");
 }
 
 function connectionTone(item: McpServerView): BadgeTone {
-  if (item.owner === "codex-config") return "muted";
+  if (!item.enabled) return "muted";
   if (item.verification.status === "failed") return "error";
   if (
     item.verification.status === "auth_required"
@@ -229,7 +237,23 @@ function connectionTone(item: McpServerView): BadgeTone {
     || item.authStatus === "env_missing"
   ) return "warning";
   if (item.verification.status === "verified_independent" || item.verification.status === "verified_in_session") return "success";
-  return "warning";
+  return "muted";
+}
+
+function formatSourceSummary(item: McpServerView): string {
+  if (item.sources?.length) {
+    const byAgent = new Map<AgentName, Set<string>>();
+    for (const src of item.sources) {
+      const files = byAgent.get(src.agent) ?? new Set<string>();
+      files.add(basename(src.sourcePath));
+      byAgent.set(src.agent, files);
+    }
+    return [...byAgent.entries()]
+      .map(([agent, files]) => `${agentDisplayName(agent)} (${[...files].join(", ")})`)
+      .join(" · ");
+  }
+  if (item.migratedFrom) return `${agentDisplayName(item.migratedFrom)} · Pace (${item.scope})`;
+  return `Pace (${item.scope})`;
 }
 
 function agentsCompatibilityLabel(item: McpServerView): string {
@@ -266,6 +290,7 @@ export function McpManager({
 }) {
   const theme = useTheme();
   const [servers, setServers] = useState<McpServerView[]>([]);
+  const [discoveryWarnings, setDiscoveryWarnings] = useState<string[]>([]);
   const [screen, setScreen] = useState<Screen>("list");
   const [index, setIndex] = useState(0);
   const [selected, setSelected] = useState<McpServerView>();
@@ -281,42 +306,32 @@ export function McpManager({
   const [output, setOutput] = useState("");
   const localVerifications = useRef(new Map<string, McpVerificationState>());
   const verifications = verificationsCache ?? localVerifications.current;
+  const capabilitiesRef = useRef(capabilitiesByAgent);
+  capabilitiesRef.current = capabilitiesByAgent;
+  const capabilitiesKey = useMemo(() => JSON.stringify(capabilitiesByAgent ?? {}), [capabilitiesByAgent]);
   const mounted = useRef(false);
   const operation = useRef<AbortController | undefined>(undefined);
   const lastFocusedName = useRef<string | undefined>(undefined);
 
-  const orderedServers = useMemo(() => {
-    const pace = servers.filter(item => item.owner === "pace");
-    const discovered = servers.filter(item => item.owner !== "pace");
-    return [...pace, ...discovered];
-  }, [servers]);
-
   const filteredServers = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return orderedServers;
-    return orderedServers.filter(item =>
+    if (!q) return servers;
+    return servers.filter(item =>
       item.name.toLowerCase().includes(q)
       || item.transport.type.toLowerCase().includes(q)
       || item.scope.toLowerCase().includes(q)
-      || item.owner.toLowerCase().includes(q),
+      || (item.sources?.some(src => src.agent.toLowerCase().includes(q)) ?? false),
     );
-  }, [orderedServers, query]);
+  }, [servers, query]);
 
-  const paceCount = useMemo(() => servers.filter(s => s.owner === "pace").length, [servers]);
-  const nativeCount = useMemo(() => servers.filter(s => s.owner !== "pace").length, [servers]);
-
-  if (screen === "list" && filteredServers[index]) {
+  if (!busy && screen === "list" && filteredServers[index]) {
     lastFocusedName.current = filteredServers[index]!.name;
   }
 
   const restoreSelection = (listed: McpServerView[]) => {
     const targetName = lastFocusedName.current ?? selected?.name;
     if (!targetName) return;
-    const ordered = [
-      ...listed.filter(item => item.owner === "pace"),
-      ...listed.filter(item => item.owner !== "pace"),
-    ];
-    const nextIdx = ordered.findIndex(item => item.name === targetName);
+    const nextIdx = listed.findIndex(item => item.name === targetName);
     if (nextIdx >= 0) setIndex(nextIdx);
   };
 
@@ -340,6 +355,9 @@ export function McpManager({
         ? `${args[0]} ${args[1] ?? ""}…`.trim()
         : "Loading servers…";
     setBusy(actionLabel);
+    const returnName = selected?.name ?? lastFocusedName.current;
+    const returnIdx = returnName ? filteredServers.findIndex(item => item.name === returnName) : -1;
+    if (returnIdx >= 0) setIndex(returnIdx);
     setScreen("list"); setError(""); setMessage(""); setOutput("");
     try {
       if (testTarget && service.test) {
@@ -372,11 +390,14 @@ export function McpManager({
           setMessage("Saved. Changes apply on the next turn.");
         }
       } else {
-        const listed = await service.list(project, controller.signal, verifications, capabilitiesByAgent);
+        const result = service.listWithWarnings
+          ? await service.listWithWarnings(project, controller.signal, verifications, capabilitiesRef.current)
+          : { views: await service.list(project, controller.signal, verifications, capabilitiesRef.current), warnings: [] };
         if (current()) {
-          syncVerifications(listed);
-          setServers(listed);
-          restoreSelection(listed);
+          syncVerifications(result.views);
+          setServers(result.views);
+          setDiscoveryWarnings(result.warnings);
+          restoreSelection(result.views);
         }
       }
     } catch (failure) {
@@ -387,11 +408,14 @@ export function McpManager({
       if ((args || testTarget) && current()) {
         controller = new AbortController(); operation.current = controller;
         try {
-          const listed = await service.list(project, controller.signal, verifications, capabilitiesByAgent);
+          const result = service.listWithWarnings
+            ? await service.listWithWarnings(project, controller.signal, verifications, capabilitiesRef.current)
+            : { views: await service.list(project, controller.signal, verifications, capabilitiesRef.current), warnings: [] };
           if (current()) {
-            syncVerifications(listed);
-            setServers(listed);
-            restoreSelection(listed);
+            syncVerifications(result.views);
+            setServers(result.views);
+            setDiscoveryWarnings(result.warnings);
+            restoreSelection(result.views);
           }
         } catch (failure) {
           if (current()) {
@@ -407,7 +431,7 @@ export function McpManager({
     mounted.current = true;
     void perform();
     return () => { mounted.current = false; const pending = operation.current; operation.current = undefined; pending?.abort(); };
-  }, [project, service, capabilitiesByAgent]);
+  }, [project, service, capabilitiesKey]);
 
   const go = (next: Screen) => { setScreen(next); setIndex(0); setDraft(""); setError(""); setFieldRevision(value => value + 1); };
 
@@ -426,7 +450,7 @@ export function McpManager({
     if (screen === "name") {
       if (!MCP_NAME_PATTERN.test(value)) { setError("Use letters, numbers, hyphens, or underscores for the server name."); return; }
       if (RESERVED_MCP_NAMES.has(value.toLowerCase())) { setError(`"${value}" is reserved for Pace's internal memory MCP server.`); return; }
-      if (servers.some(item => item.owner === "pace" && item.name.toLowerCase() === value.toLowerCase())) {
+      if (servers.some(item => item.name.toLowerCase() === value.toLowerCase())) {
         setError("That server already exists. Choose a different name.");
         return;
       }
@@ -477,25 +501,23 @@ export function McpManager({
     }
   };
 
-  const actions = selected?.owner === "codex-config"
-    ? ["Import to Pace", "Back"]
-    : selected?.transport.type === "http" || selected?.transport.type === "sse"
-      ? [
-          ...(service.test ? ["Test connection"] : []),
-          "Edit server",
-          selected.enabled ? "Disable server" : "Enable server",
-          "Log in with OAuth",
-          "Log out",
-          "Remove server",
-          "Back",
-        ]
-      : [
-          ...(service.test ? ["Test connection"] : []),
-          "Edit server",
-          selected?.enabled ? "Disable server" : "Enable server",
-          "Remove server",
-          "Back",
-        ];
+  const actions = selected?.transport.type === "http" || selected?.transport.type === "sse"
+    ? [
+        ...(service.test ? ["Test connection"] : []),
+        "Edit server",
+        selected.enabled ? "Disable server" : "Enable server",
+        "Log in with OAuth",
+        "Log out",
+        "Remove server",
+        "Back",
+      ]
+    : [
+        ...(service.test ? ["Test connection"] : []),
+        "Edit server",
+        selected?.enabled ? "Disable server" : "Enable server",
+        "Remove server",
+        "Back",
+      ];
 
   const editChoices = selected?.transport.type === "stdio"
     ? ["Edit executable", "Add/update env secret", "Change scope", "Change agents", "Back"]
@@ -514,9 +536,7 @@ export function McpManager({
 
   const listFooterActions = [
     "Add server",
-    ...(nativeCount > 0 ? ["Import all from Codex config"] : []),
     "Refresh",
-    "Close",
   ];
 
   const scopeChoices = ["Global (all projects)", `Project only (${project})`];
@@ -573,9 +593,7 @@ export function McpManager({
         } else {
           const picked = listFooterActions[index - filteredServers.length];
           if (picked === "Add server") { setServer(emptyServer()); setMessage(""); setOutput(""); go("name"); }
-          else if (picked === "Import all from Codex config") void perform(["migrate"]);
           else if (picked === "Refresh") void perform();
-          else onClose();
         }
       } else if (screen === "scope") {
         setServer(previous => ({ ...previous, scope: index === 1 ? "project" : "global" }));
@@ -612,7 +630,6 @@ export function McpManager({
         if (action === "Remove server") go("remove");
         else if (action === "Edit server") go("edit_menu");
         else if (action === "Back") go("list");
-        else if (action === "Import to Pace" && selected) void perform(["migrate", selected.name]);
         else if (action === "Test connection" && selected) void perform(undefined, selected.name);
         else if ((action === "Enable server" || action === "Disable server") && selected) {
           void perform([action === "Enable server" ? "enable" : "disable", selected.name], undefined, selected.name);
@@ -635,21 +652,17 @@ export function McpManager({
   const isMaskedField = maskedScreens.has(screen);
   const previewServer = screen === "list" ? filteredServers[index] : selected;
 
-  const firstDiscoveredIdx = filteredServers.findIndex(item => item.owner !== "pace");
   const navItems: ManagerNavItem[] = screen === "list"
     ? [
-        ...filteredServers.map((item, idx) => ({
-          id: `srv-${item.id}`,
-          label: item.name,
-          subtitle: layout.compact
-            ? undefined
-            : `${item.transport.type.toUpperCase()} · ${shortListStatus(item, sessionMcp, sessionId)}`,
-          section: item.owner === "pace" && idx === 0 && nativeCount > 0
-            ? "Pace registry"
-            : idx === firstDiscoveredIdx ? "Discovered (native)" : undefined,
-          badge: !item.enabled ? "off" : item.owner === "codex-config" ? "native" : undefined,
-          badgeTone: !item.enabled ? "muted" as const : "warning" as const,
-        })),
+        ...filteredServers.map(item => {
+          const status = shortListStatus(item, sessionMcp, sessionId);
+          return {
+            id: `srv-${item.id ?? item.name}`,
+            label: item.name,
+            badge: layout.compact ? undefined : status.label,
+            badgeTone: status.tone,
+          };
+        }),
         ...listFooterActions.map((label, idx) => ({
           id: `act-${idx}`,
           label: label === "Add server" ? "+ Add server" : label,
@@ -662,7 +675,7 @@ export function McpManager({
     <Box flexDirection="row" justifyContent="space-between" width={layout.contentWidth}>
       <Box flexDirection="row" gap={1} flexShrink={1}>
         <Text color={theme.muted} wrap="truncate-end">
-          {paceCount} in Pace{nativeCount ? ` · ${nativeCount} discovered` : ""}
+          {servers.length} {servers.length === 1 ? "server" : "servers"}
         </Text>
         {screen === "list" ? (
           <Text color={searching ? theme.primary : theme.dim} wrap="truncate-end">
@@ -678,60 +691,72 @@ export function McpManager({
 
   const serverDetailCard = (item: McpServerView) => {
     const connText = detailStatusSummary(item, sessionMcp, sessionId);
+    const showAuth = item.authStatus !== "not_required" || item.transport.type !== "stdio";
     const endpoint = item.transport.type === "stdio"
       ? `${item.transport.command} ${item.transport.args.join(" ")}`.trim()
       : item.transport.url;
     const unsupportedNotes = (item.agents?.length ? item.agents : AGENT_NAMES)
       .filter(a => item.compatibility[a].status !== "supported")
       .map(a => item.compatibility[a].reason ?? `${agentDisplayName(a)}: compatibility ${item.compatibility[a].status}`);
-    const actionLine = item.owner === "codex-config"
-      ? "Enter · Import to Pace"
-      : item.transport.type === "stdio"
-        ? "Enter · Test · Edit · Enable/Disable · Remove"
-        : "Enter · Test · Edit · Authenticate · Remove";
+    const collisionAgents = AGENT_NAMES.filter(agent => item.nativeCollisions?.[agent] === "enabled");
+    const disabledCollisionAgents = AGENT_NAMES.filter(agent => item.nativeCollisions?.[agent] === "disabled");
+    const collisionNotes: string[] = [];
+    if (collisionAgents.length) {
+      collisionNotes.push(`Native config present for ${collisionAgents.map(agentDisplayName).join(", ")} (not duplicated via ACP).`);
+    }
+    if (disabledCollisionAgents.length) {
+      collisionNotes.push(`Disabled in native config for ${disabledCollisionAgents.map(agentDisplayName).join(", ")} (blocks ACP entry).`);
+    }
+    const actionLine = item.transport.type === "stdio"
+      ? "Enter · Test · Edit · Enable/Disable · Remove"
+      : "Enter · Test · Edit · Authenticate · Remove";
     return (
-      <Box flexDirection="column" width={detailWidth}>
-        <Box flexDirection="row" justifyContent="space-between" width={detailWidth}>
+      <Box flexDirection="column" flexShrink={0} width={detailWidth}>
+        <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
           <Text color={theme.foreground} bold wrap="truncate-end">{item.name}</Text>
           <StatusBadge
-            label={item.owner === "codex-config" ? "Native" : item.enabled ? "Enabled" : "Disabled"}
-            tone={item.owner === "codex-config" ? "muted" : item.enabled ? "success" : "muted"}
+            label={item.enabled ? "Enabled" : "Disabled"}
+            tone={item.enabled ? "success" : "muted"}
           />
         </Box>
-        <Box marginTop={1} flexDirection="column">
-          <Box flexDirection="row" justifyContent="space-between" width={detailWidth}>
-            <Text color={theme.muted}>Source</Text>
-            <Text>{item.owner === "codex-config" ? "Codex config (read-only)" : `Pace (${item.scope})`}</Text>
-          </Box>
-          <Box flexDirection="row" justifyContent="space-between" width={detailWidth}>
-            <Text color={theme.muted}>Transport</Text>
-            <Text>{item.transport.type.toUpperCase()}</Text>
-          </Box>
-          <Box flexDirection="row" justifyContent="space-between" width={detailWidth}>
-            <Text color={theme.muted}>Agents</Text>
-            <Text>{item.agents?.length ? item.agents.map(agentDisplayName).join(", ") : "All compatible"}</Text>
-          </Box>
-          <Box flexDirection="row" justifyContent="space-between" width={detailWidth}>
-            <Text color={theme.muted}>Auth</Text>
-            <Text>{humanAuthLabel(item.authStatus)}</Text>
-          </Box>
+        <Box marginTop={1} flexDirection="column" flexShrink={0}>
           {connText.length > Math.max(20, detailWidth - 14) ? (
-            <Box flexDirection="column" width={detailWidth}>
-              <Text color={theme.muted}>Status</Text>
+            <Box flexDirection="column" flexShrink={0} width={detailWidth}>
+              <Text color={theme.muted}>Connection</Text>
               <StatusBadge label={connText} tone={connectionTone(item)} />
             </Box>
           ) : (
-            <Box flexDirection="row" justifyContent="space-between" gap={2} width={detailWidth}>
-              <Text color={theme.muted}>Status</Text>
+            <Box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} width={detailWidth}>
+              <Text color={theme.muted}>Connection</Text>
               <Box flexShrink={1}>
                 <StatusBadge label={connText} tone={connectionTone(item)} />
               </Box>
             </Box>
           )}
+          <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
+            <Text color={theme.muted}>Transport</Text>
+            <Text>{item.transport.type.toUpperCase()}</Text>
+          </Box>
+          <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
+            <Text color={theme.muted}>Agents</Text>
+            <Text>{item.agents?.length ? item.agents.map(agentDisplayName).join(", ") : "All compatible"}</Text>
+          </Box>
+          {showAuth ? (
+            <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
+              <Text color={theme.muted}>Auth</Text>
+              <Text>{humanAuthLabel(item.authStatus)}</Text>
+            </Box>
+          ) : null}
+          <Box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} width={detailWidth}>
+            <Text color={theme.dim}>Source</Text>
+            <Text color={theme.dim} wrap="truncate-end">{formatSourceSummary(item)}</Text>
+          </Box>
         </Box>
-        <Divider width={detailWidth} />
+        <Box flexShrink={0} width={detailWidth}>
+          <Divider width={detailWidth} />
+        </Box>
         <Text color={theme.muted}>Command / URL</Text>
-        <Text wrap="wrap">{endpoint}</Text>
+        <Text wrap="truncate-end">{endpoint}</Text>
         <Text dimColor wrap="truncate-end">{agentsCompatibilityLabel(item)}</Text>
         {item.verification.tools?.length ? (
           <Text dimColor wrap="truncate-end">
@@ -739,15 +764,11 @@ export function McpManager({
           </Text>
         ) : null}
         {unsupportedNotes.map((note, idx) => (
-          <Text key={idx} color={theme.warning} wrap="wrap">{note}</Text>
+          <Text key={idx} color={theme.warning} wrap="truncate-end">{note}</Text>
         ))}
-        {item.codexNativeCollision ? (
-          <Text color={theme.warning} wrap="wrap">
-            {item.codexNativeCollision === "disabled"
-              ? "Disabled in Codex config.toml (shadows Pace's ACP entry on Codex)."
-              : "Also defined in Codex config.toml; Codex uses its native entry (not duplicated via ACP)."}
-          </Text>
-        ) : null}
+        {collisionNotes.map((note, idx) => (
+          <Text key={`col-${idx}`} color={theme.dim} wrap="truncate-end">{note}</Text>
+        ))}
         {screen === "list" ? (
           <Text color={theme.accent} wrap="truncate-end">{actionLine}</Text>
         ) : null}
@@ -770,7 +791,10 @@ export function McpManager({
       {screen === "list" && !busy && previewServer ? serverDetailCard(previewServer) : null}
       {(screen === "actions" || screen === "edit_menu") && selected ? serverDetailCard(selected) : null}
       {screen === "remove" ? (
-        <Text wrap="wrap">Remove {selected?.name} from your Pace MCP registry (including stored Pace credentials)?</Text>
+        <Text wrap="wrap">
+          Remove {selected?.name} from your Pace MCP registry (including stored Pace credentials)?
+          {selected?.sources?.length ? " Native agent configs are kept unchanged; disable instead to suppress it on refresh." : ""}
+        </Text>
       ) : null}
       {fields[screen] ? (
         <Box flexDirection="column" marginY={1}>
@@ -802,6 +826,13 @@ export function McpManager({
       {output ? (
         <Box flexDirection="column" flexShrink={1} overflowY="hidden" marginTop={1}>
           <Text wrap="wrap">{output.trim().split("\n").slice(-8).join("\n")}</Text>
+        </Box>
+      ) : null}
+      {screen === "list" && discoveryWarnings.length && !busy ? (
+        <Box flexDirection="column" flexShrink={0} marginTop={1}>
+          {discoveryWarnings.slice(0, 3).map((warning, idx) => (
+            <Text key={`warn-${idx}`} color={theme.warning} wrap="truncate-end">{warning}</Text>
+          ))}
         </Box>
       ) : null}
     </Box>

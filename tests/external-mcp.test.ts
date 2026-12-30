@@ -29,14 +29,16 @@ afterEach(async () => {
 async function fixture() {
   const paceHome = await mkdtemp(join(tmpdir(), 'pace-external-mcp-'));
   const codexHome = await mkdtemp(join(tmpdir(), 'pace-codex-mig-'));
-  tempDirs.push(paceHome, codexHome);
+  const agyHome = await mkdtemp(join(tmpdir(), 'pace-agy-disc-'));
+  tempDirs.push(paceHome, codexHome, agyHome);
   vi.stubEnv('PACE_HOME', paceHome);
   vi.stubEnv('CODEX_HOME', codexHome);
+  vi.stubEnv('GEMINI_HOME', agyHome);
   const pace = async (...args: string[]) => execute(process.execPath, [resolve('dist/entrypoints/cli.js'), 'mcp', ...args], {
-    env: { ...process.env, PACE_HOME: paceHome, CODEX_HOME: codexHome },
+    env: { ...process.env, PACE_HOME: paceHome, CODEX_HOME: codexHome, GEMINI_HOME: agyHome },
     timeout: 20_000,
   });
-  return { paceHome, codexHome, pace };
+  return { paceHome, codexHome, agyHome, pace };
 }
 
 it('serves Pace-owned MCP help, validation errors, secret redaction, and exit codes without calling native codex mcp', async () => {
@@ -60,17 +62,17 @@ it('serves Pace-owned MCP help, validation errors, secret redaction, and exit co
   expect(badSecretCmd.stderr).not.toContain('super-secret-cli-val');
 });
 
-it('manages stdio and HTTP servers in Pace registry with literal arguments, masked secrets, edit, and safe Codex migration', async () => {
-  const { paceHome, codexHome } = await fixture();
+it('manages stdio and HTTP servers in Pace registry with literal arguments, masked secrets, edit, and automatic native discovery', async () => {
+  const { paceHome, codexHome, agyHome } = await fixture();
   const literal = 'space and "quotes" $(echo never-run); $HOME';
   const addLocal = await executePaceMcpCommand(
     ['add', 'local-test', '--env', 'PACE_MCP_TEST_VALUE=test-value', '--', process.execPath, resolve('tests/fixtures/external-mcp.mjs'), literal],
     process.cwd(),
-    { baseDir: paceHome, codexHome },
+    { baseDir: paceHome, codexHome, agyHome },
   );
   expect(addLocal.code).toBe(0);
 
-  const localRes = await executePaceMcpCommand(['get', 'local-test', '--json'], process.cwd(), { baseDir: paceHome, codexHome });
+  const localRes = await executePaceMcpCommand(['get', 'local-test', '--json'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
   expect(localRes.code).toBe(0);
   const local = JSON.parse(localRes.stdout);
   expect(local).toMatchObject({
@@ -85,23 +87,23 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   const addHttp = await executePaceMcpCommand(
     ['add', 'http-test', '--url', 'http://127.0.0.1:9/mcp', '--bearer-token-env-var', 'PACE_MCP_TEST_TOKEN'],
     process.cwd(),
-    { baseDir: paceHome, codexHome },
+    { baseDir: paceHome, codexHome, agyHome },
   );
   expect(addHttp.code).toBe(0);
   const editScope = await executePaceMcpCommand(
     ['edit', 'http-test', '--scope', 'project', '--agent', 'agy'],
     process.cwd(),
-    { baseDir: paceHome, codexHome },
+    { baseDir: paceHome, codexHome, agyHome },
   );
   expect(editScope.code).toBe(0);
-  const httpRes = await executePaceMcpCommand(['get', 'http-test', '--json'], process.cwd(), { baseDir: paceHome, codexHome });
+  const httpRes = await executePaceMcpCommand(['get', 'http-test', '--json'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
   expect(JSON.parse(httpRes.stdout)).toMatchObject({
     scope: 'project',
     agents: ['agy'],
     transport: { type: 'http', url: 'http://127.0.0.1:9/mcp', bearerTokenEnvVar: 'PACE_MCP_TEST_TOKEN' },
   });
 
-  const views = await listAllMcpViews({ project: process.cwd(), baseDir: paceHome, codexHome });
+  const views = await listAllMcpViews({ project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
   expect(views.map(v => v.name).sort()).toEqual(['http-test', 'local-test']);
 
   // Independent tool discovery verifies `pace_echo` and labels status truthfully as verified_independent.
@@ -110,29 +112,51 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   expect(verified.tools).toContain('pace_echo');
   expect(verified.detail).toContain('Not yet verified inside an agent session');
 
-  // Non-destructive Codex config migration preserves config.toml untouched and avoids duplicate ACP registration on Codex.
+  // Automatic discovery registers Codex and AGY native servers WITHOUT running any migrate command or opening /mcp.
   const originalToml = 'model = "existing-model"\n\n[mcp_servers.from_codex]\nurl = "https://public.example.com/mcp"\n';
   await writeFile(join(codexHome, 'config.toml'), originalToml);
-  const mig = await executePaceMcpCommand(['migrate'], process.cwd(), { baseDir: paceHome, codexHome });
-  expect(mig.code).toBe(0);
-  expect(mig.stdout).toContain('from_codex');
-  expect(await readFile(join(codexHome, 'config.toml'), 'utf8')).toBe(originalToml);
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(join(agyHome, 'config'), { recursive: true });
+  const originalAgy = JSON.stringify({ mcpServers: { from_agy: { serverUrl: 'https://agy.example.com/mcp' } } }, null, 2);
+  await writeFile(join(agyHome, 'config', 'mcp_config.json'), originalAgy);
 
-  // On Codex, `from_codex` is skipped from ACP payload (preventing duplicate registration with Codex native config.toml).
-  // On AGY, `from_codex` (public HTTP server with no auth) IS passed cleanly!
-  const codexBuilt = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome });
+  // Manual migrate subcommand is no longer exposed.
+  const legacyMigrate = await executePaceMcpCommand(['migrate'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
+  expect(legacyMigrate.code).toBe(2);
+
+  // First session attachment auto-discovers native entries and preserves original agent scopes + avoids duplicate native ACP attachment.
+  const codexBuilt = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(codexBuilt.servers.map(s => s.name)).toContain('local-test');
   expect(codexBuilt.servers.map(s => s.name)).not.toContain('from_codex');
-  expect(codexBuilt.notices.some(n => n.includes('from_codex') && n.includes('config.toml'))).toBe(true);
-  const agyBuilt = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome });
-  expect(agyBuilt.servers.map(s => s.name)).toContain('from_codex');
+  expect(codexBuilt.servers.map(s => s.name)).not.toContain('from_agy');
+  expect(codexBuilt.notices.some(n => n.includes('from_codex') && n.includes('native config'))).toBe(true);
 
-  expect((await executePaceMcpCommand(['remove', 'local-test'], process.cwd(), { baseDir: paceHome, codexHome })).code).toBe(0);
-  expect((await executePaceMcpCommand(['remove', 'http-test'], process.cwd(), { baseDir: paceHome, codexHome })).code).toBe(0);
-  expect((await executePaceMcpCommand(['remove', 'from_codex'], process.cwd(), { baseDir: paceHome, codexHome })).code).toBe(0);
-  const afterRemove = JSON.parse((await executePaceMcpCommand(['list', '--json'], process.cwd(), { baseDir: paceHome, codexHome })).stdout) as Array<{ owner: string; name: string }>;
-  expect(afterRemove.filter(s => s.owner === 'pace')).toEqual([]);
-  // Original Codex config entry remains preserved untouched as read-only unmigrated entry.
-  expect(afterRemove.map(s => `${s.owner}:${s.name}`)).toEqual(['codex-config:from_codex']);
+  const agyBuiltBeforeShare = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(agyBuiltBeforeShare.servers.map(s => s.name)).not.toContain('from_codex');
+  expect(agyBuiltBeforeShare.servers.map(s => s.name)).not.toContain('from_agy');
+  expect(agyBuiltBeforeShare.notices.some(n => n.includes('from_agy') && n.includes('native config'))).toBe(true);
+
+  // Explicitly sharing `from_codex` with all compatible agents attaches it to AGY while still skipping duplicate native ACP on Codex.
+  const shareRes = await executePaceMcpCommand(['edit', 'from_codex', '--all-agents'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
+  expect(shareRes.code).toBe(0);
+  const agyBuiltAfterShare = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(agyBuiltAfterShare.servers.map(s => s.name)).toContain('from_codex');
+  const codexBuiltAfterShare = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(codexBuiltAfterShare.servers.map(s => s.name)).not.toContain('from_codex');
+
+  // Native configs stay completely untouched.
+  expect(await readFile(join(codexHome, 'config.toml'), 'utf8')).toBe(originalToml);
+  expect(await readFile(join(agyHome, 'config', 'mcp_config.json'), 'utf8')).toBe(originalAgy);
+
+  // Removing a server with native provenance warns honestly that native config is preserved.
+  expect((await executePaceMcpCommand(['remove', 'local-test'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).code).toBe(0);
+  expect((await executePaceMcpCommand(['remove', 'http-test'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).code).toBe(0);
+  const rmCodex = await executePaceMcpCommand(['remove', 'from_codex'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
+  expect(rmCodex.code).toBe(0);
+  expect(rmCodex.stdout).toContain('Native config preserved');
+  // Re-listing discovers `from_codex` & `from_agy` again inside Pace's unified registry (`owner: "pace"`).
+  const afterRemove = JSON.parse((await executePaceMcpCommand(['list', '--json'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).stdout) as Array<{ owner: string; name: string }>;
+  expect(afterRemove.map(s => `${s.owner}:${s.name}`).sort()).toEqual(['pace:from_agy', 'pace:from_codex']);
 }, 30_000);
 
 it('surfaces corrupted MCP registry as an explicit session notice without wiping the file', async () => {

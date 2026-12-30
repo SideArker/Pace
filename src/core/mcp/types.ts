@@ -39,6 +39,14 @@ export type McpVerificationState = {
   fingerprint?: string;
 };
 
+export type McpProvenance = {
+  agent: AgentName;
+  sourcePath: string;
+  /** Original server name in the native config when renamed to avoid colliding with an unrelated server. */
+  nativeName?: string;
+  unsupportedOptions?: string[];
+};
+
 export type McpServerRecord = {
   /** Stable unique identity used to bind credentials (never just the server name). */
   id: string;
@@ -49,7 +57,9 @@ export type McpServerRecord = {
   /** When omitted, server applies to all compatible agents. */
   agents?: AgentName[];
   transport: McpTransportConfig;
-  migratedFrom?: "codex";
+  migratedFrom?: AgentName;
+  /** Native agent config sources that auto-registered this server (never mutated by Pace). */
+  sources?: McpProvenance[];
   requiresReauth?: boolean;
   /** Monotonic revision incremented on every credential/OAuth write or clear to prevent TOCTOU overwrites/resurrection. */
   credentialRevision?: number;
@@ -110,19 +120,43 @@ export type McpServerView = {
   id?: string;
   name: string;
   enabled: boolean;
-  owner: "pace" | "codex-config";
+  owner: "pace";
   scope: McpServerScope;
   projectPath?: string;
   agents?: AgentName[];
   transport: McpTransportConfig;
   authStatus: McpAuthStatus;
   verification: McpVerificationState;
-  migratedFrom?: "codex";
-  /** Set when a Codex config.toml entry with the same name shadows Pace's ACP entry on Codex. */
-  codexNativeCollision?: "enabled" | "disabled";
+  migratedFrom?: AgentName;
+  sources?: McpProvenance[];
+  /** Native agent configs containing the same server name (used to avoid duplicate ACP registrations). */
+  nativeCollisions?: Partial<Record<AgentName, "enabled" | "disabled">>;
   /** Stable fingerprint of config fields that affect runtime connectivity/auth. */
   fingerprint?: string;
   compatibility: Record<AgentName, McpAgentCompatibility>;
+};
+
+export type DiscoveredMcpEntry = {
+  agent: AgentName;
+  sourcePath: string;
+  name: string;
+  enabled: boolean;
+  scope: McpServerScope;
+  projectPath?: string;
+  transport: McpTransportConfig;
+  envSecrets?: Record<string, string>;
+  headers?: Record<string, string>;
+  requiresReauth?: boolean;
+  unsupportedOptions?: string[];
+};
+
+export type McpDiscoveryResult = {
+  added: string[];
+  merged: string[];
+  skippedReserved: string[];
+  needsReauth: string[];
+  warnings: string[];
+  nativeCollisions: Partial<Record<AgentName, Record<string, "enabled" | "disabled">>>;
 };
 
 export type McpSessionLifecycle = "active" | "completed" | "interrupted" | "reloaded";
@@ -138,15 +172,4 @@ export type McpSessionAttachment = {
   lifecycle: McpSessionLifecycle;
   servers: McpSessionServerEntry[];
   updatedAt: string;
-};
-
-export type McpMigrationResult = {
-  sourcePath: string;
-  found: number;
-  imported: string[];
-  skippedExisting: string[];
-  skippedReserved: string[];
-  needsReauth: string[];
-  unsupportedOptions: Record<string, string[]>;
-  warnings: string[];
 };

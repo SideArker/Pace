@@ -122,7 +122,7 @@ it('adds an HTTP server and validates the bearer environment variable before rev
   const ui = await manager([], 100, 34, {
     capabilitiesByAgent: { codex: { http: true, sse: false }, agy: { http: true, sse: false } },
   });
-  expect(ui.frame()).toContain('0 in Pace');
+  expect(ui.frame()).toContain('0 servers');
   await ui.send('\r'); await ui.field('remote-server');
   await ui.send('\r'); // Global scope
   await ui.send('\r'); // All compatible agents
@@ -219,7 +219,7 @@ it('distinguishes configured, verified independently, attached (unverified), ver
       },
     },
   });
-  expect(otherSessionUi.frame()).toContain('configured');
+  expect(otherSessionUi.frame()).toContain('configured (not verified)');
   expect(otherSessionUi.frame()).not.toContain('attached');
 
   // Confirm removal requires explicit confirmation
@@ -234,29 +234,194 @@ it('distinguishes configured, verified independently, attached (unverified), ver
   expect(ui.run.mock.calls[1]?.[0]).toEqual(['remove', 'existing']);
 });
 
-it('streams OAuth output, cancels pending login with Escape, and supports selective import of unmigrated Codex entries', async () => {
+it('shows one unified server-centric list with no manual import UI, exposes source in details, shares via agent scope, and cancels OAuth', async () => {
   const ui = await manager([
-    view({ name: 'remote', transport: { type: 'http', url: 'https://example.com/mcp' } }),
-    view({ name: 'legacy-codex', owner: 'codex-config', transport: { type: 'http', url: 'https://legacy.example.com/mcp' }, authStatus: 'auth_required' }),
+    view({
+      name: 'argent',
+      agents: ['codex', 'agy'],
+      sources: [
+        { agent: 'codex', sourcePath: '/home/user/.codex/config.toml' },
+        { agent: 'agy', sourcePath: '/home/user/.gemini/config/mcp_config.json' },
+      ],
+    }),
+    view({
+      name: 'Figma',
+      agents: ['codex'],
+      transport: { type: 'http', url: 'https://mcp.figma.com/mcp' },
+      authStatus: 'auth_required',
+      sources: [{ agent: 'codex', sourcePath: '/home/user/.codex/config.toml' }],
+    }),
+    view({
+      name: 'GitHub',
+      enabled: false,
+      agents: ['codex'],
+      transport: { type: 'http', url: 'https://api.githubcopilot.com/mcp' },
+      sources: [{ agent: 'codex', sourcePath: '/home/user/.codex/config.toml' }],
+    }),
   ]);
+  const initialFrame = ui.frame();
+  // Unified list matches clean server-centric presentation with zero manual import UI.
+  expect(initialFrame).toContain('argent');
+  expect(initialFrame).toContain('Enabled');
+  expect(initialFrame).toContain('Figma');
+  expect(initialFrame).toContain('Auth required');
+  expect(initialFrame).toContain('GitHub');
+  expect(initialFrame).toContain('Disabled');
+  expect(initialFrame).toContain('+ Add server');
+  expect(initialFrame).toContain('Refresh');
+  expect(initialFrame).not.toContain('Import all from Codex config');
+  expect(initialFrame).not.toContain('Import to Pace');
+  expect(initialFrame).not.toContain('Discovered (native)');
+  expect(initialFrame).not.toContain('Pace registry');
+  expect(initialFrame).not.toContain('discovered · Codex');
+  // Discovered servers are NOT falsely shown as connected.
+  expect(initialFrame).not.toContain('Connected');
+  expect(initialFrame).toContain('configured (not verified)');
+  // Source appears as secondary detail for the selected server.
+  expect(initialFrame).toContain('Codex (config.toml)');
+  expect(initialFrame).toContain('AGY (mcp_config.json)');
+
+  // Cancel pending OAuth login on Figma cleanly with Escape.
   ui.run.mockImplementationOnce(async (_args, _project, options) => {
-    options?.onOutput?.('Authenticate: https://example.com/oauth\n');
+    options?.onOutput?.('Authenticate: https://mcp.figma.com/oauth\n');
     await new Promise<void>((_resolve, reject) => options?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }));
     return '';
   });
-  // remote actions (without test): Edit(0), Disable(1), Log in with OAuth(2)
-  await ui.send('\r'); await ui.send('\x1b[B'); await ui.send('\x1b[B'); await ui.send('\r');
-  expect(ui.run.mock.calls[0]?.[0]).toEqual(['login', 'remote']);
-  expect(ui.frame()).toContain('https://example.com/oauth');
+  // Move to Figma -> actions (without test): Edit(0), Disable(1), Log in with OAuth(2)
+  await ui.send('\x1b[B'); await ui.send('\r'); await ui.send('\x1b[B'); await ui.send('\x1b[B'); await ui.send('\r');
+  expect(ui.run.mock.calls[0]?.[0]).toEqual(['login', 'Figma']);
+  expect(ui.frame()).toContain('https://mcp.figma.com/oauth');
   await ui.send('\x1b');
   expect(ui.run.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
   expect(ui.frame()).toContain('MCP operation cancelled');
   expect(ui.onClose).not.toHaveBeenCalled();
 
-  // Select legacy-codex -> Import to Pace (selective single-server import!)
-  ui.run.mockResolvedValueOnce('Imported: legacy-codex');
-  await ui.send('\x1b[B'); await ui.send('\r'); await ui.send('\r');
-  expect(ui.run.mock.calls[1]?.[0]).toEqual(['migrate', 'legacy-codex']);
+  // Sharing a discovered server with additional compatible agents uses existing Edit -> Change agents control.
+  ui.run.mockResolvedValueOnce('Updated');
+  await ui.send('\r'); // Actions for Figma
+  await ui.send('\r'); // Edit server (index 0)
+  await ui.send('\x1b[B'); await ui.send('\x1b[B'); await ui.send('\x1b[B'); await ui.send('\r'); // Change agents (index 3)
+  await ui.send('\r'); // All compatible agents (index 0)
+  expect(ui.run.mock.calls[1]?.[0]).toEqual(['edit', 'Figma', '--all-agents']);
+});
+
+it('does not trigger repeated disk discovery reads when capabilitiesByAgent gets a new object reference with identical contents', async () => {
+  const list = vi.fn(async () => [view({ name: 'argent' })]);
+  const run = vi.fn<McpManagerService['run']>(async () => 'Saved');
+  const service: McpManagerService = { list, run };
+  const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: () => void; ref: () => void; unref: () => void };
+  stdin.isTTY = true; stdin.setRawMode = () => {}; stdin.ref = () => {}; stdin.unref = () => {};
+  const stdout = Object.assign(new Output(), { columns: 100, rows: 35 });
+  const instance = render(
+    <McpManager
+      project="/project"
+      capabilitiesByAgent={{ codex: { http: true, sse: false } }}
+      width={100}
+      height={34}
+      onClose={() => {}}
+      service={service}
+    />,
+    { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
+  );
+  instances.push(instance);
+  await new Promise(r => setTimeout(r, 20));
+  await instance.waitUntilRenderFlush();
+  expect(list).toHaveBeenCalledTimes(1);
+
+  instance.rerender(
+    <McpManager
+      project="/project"
+      capabilitiesByAgent={{ codex: { http: true, sse: false } }}
+      width={100}
+      height={34}
+      onClose={() => {}}
+      service={service}
+    />,
+  );
+  await new Promise(r => setTimeout(r, 20));
+  await instance.waitUntilRenderFlush();
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+it('surfaces discovery warnings concisely on first visit with empty Pace registry', async () => {
+  const listWithWarnings = vi.fn(async () => ({
+    views: [],
+    warnings: ['Could not parse AGY MCP config /tmp/settings.json: Unexpected token'],
+  }));
+  const list = vi.fn(async () => []);
+  const run = vi.fn<McpManagerService['run']>(async () => 'Saved');
+  const service: McpManagerService = { list, listWithWarnings, run };
+  const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: () => void; ref: () => void; unref: () => void };
+  stdin.isTTY = true; stdin.setRawMode = () => {}; stdin.ref = () => {}; stdin.unref = () => {};
+  const stdout = Object.assign(new Output(), { columns: 100, rows: 30 });
+  const instance = render(
+    <McpManager project="/project" width={100} height={29} onClose={() => {}} service={service} />,
+    { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
+  );
+  instances.push(instance);
+  await vi.waitFor(() => expect(stdout.writes.join('')).toContain('Could not parse AGY MCP config'));
+  expect(listWithWarnings).toHaveBeenCalledTimes(1);
+});
+
+it('auto-discovers native configs on startup without opening /mcp and renders them on the first /mcp visit', async () => {
+  const { mkdtemp, mkdir, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { discoverAndSyncNativeMcpServers, loadMcpRegistry } = await import('../src/core/mcp/index.js');
+  const { discoverAndListMcpViews } = await import('../src/integrations/mcp-service.js');
+
+  const paceHome = await mkdtemp(join(tmpdir(), 'pace-first-launch-'));
+  const codexHome = await mkdtemp(join(tmpdir(), 'pace-first-codex-'));
+  const agyHome = await mkdtemp(join(tmpdir(), 'pace-first-agy-'));
+  try {
+    vi.stubEnv('PACE_HOME', paceHome);
+    vi.stubEnv('CODEX_HOME', codexHome);
+    vi.stubEnv('GEMINI_HOME', agyHome);
+    await writeFile(join(codexHome, 'config.toml'), '[mcp_servers.argent]\ncommand = "/usr/local/bin/argent"\nargs = ["--stdio"]\n\n[mcp_servers.Figma]\nurl = "https://mcp.figma.com/mcp"\nscopes = ["read"]\n', 'utf8');
+    await mkdir(join(agyHome, 'config'), { recursive: true });
+    await writeFile(join(agyHome, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { argent: { command: '/usr/local/bin/argent', args: ['--stdio'] } } }), 'utf8');
+
+    // Simulate startup discovery (exact call made by useAppLifecycle on launch) with empty Pace registry.
+    const startup = await discoverAndSyncNativeMcpServers({ baseDir: paceHome, codexHome, agyHome });
+    expect(startup.added.sort()).toEqual(['Figma', 'argent']);
+    expect((await loadMcpRegistry(paceHome)).servers.map(s => s.name).sort()).toEqual(['Figma', 'argent']);
+
+    // First /mcp visit uses default service backed by the real registry + discovery.
+    const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: () => void; ref: () => void; unref: () => void };
+    stdin.isTTY = true; stdin.setRawMode = () => {}; stdin.ref = () => {}; stdin.unref = () => {};
+    const stdout = Object.assign(new Output(), { columns: 100, rows: 30 });
+    const instance = render(
+      <McpManager
+        project="/project"
+        width={100}
+        height={29}
+        onClose={() => {}}
+        service={{
+          list: async (proj, _sig, vers, caps) => (await discoverAndListMcpViews({ project: proj, baseDir: paceHome, codexHome, agyHome, verifications: vers, capabilitiesByAgent: caps })).views,
+          listWithWarnings: (proj, _sig, vers, caps) => discoverAndListMcpViews({ project: proj, baseDir: paceHome, codexHome, agyHome, verifications: vers, capabilitiesByAgent: caps }),
+          run: async () => '',
+        }}
+      />,
+      { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
+    );
+    instances.push(instance);
+    await vi.waitFor(() => {
+      const frame = stdout.writes.join('');
+      expect(frame).toContain('argent');
+      expect(frame).toContain('Figma');
+    });
+    const frame = stdout.writes.join('');
+    expect(frame).toContain('Enabled');
+    expect(frame).toContain('Auth required');
+    expect(frame).not.toContain('Import all from Codex config');
+    expect(frame).not.toContain('Import to Pace');
+    expect(frame).not.toContain('Discovered (native)');
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(paceHome, { recursive: true, force: true });
+    await rm(codexHome, { recursive: true, force: true });
+    await rm(agyHome, { recursive: true, force: true });
+  }
 });
 
 it.each([40, 80, 140])('keeps MCP choices and navigation visible at %i columns', async width => {
