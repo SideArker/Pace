@@ -17,6 +17,7 @@ import { durableRunner, TransitionSaveError } from "../core/task-execution.js";
 import { PromptQueue } from "../core/prompt-queue.js";
 import { checkpointDue, createCheckpointIfDue } from "../core/checkpoint.js";
 import { captureCheckpoint } from '../core/memory/checkpoint.js';
+import { formatAttachmentSummary, samePromptRequest } from "../shared/attachments.js";
 import { formatLiveUsage, formatTurnFooter, formatTurnFooterDetails, modelName } from "./turn-format.js";
 import { isRedundantSystemNotice } from "./session-transcript.js";
 import type { Line } from "./Transcript.js";
@@ -439,7 +440,14 @@ export function createTurnRunner({
       clarificationRequested = outcome.note === "Vex requested clarification";
       succeeded = !clarificationRequested;
       onConnectionUpdate?.(sessionId, { state: "connected" });
-      if (turnSession.deferredTurn?.prompt === text) {
+      const matchesDeferred = (deferred: Session["deferredTurn"]) => !!deferred && (
+        (!!queuedOperation?.id && deferred.operation?.id === queuedOperation.id)
+        || samePromptRequest(
+          { prompt: deferred.prompt, intent: deferred.intent, attachments: deferred.attachments ?? deferred.operation?.attachments },
+          { prompt: text, intent, attachments: effectiveAttachments },
+        )
+      );
+      if (matchesDeferred(turnSession.deferredTurn)) {
         turnSession.deferredTurn = undefined;
         await store.saveChanges(turnSession, () => activeSessionId.current === sessionId);
       }
@@ -532,10 +540,17 @@ export function createTurnRunner({
         ambiguousInterrupt = true;
         onConnectionUpdate?.(sessionId, { state: "interrupted", detail: "Interrupted — review state and use /retry to continue" });
       }
+      const matchesDeferred = (deferred: Session["deferredTurn"]) => !!deferred && (
+        (!!queuedOperation?.id && deferred.operation?.id === queuedOperation.id)
+        || samePromptRequest(
+          { prompt: deferred.prompt, intent: deferred.intent, attachments: deferred.attachments ?? deferred.operation?.attachments },
+          { prompt: text, intent, attachments: effectiveAttachments },
+        )
+      );
       if (controller.signal.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled") {
         cancelledTurn = true;
         onConnectionUpdate?.(sessionId, { state: "connected" });
-        if (turnSession.deferredTurn?.prompt === text) {
+        if (matchesDeferred(turnSession.deferredTurn)) {
           turnSession.deferredTurn = undefined;
           await store.saveChanges(turnSession, () => activeSessionId.current === sessionId).catch(() => {});
         }
@@ -543,7 +558,7 @@ export function createTurnRunner({
         setStatusFor(sessionId, "Cancelled");
       } else if (retryReason) {
         const reason = retryReason;
-        const attempt = (turnSession.deferredTurn?.prompt === text ? turnSession.deferredTurn.attempt : 0) + 1;
+        const attempt = (matchesDeferred(turnSession.deferredTurn) ? turnSession.deferredTurn!.attempt : 0) + 1;
         const limits = reason === "usage" && (activeRoute.agent === "codex" || activeRoute.agent === "agy")
           ? usageLimitsForRoute(await readLimits(activeRoute.agent, turnSession.projectPath).catch(() => undefined), activeRoute)
           : undefined;
@@ -589,8 +604,8 @@ export function createTurnRunner({
         }
       } else {
         const failedTurn = turnSession.turns.at(-1);
-        failedForRetry = !!failedTurn?.failed && !failedTurn.cancelled && failedTurn.prompt === text;
-        if (turnSession.deferredTurn?.prompt === text) {
+        failedForRetry = !!failedTurn?.failed && !failedTurn.cancelled && samePromptRequest(failedTurn, { prompt: text, attachments: effectiveAttachments });
+        if (matchesDeferred(turnSession.deferredTurn)) {
           turnSession.deferredTurn = undefined;
           await store.saveChanges(turnSession, () => activeSessionId.current === sessionId).catch(() => {});
         }

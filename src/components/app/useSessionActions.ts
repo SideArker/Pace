@@ -97,7 +97,10 @@ export function useSessionActions({ state, transcript, queue, conversations, set
       setLines([...sessionLines.current.get(target.id)!]);
       setApproval(pendingApprovals.current.get(target.id));
       setQuestion(pendingQuestions.current.get(target.id));
-      setHistory(target.turns.map(t => t.prompt));
+      setHistory(target.turns.map(t => ({
+        text: t.prompt,
+        ...(t.attachments?.length ? { attachments: t.attachments.map(item => ({ ...item })) } : {}),
+      })));
       setStatus(sessionStatuses.current.get(target.id) ?? (target.deferredTurn ? "Waiting for automatic retry" : "Ready"));
     } catch (error) {
       activeSessionId.current = previousId;

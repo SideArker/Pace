@@ -148,8 +148,13 @@ function isWorkflow(value: unknown): boolean {
     (value.mainRoute === undefined || isRoute(value.mainRoute)) && optionalText(value.mainThreadId) && optionalText(value.scoutHandoff) &&
     oneOf(value.source, ["vex", "user", "policy"]) && (value.needsAssessment === undefined || typeof value.needsAssessment === "boolean");
 }
+function hasDeferredAttachments(value: Record<string, unknown>): boolean {
+  if (Array.isArray(value.attachments) && value.attachments.length > 0 && value.attachments.every(validImageAttachment)) return true;
+  return isRecord(value.operation) && validOperation(value.operation)
+    && Array.isArray(value.operation.attachments) && value.operation.attachments.length > 0;
+}
 function isDeferred(value: unknown): boolean {
-  return isRecord(value) && typeof value.prompt === "string" && !!value.prompt.trim() &&
+  return isRecord(value) && typeof value.prompt === "string" && (!!value.prompt.trim() || hasDeferredAttachments(value)) &&
     typeof value.retryAt === "string" && Number.isFinite(Date.parse(value.retryAt)) && integer(value.attempt) && (value.attempt as number) >= 1 &&
     (value.reason === undefined || oneOf(value.reason, ["usage", "network", "capacity"])) &&
     (value.intent === undefined || isIntent(value.intent)) && optionalText(value.displayPrompt) &&
@@ -437,7 +442,7 @@ export function parseSession(value: unknown, project: string): Session | undefin
         (typeof value.activeTask.latestOutcome !== "string" || value.activeTask.latestOutcome.length > 2000)) ||
       (value.activeTask.failed !== undefined && typeof value.activeTask.failed !== "boolean"))) ||
     (value.deferredTurn !== undefined && (!isRecord(value.deferredTurn) ||
-      typeof value.deferredTurn.prompt !== "string" || !value.deferredTurn.prompt.trim() ||
+      typeof value.deferredTurn.prompt !== "string" || (!value.deferredTurn.prompt.trim() && !hasDeferredAttachments(value.deferredTurn)) ||
       typeof value.deferredTurn.retryAt !== "string" || !Number.isFinite(Date.parse(value.deferredTurn.retryAt)) ||
       !Number.isInteger(value.deferredTurn.attempt) || (value.deferredTurn.attempt as number) < 1 ||
       (value.deferredTurn.reason !== undefined && !["usage", "network", "capacity"].includes(String(value.deferredTurn.reason))) ||

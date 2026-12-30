@@ -88,7 +88,8 @@ export function useAppInput(options: {
   renderSessionTurns: (session: Session) => void;
   draft?: string;
   setDraft: Dispatch<SetStateAction<string>>;
-  setHistory: Dispatch<SetStateAction<string[]>>;
+  setHistory: Dispatch<SetStateAction<Array<{ text: string; attachments?: import("../shared/types.js").ImageAttachment[] }>>>;
+  shellMode?: boolean;
   queueMenu?: boolean;
   setQueueMenu?: Dispatch<SetStateAction<boolean>>;
   promptQueue?: MutableRefObject<PromptQueue>;
@@ -247,8 +248,15 @@ export function useAppInput(options: {
         showTransient("info", "Cancelled queued edit; original item preserved.");
         return true;
       }
-      if (draft) {
+      if (draft || (!options.shellMode && options.draftAttachments?.length)) {
         setDraft("");
+        if (!options.shellMode && options.draftAttachments?.length) {
+          if (options.draftAttachmentsRef) options.draftAttachmentsRef.current = [];
+          options.setDraftAttachments?.([]);
+          if (session?.id) options.sessionAttachments?.current.delete(session.id);
+          options.setAttachmentsFocused?.(false);
+        }
+        if (options.draftVersion) options.draftVersion.current += 1;
         return true;
       }
       interrupt();
@@ -644,7 +652,19 @@ export function useAppInput(options: {
           setSession({ ...session });
           renderSessionTurns(session);
           setDraft(targetTurn.prompt);
-          setHistory(session.turns.map((t) => t.prompt));
+          const restored = targetTurn.attachments?.map(item => ({ ...item })) ?? [];
+          if (options.draftAttachmentsRef) options.draftAttachmentsRef.current = restored;
+          options.setDraftAttachments?.(restored);
+          if (options.sessionAttachments) {
+            if (restored.length) options.sessionAttachments.current.set(session.id, restored);
+            else options.sessionAttachments.current.delete(session.id);
+          }
+          options.setAttachmentsFocused?.(false);
+          if (options.draftVersion) options.draftVersion.current += 1;
+          setHistory(session.turns.map(t => ({
+            text: t.prompt,
+            ...(t.attachments?.length ? { attachments: t.attachments.map(item => ({ ...item })) } : {}),
+          })));
           setConvoMenu(false);
           showTransient("info", `Rewound to turn ${menuIndex + 1}. Prompt loaded into composer.`);
         }).catch(error => add("error", `Could not save history: ${String(error)}`)).finally(() => {
@@ -667,7 +687,10 @@ export function useAppInput(options: {
           Object.assign(session, updated);
           setSession({ ...session });
           renderSessionTurns(session);
-          setHistory(session.turns.map((t) => t.prompt));
+          setHistory(session.turns.map(t => ({
+            text: t.prompt,
+            ...(t.attachments?.length ? { attachments: t.attachments.map(item => ({ ...item })) } : {}),
+          })));
           if (session.turns.length === 0) setConvoMenu(false);
           else setMenuIndex(Math.min(menuIndex, session.turns.length - 1));
           showTransient("info", `Deleted turn ${menuIndex + 1}.`);
@@ -798,6 +821,10 @@ export function useAppInput(options: {
     }
     if (matchesKeybinding("composer.steer", input, key) || isSteerShortcut(input, key)) {
       if (!draft?.trim()) {
+        if (!options.shellMode && options.draftAttachments?.length) {
+          showTransient("info", "Image attachments cannot be steered mid-turn; press Enter to queue.");
+          return true;
+        }
         const sessionId = session?.id ?? activeSessionId.current ?? "";
         const firstOp = promptQueue?.current.operations(sessionId)[0];
         if (firstOp) {

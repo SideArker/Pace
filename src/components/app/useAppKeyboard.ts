@@ -217,7 +217,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     menuIndex, setMenuIndex, setMenuModel, toggleModel, toggleEffort,
     resumeMenu, setResumeMenu, resumeChoices, missingProjectPaths, add,
     convoMenu, setConvoMenu, session, store, setSession, renderSessionTurns,
-    draft, setDraft, setHistory, queueMenu, setQueueMenu, promptQueue, setQueueVersion,
+    draft, setDraft, setHistory, shellMode: state.shellMode, queueMenu, setQueueMenu, promptQueue, setQueueVersion,
     dockPanels, dockPanel, setDockPanel, dockTaskIndex, setDockTaskIndex, tasksCount: planTasks?.items.length ?? 0,
     dockQueueIndex: resolvedDockQueueIndex, setDockQueueIndex, queuedCount: queued.length,
     resolvedQueueMenuIndex, setDockQueueOpId, setQueueMenuOpId,

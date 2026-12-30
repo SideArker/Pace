@@ -233,7 +233,10 @@ export function StartupSetup({
   service?: Partial<SetupService>;
 }) {
   const svc = useMemo<SetupService>(() => ({ ...defaultService, ...service }), [service]);
-  const initialStepId: SetupStepId = initialDraft?.step ?? "welcome";
+  const resumedMissingKey = initialDraft?.step === "review"
+    && initialDraft.draftConfig.routingMode === "auto"
+    && !hasRoutingKey;
+  const initialStepId: SetupStepId = resumedMissingKey ? "preferences" : (initialDraft?.step ?? "welcome");
   const [stepId, setStepId] = useState<SetupStepId>(initialStepId);
   const stepIndex = SETUP_STEPS.findIndex(item => item.id === stepId);
   const [resumedNotice, setResumedNotice] = useState<boolean>(Boolean(initialDraft && initialDraft.step !== "welcome"));
@@ -278,7 +281,11 @@ export function StartupSetup({
   const [authForm, setAuthForm] = useState<AuthForm | undefined>();
   const [authMethodPicker, setAuthMethodPicker] = useState<{ agent: SelectableAgentId; methods: NonNullable<SetupAgentInfo["auth"]>["methods"]; index: number } | undefined>();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<string | undefined>(
+    resumedMissingKey
+      ? "Your staged Vex/Jev key was not saved when setup closed. Add a key below or switch Routing mode to manual."
+      : undefined,
+  );
   const pendingSave = useRef(false);
   const opController = useRef<AbortController | undefined>(undefined);
   const formResolver = useRef<((result: { action: "accept"; content: Record<string, string | number | boolean> } | { action: "cancel" }) => void) | undefined>(undefined);
@@ -486,6 +493,10 @@ export function StartupSetup({
 
   const finishSetup = () => {
     if (pendingSave.current) return;
+    if (draft.routingMode === "auto" && !keyAvailable) {
+      setError("Add a Vex/Jev key in Preferences before enabling auto routing, or switch Routing mode to manual.");
+      return;
+    }
     pendingSave.current = true;
     setSaving(true);
     setError(undefined);
@@ -622,7 +633,14 @@ export function StartupSetup({
         if (row.id === "uiMode") setDraft(prev => ({ ...prev, uiMode: cycle(UI_MODES, prev.uiMode ?? "fullscreen", -1) }));
         else if (row.id === "dockMode") setDraft(prev => ({ ...prev, dockMode: cycle(DOCK_MODES, prev.dockMode ?? "auto", -1) }));
         else if (row.id === "approvalMode") setDraft(prev => ({ ...prev, approvalMode: cycle(APPROVAL_OPTIONS.map(o => o.id), prev.approvalMode ?? "request-approval", -1) }));
-        else if (row.id === "routingMode") setDraft(prev => ({ ...prev, routingMode: cycle(ROUTING_MODES, prev.routingMode, -1) }));
+        else if (row.id === "routingMode") {
+          const next = cycle(ROUTING_MODES, draft.routingMode, -1);
+          if (next === "auto" && !keyAvailable) {
+            setError("Add a Vex/Jev key below before enabling auto routing, or keep manual.");
+            return true;
+          }
+          setDraft(prev => ({ ...prev, routingMode: next }));
+        }
         setError(undefined);
         return true;
       }

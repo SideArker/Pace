@@ -6,10 +6,10 @@ import { retryableTurn } from "./session-model.js";
 import { checkpointHandoff } from "./checkpoint.js";
 import { retainedConversationPrompt } from "./orchestrator-helpers.js";
 import { autoLaunchPrompt, skillPrompt, type Skill } from "./system/skills.js";
-import { stripImageTokensForPrompt } from "../shared/attachments.js";
+import { samePromptRequest, stripImageTokensForPrompt, type ImageAttachment } from "../shared/attachments.js";
 
 export function prepareTurnPrompt({
-  prompt, session, intent, taskRelation, priorTask, prompts, skills, handoff,
+  prompt, session, intent, taskRelation, priorTask, prompts, skills, handoff, attachments,
 }: {
   prompt: string;
   session: Session;
@@ -19,11 +19,17 @@ export function prepareTurnPrompt({
   prompts: RoutingPrompts;
   skills: Skill[];
   handoff?: string;
+  attachments?: readonly ImageAttachment[];
 }) {
   const basePrompt = prompt;
-  const resumingDeferred = session.deferredTurn?.prompt === prompt && session.deferredTurn?.intent === intent;
+  const deferredAttachments = session.deferredTurn?.attachments ?? session.deferredTurn?.operation?.attachments;
+  const resumingDeferred = !!session.deferredTurn && samePromptRequest(
+    { prompt: session.deferredTurn.prompt, intent: session.deferredTurn.intent, attachments: deferredAttachments },
+    { prompt, intent, attachments },
+  );
   const resumedAfterLimit = resumingDeferred && (!session.deferredTurn?.reason || session.deferredTurn.reason === "usage");
-  const retryingFailure = retryableTurn(session)?.prompt === prompt;
+  const retryTarget = retryableTurn(session);
+  const retryingFailure = !!retryTarget && samePromptRequest(retryTarget, { prompt, attachments });
   const resolvedPrompt = taskRelation === "continue" && priorTask && !session.threadId
     ? `${basePrompt}\n\nPace's saved task brief (verify against conversation): ${priorTask.originalRequest}\nLater instructions: ${JSON.stringify(priorTask.instructions)}\nLast outcome: ${priorTask.latestOutcome ?? "Unknown"}\n${prompts.execution.savedTaskInstruction}`
     : taskRelation === "continue" && session.threadId && intent !== "verify_plan" && intent !== "revise_plan"

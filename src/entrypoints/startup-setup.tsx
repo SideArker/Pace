@@ -45,6 +45,15 @@ export async function runStartupSetup(): Promise<boolean> {
     loadSetupDraft(store.baseDir),
   ]);
   let completed = false;
+  let setupFinished = false;
+  let draftQueue: Promise<void> = Promise.resolve();
+  const enqueueDraftSave = (next: { step: SetupStepId; selectedAgents: SelectableAgentId[]; draftConfig: SetupDraftConfig }) => {
+    if (setupFinished) return;
+    draftQueue = draftQueue.then(() => {
+      if (setupFinished) return;
+      return saveSetupDraft(store.baseDir, next).catch(() => {});
+    });
+  };
   let pendingDraft: { step: SetupStepId; selectedAgents: SelectableAgentId[]; draftConfig: SetupDraftConfig } | undefined =
     initialDraft
       ? { step: initialDraft.step, selectedAgents: initialDraft.selectedAgents, draftConfig: initialDraft.draftConfig }
@@ -67,9 +76,12 @@ export async function runStartupSetup(): Promise<boolean> {
           height={Math.max(1, rows - 1)}
           onDraftChange={next => {
             pendingDraft = next;
-            void saveSetupDraft(store.baseDir, next).catch(() => {});
+            enqueueDraftSave(next);
           }}
           onSave={async (updated, apiKey) => {
+            if (updated.routingMode === "auto" && !apiKey && !hasRoutingKey) {
+              throw new Error("Add a Vex/Jev key before enabling auto routing, or switch Routing mode to manual.");
+            }
             if (apiKey) {
               const result = saveApiKey(apiKey);
               if (!result.success) throw new Error(result.error);
@@ -77,7 +89,10 @@ export async function runStartupSetup(): Promise<boolean> {
             const finalized = { ...updated, setupVersion: CURRENT_SETUP_VERSION };
             try {
               await store.saveConfig(finalized);
-              await clearSetupDraft(store.baseDir);
+              setupFinished = true;
+              const clearing = draftQueue.then(() => clearSetupDraft(store.baseDir));
+              draftQueue = clearing.catch(() => {});
+              await clearing;
             } catch (error) {
               if (apiKey) {
                 throw new Error(`The routing key was saved, but preferences could not be saved: ${String(error)}`);
@@ -90,9 +105,7 @@ export async function runStartupSetup(): Promise<boolean> {
             instance.unmount();
           }}
           onCancel={() => {
-            if (pendingDraft) {
-              void saveSetupDraft(store.baseDir, pendingDraft).catch(() => {});
-            }
+            if (pendingDraft) enqueueDraftSave(pendingDraft);
             instance.unmount();
           }}
         />
@@ -103,7 +116,8 @@ export async function runStartupSetup(): Promise<boolean> {
   instance = render(<Setup />, interactiveInkOptions);
   await instance.waitUntilExit();
   instance.clear();
-  if (!completed && pendingDraft) {
+  await draftQueue;
+  if (!completed && !setupFinished && pendingDraft) {
     await saveSetupDraft(store.baseDir, pendingDraft).catch(() => {});
   }
   return completed;

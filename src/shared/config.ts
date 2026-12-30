@@ -193,8 +193,14 @@ export function parseConfig(value: unknown): Config {
     if (!isRecord(value.transcript)) throw new Error("transcript must be an object");
     if (value.transcript.expandOutputs !== undefined && typeof value.transcript.expandOutputs !== "boolean")
       throw new Error("transcript.expandOutputs must be a boolean");
+    if (value.transcript.copyOnSelect !== undefined && typeof value.transcript.copyOnSelect !== "boolean")
+      throw new Error("transcript.copyOnSelect must be a boolean");
+    if (value.transcript.imagePreview !== undefined && value.transcript.imagePreview !== "auto" && value.transcript.imagePreview !== "text")
+      throw new Error("transcript.imagePreview must be auto or text");
     transcript = {
       ...(value.transcript.expandOutputs !== undefined ? { expandOutputs: value.transcript.expandOutputs } : {}),
+      ...(value.transcript.copyOnSelect !== undefined ? { copyOnSelect: value.transcript.copyOnSelect } : {}),
+      ...(value.transcript.imagePreview !== undefined ? { imagePreview: value.transcript.imagePreview } : {}),
     };
   }
   let acpApprovalPolicy: Config["acpApprovalPolicy"];

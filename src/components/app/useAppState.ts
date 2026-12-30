@@ -22,6 +22,8 @@ import type { SettingsCategoryId, SettingsDraftPatch, SettingsViewSnapshot } fro
 import { CompletionNotifier } from "../../core/completion-events.js";
 import type { DockPanelKind } from "../BottomPanel.js";
 
+export type PromptHistoryEntry = { text: string; attachments?: ImageAttachment[] };
+
 export function useAppState(uiMode: UiMode = "inline") {
   const inputConsumed = useRef(false);
   const inputForeground = useRef<ReturnType<typeof import("../foreground-panel.js").foregroundPanel>>("passive");
@@ -67,7 +69,7 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [attachmentsFocused, setAttachmentsFocused] = useState(false);
   const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [previewAttachment, setPreviewAttachment] = useState<ImageAttachment | undefined>(undefined);
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<PromptHistoryEntry[]>([]);
   const [outputsExpanded, setOutputsExpanded] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   const [planReaderTarget, setPlanReaderTarget] = useState<{ path?: string; fallback?: string; sessionId?: string }>();

@@ -9,7 +9,8 @@ import type { ImageAttachment } from "../src/shared/attachments.js";
 import type { Config, QueuedOperation, Session } from "../src/shared/types.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
 import { PromptQueue, applyQueueMutation } from "../src/core/prompt-queue.js";
-import { PaceStore, newSession } from "../src/core/sessions.js";
+import { parseSession } from "../src/core/session-record.js";
+import { PaceStore, newSession, retryableTurn } from "../src/core/sessions.js";
 import { operation } from "../src/core/operations.js";
 import { FocusProvider } from "../src/ui/input/index.js";
 import { createTranscriptViewportState } from "../src/ui/layouts/TranscriptViewport.js";
@@ -619,5 +620,48 @@ describe("P09 review fixes 2, 3, and 4: submit queue edit, image steering, and /
     const h2 = makeSubmitHarness(failedSession, store, new PromptQueue(), config);
     await h2.submit("/retry");
     expect(h2.runTurn).toHaveBeenCalledWith("Retry failed [Image #1]", failedSession, config, undefined, undefined, false, undefined, false, [img]);
+  });
+
+  it("handles attachment-only deferredTurn reload, queue edit, dedup, and retry identity", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pace-p10-att-only-"));
+    roots.push(dir);
+    const store = new PaceStore(dir);
+    const config = makeConfig();
+    const img1: ImageAttachment = { id: "a-1", kind: "image", number: 1, path: join(dir, "1.png"), mimeType: "image/png" };
+    const img2: ImageAttachment = { id: "a-2", kind: "image", number: 2, path: join(dir, "2.png"), mimeType: "image/png" };
+
+    const s = newSession(dir, "manual");
+    s.deferredTurn = {
+      prompt: "",
+      retryAt: new Date(Date.now() + 60_000).toISOString(),
+      attempt: 1,
+      reason: "network",
+      attachments: [img1],
+    };
+    const parsed = parseSession(JSON.parse(JSON.stringify(s)), s.projectPath);
+    expect(parsed?.deferredTurn?.attachments).toEqual([img1]);
+
+    // Different attachment-only prompt is queued rather than falsely deduplicated against deferredTurn.
+    const queue = new PromptQueue();
+    const h = makeSubmitHarness(s, store, queue, config);
+    h.state.setDraftAttachments([img2]);
+    await h.submit("");
+    expect(queue.operations(s.id)).toHaveLength(1);
+    expect(queue.operations(s.id)[0]?.attachments).toEqual([img2]);
+
+    // Editing an attachment-only queued item commits instead of cancelling.
+    const op = queue.operations(s.id)[0]!;
+    h.state.setEditingQueueItem({ sessionId: s.id, operationId: op.id, originalDraft: "", originalAttachments: [img2] });
+    h.state.setDraftAttachments([img1]);
+    await h.submit("");
+    expect(queue.operations(s.id)[0]?.attachments).toEqual([img1]);
+    expect(h.notify).toHaveBeenCalledWith("success", expect.stringContaining("Updated queued prompt #1"), s.id);
+
+    // A later successful attachment-only turn with a different image does not suppress retry of img1.
+    s.turns = [
+      { prompt: "", result: "Error: net", at: new Date().toISOString(), failed: true, attachments: [img1] },
+      { prompt: "", result: "Ok", at: new Date().toISOString(), attachments: [img2] },
+    ];
+    expect(retryableTurn(s)?.attachments).toEqual([img1]);
   });
 });

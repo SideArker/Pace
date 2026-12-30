@@ -232,3 +232,22 @@ export function formatAttachmentSummary(attachments?: readonly ImageAttachment[]
   if (!attachments?.length) return "";
   return attachments.map(item => imageToken(item.number)).join(" ");
 }
+
+export function sameAttachmentIdentity(
+  left?: readonly Pick<ImageAttachment, "id" | "path">[],
+  right?: readonly Pick<ImageAttachment, "id" | "path">[],
+): boolean {
+  const a = left ?? [];
+  const b = right ?? [];
+  if (a.length !== b.length) return false;
+  return a.every((item, index) => item.id === b[index]!.id && item.path === b[index]!.path);
+}
+
+export function samePromptRequest(
+  left: { prompt: string; intent?: string; attachments?: readonly Pick<ImageAttachment, "id" | "path">[] },
+  right: { prompt: string; intent?: string; attachments?: readonly Pick<ImageAttachment, "id" | "path">[] },
+): boolean {
+  return left.prompt === right.prompt
+    && left.intent === right.intent
+    && sameAttachmentIdentity(left.attachments, right.attachments);
+}

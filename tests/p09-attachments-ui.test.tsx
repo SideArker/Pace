@@ -19,7 +19,7 @@ import { QueuedMessages } from "../src/components/QueuedMessages.js";
 import { applySettingsPatch } from "../src/components/SettingsManager.js";
 import { AttachmentStrip, computeAttachmentStripRows, ImagePreviewModal, TerminalImageGraphic } from "../src/ui/features/ImagePreview.js";
 import { FocusProvider } from "../src/ui/input/index.js";
-import { DEFAULT_CONFIG } from "../src/shared/config.js";
+import { DEFAULT_CONFIG, parseConfig } from "../src/shared/config.js";
 import type { ImageAttachment } from "../src/shared/attachments.js";
 
 class Output extends Writable {
@@ -280,6 +280,8 @@ describe("Composer image paste + AttachmentStrip + ImagePreviewModal keyboard fl
   it("persists imagePreview and copyOnSelect settings and displays queued image tags", () => {
     const updated = applySettingsPatch(structuredClone(DEFAULT_CONFIG), { imagePreview: "text", copyOnSelect: false });
     expect(updated.transcript).toEqual({ imagePreview: "text", copyOnSelect: false });
+    const reloaded = parseConfig(JSON.parse(JSON.stringify(updated)));
+    expect(reloaded.transcript).toEqual({ imagePreview: "text", copyOnSelect: false });
 
     const queue = mountInteractive(<QueuedMessages prompts={["Explain [Image #1] [Image #2]"]} width={60} />, 60, 8);
     expect(queue.frame()).toContain("[Image #1]");

@@ -516,6 +516,34 @@ it("retries a failed save on Review before finishing", async () => {
   expect(save).toHaveBeenCalledTimes(2);
 });
 
+it("redirects resumed review with auto routing and missing key back to preferences and blocks Left-arrow auto without key", async () => {
+  const save = vi.fn(async (_config: Config) => {});
+  const ui = await mount({
+    save,
+    hasRoutingKey: false,
+    initialDraft: {
+      version: 1,
+      step: "review",
+      selectedAgents: ["codex"],
+      draftConfig: { colorScheme: "ocean", routingMode: "auto" },
+      updatedAt: new Date().toISOString(),
+    },
+  });
+  await vi.waitFor(() => expect(ui.output()).toContain("Preferences"));
+  expect(ui.output()).toContain("staged Vex/Jev key was not saved");
+  expect(ui.finish).not.toHaveBeenCalled();
+
+  // Move to Routing mode row (index 3), flip auto -> manual, then verify Left arrow blocks manual -> auto without a key.
+  await ui.key("\x1b[B");
+  await ui.key("\x1b[B");
+  await ui.key("\x1b[B");
+  await ui.key("\x1b[D");
+  await vi.waitFor(() => expect(ui.output()).toContain("manual"));
+  await ui.key("\x1b[D");
+  await vi.waitFor(() => expect(ui.output()).toContain("Add a Vex/Jev key below"));
+  expect(save).not.toHaveBeenCalled();
+});
+
 it.each([[40, 18], [80, 24], [120, 40]])("renders cleanly within bounds at %ix%i", (width, height) => {
   const output = stripVTControlCharacters(renderToString(
     <StartupSetup

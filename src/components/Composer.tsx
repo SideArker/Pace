@@ -24,6 +24,8 @@ export {
   commandRanges, commandToken, composerInputWidth, inputColumns, markdownDraftRanges, paceGradient, visibleInputRows,
 } from "./composer-display.js";
 
+export type PromptHistoryItem = string | { text: string; attachments?: ImageAttachment[] };
+
 type Props = {
   value: string;
   onChange: (value: string) => void;
@@ -33,7 +35,7 @@ type Props = {
   onAttachmentsRemoved?: (removedIds: readonly string[]) => void;
   onHistoryAttachments?: (attachments: ImageAttachment[]) => void;
   onFocusAttachments?: () => boolean;
-  history: string[];
+  history: readonly PromptHistoryItem[];
   disabled: boolean;
   acceptInput?: () => boolean;
   shellMode: boolean;
@@ -86,7 +88,7 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
   const previousValue = useRef(value);
   const expectedValue = useRef(value);
   useEffect(() => {
-    if (!value) {
+    if (!value && !attachments?.length) {
       setCursor(0);
       setHistoryIndex(undefined);
     } else if (!previousValue.current && value) {
@@ -128,8 +130,8 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
   useScopedInput((input, key) => {
     if (acceptInput?.() === false) return false;
     if (matchesKeybinding("composer.clearDraft", input, key)) {
-      if (value) {
-        if (attachments?.length && onAttachmentsRemoved) {
+      if (value || (!shellMode && attachments?.length)) {
+        if (!shellMode && attachments?.length && onAttachmentsRemoved) {
           onAttachmentsRemoved(attachments.map(att => att.id));
         }
         expectedValue.current = "";
@@ -150,6 +152,8 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
         if (!active.current || !pasted) return;
         const current = draftStateRef.current;
         if (typeof pasted !== "string") {
+          setHistoryIndex(undefined);
+          savedAttachmentsRef.current = [];
           return;
         }
         if (pasted.startsWith("[Pace image: ")) {
@@ -172,8 +176,9 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
         setPastedBlocks([]);
         setHistoryIndex(undefined);
         savedAttachmentsRef.current = [];
+        return true;
       }
-      return true;
+      return false;
     }
     if (matchesKeybinding("composer.newline", input, key) || isNewlineKey(input, key)) {
       insert("\n");
@@ -191,9 +196,12 @@ export function Composer({ value, onChange, onSubmit, onImagePaste, attachments,
         setSavedDraft(value);
         savedAttachmentsRef.current = (attachments ?? []).map(att => ({ ...att }));
       }
-      const restoringDraft = next === history.length;
-      const recalled = restoringDraft ? savedDraft : history[next]!;
-      const nextAttachments = restoringDraft ? savedAttachmentsRef.current.map(att => ({ ...att })) : [];
+      const entry = next === history.length ? undefined : history[next]!;
+      const restoringDraft = entry === undefined;
+      const recalled = restoringDraft ? savedDraft : (typeof entry === "string" ? entry : entry.text);
+      const nextAttachments = restoringDraft
+        ? savedAttachmentsRef.current.map(att => ({ ...att }))
+        : (typeof entry === "string" ? [] : (entry.attachments?.map(att => ({ ...att })) ?? []));
       if (restoringDraft) savedAttachmentsRef.current = [];
       onHistoryAttachments?.(nextAttachments);
       expectedValue.current = recalled;

@@ -1,6 +1,7 @@
 import { invalidateAgentSessions } from "./agent-context.js";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { samePromptRequest } from "../shared/attachments.js";
 import type { Session, TurnSummary } from "../shared/types.js";
 
 export function normalizeProject(path: string): string {
@@ -84,7 +85,7 @@ export function retryableTurn(session: Session): TurnSummary | undefined {
   for (let index = session.turns.length - 1; index >= 0; index--) {
     const turn = session.turns[index]!;
     if (!turn.failed || turn.cancelled) continue;
-    if (!session.turns.slice(index + 1).some(later => !later.failed && later.prompt === turn.prompt)) return turn;
+    if (!session.turns.slice(index + 1).some(later => !later.failed && samePromptRequest(later, turn))) return turn;
   }
   return undefined;
 }

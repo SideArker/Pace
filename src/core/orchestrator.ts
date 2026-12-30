@@ -31,6 +31,7 @@ import { durableRunner, ensureTask, requiredSave, TransitionSaveError } from "./
 import { operation, preparePlanExecution, retiredOperation, currentPlan, validateOperationTarget } from "./operations.js";
 import { beginFileEdits } from "./file-edits.js";
 import { artifactSnapshot, changedArtifacts } from "./system/artifacts.js";
+import { samePromptRequest } from "../shared/attachments.js";
 import { validRoute } from "../shared/config.js";
 import { validateCatalogEntry } from "../shared/agent-catalog.js";
 import { prepareTurnPrompt, prepareRunnerPrompt } from "./orchestrator-prompts.js";
@@ -555,7 +556,7 @@ export class Orchestrator {
         text: `${note}: ${modelLabel(route)}`,
       });
       const { promptWithHandoff, resumingDeferred, sections: turnSections } = prepareTurnPrompt({
-        prompt, session, intent, taskRelation, priorTask, prompts, skills, handoff,
+        prompt, session, intent, taskRelation, priorTask, prompts, skills, handoff, attachments,
       });
       const executionPrompt = intent === "verify_plan" || intent === "continue_verify"
         ? `${promptWithHandoff}\n\nIndependently verify the plan. Propose precise changes for every finding. Work read-only; do not edit or save the plan.`
@@ -740,7 +741,8 @@ export class Orchestrator {
       if (error instanceof TransitionSaveError) throw error;
       const cancelled = !!signal?.aborted || error instanceof AgentRunError && error.accounting?.stopReason === "cancelled";
       const previousFailure = session.turns.at(-1);
-      const repeatedFailure = previousFailure?.failed && !previousFailure.cancelled && previousFailure.prompt === prompt;
+      const repeatedFailure = previousFailure?.failed && !previousFailure.cancelled
+        && samePromptRequest(previousFailure, { prompt, attachments });
       // A retry with no new edits can reuse the previous snapshot. Changed retries keep separate history.
       if (repeatedFailure && fileEdits === "none" && previousFailure.fileEdits) fileEdits = previousFailure.fileEdits;
       const retainedTurns = repeatedFailure &&

@@ -1,3 +1,4 @@
+import { formatAttachmentSummary } from "../../shared/attachments.js";
 import { retiredOperation } from "../../core/operations.js";
 import { useCallback, useRef } from "react";
 import { PromptQueue, applyQueueMutation, type QueueMutation } from "../../core/prompt-queue.js";
@@ -168,7 +169,9 @@ export function usePromptQueue({ state, transcript }: {
     const removed = promptQueue.current.removeById(session.id, lastOp.id);
     if (!removed) return false;
     setQueueVersion(v => v + 1);
-    add("info", `Removed queued message: ${removed.text.replace(/\s+/g, " ").slice(0, 80)}`);
+    const summary = formatAttachmentSummary(removed.attachments);
+    const label = [removed.text.replace(/\s+/g, " ").trim(), summary].filter(Boolean).join(" ").slice(0, 80);
+    add("info", `Removed queued message: ${label}`);
     return true;
   };
 

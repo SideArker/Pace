@@ -1,5 +1,5 @@
 import { COLOR_SCHEMES, type ColorScheme } from "../../shared/colors.js";
-import { imageToken } from "../../shared/attachments.js";
+import { formatAttachmentSummary, imageToken, samePromptRequest } from "../../shared/attachments.js";
 import type { ApprovalMode, DockMode, UiMode, UsageDisplayConfig } from "../../shared/types.js";
 import { selectUsageBars, sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
 import { retryableTurn } from "../../core/sessions.js";
@@ -69,7 +69,8 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       setAttachmentsFocused?.(false);
       if (draftVersion) draftVersion.current += 1;
     };
-    if (!text) {
+    const currentAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
+    if (!text && (shellMode || !currentAttachments.length)) {
       restoreOriginalDraft();
       setEditingQueueItem(undefined);
       notify("info", "Cancelled queued edit; original item preserved.", session.id);
@@ -85,10 +86,9 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     if (draftVersion) draftVersion.current += 1;
     if (blockedReason || !targetOp || idx < 0) {
       setDraft(raw);
-      notify("info", `${blockedReason} Your edited text was kept in the composer; press Enter to send as a new prompt.`, session.id);
+      notify("info", `${blockedReason} Your edited draft${currentAttachments.length ? " and attachments were" : " was"} kept in the composer; press Enter to send as a new prompt.`, session.id);
       return true;
     }
-    const currentAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
     const updatedAttachments = currentAttachments
       .filter(att => {
         const tok = imageToken(att.number);
@@ -119,7 +119,12 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     const activeAttachments = draftAttachmentsRef?.current ?? draftAttachments ?? [];
     const text = shellMode ? raw.trim() : normalizeNewCommand(raw);
     if (!text && (shellMode || !activeAttachments.length)) return;
-    if (raw.trim()) setHistory(old => [...old.slice(-99), raw]);
+    if (raw.trim() || (!shellMode && activeAttachments.length)) {
+      setHistory(old => [...old.slice(-99), {
+        text: raw,
+        ...(!shellMode && activeAttachments.length ? { attachments: activeAttachments.map(item => ({ ...item })) } : {}),
+      }]);
+    }
     if (text === "!") {
       setShellMode((value) => !value);
       setDraft("");
@@ -202,14 +207,20 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         });
         return;
       }
-      notify("info", `Queued prompt ${position}: ${text.replace(/\s+/g, " ").slice(0, 100)}`, session.id);
+      const queuedSummary = formatAttachmentSummary(commandOperation.attachments);
+      const queuedLabel = [text.replace(/\s+/g, " ").trim(), queuedSummary && !text.includes(queuedSummary) ? queuedSummary : ""].filter(Boolean).join(" ").slice(0, 100);
+      notify("info", `Queued prompt ${position}: ${queuedLabel}`, session.id);
       return;
     }
-    setDraft("");
-    clearDraftAttachments();
-    setSelection(0);
     if (text.startsWith("/") && isRegisteredCommand(text, registeredCommands) && !nativeCommands.includes(text.split(/\s+/)[0]!)) {
       const [command, ...parts] = text.split(/\s+/);
+      if (!commands.includes(command) && !skillCommand(text, enabledSkills(skills, config))) {
+        add("error", `Unknown command ${command}. Type / to browse commands.`);
+        return;
+      }
+      setDraft("");
+      clearDraftAttachments();
+      setSelection(0);
       if (command === "/clear" || command === "/new") {
         if (parts.length) {
           add("error", `Type ${command} without arguments.`);
@@ -492,10 +503,17 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
     const localSkillCommand = invokedSkill && (!skillArgument || skillArgument === "off" || !!skillOption(invokedSkill, skillArgument));
     const stopCaveman = /^(?:stop caveman|normal mode)$/i.test(text) && session.activeSkills?.includes("caveman");
     if (session.deferredTurn && !localSkillCommand && !stopCaveman) {
-      if (text === session.deferredTurn.prompt) {
+      const deferredAttachments = session.deferredTurn.attachments ?? session.deferredTurn.operation?.attachments;
+      if (samePromptRequest(
+        { prompt: session.deferredTurn.prompt, intent: session.deferredTurn.intent, attachments: deferredAttachments },
+        { prompt: text, intent: commandOperation.intent, attachments: submitAttachments },
+      )) {
         add("info", "That request is already saved for automatic retry.");
         return;
       }
+      setDraft("");
+      clearDraftAttachments();
+      setSelection(0);
       const position = promptQueue.current.add(session.id, commandOperation);
       setQueueVersion(value => value + 1);
       add("info", `Queued prompt ${position} until the automatic retry finishes.`);
@@ -508,6 +526,9 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
       );
       return;
     }
+    setDraft("");
+    clearDraftAttachments();
+    setSelection(0);
     void runTurn(text, session, config, undefined, undefined, false, undefined, false, submitAttachments);
   };
 

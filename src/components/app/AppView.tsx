@@ -169,6 +169,7 @@ export function AppView({ model }: { model: AppController }) {
       else model.sessionAttachments.current.delete(session.id);
     }
     if (nextDraft.removed) setDraft(nextDraft.value);
+    model.draftVersion.current += 1;
     if (!remaining.length) model.setAttachmentsFocused(false);
     else model.setAttachmentIndex(idx => Math.max(0, Math.min(idx, remaining.length - 1)));
     model.setPreviewAttachment(prev => (prev?.id === attId ? undefined : prev));
@@ -473,6 +474,7 @@ export function AppView({ model }: { model: AppController }) {
         onAttachmentsRemoved={removedIds => {
           const drop = new Set(removedIds);
           const ownerSessionId = session?.id;
+          model.draftVersion.current += 1;
           model.setDraftAttachments(prev => {
             const remaining = prev.filter(item => !drop.has(item.id));
             model.draftAttachmentsRef.current = remaining;
@@ -480,8 +482,15 @@ export function AppView({ model }: { model: AppController }) {
               if (remaining.length) model.sessionAttachments.current.set(ownerSessionId, remaining);
               else model.sessionAttachments.current.delete(ownerSessionId);
             }
+            if (!remaining.length) {
+              model.setAttachmentsFocused(false);
+              model.setAttachmentIndex(0);
+            } else {
+              model.setAttachmentIndex(idx => Math.max(0, Math.min(idx, remaining.length - 1)));
+            }
             return remaining;
           });
+          model.setPreviewAttachment(prev => (prev && drop.has(prev.id) ? undefined : prev));
         }}
         onHistoryAttachments={nextAttachments => {
           const copied = nextAttachments.map(item => ({ ...item }));
@@ -513,6 +522,8 @@ export function AppView({ model }: { model: AppController }) {
             ...model.draftAttachmentsRef.current.map(item => item.number),
             ...(originSession?.turns.flatMap(turn => turn.attachments?.map(item => item.number) ?? []) ?? []),
             ...(originSession?.queuedPrompts?.flatMap(item => typeof item === "string" ? [] : (item.attachments?.map(att => att.number) ?? [])) ?? []),
+            ...(originSession?.deferredTurn?.attachments?.map(att => att.number) ?? []),
+            ...(originSession?.deferredTurn?.operation?.attachments?.map(att => att.number) ?? []),
             ...model.promptQueue.current.operations(seqKey).flatMap(op => op.attachments?.map(att => att.number) ?? []),
           );
           const reservedNumber = nextImageNumber([{ number: priorNum }]);
@@ -533,8 +544,12 @@ export function AppView({ model }: { model: AppController }) {
                 model.notify("info", "Ignored pasted image after changing conversations or draft.", originSessionId);
                 return undefined;
               }
+              let accepted = true;
               model.setDraftAttachments(prev => {
-                if (prev.some(item => item.id === attachment.id || item.number === attachment.number)) return prev;
+                if (prev.some(item => item.id === attachment.id || item.number === attachment.number)) {
+                  accepted = false;
+                  return prev;
+                }
                 const updated = [...prev, attachment];
                 model.draftAttachmentsRef.current = updated;
                 if (originSessionId && model.activeSessionId.current === originSessionId) {
@@ -542,6 +557,10 @@ export function AppView({ model }: { model: AppController }) {
                 }
                 return updated;
               });
+              if (!accepted) {
+                void unlink(attachment.path).catch(() => {});
+                return undefined;
+              }
               return attachment;
             }
             if (model.nextImageSeq.current.get(seqKey) === reservedNumber) {

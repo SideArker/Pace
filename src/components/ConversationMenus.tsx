@@ -1,6 +1,7 @@
 import { modelLabel } from "../shared/agents.js";
 import { useTheme } from "../shared/colors.js";
 import { Box, Text } from "ink";
+import { formatAttachmentSummary } from "../shared/attachments.js";
 import { Dialog } from "../ui/primitives/Dialog.js";
 import type { Route, TurnSummary } from "../shared/types.js";
 import { menuWindow } from "./conversation-menu-utils.js";
@@ -134,7 +135,9 @@ export function ConvoMenu({
         const index = start + offset;
         const selected = index === selectedIndex;
         const cleanPrompt = turn.prompt.replace(/\s+/g, " ").trim();
-        const shortPrompt = cleanPrompt.length > 40 ? `${cleanPrompt.slice(0, 37)}…` : cleanPrompt;
+        const attSummary = formatAttachmentSummary(turn.attachments);
+        const label = [cleanPrompt, attSummary && !cleanPrompt.includes(attSummary) ? attSummary : ""].filter(Boolean).join(" ");
+        const shortPrompt = label.length > 40 ? `${label.slice(0, 37)}…` : label;
         const model = turn.route?.model ?? "auto";
         return (
           <Box key={index} gap={1}>
