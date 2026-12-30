@@ -22,7 +22,8 @@ it("shows an agent question with choices and an editable answer", () => {
   expect(output).toContain("Which files should I edit?");
   expect(output).toContain("All files");
   expect(output).toContain("Other:");
-  expect(output).toContain("Esc×2 cancel");
+  expect(output).toContain("Enter Submit · Esc Cancel");
+  expect(output).not.toContain("Ctrl+←/→");
 });
 
 it("shows a free text answer field in a narrow terminal", () => {
@@ -95,19 +96,25 @@ it('keeps long question text out of the truncated header bar and preserves optio
   const headerRow = rows.find(row => row.includes('Agent question 1/1'))!;
   expect(headerRow).toContain('· optional');
   expect(headerRow).not.toContain('Specyfikacja');
+  expect(output).not.toContain('The agent has a question.');
   expect(output.replace(/[│╭╮╰╯─]/g, ' ').replace(/\s+/g, ' ')).toContain(fullQuestion);
   expect(rows.some(row => row.includes('│   2. Druga opcja'))).toBe(true);
   expect(rows.some(row => row.includes('│      Opis pierwszej opcji'))).toBe(true);
 });
 
-it('formats human-readable labels for transcripts while redacting secrets and keeping numeric selection + notes', async () => {
+it('focuses native optional Note after Enter, preserves draft on Esc, and submits both fields together', async () => {
   const q = {
     id: 'mode', header: 'Mode', question: 'Pick mode', required: true, multiple: true,
     options: [
-      { label: 'Fast draft', value: '1' },
-      { label: 'Deep review', value: '2' },
+      { label: 'Fast draft', value: '1', description: '' },
+      { label: 'Deep review', value: '2', description: '' },
     ],
     isOther: false, isSecret: false,
+    noteField: {
+      id: 'mode_other', header: 'Other', question: 'Other',
+      description: 'Optional free-form answer to: Pick mode',
+      required: false, schema: { type: 'string' }, options: [], isOther: true, isSecret: false,
+    },
   };
   expect(formatQuestionAnswerLabels(q, ['1', '2'])).toBe('Fast draft, Deep review');
   expect(formatQuestionAnswerLabels(q, [])).toBe('[skipped]');
@@ -117,23 +124,82 @@ it('formats human-readable labels for transcripts while redacting secrets and ke
   const stdout = new Output();
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   const instance = render(
-    <QuestionPanel questions={[q]} onSubmit={onSubmit} width={76} height={14} />,
+    <QuestionPanel questions={[q]} message="The agent has a question." onSubmit={onSubmit} width={76} height={14} />,
     { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
   );
   instances.push(instance);
   const send = async (seq: string) => {
+    stdout.writes.length = 0;
     stdin.write(seq);
     if (seq === '\x1b') await new Promise(r => setTimeout(r, 70));
     await new Promise(r => setTimeout(r, 15));
     await instance.waitUntilRenderFlush();
   };
+  await instance.waitUntilRenderFlush();
+  const initialFrame = stdout.writes.join('');
+  expect(initialFrame).toContain('Note (optional):');
+  expect(initialFrame).not.toContain('not in schema');
+  expect(initialFrame).not.toContain('The agent has a question.');
+  expect(initialFrame).toContain('Enter Continue · Esc Cancel');
+
   await send('2'); // numeric toggle Deep review
-  await send('n'); // open optional note field
+  await send('n'); // must NOT open note shortcut
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(stdout.writes.join('')).not.toContain('❯ Note (optional):');
+
+  await send('\r'); // confirm option -> auto-focus Note field below options
+  expect(stdout.writes.join('')).toContain('❯ Note (optional):');
+  expect(stdout.writes.join('')).toContain('Enter Submit · Esc Back');
+
   await send('Prefer thorough checks');
-  await send('\x1b'); // return to options (must NOT cancel)
-  await send('\r'); // submit answers + note separately
-  expect(onSubmit).toHaveBeenCalledWith(
-    { mode: { answers: ['2'] } },
-    { mode: 'Prefer thorough checks' },
+  await send('\x1b'); // return to options preserving draft
+  expect(stdout.writes.join('')).toContain('Note (optional): Prefer thorough checks');
+  expect(stdout.writes.join('')).toContain('Enter Continue · Esc Cancel');
+  expect(onSubmit).not.toHaveBeenCalled();
+
+  await send('\r'); // re-enter Note field
+  await send('\r'); // submit both original fields in ONE call
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+    mode: { answers: ['2'] },
+    mode_other: { answers: ['Prefer thorough checks'] },
+  });
+});
+
+it('omits the Note input when no native companion field exists and skips empty native Note on Enter', async () => {
+  const withoutNote = renderToString(<QuestionPanel questions={[{
+    id: 'choice', header: 'Choice', question: 'Pick one',
+    options: [{ label: 'One', value: '1', description: '' }],
+    required: true, isOther: false, isSecret: false,
+  }]} onSubmit={() => {}} width={76} height={14} />, { columns: 76 });
+  expect(withoutNote).not.toContain('Note (optional):');
+  expect(withoutNote).toContain('Enter Submit · Esc Cancel');
+
+  const onSubmit = vi.fn();
+  const stdout = new Output();
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
+  const instance = render(
+    <QuestionPanel questions={[{
+      id: 'choice', header: 'Choice', question: 'Pick one',
+      options: [{ label: 'One', value: '1', description: '' }],
+      required: true, isOther: false, isSecret: false,
+      noteField: {
+        id: 'other', header: 'Other', question: 'Other',
+        description: 'Optional free-form answer to: Pick one',
+        required: false, schema: { type: 'string' }, options: [], isOther: true, isSecret: false,
+      },
+    }]} onSubmit={onSubmit} width={76} height={14} />,
+    { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
   );
+  instances.push(instance);
+  await instance.waitUntilRenderFlush();
+  stdin.write('\r');
+  await new Promise(r => setTimeout(r, 15));
+  await instance.waitUntilRenderFlush();
+  stdin.write('\r');
+  await new Promise(r => setTimeout(r, 15));
+  await instance.waitUntilRenderFlush();
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+    choice: { answers: ['1'] },
+    other: { answers: [] },
+  });
 });

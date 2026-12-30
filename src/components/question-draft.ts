@@ -24,9 +24,10 @@ export function questionDraft(questions: UserQuestion[]): QuestionDraft {
       const selected = q.options.findIndex(option => (option.value ?? option.label) === defaults[0]);
       const defaultSelected = selected >= 0 ? selected : q.options.length && q.required !== false ? 0 : -1;
       const hasOptions = q.options.length > 0;
+      const noteDefault = q.noteField?.schema?.default;
       return [q.id, {
         text: hasOptions ? '' : defaults[0] ?? '',
-        note: '',
+        note: typeof noteDefault === 'string' ? noteDefault : '',
         focusArea: hasOptions ? 'options' : 'other',
         selected: defaultSelected,
         chosen: q.multiple ? q.options.flatMap((option, i) => defaults.includes(option.value ?? option.label) ? [i] : []) : undefined,

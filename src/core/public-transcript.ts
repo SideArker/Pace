@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PublicEntry, Session, StageAttempt, TurnSummary } from '../shared/types.js';
 import type { Progress, UserAnswers, UserQuestion } from "./agent.js";
-import { formatQuestionAnswerLabels } from './user-questions.js';
+import { formatQuestionTranscriptAnswer } from './user-questions.js';
 
 // Deliberately process memory only: neither drafts nor the redaction dictionary is persisted.
 const publicClock = new Map<string, number>();
@@ -10,7 +10,22 @@ const secrets = new Map<string, Set<string>>();
 const structural = /^(?:id|.*Id|.*Ids|at|.*At|role|kind|category|toolKind|status|state|stage|model|effort|projectPath|threadId|memoryRevision|host|nonce|start|intent|choice|source|version|fileEdits|artifacts|paths)$/;
 export function rememberSecrets(session: Pick<Session, 'id'>, questions: UserQuestion[], answers?: UserAnswers): void {
   const values = secrets.get(session.id) ?? new Set<string>();
-  for (const q of questions.filter(q => q.isSecret)) for (const text of [q.question, q.header, ...q.options.flatMap(o => [o.label, o.description]), ...(answers?.[q.id]?.answers ?? [])]) if (text) values.add(text);
+  const record = (q: UserQuestion) => {
+    if (!q.isSecret) return;
+    for (const text of [q.question, q.header, ...q.options.flatMap(o => [o.label, o.description]), ...(answers?.[q.id]?.answers ?? [])]) {
+      if (text) values.add(text);
+    }
+  };
+  for (const q of questions) {
+    record(q);
+    if (q.noteField) {
+      if (q.isSecret) {
+        for (const text of answers?.[q.noteField.id]?.answers ?? []) if (text) values.add(text);
+      } else {
+        record(q.noteField);
+      }
+    }
+  }
   if (values.size) secrets.set(session.id, values);
 }
 export function publicText(session: Pick<Session, 'id'>, text: string): string {
@@ -46,8 +61,8 @@ export function recordPublicProgress(session: Session, attempt: StageAttempt, ev
     return { ...event, respond: (answers: UserAnswers) => {
       rememberSecrets(session, event.questions, answers);
       for (const q of event.questions) {
-        const display = formatQuestionAnswerLabels(q, answers[q.id]?.answers ?? []);
-        upsertPublic(attempt, { id: `${attempt.id}:question:${event.id}:${q.id}`, kind: 'question', text: `${q.isSecret ? '[hidden question]' : publicText(session, q.question)}\nYou: ${q.isSecret ? '[hidden]' : publicText(session, display)}` });
+        const display = formatQuestionTranscriptAnswer(q, answers);
+        upsertPublic(attempt, { id: `${attempt.id}:question:${event.id}:${q.id}`, kind: 'question', text: `${q.isSecret ? '[hidden question]' : publicText(session, q.question)}\nYou: ${publicText(session, display)}` });
       }
       event.respond(answers);
     } };

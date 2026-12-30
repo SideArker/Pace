@@ -45,3 +45,94 @@ export function formatQuestionAnswerLabels(question: UserQuestion, values: reado
     return option ? option.label : value;
   }).join(', ');
 }
+
+/** Format a logical question's selected option labels plus its optional native note field for transcripts. */
+export function formatQuestionTranscriptAnswer(
+  question: UserQuestion,
+  answers: Record<string, { answers: string[] }>,
+): string {
+  if (question.isSecret) return '[hidden]';
+  const values = answers[question.id]?.answers ?? [];
+  const noteValues = question.noteField ? (answers[question.noteField.id]?.answers ?? []) : [];
+  const answerLabel = values.length ? formatQuestionAnswerLabels(question, values) : (noteValues.length ? '' : '[skipped]');
+  if (!noteValues.length) return answerLabel;
+  const noteLabel = question.noteField?.isSecret ? '[hidden]' : noteValues.join(', ');
+  return answerLabel ? `${answerLabel} · Note: ${noteLabel}` : `Note: ${noteLabel}`;
+}
+
+function normalizeAssociationText(text: string): string {
+  return text.trim().replace(/^["'“”]+|["'“”]+$/g, '').replace(/\s+/g, ' ').replace(/[.…]+$/, '').toLowerCase();
+}
+
+function isOptionalFreeFormNoteCandidate(field: UserQuestion): boolean {
+  if (field.required !== false || field.options.length > 0 || field.multiple) return false;
+  const type = field.schema?.type;
+  return type === undefined || type === 'string';
+}
+
+/**
+ * Group AGY-style optional free-form companion fields (`Optional free-form answer to: <question>`)
+ * into their matching choice question without merging unrelated optional questions.
+ * Original field ids, schemas, and required flags stay untouched for single-response validation.
+ */
+export function groupRelatedQuestionFields(rawQuestions: readonly UserQuestion[]): UserQuestion[] {
+  const attached = new Map<number, UserQuestion>();
+  const consumed = new Set<number>();
+
+  for (let i = 0; i < rawQuestions.length; i++) {
+    const candidate = rawQuestions[i]!;
+    if (!isOptionalFreeFormNoteCandidate(candidate)) continue;
+    const assocSource = candidate.description ?? candidate.question;
+    const match = /^Optional free-form answer to:\s*(.+)$/i.exec(assocSource.trim());
+    if (!match) continue;
+    const rawTarget = match[1]!.trim();
+    const truncated = /[.…]$/.test(rawTarget);
+    const normalizedTarget = normalizeAssociationText(rawTarget);
+    if (!normalizedTarget) continue;
+
+    const exactMatches: number[] = [];
+    for (let j = 0; j < rawQuestions.length; j++) {
+      if (j === i || consumed.has(j) || attached.has(j)) continue;
+      const primary = rawQuestions[j]!;
+      if (!primary.options.length) continue;
+      const matchesExact =
+        normalizeAssociationText(primary.question) === normalizedTarget ||
+        normalizeAssociationText(primary.header) === normalizedTarget ||
+        primary.id.trim().toLowerCase() === rawTarget.toLowerCase();
+      if (matchesExact) exactMatches.push(j);
+    }
+
+    let targetIndex = -1;
+    if (exactMatches.length === 1) {
+      targetIndex = exactMatches[0]!;
+    } else if (exactMatches.length > 1) {
+      const preceding = exactMatches.filter(j => j < i);
+      if (preceding.length) targetIndex = preceding.at(-1)!;
+    } else if (truncated && normalizedTarget.length >= 12) {
+      const prefixMatches: number[] = [];
+      for (let j = 0; j < rawQuestions.length; j++) {
+        if (j === i || consumed.has(j) || attached.has(j)) continue;
+        const primary = rawQuestions[j]!;
+        if (!primary.options.length) continue;
+        if (
+          normalizeAssociationText(primary.question).startsWith(normalizedTarget) ||
+          normalizeAssociationText(primary.header).startsWith(normalizedTarget)
+        ) {
+          prefixMatches.push(j);
+        }
+      }
+      if (prefixMatches.length === 1) targetIndex = prefixMatches[0]!;
+    }
+
+    if (targetIndex >= 0) {
+      attached.set(targetIndex, candidate);
+      consumed.add(i);
+    }
+  }
+
+  return rawQuestions.flatMap((question, index) => {
+    if (consumed.has(index)) return [];
+    const noteField = attached.get(index);
+    return [noteField ? { ...question, noteField } : question];
+  });
+}

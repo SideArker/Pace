@@ -4,7 +4,7 @@ import { extname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk/unstable";
 import type { ClientConnection, PromptResponse, SessionConfigOption, SessionModeState, SessionConfigSelectOption, McpServer, PlanUpdateContent, SessionNotification, ToolCallUpdate, ContentBlock } from "@agentclientprotocol/sdk/unstable";
-import { questionAnswer, questionSchema } from "../core/user-questions.js";
+import { groupRelatedQuestionFields, questionAnswer, questionSchema } from "../core/user-questions.js";
 import type { AgentRunner, Execution, Progress, RunnerMode, UserAnswers, UserQuestion, ApprovalDecision, CompactionResult } from "../core/agent.js";
 import { AgentRunError, SteeringNotInjectedError } from "../core/agent.js";
 import { buildAcpFailureMetadata, classifyAcpError, hasPositiveNotExecutedEvidence, recoveryDelayMs, resolveAcpResiliencePolicy, type AcpResiliencePolicy } from "../core/acp-resilience.js";
@@ -789,7 +789,7 @@ export class AcpRunner implements AgentRunner {
 
         const properties: Record<string, Record<string, unknown>> = Object.fromEntries(Object.entries(params.requestedSchema.properties).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1])));
         const required = Array.isArray(params.requestedSchema.required) ? params.requestedSchema.required : [];
-        const questions: UserQuestion[] = Object.entries(properties).map(([id, field]) => {
+        const rawQuestions: UserQuestion[] = Object.entries(properties).map(([id, field]) => {
           const multiple = field.type === "array";
           const choices = multiple && isRecord(field.items) ? field.items : field;
           const titled = Array.isArray(choices.oneOf) ? choices.oneOf : Array.isArray(choices.anyOf) ? choices.anyOf : [];
@@ -820,6 +820,7 @@ export class AcpRunner implements AgentRunner {
             schema: questionSchema(field) as Record<string, unknown>, options,
             isOther: !options.length && !multiple, isSecret: field.format === "password" || codexMeta?.isSecret === true };
         });
+        const questions = groupRelatedQuestionFields(rawQuestions);
         return new Promise(resolve => {
           const id = `${turnId}:question:${randomUUID()}`;
           const finish = (answers: UserAnswers) => {
@@ -827,7 +828,7 @@ export class AcpRunner implements AgentRunner {
             emit({ kind: "questionResolved", id });
             if (!Object.keys(answers).length) { resolve({ action: "cancel" }); return; }
             const content: Record<string, string | number | boolean | string[]> = {};
-            for (const question of questions) {
+            for (const question of rawQuestions) {
               const answer = questionAnswer(question, answers[question.id]?.answers ?? []);
               if (answer.error) { resolve({ action: "decline" }); return; }
               if (answer.value !== undefined) content[question.id] = answer.value;

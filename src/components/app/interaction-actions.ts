@@ -1,23 +1,17 @@
 import { questionDraft, clearQuestionDraft } from "../question-draft.js";
-import { formatQuestionAnswerLabels } from "../../core/user-questions.js";
-import { operation } from "../../core/operations.js";
-import { steerQueuedPrompt } from "../queue-steering.js";
+import { formatQuestionTranscriptAnswer } from "../../core/user-questions.js";
 import { formatAttentionNotification, sendOsNotification, shouldSendOsNotification } from "../../integrations/os-notify.js";
-import type { ApprovalDecision, Progress } from "../../core/agent.js";
-import type { UserAnswers } from "../../core/agent.js";
+import type { ApprovalDecision, Progress, UserAnswers } from "../../core/agent.js";
 import type { PendingApproval, PendingQuestion } from "../turn-runner.js";
-import type { MutableRefObject } from "react";
-import type { PromptQueue } from "../../core/prompt-queue.js";
 import type { createTranscriptActions } from "./transcript-actions.js";
 import type { AppState } from "./useAppState.js";
 
 type InteractionActionsOptions = {
   state: AppState;
   transcript: ReturnType<typeof createTranscriptActions>;
-  promptQueue?: MutableRefObject<PromptQueue>;
 };
 
-export function createInteractionActions({ state, transcript, promptQueue }: InteractionActionsOptions) {
+export function createInteractionActions({ state, transcript }: InteractionActionsOptions) {
   const {
     sessionStatuses,
     questionAnsweredAt,
@@ -81,7 +75,7 @@ export function createInteractionActions({ state, transcript, promptQueue }: Int
       ...request,
       draft: questionDraft(request.questions),
       owner,
-      respond: (answers: UserAnswers, notes?: Record<string, string>) => {
+      respond: (answers: UserAnswers) => {
         if (pendingQuestions.current.get(sessionId)?.id !== request.id) return;
         clearQuestionDraft(pending.draft);
         pendingQuestions.current.delete(sessionId);
@@ -94,32 +88,10 @@ export function createInteractionActions({ state, transcript, promptQueue }: Int
         request.respond(answers);
         for (const item of request.questions) {
           const values = answers[item.id]?.answers ?? [];
-          if (values.length) {
-            const label = formatQuestionAnswerLabels(item, values);
+          const noteValues = item.noteField ? (answers[item.noteField.id]?.answers ?? []) : [];
+          if (values.length || noteValues.length) {
+            const label = formatQuestionTranscriptAnswer(item, answers);
             addFor(sessionId, "question", `${item.isSecret ? "[hidden question]" : item.question}\nYou: ${label}`);
-          }
-        }
-        // Optional per-question notes are NOT part of ACP elicitation responses; deliver transparently via steering/queue.
-        if (notes && promptQueue && Object.keys(answers).length) {
-          const followUps = request.questions
-            .filter(item => !item.isSecret && notes[item.id]?.trim())
-            .map(item => `Follow-up note for "${item.header && item.header !== item.question ? item.header : item.question}": ${notes[item.id]!.trim()}`);
-          if (followUps.length) {
-            const noteText = followUps.join("\n\n");
-            const targetSession = state.jobs.current.get(sessionId)?.session ?? state.sessionRecords.current.get(sessionId);
-            const noteOp = operation(noteText, sessionId, targetSession?.activeTask?.id);
-            promptQueue.current.add(sessionId, noteOp);
-            state.setQueueVersion(v => v + 1);
-            if (state.jobs.current.get(sessionId)?.steer) {
-              void steerQueuedPrompt(sessionId, noteOp.id, state.jobs.current, promptQueue.current).then(steered => {
-                addFor(sessionId, "you", `Follow-up note (sent separately · not in elicitation schema): ${steered}`);
-                state.setQueueVersion(v => v + 1);
-              }).catch(() => {
-                state.notify("info", "Follow-up note queued for next turn (elicitation schema has no note field).", sessionId);
-              });
-            } else {
-              state.notify("info", "Follow-up note queued for next turn (elicitation schema has no note field).", sessionId);
-            }
           }
         }
       },

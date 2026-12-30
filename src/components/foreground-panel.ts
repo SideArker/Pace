@@ -18,6 +18,10 @@ export function foregroundPanel(state: {
   return 'passive';
 }
 
+export function foregroundShowsChat(foreground: string): boolean {
+  return foreground === 'passive' || foreground === 'picker' || foreground === 'search' || foreground === 'question';
+}
+
 /** Ink may rebind a listener during the same synchronous input dispatch. */
 export function consumePanelInput(consumed?: { current: boolean }) {
   if (!consumed) return;

@@ -42,8 +42,7 @@ type TurnJob = {
   steeredPrompts?: string[];
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
-type PendingQuestion = Omit<Extract<Progress, { kind: "question" }>, "respond"> & {
-  respond: (answers: import("../core/agent.js").UserAnswers, notes?: Record<string, string>) => void;
+type PendingQuestion = Extract<Progress, { kind: "question" }> & {
   owner?: AbortController;
   draft?: import("./question-draft.js").QuestionDraft;
 };

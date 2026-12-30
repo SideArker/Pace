@@ -63,6 +63,27 @@ it('publishes boolean catalog choices and keeps dedicated model/effort fields ou
   expect(route.settings?.options).toEqual({ flag: false });
 });
 
+it.each([
+  { scenario: 'question-agy-note', note: ['Compact header'], expected: { layout: 'adaptive', other: 'Compact header', extra: 'Separate answer' } },
+  { scenario: 'question-agy-note-empty', note: [], expected: { layout: 'adaptive', extra: 'Separate answer' } },
+])('groups AGY companion note and submits one elicitation response (%s)', async ({ scenario, note, expected }) => {
+  const seenQuestions: import('../src/core/agent.js').UserQuestion[] = [];
+  const result = await fixtureRunner(scenario).run('Work', process.cwd(), acpRoute, undefined, e => {
+    if (e.kind === 'question') {
+      seenQuestions.push(...e.questions);
+      e.respond({
+        layout: { answers: ['adaptive'] },
+        other: { answers: note },
+        extra: { answers: ['Separate answer'] },
+      });
+    }
+  });
+  expect(seenQuestions.map(q => q.id)).toEqual(['layout', 'extra']);
+  expect(seenQuestions[0]?.noteField?.id).toBe('other');
+  expect(seenQuestions[1]?.noteField).toBeUndefined();
+  expect(JSON.parse(result.result)).toEqual({ action: 'accept', content: expected });
+});
+
 it('keeps an ACP observed current mode separate from explicit route settings', async () => {
   const { effectiveRoute } = await import('../src/integrations/acp-semantics.js');
   expect(effectiveRoute(acpRoute, []).settings?.modeId).toBeUndefined();

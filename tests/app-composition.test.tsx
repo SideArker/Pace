@@ -1262,3 +1262,91 @@ it.each([false, true])('restores every saved entry when switching to and from a 
     await vi.waitFor(expectFullHistory);
   } finally { finish?.(); ui.instance.unmount(); }
 });
+
+it.each(["inline", "fullscreen"] as const)("keeps existing transcript and sidebar visible during native-note question flow (%s)", async mode => {
+  const ui = await mount({ columns: 120, rows: 32 }, [], mode);
+  let submitted: unknown;
+  vi.spyOn(Orchestrator.prototype, "turn").mockImplementation(async (prompt, session, _config, progress) => {
+    if (prompt === "seed") {
+      progress({ kind: "message", id: "seed-msg", text: "Existing transcript anchor", completed: true });
+      session.turns.push({ prompt, result: "Existing transcript anchor", at: new Date().toISOString() });
+      return { session, result: "Existing transcript anchor", route: session.route, note: "Mock", durationMs: 1, stages: [], routing: [], artifacts: [] };
+    }
+    await new Promise<void>(resolve => progress({
+      kind: "question",
+      id: "agy-q",
+      message: "The agent has a question.",
+      questions: [{
+        id: "layout",
+        header: "Layout",
+        question: "Which layout?",
+        required: true,
+        options: [
+          { label: "Adaptive", value: "adaptive", description: "" },
+          { label: "Sidebar", value: "sidebar", description: "" },
+        ],
+        isOther: false,
+        isSecret: false,
+        noteField: {
+          id: "other",
+          header: "Other",
+          question: "Other",
+          description: "Optional free-form answer to: Which layout?",
+          required: false,
+          schema: { type: "string" },
+          options: [],
+          isOther: true,
+          isSecret: false,
+        },
+      }],
+      respond: answers => { submitted = answers; resolve(); },
+    }));
+    return { session, result: "Applied layout", route: session.route, note: "Mock", durationMs: 1, stages: [], routing: [], artifacts: [] };
+  });
+
+  await ui.submit("seed");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Existing transcript anchor"));
+  ui.onClear.mockClear();
+  if (mode === "fullscreen") ui.stdout.writes.length = 0;
+  await ui.submit("ask");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Which layout?"));
+  const questionFrame = ui.stdout.writes.filter(chunk => chunk.includes("Which layout?")).at(-1) ?? "";
+  expect(questionFrame).toContain("Note (optional):");
+  expect(questionFrame).not.toContain("The agent has a question.");
+  expect(questionFrame).toContain("Enter Continue · Esc Cancel");
+  if (mode === "fullscreen") {
+    expect(questionFrame).toContain("Existing transcript anchor");
+    expect(questionFrame).toContain("Conversations");
+  } else {
+    expect(ui.onClear).not.toHaveBeenCalled();
+    expect(ui.stdout.writes.join("")).toContain("Existing transcript anchor");
+  }
+
+  ui.stdout.writes.length = 0;
+  ui.stdin.write("\r"); // confirm Adaptive -> auto-focus Note
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await ui.instance.waitUntilRenderFlush();
+  expect(ui.stdout.writes.join("")).toContain("❯ Note (optional):");
+  expect(ui.stdout.writes.join("")).toContain("Enter Submit · Esc Back");
+
+  ui.stdin.write("Keep it compact");
+  await ui.instance.waitUntilRenderFlush();
+  ui.stdout.writes.length = 0;
+  ui.stdin.write("\x1b"); // Esc inside Note returns to options without arming cancel
+  await new Promise(resolve => setTimeout(resolve, 70));
+  await ui.instance.waitUntilRenderFlush();
+  expect(ui.stdout.writes.join("")).not.toContain("Press Esc again to cancel the turn");
+  expect(ui.stdout.writes.join("")).toContain("Note (optional): Keep it compact");
+  expect(submitted).toBeUndefined();
+
+  ui.stdin.write("\r"); // re-enter Note
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await ui.instance.waitUntilRenderFlush();
+  ui.stdin.write("\r"); // submit answer + note together
+  await vi.waitFor(() => expect(submitted).toEqual({
+    layout: { answers: ["adaptive"] },
+    other: { answers: ["Keep it compact"] },
+  }));
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Adaptive · Note: Keep it compact"));
+  expect(ui.stdout.writes.join("")).not.toContain("not in elicitation schema");
+});

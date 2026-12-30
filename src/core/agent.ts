@@ -16,7 +16,7 @@ export type CompactionResult = {
   outcome: "completed" | "failed" | "cancelled"; durationMs: number;
   usage?: Usage; error?: string; turnId?: string; route: Route; knownUsage?: Usage; usageComplete: boolean;
 };
-export type UserQuestion = { id: string; header: string; question: string; description?: string; required?: boolean; multiple?: boolean; schema?: Record<string, unknown>; options: { label: string; value?: string; description: string }[]; isOther: boolean; isSecret: boolean };
+export type UserQuestion = { id: string; header: string; question: string; description?: string; required?: boolean; multiple?: boolean; schema?: Record<string, unknown>; options: { label: string; value?: string; description: string }[]; isOther: boolean; isSecret: boolean; noteField?: UserQuestion };
 export type UserAnswers = Record<string, { answers: string[] }>;
 export type Progress = (
   | { kind: "acpState"; sessionId: string; state: AcpSessionState; removedPlanIds?: string[]; merge?: boolean }

@@ -11,7 +11,7 @@ import type { DockPanelKind } from "./BottomPanel.js";
 import { isAltDeleteKey, isSteerShortcut } from "./Composer.js";
 import { queuedOperationBlockReason, queuedOperationDeleteBlockReason } from "./queue-steering.js";
 import type { Line } from "./Transcript.js";
-import type { PendingApproval, TurnJob } from "./turn-runner.js";
+import type { PendingApproval, PendingQuestion, TurnJob } from "./turn-runner.js";
 import type { ConversationChoice } from "./conversation-menu-utils.js";
 
 const DOUBLE_ESCAPE_MS = 750;
@@ -38,7 +38,7 @@ export function useAppInput(options: {
   setApprovalDetailsOffset: Dispatch<SetStateAction<number>>;
   approvalSelectedIndex?: number;
   setApprovalSelectedIndex?: Dispatch<SetStateAction<number>>;
-  question: Extract<Progress, { kind: "question" }> | undefined;
+  question: PendingQuestion | undefined;
   focusPicker: (allowReview?: boolean) => boolean;
   pendingApprovals: MutableRefObject<Map<string, PendingApproval>>;
   activeSessionId: MutableRefObject<string | undefined>;
@@ -229,7 +229,9 @@ export function useAppInput(options: {
     }
     if (diffOpen || options.modalOpen) return;
     const foreground = options.foreground ?? foregroundPanel(options);
-    if (!["passive", "search", "question"].includes(foreground) || foreground === "question" && (key.escape || key.shift && key.tab)) consumePanelInput(options.inputConsumed);
+    const activeQuestionItem = question?.draft ? question.questions[question.draft.index] : undefined;
+    const questionInNote = foreground === "question" && !!activeQuestionItem?.noteField && question?.draft?.items[activeQuestionItem.id]?.focusArea === "note";
+    if (!["passive", "search", "question"].includes(foreground) || (foreground === "question" && ((key.escape && !questionInNote) || (key.shift && key.tab)))) consumePanelInput(options.inputConsumed);
     if (!key.escape) clearEscape();
     else if (pickerFocused || modelMenu || approvalMenu || usageMenu || resumeMenu || convoMenu || queueMenu || manualMenu) clearEscape();
     if (matchesKeybinding("app.interrupt", input, key)) {
@@ -506,6 +508,7 @@ export function useAppInput(options: {
         return true;
       }
       if (key.escape) {
+        if (questionInNote) return false;
         handleCancelEscape();
         return true;
       }

@@ -1,4 +1,4 @@
-import { foregroundPanel } from "../foreground-panel.js";
+import { foregroundPanel, foregroundShowsChat } from "../foreground-panel.js";
 import { useEffect, useMemo, useRef } from "react";
 import { useApp } from "ink";
 import { sessionUsageRoute, type AgentUsage } from "../../integrations/usage.js";
@@ -8,6 +8,7 @@ import { activeLiveTaskCounts, buildSessionLiveTasks, extractPlanTasks, type Liv
 import { computeFullscreenLayoutBudget, rightSidebarLayout } from "../../ui/layouts/FullscreenShell.js";
 import { createTranscriptViewportState, type TranscriptViewportState } from "../../ui/layouts/TranscriptViewport.js";
 import { measureApprovalDialogHeight } from "../ApprovalPanel.js";
+import { measureQuestionPanelHeight } from "../QuestionPanel.js";
 import { measureApprovalModeMenuRows } from "../ConversationMenus.js";
 import { availableDockPanels } from "../BottomPanel.js";
 import { measureCommandMenuLayout } from "../CommandMenu.js";
@@ -87,7 +88,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const routing = useModelRouting({
     ...state, store, rememberSession: conversations.rememberSession, add: transcript.add, notify: state.notify,
   });
-  const interactions = createInteractionActions({ state, transcript, promptQueue: queue.promptQueue });
+  const interactions = createInteractionActions({ state, transcript });
   const completion = createCommandCompletion({
     state, transcript, rememberSession: conversations.rememberSession,
   });
@@ -289,7 +290,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const passive = foreground === "passive";
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
   const compactPicker = terminalLayout(terminalColumns, terminalRows).short && foreground === "picker";
-  const showChat = passive || foreground === "picker" || foreground === "search";
+  const showChat = foregroundShowsChat(foreground);
   const attachmentStripLayout = computeAttachmentStripRows({
     count: state.shellMode ? 0 : state.draftAttachments.length,
     terminalHeight: terminalRows,
@@ -390,6 +391,14 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     ? measureApprovalDialogHeight(state.approval, chatWidth, approvalMaxHeight, state.approvalSelectedIndex)
     : 0;
   const extraBannerRows = nonApprovalBannerRows + approvalRows;
+  const questionMaxHeight = foreground === "question" && state.question
+    ? (preliminaryBodyHeight >= 11
+        ? Math.max(7, Math.min(Math.floor(preliminaryBodyHeight * 0.55), 14, preliminaryBodyHeight - 4))
+        : Math.max(5, Math.min(Math.max(5, preliminaryBodyHeight - 2), preliminaryBodyHeight - nonApprovalBannerRows - totalNoticeRows)))
+    : undefined;
+  const questionNaturalRows = foreground === "question" && state.question && questionMaxHeight
+    ? measureQuestionPanelHeight(state.question.questions, state.question.message, chatWidth, state.question.draft, questionMaxHeight)
+    : undefined;
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
   const fullScreen = isFullscreenManagerActive(overlayFlags, tooSmall);
   const layoutShowChat = isFullscreen ? showChat : (showChat && state.lines.length > 0);
@@ -409,6 +418,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     composerRows: blocksComposer ? 0 : composerChromeRows + draftExtraRows,
     bannerBaseRows: extraBannerRows,
     hasQuestion: foreground === "question" && !!state.question,
+    questionNaturalRows,
     noticeRows: totalNoticeRows,
     menuOverlayRows,
     hasLiveStatus,
@@ -469,6 +479,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
           composerRows: blocksComposer ? 0 : composerChromeRows + draftExtraRows,
           bannerBaseRows: extraBannerRows,
           hasQuestion: foreground === "question" && !!state.question,
+          questionNaturalRows,
           noticeRows: totalNoticeRows,
           menuOverlayRows,
           hasLiveStatus,

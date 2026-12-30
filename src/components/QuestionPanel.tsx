@@ -1,6 +1,6 @@
 import { useTheme } from '../shared/colors.js';
 import { useRef, useState } from 'react';
-import { Box, Text, usePaste } from 'ink';
+import { Text, usePaste } from 'ink';
 import { useFocusScope, useIsModalTrapped, useScopedInput } from '../ui/input/index.js';
 import { Dialog } from '../ui/primitives/Dialog.js';
 import type { UserAnswers, UserQuestion } from "../core/agent.js";
@@ -9,50 +9,34 @@ import { questionAnswer } from '../core/user-questions.js';
 import { questionDraft, type QuestionDraft } from './question-draft.js';
 import { wrapDisplayText } from './display-wrap.js';
 
-export function QuestionPanel({
-  questions,
-  message,
-  onSubmit,
-  isActive = true,
-  draftState,
-  acceptInput,
-  width = 76,
-  height = 14,
-}: {
-  questions: UserQuestion[];
-  message?: string;
-  onSubmit: (answers: UserAnswers, notes?: Record<string, string>) => void;
-  isActive?: boolean;
-  draftState?: QuestionDraft;
-  width?: number;
-  height?: number;
-  acceptInput?: () => boolean;
-}) {
-  const theme = useTheme();
-  const local = useRef({ questions, state: questionDraft(questions) });
-  if (local.current.questions !== questions) local.current = { questions, state: questionDraft(questions) };
-  const state = draftState ?? local.current.state;
-  const [, render] = useState(0);
-  const redraw = () => render(value => value + 1);
+function isGenericQuestionMessage(message?: string): boolean {
+  return !message || /^the agent has a question\.?$/i.test(message.trim());
+}
+
+function layoutQuestionPanel(
+  questions: readonly UserQuestion[],
+  message: string | undefined,
+  width: number,
+  state: QuestionDraft,
+  maxHeight: number,
+) {
   const question = questions[state.index];
-  const current = question && state.items[question.id];
+  const current = question ? state.items[question.id] : undefined;
   const allowsText = !!question && (!question.options.length || question.isOther) && !question.multiple;
-  const allowsNote = !!question && !question.isSecret && question.options.length > 0;
+  const hasNativeNote = !!question && !!question.noteField;
   const focusArea = current?.focusArea ?? (question?.options.length ? 'options' : 'other');
   const bodyWidth = Math.max(2, width - 4);
-  const showNoteRow = allowsNote && height >= 8;
-  const noteHintKey = allowsText ? 'Ctrl+N' : 'n';
+  const showNoteRow = hasNativeNote && maxHeight >= 6;
+  const hasNextQuestion = state.index < questions.length - 1;
   const hints = focusArea === 'note'
-    ? (width < 68 ? 'Enter done · Esc choices · ^J newline' : 'Enter done · Esc back to choices · Ctrl+J newline · Shift+Tab convs')
-    : focusArea === 'other'
-      ? (width < 68 ? 'Enter send · ^J newline · ↑ choices' : 'Ctrl+←/→ question · ↑ choices · Ctrl+J newline · Enter send · Esc×2 cancel')
-      : (width < 76
-          ? `↑/↓/1-9${showNoteRow ? ` · ${noteHintKey} note` : ''} · Enter send · Esc×2 cancel`
-          : `↑/↓/1-9 select${question?.multiple ? ' · Space toggle' : ''}${showNoteRow ? ` · ${noteHintKey} note` : ''} · Ctrl+←/→ Q · Enter send · Esc×2 cancel`);
-  const hintRows = hints.split('\n').flatMap(line => wrapDisplayText(line, bodyWidth)).length;
-  const showDivider = height >= 9;
+    ? (hasNextQuestion ? 'Enter Continue · Esc Back' : 'Enter Submit · Esc Back')
+    : ((hasNativeNote || hasNextQuestion) ? 'Enter Continue · Esc Cancel' : 'Enter Submit · Esc Cancel');
+  const hintRows = wrapDisplayText(hints, bodyWidth, { allowOverflow: true }).length;
+  const showDivider = maxHeight >= 9;
   const extraInputRows = (allowsText ? 1 : 0) + (showNoteRow ? 1 : 0);
-  const viewportRows = Math.max(1, height - 4 - (showDivider ? 1 : 0) - hintRows - extraInputRows);
+  const noticeRows = state.notice ? 1 : 0;
+  const chromeRows = 3 + (showDivider ? 1 : 0) + hintRows + extraInputRows + noticeRows;
+  const viewportRows = Math.max(1, maxHeight - chromeRows);
 
   const optionRows: number[] = [];
   const body: { text: string; selected?: boolean; dim?: boolean; heading?: boolean }[] = [];
@@ -66,7 +50,7 @@ export function QuestionPanel({
     }
   };
   if (question && current) {
-    if (message && message !== question.question) addBody(message, { dim: true });
+    if (!isGenericQuestionMessage(message) && message !== question.question) addBody(message!, { dim: true });
     addBody(question.question, { heading: true });
     if (question.description && question.description !== question.question) addBody(question.description, { dim: true });
     question.options.forEach((option, at) => {
@@ -81,8 +65,54 @@ export function QuestionPanel({
     });
     if (question.required === false && !allowsText) {
       optionRows.push(body.length);
-      addBody('Skip (optional)', { selected: focusArea === 'options' && current.selected === -1, prefix: focusArea === 'options' && current.selected === -1 ? '❯ ' : '  ', indent: '  ' });
+      const isSkipSelected = focusArea === 'options' && current.selected === -1;
+      addBody('Skip (optional)', { selected: isSkipSelected, prefix: isSkipSelected ? '❯ ' : '  ', indent: '  ' });
     }
+  }
+  const naturalHeight = Math.min(maxHeight, chromeRows + Math.max(1, body.length));
+  return { question, current, allowsText, hasNativeNote, focusArea, bodyWidth, showNoteRow, hints, showDivider, viewportRows, optionRows, body, naturalHeight };
+}
+
+/** Measure content-sized height for the bottom-anchored question panel, bounded by maxHeight. */
+export function measureQuestionPanelHeight(
+  questions: readonly UserQuestion[],
+  message: string | undefined,
+  width: number,
+  draftState: QuestionDraft | undefined,
+  maxHeight: number,
+): number {
+  const state = draftState ?? questionDraft([...questions]);
+  return Math.max(5, layoutQuestionPanel(questions, message, width, state, maxHeight).naturalHeight);
+}
+
+export function QuestionPanel({
+  questions,
+  message,
+  onSubmit,
+  isActive = true,
+  draftState,
+  acceptInput,
+  width = 76,
+  height = 14,
+}: {
+  questions: UserQuestion[];
+  message?: string;
+  onSubmit: (answers: UserAnswers) => void;
+  isActive?: boolean;
+  draftState?: QuestionDraft;
+  width?: number;
+  height?: number;
+  acceptInput?: () => boolean;
+}) {
+  const theme = useTheme();
+  const local = useRef({ questions, state: questionDraft(questions) });
+  if (local.current.questions !== questions) local.current = { questions, state: questionDraft(questions) };
+  const state = draftState ?? local.current.state;
+  const [, render] = useState(0);
+  const redraw = () => render(value => value + 1);
+  const { question, current, allowsText, hasNativeNote, focusArea, bodyWidth, showNoteRow, hints, showDivider, viewportRows, optionRows, body } =
+    layoutQuestionPanel(questions, message, width, state, height);
+  if (current) {
     current.offset = Math.max(0, Math.min(current.offset, Math.max(0, body.length - viewportRows)));
   }
 
@@ -96,7 +126,7 @@ export function QuestionPanel({
     redraw();
   };
   const editNote = (text: string) => {
-    if (!current || !allowsNote) return;
+    if (!current || !hasNativeNote) return;
     current.note = text;
     current.focusArea = 'note';
     state.notice = undefined;
@@ -107,8 +137,47 @@ export function QuestionPanel({
     const start = optionRows[optionIndex] ?? Math.max(0, body.length - 1);
     current.offset = Math.max(0, Math.min(start, Math.max(0, body.length - viewportRows)));
   };
+  const finishOrAdvance = () => {
+    if (state.index < questions.length - 1) {
+      state.index++;
+      return;
+    }
+    const missing = questions.findIndex(q => q.required !== false && !state.items[q.id]?.confirmed);
+    if (missing >= 0) {
+      state.index = missing;
+      state.notice = 'Confirm every required answer with Enter';
+      return;
+    }
+    const valuesFor = (q: UserQuestion) => {
+      const item = state.items[q.id]!;
+      if (q.multiple && item.selected === -1 && q.required === false) return [];
+      if (q.multiple) return (item.chosen ?? []).map(at => q.options[at]!.value ?? q.options[at]!.label);
+      if (item.selected >= 0) return [q.options[item.selected]!.value ?? q.options[item.selected]!.label];
+      return item.text.trim() ? [item.text.trim()] : [];
+    };
+    const answers: UserAnswers = {};
+    for (const q of questions) {
+      answers[q.id] = { answers: valuesFor(q) };
+      if (q.noteField) {
+        const trimmed = state.items[q.id]?.note?.trim() ?? '';
+        answers[q.noteField.id] = { answers: trimmed ? [trimmed] : [] };
+      }
+    }
+    state.submitted = true;
+    onSubmit(answers);
+  };
   const submit = () => {
     if (!question || !current || state.submitted) return;
+    if (focusArea === 'note' && question.noteField) {
+      const trimmed = current.note.trim();
+      const noteResult = questionAnswer(question.noteField, trimmed ? [trimmed] : []);
+      if (noteResult.error) { state.notice = noteResult.error; redraw(); return; }
+      state.notice = undefined;
+      current.confirmed = true;
+      finishOrAdvance();
+      redraw();
+      return;
+    }
     const valuesFor = (q: UserQuestion) => {
       const item = state.items[q.id]!;
       if (q.multiple && item.selected === -1 && q.required === false) return [];
@@ -120,22 +189,12 @@ export function QuestionPanel({
     if (result.error) { state.notice = result.error; redraw(); return; }
     state.notice = undefined;
     current.confirmed = true;
-    if (state.index < questions.length - 1) state.index++;
-    else {
-      const missing = questions.findIndex(q => q.required !== false && !state.items[q.id]?.confirmed);
-      if (missing >= 0) { state.index = missing; state.notice = 'Confirm every required answer with Enter'; }
-      else {
-        const answers: UserAnswers = Object.fromEntries(questions.map(q => [q.id, { answers: valuesFor(q) }]));
-        const notes: Record<string, string> = {};
-        for (const q of questions) {
-          const note = !q.isSecret ? state.items[q.id]?.note?.trim() : undefined;
-          if (note) notes[q.id] = note;
-        }
-        state.submitted = true;
-        if (Object.keys(notes).length) onSubmit(answers, notes);
-        else onSubmit(answers);
-      }
+    if (showNoteRow) {
+      current.focusArea = 'note';
+      redraw();
+      return;
     }
+    finishOrAdvance();
     redraw();
   };
 
@@ -144,7 +203,7 @@ export function QuestionPanel({
   usePaste(text => {
     if (acceptInput?.() === false || !current || state.submitted) return;
     const cleaned = text.replace(/\r\n?/g, '\n');
-    if (focusArea === 'note' && allowsNote) editNote(current.note + cleaned);
+    if (focusArea === 'note' && hasNativeNote) editNote(current.note + cleaned);
     else if (allowsText) editText(current.text + cleaned);
   }, { isActive: isActive && !modalTrapped });
 
@@ -152,13 +211,15 @@ export function QuestionPanel({
     if (acceptInput?.() === false) return false;
     if (!question || !current || state.submitted || (key.ctrl && input === 'c') || (key.shift && key.tab)) return false;
 
-    // Inside optional Note input: Esc returns to choices cleanly instead of cancelling the question.
+    // Inside native optional Note input: Esc returns to options keeping the draft; Enter submits/continues.
     if (focusArea === 'note') {
-      if (key.escape || key.return || (key.tab && !key.shift)) {
+      if (key.escape) {
         current.focusArea = question.options.length ? 'options' : 'other';
+        state.notice = undefined;
         redraw();
         return true;
       }
+      if (key.return) { submit(); return true; }
       if (isNewlineKey(input, key)) { editNote(current.note + '\n'); return true; }
       if (key.backspace || key.delete) { editNote(current.note.slice(0, -1)); return true; }
       if (!key.ctrl && !key.meta && !key.f1 && !key.f6 && !key.fn && input && !/[\x00-\x1f\x7f]/.test(input) && !/^\[(?:\d|[A-Z])/.test(input)) {
@@ -183,12 +244,6 @@ export function QuestionPanel({
     if (isNewlineKey(input, key)) {
       if (allowsText) { editText(current.text + '\n'); return true; }
       return false;
-    }
-    if (showNoteRow && focusArea === 'options' && ((!allowsText && input === 'n') || (key.ctrl && input === 'n'))) {
-      current.focusArea = 'note';
-      state.notice = undefined;
-      redraw();
-      return true;
     }
     // Numeric quick selection 1..9 when options list is focused
     if (focusArea === 'options' && !key.ctrl && !key.meta && /^[1-9]$/.test(input)) {
@@ -250,17 +305,19 @@ export function QuestionPanel({
   const answerRows = allowsText ? wrapDisplayText(answerLabel, Math.max(1, bodyWidth - answerPrefix.length), { allowOverflow: true }) : [];
 
   const notePrefix = focusArea === 'note' ? '❯ ' : '  ';
-  const noteText = current.note.replace(/\n/g, ' ↵ ');
-  const noteLabel = `Note (follow-up · not in schema): ${noteText}${focusArea === 'note' ? '▌' : ''}`;
+  const noteSecret = question.isSecret || !!question.noteField?.isSecret;
+  const noteText = noteSecret ? '•'.repeat(current.note.length) : current.note.replace(/\n/g, ' ↵ ');
+  const noteLabel = `Note (optional): ${noteText}${focusArea === 'note' ? '▌' : ''}`;
   const noteRows = showNoteRow ? wrapDisplayText(noteLabel, Math.max(1, bodyWidth - notePrefix.length), { allowOverflow: true }) : [];
 
   const headerLabel = question.header && question.header !== question.question ? ` · ${question.header}` : '';
-  const title = `Agent question ${state.index + 1}/${questions.length}${headerLabel}${question.required === false ? ' · optional' : ''}${question.multiple ? ' · Space toggles' : ''}`;
+  const title = `Agent question ${state.index + 1}/${questions.length}${headerLabel}${question.required === false ? ' · optional' : ''}`;
   return (
     <Dialog
       title={title}
       tone="focus"
       width={width}
+      maxHeight={height}
       showClose
       divider={showDivider}
       footer={<Text dimColor>{hints}</Text>}
@@ -281,7 +338,7 @@ export function QuestionPanel({
         </Text>
       ) : null}
       {showNoteRow ? (
-        <Text color={focusArea === 'note' ? theme.secondary : theme.muted}>
+        <Text color={focusArea === 'note' ? theme.primary : theme.muted}>
           {`${notePrefix}${noteRows.at(-1) || ''}`}
         </Text>
       ) : null}

@@ -81,6 +81,38 @@ describe("agent question keyboard interaction", () => {
     expect(state.questionAnsweredAt.current.get("session-1")).toBeTypeOf("number");
   });
 
+  it("records selected label and native note together in one transcript entry without queuing or steering", () => {
+    const addFor = vi.fn();
+    const state = {
+      sessionStatuses: { current: new Map() }, questionAnsweredAt: { current: new Map() },
+      activeSessionId: { current: "session-1" }, pendingApprovals: { current: new Map() },
+      pendingQuestions: { current: new Map() }, setStatus: vi.fn(), setPendingRevision: vi.fn(),
+      setApproval: vi.fn(), setQuestion: vi.fn(),
+    } as unknown as AppState;
+    const respond = vi.fn();
+    const nativeQuestion: UserQuestion = {
+      id: "layout", header: "Layout", question: "Which layout?", required: true,
+      options: [{ label: "Adaptive", value: "adaptive", description: "" }],
+      isOther: false, isSecret: false,
+      noteField: {
+        id: "other", header: "Other", question: "Other",
+        description: "Optional free-form answer to: Which layout?",
+        required: false, schema: { type: "string" }, options: [], isOther: true, isSecret: false,
+      },
+    };
+    const actions = createInteractionActions({ state, transcript: { addFor } as never });
+    actions.showQuestion({ kind: "question", id: "q-agy", questions: [nativeQuestion], respond }, "session-1");
+    state.pendingQuestions.current.get("session-1")!.respond({
+      layout: { answers: ["adaptive"] },
+      other: { answers: ["Compact spacing"] },
+    });
+    expect(respond).toHaveBeenCalledExactlyOnceWith({
+      layout: { answers: ["adaptive"] },
+      other: { answers: ["Compact spacing"] },
+    });
+    expect(addFor).toHaveBeenCalledExactlyOnceWith("session-1", "question", "Which layout?\nYou: Adaptive · Note: Compact spacing");
+  });
+
   it("submits the first choice by default", async () => {
     const ui = await panel();
     await ui.send("\r");

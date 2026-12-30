@@ -130,6 +130,7 @@ export function computeFullscreenLayoutBudget({
   composerRows,
   bannerBaseRows,
   hasQuestion,
+  questionNaturalRows,
   noticeRows,
   menuOverlayRows,
   hasLiveStatus,
@@ -163,6 +164,7 @@ export function computeFullscreenLayoutBudget({
   composerRows: number;
   bannerBaseRows: number;
   hasQuestion: boolean;
+  questionNaturalRows?: number;
   noticeRows: number;
   menuOverlayRows: number;
   hasLiveStatus: boolean;
@@ -195,7 +197,7 @@ export function computeFullscreenLayoutBudget({
     ? Math.max(7, Math.min(Math.floor(bodyHeight * 0.55), 14, bodyHeight - 4))
     : Math.max(5, Math.min(Math.max(5, bodyHeight - 2), bodyHeight - bannerBaseRows - noticeRows));
   const questionHeight = hasQuestion
-    ? Math.max(5, Math.min(maxQuestionRows, bodyHeight - bannerBaseRows - noticeRows))
+    ? Math.max(5, Math.min(maxQuestionRows, bodyHeight - bannerBaseRows - noticeRows, questionNaturalRows ?? maxQuestionRows))
     : 0;
   const priorityRows = composerRows + bannerBaseRows + questionHeight + noticeRows + menuOverlayRows;
   const remainingAfterPriority = Math.max(0, bodyHeight - priorityRows);
