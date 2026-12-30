@@ -28,13 +28,13 @@ function markdownRuns(source: string): MarkdownRun[] {
     const index = match.index ?? 0;
     if (index > offset) runs.push({ text: source.slice(offset, index) });
     const token = match[0];
-    if (token.startsWith("`")) runs.push({ text: token.slice(1, -1), code: true, color: "accent" });
+    if (token.startsWith("`")) runs.push({ text: token.slice(1, -1), code: true, color: "foreground" });
     else if (token.startsWith("**") || token.startsWith("__")) runs.push({ text: token.slice(2, -2), bold: true });
     else if (token.startsWith("~~")) runs.push({ text: token.slice(2, -2), dimColor: true });
     else if (token.startsWith("*") || token.startsWith("_")) runs.push({ text: token.slice(1, -1), italic: true });
     else {
       const link = /^\[([^\]]+)\]\((.+)\)$/.exec(token)!;
-      runs.push({ text: link[1]!, color: "accent", url: link[2] });
+      runs.push({ text: link[1]!, color: "secondary", underline: true, url: link[2] });
     }
     offset = index + token.length;
   }
@@ -104,7 +104,23 @@ function Runs({
 }) {
   const theme = useTheme();
   if (!selectionSpan) {
-    return <Text color={color} bold={bold}>{runs.map((run, index) => <Text key={index} color={run.color ? theme[run.color] : color} bold={bold || run.bold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{run.url ? terminalLink(run.text, run.url) : run.text}</Text>)}</Text>;
+    return (
+      <Text color={color} bold={bold}>
+        {runs.map((run, index) => (
+          <Text
+            key={index}
+            color={run.color ? theme[run.color] : color}
+            backgroundColor={run.code ? theme.codeBg : undefined}
+            bold={bold || run.bold}
+            italic={run.italic}
+            underline={run.underline}
+            dimColor={run.dimColor}
+          >
+            {run.url ? terminalLink(run.text, run.url) : run.text}
+          </Text>
+        ))}
+      </Text>
+    );
   }
   const selStart = gutterWidth + selectionSpan.startCol;
   const selEnd = selectionSpan.endCol === Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : gutterWidth + selectionSpan.endCol;
@@ -114,6 +130,7 @@ function Runs({
     <Text color={color} bold={bold}>
       {runs.map((run, index) => {
         const runColor = run.color ? theme[run.color] : color;
+        const runBg = run.code ? theme.codeBg : undefined;
         const runBold = bold || run.bold;
         const runWidth = stringWidth(run.text);
         const runStart = col;
@@ -123,7 +140,7 @@ function Runs({
         const overlapEnd = Math.min(runEnd, selEnd);
         if (overlapEnd <= overlapStart) {
           return (
-            <Text key={index} color={runColor} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>
+            <Text key={index} color={runColor} backgroundColor={runBg} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>
               {run.url ? terminalLink(run.text, run.url) : run.text}
             </Text>
           );
@@ -131,9 +148,9 @@ function Runs({
         const { before, selected, after } = sliceGraphemesByColumns(run.text, overlapStart - runStart, overlapEnd - runStart);
         return (
           <Text key={index}>
-            {before ? <Text color={runColor} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{before}</Text> : null}
+            {before ? <Text color={runColor} backgroundColor={runBg} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{before}</Text> : null}
             {selected ? <Text inverse color={activeHighlight} bold={runBold} italic={run.italic} underline={run.underline}>{selected}</Text> : null}
-            {after ? <Text color={runColor} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{after}</Text> : null}
+            {after ? <Text color={runColor} backgroundColor={runBg} bold={runBold} italic={run.italic} underline={run.underline} dimColor={run.dimColor}>{after}</Text> : null}
           </Text>
         );
       })}
@@ -207,7 +224,7 @@ export function markdownRows(source: string, width: number, owner?: object): rea
       if (width <= table.header.length * 6 + 1 || !wrapped.length) {
         for (const cells of table.rows.length ? table.rows : [table.header.map(() => '')]) {
           table.header.forEach((heading, index) => {
-            const runs = [...markdownRuns(heading).map(run => ({ ...run, bold: true, color: 'secondary' as const })), { text: table.rows.length ? ': ' : '' }, ...markdownRuns(cells[index] ?? '')];
+            const runs = [...markdownRuns(heading).map(run => ({ ...run, bold: true, color: run.color ?? 'foreground' as const })), { text: table.rows.length ? ': ' : '' }, ...markdownRuns(cells[index] ?? '')];
             const wrappedRuns = wrapDisplayRuns(runs, Math.max(2, width - 2));
             wrappedRuns.forEach((row, rowIdx) => push(
               [{ text: '│ ', color: 'dim' }, ...row],
@@ -229,7 +246,7 @@ export function markdownRows(source: string, width: number, owner?: object): rea
               plainCells.push(runs.map(run => run.text).join(''));
               const padding = Math.max(0, size - stringWidth(runs.map(run => run.text).join('')));
               const left = table.align[index] === 'right' ? padding : table.align[index] === 'center' ? Math.floor(padding / 2) : 0;
-              row.push({ text: ' '.repeat(left) }, ...runs.map(run => rowIndex === 0 ? { ...run, bold: true, color: run.color ?? 'secondary' as const } : run), { text: ' '.repeat(padding - left) }, { text: index === widths.length - 1 ? ' │' : ' │ ', color: 'dim' });
+              row.push({ text: ' '.repeat(left) }, ...runs.map(run => rowIndex === 0 ? { ...run, bold: true, color: run.color ?? 'foreground' as const } : run), { text: ' '.repeat(padding - left) }, { text: index === widths.length - 1 ? ' │' : ' │ ', color: 'dim' });
             });
             push(row, { rawText: plainCells.join('\t'), gutterWidth: 2, hardBreak: true });
           }
@@ -247,16 +264,18 @@ export function markdownRows(source: string, width: number, owner?: object): rea
     if (heading) {
       const level = heading[1]!.length;
       if (width >= 40 && i > 0 && lines[i - 1]?.trim()) push([{ text: ' ' }], { rawText: "", gutterWidth: 0, hardBreak: true });
-      const color = level <= 3 ? 'secondary' : 'muted';
-      inline(heading[2]!, 0, [{ text: level === 3 ? '▎ ' : level < 3 ? '◆ ' : '• ', color, bold: true }], { color, bold: true }, false, true);
+      const markerColor = level === 1 ? 'primary' : level === 2 ? 'secondary' : 'muted';
+      const textColor = level <= 3 ? 'foreground' : 'muted';
+      inline(heading[2]!, 0, [{ text: level === 3 ? '▎ ' : level < 3 ? '◆ ' : '• ', color: markerColor, bold: true }], { color: textColor, bold: true }, false, true);
       continue;
     }
     const list = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
     if (list) {
       const indent = Math.min(12, list[1]!.replace(/\t/g, '  ').length, Math.max(0, width - 4));
       const task = /^\[([ xX])\]\s+(.*)$/.exec(list[3]!);
-      const marker = task ? task[1]!.toLowerCase() === 'x' ? '☑ ' : '☐ ' : /^\d/.test(list[2]!) ? `${list[2]} ` : '• ';
-      inline(task?.[2] ?? list[3]!, indent, [{ text: marker, color: 'secondary' }]);
+      const checked = task && task[1]!.toLowerCase() === 'x';
+      const marker = task ? checked ? '☑ ' : '☐ ' : /^\d/.test(list[2]!) ? `${list[2]} ` : '• ';
+      inline(task?.[2] ?? list[3]!, indent, [{ text: marker, color: checked ? 'success' : 'muted' }]);
       continue;
     }
     const quote = /^ {0,3}>\s?(.*)$/.exec(line);

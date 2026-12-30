@@ -37,11 +37,12 @@ it('reuses unchanged layout and mounts only visible rows of a 10k-row block', ()
   expect(markdownRows(source + '\nnew row', 60, owner)).not.toBe(rows);
 });
 
-it('keeps links accessible and inline code understated while wrapping nested list text', () => {
+it('keeps links accessible, list markers muted, and inline code understated while wrapping nested list text', () => {
   const rows = markdownRows('  - Read `very_long_identifier_東京` and [documentation](https://example.com/long/path)', 20);
   const runs = rows.flatMap(row => row.runs);
-  expect(runs.filter(run => run.code).every(run => run.color === 'accent')).toBe(true);
-  expect(runs.filter(run => run.url).every(run => run.color === 'accent' && !run.underline)).toBe(true);
+  expect(runs.find(run => run.text === '• ')?.color).toBe('muted');
+  expect(runs.filter(run => run.code).every(run => run.color === 'foreground')).toBe(true);
+  expect(runs.filter(run => run.url).every(run => run.color === 'secondary' && run.underline === true)).toBe(true);
   expect(runs.find(run => run.url)?.url).toBe('https://example.com/long/path');
   expect(rows.slice(1).every(row => row.runs.map(run => run.text).join('').startsWith('    '))).toBe(true);
 });
