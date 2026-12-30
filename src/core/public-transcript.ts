@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PublicEntry, Session, StageAttempt, TurnSummary } from '../shared/types.js';
 import type { Progress, UserAnswers, UserQuestion } from "./agent.js";
+import { formatQuestionAnswerLabels } from './user-questions.js';
 
 // Deliberately process memory only: neither drafts nor the redaction dictionary is persisted.
 const publicClock = new Map<string, number>();
@@ -44,7 +45,10 @@ export function recordPublicProgress(session: Session, attempt: StageAttempt, ev
     for (const q of event.questions) upsertPublic(attempt, { id: `${attempt.id}:question:${event.id}:${q.id}`, kind: 'question', text: q.isSecret ? '[hidden question]' : q.question });
     return { ...event, respond: (answers: UserAnswers) => {
       rememberSecrets(session, event.questions, answers);
-      for (const q of event.questions) upsertPublic(attempt, { id: `${attempt.id}:question:${event.id}:${q.id}`, kind: 'question', text: `${q.isSecret ? '[hidden question]' : publicText(session, q.question)}\nYou: ${q.isSecret ? '[hidden]' : publicText(session, answers[q.id]?.answers.join('\n') ?? '[skipped]')}` });
+      for (const q of event.questions) {
+        const display = formatQuestionAnswerLabels(q, answers[q.id]?.answers ?? []);
+        upsertPublic(attempt, { id: `${attempt.id}:question:${event.id}:${q.id}`, kind: 'question', text: `${q.isSecret ? '[hidden question]' : publicText(session, q.question)}\nYou: ${q.isSecret ? '[hidden]' : publicText(session, display)}` });
+      }
       event.respond(answers);
     } };
   }

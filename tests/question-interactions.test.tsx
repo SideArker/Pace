@@ -90,7 +90,7 @@ describe("agent question keyboard interaction", () => {
   it("moves to the second choice with Down", async () => {
     const ui = await panel();
     await ui.send("\x1b[B");
-    expect(ui.frame()).toContain("❯ All");
+    expect(ui.frame()).toContain("❯ 2. All");
     await ui.send("\r");
     expect(ui.onSubmit).toHaveBeenCalledWith({ scope: { answers: ["All"] } });
   });
@@ -106,11 +106,11 @@ describe("agent question keyboard interaction", () => {
   it("cycles through choices and Other with Tab", async () => {
     const ui = await panel();
     await ui.send("\t");
-    expect(ui.frame()).toContain("❯ All");
+    expect(ui.frame()).toContain("❯ 2. All");
     await ui.send("\t");
     expect(ui.frame()).toContain("❯ Other:");
     await ui.send("\t");
-    expect(ui.frame()).toContain("❯ Small");
+    expect(ui.frame()).toContain("❯ 1. Small");
   });
 
   it("typing selects Other and trims its answer on submit", async () => {

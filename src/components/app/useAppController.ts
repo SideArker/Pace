@@ -87,7 +87,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const routing = useModelRouting({
     ...state, store, rememberSession: conversations.rememberSession, add: transcript.add, notify: state.notify,
   });
-  const interactions = createInteractionActions({ state, transcript });
+  const interactions = createInteractionActions({ state, transcript, promptQueue: queue.promptQueue });
   const completion = createCommandCompletion({
     state, transcript, rememberSession: conversations.rememberSession,
   });

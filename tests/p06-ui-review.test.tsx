@@ -106,8 +106,8 @@ it("keeps Conversations visible by default with 1 conversation and preserves cha
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("◈ Commands"));
   const withMenu = stripVTControlCharacters(ui.stdout.writes.join(""));
   expect(withMenu).toContain("/agents");
-  expect(withMenu).toContain("1–8 of 33");
-  ui.stdin.write("\x1b[B".repeat(18));
+  expect(withMenu).toContain("1–8 of 27");
+  ui.stdin.write("\x1b[B".repeat(15));
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("▶ /models"));
   ui.stdin.write("\t"); // Tab completes the same selected match.
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("❯ /models"));
@@ -115,7 +115,7 @@ it("keeps Conversations visible by default with 1 conversation and preserves cha
   await ui.instance.waitUntilRenderFlush();
   ui.stdin.write("/");
   await ui.instance.waitUntilRenderFlush();
-  ui.stdin.write("\x1b[B".repeat(18));
+  ui.stdin.write("\x1b[B".repeat(15));
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("▶ /models"));
   ui.stdin.write("\r");
   await vi.waitFor(() => expect(stripVTControlCharacters(ui.stdout.writes.join(""))).toContain("❯ /models"));

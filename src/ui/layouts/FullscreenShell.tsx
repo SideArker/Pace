@@ -191,8 +191,11 @@ export function computeFullscreenLayoutBudget({
   const frameHeight = includeHeader ? Math.min(height, Math.max(9, height - 1)) : Math.max(4, height - 1);
   const headerRows = includeHeader ? (height >= 14 ? 2 : 1) : 0;
   const bodyHeight = Math.max(4, frameHeight - headerRows);
+  const maxQuestionRows = bodyHeight >= 11
+    ? Math.max(7, Math.min(Math.floor(bodyHeight * 0.55), 14, bodyHeight - 4))
+    : Math.max(5, Math.min(Math.max(5, bodyHeight - 2), bodyHeight - bannerBaseRows - noticeRows));
   const questionHeight = hasQuestion
-    ? Math.max(5, Math.min(Math.max(5, height - (compact ? 1 : 5)), bodyHeight - bannerBaseRows - noticeRows))
+    ? Math.max(5, Math.min(maxQuestionRows, bodyHeight - bannerBaseRows - noticeRows))
     : 0;
   const priorityRows = composerRows + bannerBaseRows + questionHeight + noticeRows + menuOverlayRows;
   const remainingAfterPriority = Math.max(0, bodyHeight - priorityRows);

@@ -125,7 +125,7 @@ it("opens inline /usage dialog without clearing the screen, toggles pins with En
   // Opening /usage opens the inline dialog (no onClear) and triggers a background refresh
   const beforeOpen = readUsage.mock.calls.length;
   await submit("/usage");
-  await vi.waitFor(() => expect(stripVTControlCharacters(stdout.writes.join(""))).toContain("↑/↓ move · Enter select/toggle · Esc close"));
+  await vi.waitFor(() => expect(stripVTControlCharacters(stdout.writes.join(""))).toContain("↑/↓ move · Enter select/toggle · Tab accounting · Esc close"));
   expect(onClear).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(readUsage.mock.calls.length).toBeGreaterThan(beforeOpen));
 

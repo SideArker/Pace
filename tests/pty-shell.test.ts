@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { PaceStore, newSession } from "../src/core/sessions.js";
-import { DEFAULT_CONFIG } from "../src/shared/config.js";
+import { CURRENT_SETUP_VERSION, DEFAULT_CONFIG } from "../src/shared/config.js";
+const COMPLETED_CONFIG = { ...DEFAULT_CONFIG, skillFolder: null, setupVersion: CURRENT_SETUP_VERSION };
 
 const cliEntry = resolve(process.cwd(), "dist/entrypoints/cli.js");
 const pythonCheck = process.platform === "linux" ? spawnSync("python3", ["-c", "import pty, fcntl, termios"], { encoding: "utf8" }) : { status: 1 };
@@ -203,7 +204,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
     createdDirs.push(home);
     const paceDir = new PaceStore(join(home, ".pace")).dataDir;
     await mkdir(paceDir, { recursive: true });
-    await writeFile(join(paceDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+    await writeFile(join(paceDir, "config.json"), JSON.stringify(COMPLETED_CONFIG), "utf8");
 
     const run = runCliInPty({
       homeDir: home,
@@ -228,7 +229,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
     createdDirs.push(home);
     const paceDir = new PaceStore(join(home, ".pace")).dataDir;
     await mkdir(paceDir, { recursive: true });
-    await writeFile(join(paceDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+    await writeFile(join(paceDir, "config.json"), JSON.stringify(COMPLETED_CONFIG), "utf8");
 
     const run = runCliInPty({
       homeDir: home,
@@ -249,7 +250,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
     createdDirs.push(home);
     const paceDir = new PaceStore(join(home, ".pace")).dataDir;
     await mkdir(paceDir, { recursive: true });
-    await writeFile(join(paceDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+    await writeFile(join(paceDir, "config.json"), JSON.stringify(COMPLETED_CONFIG), "utf8");
 
     const run = runCliInPty({
       homeDir: home,
@@ -270,7 +271,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
     createdDirs.push(home);
     const paceDir = new PaceStore(join(home, ".pace")).dataDir;
     await mkdir(paceDir, { recursive: true });
-    await writeFile(join(paceDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+    await writeFile(join(paceDir, "config.json"), JSON.stringify(COMPLETED_CONFIG), "utf8");
 
     const run = runCliInPty({
       homeDir: home,
@@ -294,7 +295,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
     await mkdir(project, { recursive: true });
     const store = new PaceStore(join(home, ".pace"));
     await mkdir(store.dataDir, { recursive: true });
-    await writeFile(join(store.dataDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+    await writeFile(join(store.dataDir, "config.json"), JSON.stringify(COMPLETED_CONFIG), "utf8");
     const saved = newSession(project, "manual");
     saved.title = "PTY Saved";
     saved.turns = [{ prompt: "Saved prompt", result: "Saved reply", at: new Date().toISOString() }];
@@ -349,7 +350,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
     createdDirs.push(home);
     const paceDir = new PaceStore(join(home, ".pace")).dataDir;
     await mkdir(paceDir, { recursive: true });
-    await writeFile(join(paceDir, "config.json"), JSON.stringify({ ...DEFAULT_CONFIG, skillFolder: null }), "utf8");
+    await writeFile(join(paceDir, "config.json"), JSON.stringify(COMPLETED_CONFIG), "utf8");
     const runAtHeight = (rows: number) => runCliInPty({
       homeDir: home,
       args: ["--alt-screen"],

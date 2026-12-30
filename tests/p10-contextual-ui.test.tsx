@@ -3,6 +3,7 @@ import { PassThrough, Writable } from "node:stream";
 import { render, renderToString } from "ink";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
+import { ComposerFrame } from "../src/components/ComposerFrame.js";
 import { ContextInspector } from "../src/ui/features/ContextInspector.js";
 import { ShortcutHelpModal } from "../src/ui/features/ShortcutHelpModal.js";
 import { TasksDockCard } from "../src/ui/features/TasksDockCard.js";
@@ -171,4 +172,27 @@ it("renders Diagnostics & About inside SettingsManager with version, setup state
   expect(output).toContain("v1 / v1");
   expect(output).toContain("Open conversation artifacts folder");
   expect(output).toContain("redacted ACP diagnostics");
+});
+
+it("shows live context percentage and unknown marker in compact ComposerFrame", () => {
+  const session = newSession("/tmp/demo", "manual");
+  session.threadId = "thr-1";
+  session.route = { agent: "codex", backend: "acp", model: "gpt-6-sol", effort: "high" };
+  const unknown = stripVTControlCharacters(renderToString(
+    <ComposerFrame width={80} session={session} shellMode={false} compact>
+      <></>
+    </ComposerFrame>,
+    { columns: 80 },
+  ));
+  expect(unknown).toContain("○ Context ?");
+  expect(unknown).not.toContain("Context 0%");
+
+  session.contextByThread = { [contextKey(session.route, "thr-1")]: { tokens: 5, windowTokens: 100, model: "gpt-6-sol" } };
+  const measured = stripVTControlCharacters(renderToString(
+    <ComposerFrame width={80} session={session} shellMode={false} compact>
+      <></>
+    </ComposerFrame>,
+    { columns: 80 },
+  ));
+  expect(measured).toContain("◔ Context 5%");
 });

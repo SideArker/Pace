@@ -42,7 +42,11 @@ type TurnJob = {
   steeredPrompts?: string[];
 };
 type PendingApproval = Extract<Progress, { kind: "approval" }> & { owner?: AbortController };
-type PendingQuestion = Extract<Progress, { kind: "question" }> & { owner?: AbortController; draft?: import("./question-draft.js").QuestionDraft };
+type PendingQuestion = Omit<Extract<Progress, { kind: "question" }>, "respond"> & {
+  respond: (answers: import("../core/agent.js").UserAnswers, notes?: Record<string, string>) => void;
+  owner?: AbortController;
+  draft?: import("./question-draft.js").QuestionDraft;
+};
 type AddLine = (sessionId: string, role: Line["role"], text: string, options?: Pick<Line, "sourceId" | "streaming" | "content" | "detail" | "artifact" | "attachments"> & {
   durability?: NoticeDurability;
   intent?: SystemNoticeIntent;

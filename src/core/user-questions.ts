@@ -35,3 +35,13 @@ export function questionAnswer(question: UserQuestion, answers: string[]): { val
   }
   return { value };
 }
+
+/** Format user-facing transcript labels from typed ACP answer values without altering protocol payloads. */
+export function formatQuestionAnswerLabels(question: UserQuestion, values: readonly string[]): string {
+  if (question.isSecret) return '[hidden]';
+  if (!values.length) return '[skipped]';
+  return values.map(value => {
+    const option = question.options.find(item => (item.value ?? item.label) === value);
+    return option ? option.label : value;
+  }).join(', ');
+}

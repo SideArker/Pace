@@ -128,7 +128,9 @@ export function UsageMenu({
           ? "Tab view · Esc close"
           : tab === "accounting"
             ? "Tab quota view · Esc close"
-            : "↑/↓ move · Enter select/toggle · Tab accounting · Esc close"
+            : width < 66
+              ? "↑/↓ · Enter · Tab acct · Esc close"
+              : "↑/↓ move · Enter select/toggle · Tab accounting · Esc close"
       }
     >
       {session ? (

@@ -109,7 +109,7 @@ export function AppView({ model }: { model: AppController }) {
 
   const foreground = model.foreground ?? foregroundPanel(model);
   const passive = foreground === "passive";
-  const showChat = passive || foreground === "picker" || foreground === "search";
+  const showChat = passive || foreground === "picker" || foreground === "search" || foreground === "question";
   const compactPicker = terminalLayout(terminalColumns, terminalRows).short && foreground === "picker";
   const blocksComposer = ["question", "approval", "resume"].includes(foreground);
   const hasVisibleActivity = model.hasVisibleActivity;
@@ -387,7 +387,7 @@ export function AppView({ model }: { model: AppController }) {
     {!compact && backgroundApprovals.length ? <Text color={theme.warning} bold>⚠ {backgroundApprovals.length} background approval{backgroundApprovals.length === 1 ? "" : "s"} waiting · ↓ select conversation · Enter open</Text> : null}
     {!compact && backgroundQuestions.length ? <Text color={theme.accent} bold>◆ {backgroundQuestions.length} background question{backgroundQuestions.length === 1 ? "" : "s"} waiting · {question ? "Shift+Tab" : "↓"} select conversation · Enter open</Text> : null}
     {foreground === "approval" && approval ? <ApprovalPanel approval={approval} width={chatWidth} maxHeight={approvalMaxHeight} detailOffset={approvalDetailsOffset} selectedOptionIndex={model.approvalSelectedIndex} /> : null}
-    {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={layoutBudget.questionHeight ?? Math.max(7, terminalRows - (compact ? 1 : 5))} onSubmit={answers => { consumePanelInput(model.inputConsumed); question.respond(answers); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
+    {foreground === "question" && question ? <QuestionPanel key={`${session?.id}-${question.id}`} questions={question.questions} message={question.message} draftState={question.draft} width={chatWidth} height={layoutBudget.questionHeight || Math.max(6, Math.min(12, Math.floor(terminalRows * 0.45)))} onSubmit={(answers, notes) => { consumePanelInput(model.inputConsumed); question.respond(answers, notes); }} acceptInput={() => !model.inputConsumed?.current && (!model.inputForeground || model.inputForeground.current === "question")} isActive={foreground === "question"} /> : null}
     {cancelArmed ? <Text color={theme.warning}>Press Esc again to cancel the turn</Text> : null}
     {session?.deferredTurn && !busy ? <Text color={theme.warning}>{retiredOperation(session.deferredTurn) ? "Retired operation blocked · remove with /cancelretry" : `Automatic retry (${session.deferredTurn.reason ?? "usage"}):`} {session.deferredTurn.reason === "network" ? "checking connection" : `after ${new Date(session.deferredTurn.retryAt).toLocaleString()}`} · Esc cancels</Text> : null}
   </>;

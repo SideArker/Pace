@@ -105,7 +105,16 @@ export const ComposerFrame = React.memo(function ComposerFrame({
         ? /^Full access$/i.test(approval) || /\((?:override unavailable|unverified|requested |.*unsupported)\)$/i.test(approval)
         : approval.toLowerCase().includes("full access");
   const layout = terminalLayout(width);
-  const metaPrefix = `${isPlanning ? "◈ PLANNING · " : ""}${mode} · ${contextLabel(session)}`;
+  const ctxPercent = session && contextPercent(measuredContext(session));
+  const ctxColor = ctxPercent !== undefined && ctxPercent >= 90
+    ? theme.error
+    : ctxPercent !== undefined && ctxPercent >= 75
+      ? theme.warning
+      : contextOpen
+        ? theme.focus
+        : theme.muted;
+  const ctxText = contextLabel(session);
+  const metaPrefix = `${isPlanning ? "◈ PLANNING · " : ""}${mode} · ${ctxText}`;
   const rightHint = composerStatusHint({
     width,
     shellMode,
@@ -124,6 +133,8 @@ export const ComposerFrame = React.memo(function ComposerFrame({
         <Box justifyContent="space-between" width="100%" gap={1}>
           <Box flexShrink={1}>
             <Text color={theme.muted} wrap="truncate">{`${isPlanning ? "◈ PLAN · " : ""}${mode} · `}</Text>
+            <Text color={ctxColor} bold={contextOpen} wrap="truncate">{ctxText}</Text>
+            <Text color={theme.muted}> · </Text>
             <Text color={fullAccess ? theme.warning : theme.muted} bold={fullAccess} wrap="truncate">{approval}</Text>
           </Box>
           <Box flexShrink={0}><Text color={theme.dim}>{`${keybindingLabel("help.toggle")} Help`}</Text></Box>
@@ -134,7 +145,10 @@ export const ComposerFrame = React.memo(function ComposerFrame({
           <Box flexDirection={layout.narrow ? "column" : "row"} justifyContent="space-between" gap={layout.narrow ? 0 : 2} width="100%">
             {layout.narrow ? (
               <>
-                <Text color={theme.muted} wrap="truncate">{metaPrefix}</Text>
+                <Text wrap="truncate">
+                  <Text color={theme.muted}>{`${isPlanning ? "◈ PLANNING · " : ""}${mode} · `}</Text>
+                  <Text color={ctxColor} bold={contextOpen}>{ctxText}</Text>
+                </Text>
                 <Box justifyContent="space-between" width="100%" gap={1}>
                 <Text color={fullAccess ? theme.warning : theme.muted} bold={fullAccess} wrap="truncate">{approval}</Text>
                   <Text color={theme.dim} wrap="truncate">{rightHint}</Text>
@@ -144,7 +158,7 @@ export const ComposerFrame = React.memo(function ComposerFrame({
               <>
                 <Box flexShrink={1}>
                   <Text color={theme.muted} wrap="truncate">{`${isPlanning ? "◈ PLANNING · " : ""}${mode} · `}</Text>
-                  <Text color={contextOpen ? theme.focus : theme.muted} bold={contextOpen} wrap="truncate">{contextLabel(session)}</Text>
+                  <Text color={ctxColor} bold={contextOpen} wrap="truncate">{ctxText}</Text>
                   <Text color={theme.muted} wrap="truncate"> · </Text>
                   <Text color={fullAccess ? theme.warning : theme.muted} bold={fullAccess} wrap="truncate">{approval}</Text>
                 </Box>
