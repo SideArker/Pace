@@ -26,7 +26,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
   { name: "/ui", args: "[fullscreen|inline]", description: "Set default interactive terminal UI mode (fullscreen or inline)", scope: "always" },
   { name: "/dock", args: "[auto|right|bottom|hidden]", description: "Choose dock position (auto, right, bottom, or hidden)", scope: "always" },
   { name: "/usage", args: "[smart|pinned|off|refresh]", description: "Inspect quotas and session accounting; configure dock usage bars", scope: "always" },
-  { name: "/models", args: "[manager]", description: "Choose model and reasoning effort", scope: "always" },
+  { name: "/models", description: "Choose model and reasoning effort", scope: "always" },
   { name: "/agents", description: "Open the agent installation, readiness and authentication manager", scope: "idle" },
   { name: "/mcp", args: "[list]", description: "Manage external MCP servers interactively", scope: "always" },
   { name: "/memory", description: "Set up and manage optional project memory", scope: "idle" },

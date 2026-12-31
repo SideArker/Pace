@@ -89,7 +89,6 @@ export function useAppState(uiMode: UiMode = "inline") {
   const settingsSnapshotRef = useRef<SettingsViewSnapshot | undefined>(undefined);
   const settingsReturnPendingRef = useRef(false);
   const settingsPatchRef = useRef<SettingsDraftPatch | undefined>(undefined);
-  const [modelsOpen, setModelsOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
@@ -299,7 +298,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     history, setHistory,
     expansionLevel, setExpansionLevel, expandAllGroups, outputsExpanded, setOutputsExpanded, diffOpen, setDiffOpen, fileReviewBySession, planReaderTarget, setPlanReaderTarget,
     settingsOpen, setSettingsOpen, settingsCategory, setSettingsCategory,
-    settingsSnapshotRef, settingsReturnPendingRef, settingsPatchRef, modelsOpen, setModelsOpen,
+    settingsSnapshotRef, settingsReturnPendingRef, settingsPatchRef,
     themeOpen, setThemeOpen, mcpOpen,
     setMcpOpen, agentsOpen, setAgentsOpen, historyChanging, setHistoryChanging, historyBusy, transcriptRevision,
     memoryOpen, setMemoryOpen, rulesOpen, setRulesOpen,

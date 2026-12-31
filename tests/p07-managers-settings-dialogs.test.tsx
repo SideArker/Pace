@@ -10,8 +10,6 @@ import { ConfirmDialog } from "../src/ui/primitives/ConfirmDialog.js";
 import { defaultNoticeDurationMs, TransientNoticeBar } from "../src/ui/features/TransientNoticeBar.js";
 import { ApprovalPanel, safeDefaultApprovalOptionIndex } from "../src/components/ApprovalPanel.js";
 import { applySettingsPatch, SettingsManager, SETTINGS_CATEGORIES } from "../src/components/SettingsManager.js";
-import { ModelsManager } from "../src/components/ModelsManager.js";
-import { modelKey } from "../src/integrations/models.js";
 import { isAnyOverlayOpen, isFullscreenManagerActive } from "../src/components/app/overlay-state.js";
 import { useAppState } from "../src/components/app/useAppState.js";
 import { newSession } from "../src/core/sessions.js";
@@ -328,7 +326,7 @@ describe("ApprovalPanel safe default and compact visibility", () => {
   });
 });
 
-describe("SettingsManager & ModelsManager", () => {
+describe("SettingsManager", () => {
   const baseConfig: Config = {
     ...structuredClone(DEFAULT_CONFIG),
     colorScheme: "default",
@@ -433,6 +431,24 @@ describe("SettingsManager & ModelsManager", () => {
       expect.objectContaining({ categoryId: "appearance" }),
       {},
     ));
+
+    // Models & Routing entry now points to the compact model picker.
+    await ui.send("\x1b");
+    await ui.send("/");
+    await ui.send("agents");
+    await ui.send("\r");
+    await vi.waitFor(() => expect(ui.frame()).toContain("Open model picker"));
+    expect(ui.frame()).not.toContain("Open Models & Routing manager");
+    await ui.send("\x1b[B");
+    await ui.send("\x1b[B");
+    await ui.send("\x1b[B");
+    await ui.send("\x1b[B");
+    await ui.send("\r");
+    await vi.waitFor(() => expect(onOpenManager).toHaveBeenCalledWith(
+      "models",
+      expect.objectContaining({ categoryId: "agents" }),
+      {},
+    ));
   });
 
   it("serializes asynchronous autosave patches and preserves state until saved", async () => {
@@ -470,55 +486,6 @@ describe("SettingsManager & ModelsManager", () => {
     resolveSecond();
     await vi.waitFor(() => expect(ui.frame()).toContain("Saved."));
     expect(ui.frame()).toContain(secondArg.colorScheme);
-  });
-
-  it("shows all supported efforts (including disabled ones) and applies Use native defaults in ModelsManager", async () => {
-    const onToggleModel = vi.fn();
-    const onToggleEffort = vi.fn();
-    const onUseNativeDefaults = vi.fn();
-    const model = baseConfig.models[0]!;
-    const key = modelKey(model);
-    const trimmedConfig: Config = {
-      ...baseConfig,
-      models: [{ ...model, efforts: ["low"], defaultEffort: "low", enabled: true }],
-    };
-    const ui = createInteractive(
-      <ModelsManager
-        config={trimmedConfig}
-        models={[key]}
-        effortsByModel={{ [key]: ["low", "medium", "high"] }}
-        width={100}
-        height={24}
-        onToggleModel={onToggleModel}
-        onToggleEffort={onToggleEffort}
-        onUseNativeDefaults={onUseNativeDefaults}
-        onSelectManualRoute={() => {}}
-        onClose={() => {}}
-      />,
-      100,
-      24,
-    );
-    await ui.settle();
-    await ui.send("\x1b[B"); // Select model
-    await ui.send("\r"); // Focus detail
-    const frame = ui.frame();
-    expect(frame).toContain("● low");
-    expect(frame).toContain("○ medium");
-    expect(frame).toContain("○ high");
-    expect(frame).toContain("Use native defaults");
-
-    // Re-enable disabled "medium" effort (index 3: 0=Disable, 1=Manual, 2=low, 3=medium).
-    await ui.send("\x1b[B");
-    await ui.send("\x1b[B");
-    await ui.send("\x1b[B");
-    await ui.send("\r");
-    expect(onToggleEffort).toHaveBeenCalledWith(key, "medium");
-
-    // Move to Use native defaults (index 5) and activate.
-    await ui.send("\x1b[B");
-    await ui.send("\x1b[B");
-    await ui.send("\r");
-    expect(onUseNativeDefaults).toHaveBeenCalledWith(key);
   });
 });
 
@@ -576,12 +543,11 @@ describe("TransientNoticeBar, per-session queue & overlay-state", () => {
     expect(rendered).toContain("Alt+N dismiss");
   });
 
-  it("treats settingsOpen, modelsOpen, and agentsOpen consistently without an active session", () => {
+  it("treats settingsOpen and agentsOpen consistently without an active session", () => {
     const base = {
       helpOpen: false,
       inlineDetailsOpen: false,
       settingsOpen: false,
-      modelsOpen: false,
       themeOpen: false,
       agentsOpen: true,
       diffOpen: false,
@@ -593,7 +559,6 @@ describe("TransientNoticeBar, per-session queue & overlay-state", () => {
     expect(isAnyOverlayOpen(base)).toBe(true);
     expect(isFullscreenManagerActive(base)).toBe(true);
     expect(isFullscreenManagerActive({ ...base, agentsOpen: false, settingsOpen: true })).toBe(true);
-    expect(isFullscreenManagerActive({ ...base, agentsOpen: false, modelsOpen: true })).toBe(true);
     expect(isFullscreenManagerActive({ ...base, agentsOpen: false, mcpOpen: true })).toBe(false);
   });
 });

@@ -586,8 +586,8 @@ export function SettingsManager({
             },
             {
               id: "open-models",
-              label: "Open Models & Routing manager",
-              description: "Enable/disable models, reasoning efforts, and workflow defaults.",
+              label: "Open model picker",
+              description: "Toggle models, reasoning efforts, native defaults, and manual routes (/models).",
               kind: "action" as const,
               onActivate: () => requestOpenManager("models"),
             },

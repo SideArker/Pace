@@ -1397,3 +1397,35 @@ it("cycles Ctrl+O across default, expanded activities, expanded outputs, and bac
   await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("+2 Actions · Expand"));
   expect(ui.stdout.writes.join("")).not.toContain("OutputSecretLine");
 });
+
+it("rejects /models manager and redirects Settings model management to the compact picker", async () => {
+  const ui = await mount({ columns: 110, rows: 30 }, [], "fullscreen");
+  const sendKey = async (key: string) => {
+    ui.stdin.write(key);
+    await ui.instance.waitUntilRenderFlush();
+    await new Promise(resolve => setTimeout(resolve, 15));
+  };
+  await ui.submit("/models manager");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Type /models to open the model picker."));
+  expect(ui.stdout.writes.join("")).not.toContain("Routing overview");
+
+  await ui.submit("/settings");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Settings"));
+  await sendKey("/");
+  await sendKey("agents");
+  await sendKey("\r");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Open model picker"));
+  expect(ui.stdout.writes.join("")).not.toContain("Open Models & Routing manager");
+  await sendKey("\t");
+  await sendKey("\x1b[B");
+  await sendKey("\x1b[B");
+  await sendKey("\x1b[B");
+  await sendKey("\x1b[B");
+  await sendKey("\r");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Agent Models"));
+  expect(ui.stdout.writes.join("")).not.toContain("Routing overview");
+
+  ui.stdout.writes.length = 0;
+  await sendKey("\x1b");
+  await vi.waitFor(() => expect(ui.stdout.writes.join("")).toContain("Settings"));
+});

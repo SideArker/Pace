@@ -39,7 +39,6 @@ import { removeImageBlockByAttachmentId, syncImageBlocksFromText } from "../comp
 import { QuestionPanel } from "../QuestionPanel.js";
 import { ThemeManager } from "../ThemeManager.js";
 import { SettingsManager } from "../SettingsManager.js";
-import { ModelsManager } from "../ModelsManager.js";
 import { isFullscreenManagerActive } from "./overlay-state.js";
 import { Transcript } from "../Transcript.js";
 import { TranscriptHistory } from "../transcript-history.js";
@@ -55,7 +54,7 @@ export function AppView({ model }: { model: AppController }) {
   const {
     lines, lineRevision, lineChangedFrom, staticHistory, session, transcriptRevision, showHeader, vexState, terminalDimensions, busy,
     liveUsage, workingTip, diffOpen, setDiffOpen, onClear, setTranscriptRevision, setSession,
-    rememberSession, mcpOpen, setMcpOpen, agentsOpen, setAgentsOpen, outputsExpanded, modelMenu, menuModels, filteredMenuModels, availableModels,
+    rememberSession, mcpOpen, setMcpOpen, agentsOpen, setAgentsOpen, outputsExpanded, modelMenu, filteredMenuModels, availableModels,
     menuEfforts, modelCatalogStatus, menuModel, menuIndex, config, approvalMenu, usageMenu, manualMenu, manualWizard,
     manualStage, manualOptions, convoMenu, queueMenu, queued, status, runningIds, shellJobs,
     backgroundApprovals, backgroundQuestions, approval, approvalDetailsOffset, question, pickerFocused, cancelArmed,
@@ -124,7 +123,6 @@ export function AppView({ model }: { model: AppController }) {
     contextOpen: model.contextOpen,
     inlineDetailsOpen: model.inlineDetailsOpen,
     settingsOpen: model.settingsOpen,
-    modelsOpen: model.modelsOpen,
     themeOpen: model.themeOpen,
     agentsOpen,
     diffOpen,
@@ -138,7 +136,7 @@ export function AppView({ model }: { model: AppController }) {
   const fullScreen = isFullscreenManagerActive(overlayFlags, tooSmall);
   const inlineMenuOpen = !fullScreen && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground);
   const inlineReviewOpen = !fullScreen && (foreground === "approval" || foreground === "question");
-  const helpInitialScope = (model.settingsOpen || model.modelsOpen || model.themeOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
+  const helpInitialScope = (model.settingsOpen || model.themeOpen || diffOpen || model.planReaderTarget || mcpOpen || agentsOpen || model.memoryOpen || model.rulesOpen)
     ? "manager"
     : pickerFocused
       ? "dock"
@@ -224,7 +222,7 @@ export function AppView({ model }: { model: AppController }) {
       model.setSettingsOpen(false);
       if (target === "theme") model.setThemeOpen(true);
       else if (target === "agents") setAgentsOpen(true);
-      else if (target === "models") model.setModelsOpen(true);
+      else if (target === "models") { model.setModelMenuFilter("all"); model.setModelMenu("models"); model.setMenuIndex(0); }
       else if (target === "mcp" && session) setMcpOpen(true);
       else if (target === "memory" && session) model.setMemoryOpen(true);
       else if (target === "rules" && session) model.setRulesOpen(true);
@@ -238,25 +236,6 @@ export function AppView({ model }: { model: AppController }) {
       onClear();
       setTranscriptRevision(value => value + 1);
     }}
-  />;
-
-  if (model.modelsOpen && config) return <ModelsManager
-    config={config}
-    currentRoute={session?.route}
-    routingMode={session?.routingMode}
-    agentSetups={model.agentSetups}
-    agentCatalogStatus={model.agentCatalogStatus}
-    availableModelKeys={availableModels.map(modelKey)}
-    effortsByModel={model.effortsByModel}
-    models={menuModels}
-    width={terminalColumns}
-    height={Math.max(1, terminalRows - 1)}
-    onToggleModel={model.toggleModel}
-    onToggleEffort={(key, effort) => model.toggleEffort(effort, key)}
-    onUseNativeDefaults={key => { void model.applyNativeDefaultsForModel(key); }}
-    onSelectManualRoute={route => { void model.selectManualRoute(route); }}
-    onOpenAgents={() => { model.setModelsOpen(false); setAgentsOpen(true); onClear(); setTranscriptRevision(value => value + 1); }}
-    onClose={() => closeToSettingsOrChat(() => model.setModelsOpen(false))}
   />;
 
   if (model.themeOpen) return <ThemeManager scheme={config?.colorScheme ?? "default"}

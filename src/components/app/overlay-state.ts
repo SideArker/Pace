@@ -3,7 +3,6 @@ export type OverlayFlags = {
   contextOpen?: boolean;
   inlineDetailsOpen: boolean;
   settingsOpen: boolean;
-  modelsOpen: boolean;
   themeOpen: boolean;
   agentsOpen: boolean;
   diffOpen: boolean;
@@ -22,7 +21,6 @@ export function isAnyOverlayOpen(flags: OverlayFlags): boolean {
     Boolean(flags.contextOpen) ||
     flags.inlineDetailsOpen ||
     flags.settingsOpen ||
-    flags.modelsOpen ||
     flags.themeOpen ||
     flags.agentsOpen ||
     flags.diffOpen ||
@@ -41,7 +39,6 @@ export function isFullscreenManagerActive(flags: OverlayFlags, tooSmall = false)
     flags.helpOpen ||
     flags.inlineDetailsOpen ||
     flags.settingsOpen ||
-    flags.modelsOpen ||
     flags.themeOpen ||
     flags.agentsOpen ||
     (flags.hasSession && (

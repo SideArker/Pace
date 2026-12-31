@@ -37,6 +37,7 @@ export type ModelRoutingOptions = {
   config: Config | undefined;
   setConfig: Dispatch<SetStateAction<Config | undefined>>;
   latestConfig?: RefObject<Config | undefined>;
+  settingsReturnPendingRef?: RefObject<boolean>;
   session: Session | undefined;
   setSession: Dispatch<SetStateAction<Session | undefined>>;
   jobs: RefObject<Map<string, TurnJob>>;
@@ -67,7 +68,7 @@ export function supportedEffortsForModel(
 }
 
 export function useModelRouting({
-  config, setConfig, latestConfig, session, setSession, jobs, activeSessionId, store, rememberSession, add, notify, liveAuthBySession, connectionBySession,
+  config, setConfig, latestConfig, settingsReturnPendingRef, session, setSession, jobs, activeSessionId, store, rememberSession, add, notify, liveAuthBySession, connectionBySession,
 }: ModelRoutingOptions) {
   const [agentSetups, setAgentSetups] = useState<AgentSetup[]>([]);
   const [availableModels, setAvailableModels] = useState<AvailableModel[]>([]);
@@ -414,6 +415,7 @@ export function useModelRouting({
           const updated = withModels(config, models);
           await store.saveConfig(updated); setConfig(updated);
           await saveRouting(session, base);
+          if (settingsReturnPendingRef) settingsReturnPendingRef.current = false;
           setModelMenu(undefined);
           showStatusNotice("success", `Manual route: ${modelLabel(discovered)} using native defaults.`, session.id);
         } catch (error) { add("error", `Could not select model: ${String(error)}`); }
@@ -434,6 +436,7 @@ export function useModelRouting({
         await store.saveConfig(updatedConfig);
         setConfig(updatedConfig);
         await saveRouting(session, { ...base, effort });
+        if (settingsReturnPendingRef) settingsReturnPendingRef.current = false;
         setModelMenu(undefined);
         showStatusNotice("success", `Manual route: ${modelLabel({ ...discovered, effort })}.`, session.id);
       } catch (error) {
@@ -524,7 +527,7 @@ export function useModelRouting({
     agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, saveNativeMode, clearNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
     setWorkflowOnly, manualWizard, setManualWizard, menuModel, setMenuModel, menuIndex, setMenuIndex,
     modelMenuFilter: effectiveModelMenuFilter, setModelMenuFilter, modelMenuTabs, filteredMenuModels, cycleModelMenuFilter,
-    menuModels, menuEfforts, effortsByModel, refreshModelCatalog, toggleModel, toggleEffort, applyNativeDefaultsForModel, saveRouting, selectManualRoute,
+    menuModels, menuEfforts, refreshModelCatalog, toggleModel, toggleEffort, saveRouting, selectManualRoute,
     enabledModels, manualRoutes, availableWorkflows, manualStage, manualOptions, saveWorkflow, selectManualOption, pendingRoutePreview,
   };
 }

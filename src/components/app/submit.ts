@@ -437,13 +437,8 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         return;
       }
       if (command === "/models") {
-        if (parts.length === 1 && parts[0]?.toLowerCase() === "manager") {
-          state.setModelsOpen(true);
-          onClear();
-          return;
-        }
         if (parts.length) {
-          add("error", "Type /models to open the menu, or /models manager for the full view.");
+          add("error", "Type /models to open the model picker.");
           return;
         }
         routing.setModelMenuFilter("all");

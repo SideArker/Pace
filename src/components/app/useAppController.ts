@@ -220,7 +220,6 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     contextOpen: state.contextOpen,
     inlineDetailsOpen: state.inlineDetailsOpen,
     settingsOpen: state.settingsOpen,
-    modelsOpen: state.modelsOpen,
     themeOpen: state.themeOpen,
     agentsOpen: state.agentsOpen,
     diffOpen: state.diffOpen,

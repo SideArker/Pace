@@ -135,7 +135,6 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     contextOpen: state.contextOpen,
     inlineDetailsOpen,
     settingsOpen: state.settingsOpen,
-    modelsOpen: state.modelsOpen,
     themeOpen: state.themeOpen,
     agentsOpen: state.agentsOpen,
     diffOpen,
@@ -152,7 +151,15 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     openSessions: sortedSessions, pickerChoices: conversations.pickerChoices, activateSession, approval, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, outputsExpanded, setOutputsExpanded, setExpansionLevel,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
-    modelMenu, setModelMenu, menuModels: routing.filteredMenuModels, menuEfforts,
+    modelMenu, setModelMenu: (value) => {
+      const next = typeof value === "function" ? value(modelMenu) : value;
+      setModelMenu(next);
+      if (!next && state.settingsReturnPendingRef.current) {
+        state.settingsReturnPendingRef.current = false;
+        state.setSettingsOpen(true);
+        if (uiMode === "inline") { onClear(); setTranscriptRevision(v => v + 1); }
+      }
+    }, menuModels: routing.filteredMenuModels, menuEfforts,
     modelMenuTabs: routing.modelMenuTabs, onCycleModelFilter: routing.cycleModelMenuFilter,
     approvalMenu, setApprovalMenu: (value) => {
       const next = typeof value === "function" ? value(approvalMenu) : value;
@@ -366,7 +373,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       return true;
     },
     inlineMode: uiMode === "inline",
-    diffOpen, modalOpen: state.helpOpen || state.contextOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen || (!state.busy && foreground === "passive" && state.pendingMcpConsent.some(c => !state.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))),
+    diffOpen, modalOpen: state.helpOpen || state.contextOpen || inlineDetailsOpen || state.settingsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen || (!state.busy && foreground === "passive" && state.pendingMcpConsent.some(c => !state.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))),
   });
   const focusQueueMenu = () => {
     if (!queueOps.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;
