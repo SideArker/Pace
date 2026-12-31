@@ -26,7 +26,7 @@ for (const [width, height] of [[40, 10], [80, 24], [120, 40]]) it(`scrolls the f
   const state = questionDraft(questions);
   const node = <QuestionPanel questions={questions} draftState={state} width={width - 2} height={height - 1} onSubmit={() => {}} />;
   const initial = stripVTControlCharacters(renderToString(node, { columns: width - 2 }));
-  expect(initial.split('\n').length).toBeLessThanOrEqual(height - 1); expect(initial).toContain('Ctrl+J newline'); expect(initial).toContain('Enter send');
+  expect(initial.split('\n').length).toBeLessThanOrEqual(height - 1); expect(initial).toContain('Enter Submit'); expect(initial).toContain('Esc Cancel');
   for (const line of initial.split('\n')) expect(stringWidth(line)).toBeLessThanOrEqual(width - 2);
   const ui = await mount(node, width, height);
   try { let seen = initial; for (let i = 0; i < 250; i++) { await ui.send('\x1b[6~'); seen += ui.frame(); } expect(seen).toContain('END_QUESTION'); expect(seen).toContain('END_OPTION'); expect(state.items.long.offset).toBeGreaterThan(0); }
