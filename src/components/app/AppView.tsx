@@ -26,6 +26,8 @@ import { PlanReaderPanel } from "../PlanReaderPanel.js";
 import { openLink } from "../../core/system/links.js";
 import { HeaderLogo, HeaderStatus } from "../Header.js";
 import { McpManager } from "../McpManager.js";
+import { McpConsentDialog } from "../McpConsentDialog.js";
+import { adoptDiscoveredMcpCandidates, recordMcpDiscoveryDecisions } from "../../core/mcp/index.js";
 import { AgentManager } from "../AgentManager.js";
 import { MemoryManager } from '../MemoryManager.js';
 import { RulesManager } from '../RulesManager.js';
@@ -843,7 +845,57 @@ export function AppView({ model }: { model: AppController }) {
       }}
       onOpenExternal={openLink}
     /> : null}
-    <Box display={overlayOpen ? "none" : "flex"} flexDirection="column">
+    {(() => {
+      const candidates = (!busy && !overlayOpen && !tooSmall && foreground === "passive")
+        ? model.pendingMcpConsent.filter(c => !model.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))
+        : [];
+      if (!candidates.length) return null;
+      return (
+        <Box width={terminalColumns} height={Math.max(1, terminalRows - 1)} alignItems="center" justifyContent="center">
+          <McpConsentDialog
+            candidates={candidates}
+            width={Math.min(Math.max(44, terminalColumns - 4), 76)}
+            onAdopt={(selectedItems, declinedItems) => {
+              void (async () => {
+                try {
+                  const notes: string[] = [];
+                  if (selectedItems.length) {
+                    const res = await adoptDiscoveredMcpCandidates(selectedItems, store.baseDir);
+                    if (res.added.length) notes.push(`Added: ${res.added.join(", ")}`);
+                    if (res.updated.length) notes.push(`Updated: ${res.updated.join(", ")}`);
+                    if (res.warnings.length) notes.push(...res.warnings);
+                  }
+                  if (declinedItems.length) {
+                    await recordMcpDiscoveryDecisions(declinedItems, "native_only", store.baseDir);
+                    notes.push(`Kept native-only: ${declinedItems.map(c => c.name).join(", ")}`);
+                  }
+                  model.setPendingMcpConsent(prev => prev.filter(c => !candidates.some(done => done.key === c.key && done.fingerprint === c.fingerprint)));
+                  model.notify("info", notes.join(" · ") || "MCP preferences saved.", session?.id);
+                } catch (error) {
+                  model.notify("error", `Could not save MCP choices: ${String(error)}`, session?.id);
+                }
+              })();
+            }}
+            onKeepNative={declinedItems => {
+              void (async () => {
+                try {
+                  await recordMcpDiscoveryDecisions(declinedItems, "native_only", store.baseDir);
+                  model.setPendingMcpConsent(prev => prev.filter(c => !candidates.some(done => done.key === c.key && done.fingerprint === c.fingerprint)));
+                  model.notify("info", `Kept native-only: ${declinedItems.map(c => c.name).join(", ")}`, session?.id);
+                } catch (error) {
+                  model.notify("error", `Could not save MCP choices: ${String(error)}`, session?.id);
+                }
+              })();
+            }}
+            onLater={() => {
+              for (const c of candidates) model.dismissedMcpConsentKeys.current.add(`${c.key}:${c.fingerprint}`);
+              model.setPendingMcpConsent(prev => [...prev]);
+            }}
+          />
+        </Box>
+      );
+    })()}
+    <Box display={overlayOpen || (!busy && !tooSmall && foreground === "passive" && model.pendingMcpConsent.some(c => !model.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))) ? "none" : "flex"} flexDirection="column">
       {screen}
     </Box>
   </>;

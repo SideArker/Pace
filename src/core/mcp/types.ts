@@ -98,9 +98,31 @@ export type McpCredentialRecord = {
   headers?: Record<string, string>;
 };
 
+export type McpConsentAction = "adopted" | "native_only" | "removed";
+
+export type McpDiscoveryDecision = {
+  /** Stable key identifying a native MCP group (name + normalized transport or source identity). */
+  key: string;
+  name: string;
+  decision: McpConsentAction;
+  /** Fingerprint of transport, auth hints, and security-relevant options at decision time. */
+  fingerprint: string;
+  /** Agents whose native definitions were covered by this decision. */
+  agents: string[];
+  /** Pace server ID when decision is `"adopted"`. */
+  serverId?: string;
+  decidedAt: string;
+};
+
+export type McpOwnershipStatus = "pace" | "native" | "both";
+
+export type McpNativeChangeKind = "changed" | "removed" | "expanded_agents";
+
 export type McpRegistryFile = {
   schemaVersion: 1;
   servers: McpServerRecord[];
+  /** Remembered user consent decisions for discovered native MCP definitions. */
+  discoveryDecisions?: McpDiscoveryDecision[];
 };
 
 export type McpCredentialsFile = {
@@ -121,6 +143,7 @@ export type McpServerView = {
   name: string;
   enabled: boolean;
   owner: "pace";
+  ownership?: McpOwnershipStatus;
   scope: McpServerScope;
   projectPath?: string;
   agents?: AgentName[];
@@ -131,6 +154,12 @@ export type McpServerView = {
   sources?: McpProvenance[];
   /** Native agent configs containing the same server name (used to avoid duplicate ACP registrations). */
   nativeCollisions?: Partial<Record<AgentName, "enabled" | "disabled">>;
+  /** Agents where an equivalent native registration takes precedence over Pace's ACP copy. */
+  nativePrecedence?: AgentName[];
+  nativeChange?: McpNativeChangeKind;
+  discoveryKey?: string;
+  discoveryFingerprint?: string;
+  consentStatus?: "pending" | McpConsentAction;
   /** Stable fingerprint of config fields that affect runtime connectivity/auth. */
   fingerprint?: string;
   compatibility: Record<AgentName, McpAgentCompatibility>;
@@ -148,6 +177,36 @@ export type DiscoveredMcpEntry = {
   headers?: Record<string, string>;
   requiresReauth?: boolean;
   unsupportedOptions?: string[];
+};
+
+export type McpConsentCandidate = {
+  key: string;
+  name: string;
+  kind: "new" | "changed" | "expanded_agents";
+  enabled: boolean;
+  scope: McpServerScope;
+  projectPath?: string;
+  /** Agents represented by the native discovery group. */
+  agents: AgentName[];
+  /** Additional agents not yet covered by the existing record/decision (for `expanded_agents`). */
+  newAgents?: AgentName[];
+  transport: McpTransportConfig;
+  envSecrets?: Record<string, string>;
+  headers?: Record<string, string>;
+  requiresReauth?: boolean;
+  fingerprint: string;
+  sources: McpProvenance[];
+  existingServerId?: string;
+  existingServerName?: string;
+  securityChange?: boolean;
+  summary?: string;
+};
+
+export type McpDiscoveryInspection = {
+  views: McpServerView[];
+  pendingConsent: McpConsentCandidate[];
+  warnings: string[];
+  nativeCollisions: Partial<Record<AgentName, Record<string, "enabled" | "disabled">>>;
 };
 
 export type McpDiscoveryResult = {

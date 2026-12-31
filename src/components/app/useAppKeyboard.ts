@@ -366,7 +366,7 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
       return true;
     },
     inlineMode: uiMode === "inline",
-    diffOpen, modalOpen: state.helpOpen || state.contextOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen,
+    diffOpen, modalOpen: state.helpOpen || state.contextOpen || inlineDetailsOpen || state.settingsOpen || state.modelsOpen || mcpOpen || state.agentsOpen || !!state.planReaderTarget || state.memoryOpen || state.rulesOpen || state.themeOpen || (!state.busy && foreground === "passive" && state.pendingMcpConsent.some(c => !state.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))),
   });
   const focusQueueMenu = () => {
     if (!queueOps.length || modelMenu || convoMenu || queueMenu || approvalMenu || usageMenu || manualMenu) return false;

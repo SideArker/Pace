@@ -9,10 +9,15 @@ import type {
   McpAgentCapabilities,
   McpAgentCompatibility,
   McpAuthStatus,
+  McpConsentAction,
+  McpConsentCandidate,
   McpCredentialBinding,
   McpCredentialRecord,
   McpCredentialsFile,
+  McpDiscoveryDecision,
+  McpNativeChangeKind,
   McpOAuthTokensRecord,
+  McpOwnershipStatus,
   McpProvenance,
   McpRegistryFile,
   McpServerRecord,
@@ -349,7 +354,24 @@ function parseRegistryContent(rawText: string, filePath: string): McpRegistryFil
       id: typeof item.id === "string" && item.id.trim() ? item.id : `legacy:${item.name}`,
     } as McpServerRecord;
   });
-  return { schemaVersion: 1, servers };
+  const discoveryDecisions = Array.isArray(raw.discoveryDecisions)
+    ? raw.discoveryDecisions.filter((item): item is McpDiscoveryDecision =>
+        Boolean(
+          item
+          && typeof item === "object"
+          && typeof item.key === "string"
+          && typeof item.name === "string"
+          && (item.decision === "adopted" || item.decision === "native_only" || item.decision === "removed")
+          && typeof item.fingerprint === "string"
+          && Array.isArray(item.agents),
+        ),
+      )
+    : undefined;
+  return {
+    schemaVersion: 1,
+    servers,
+    ...(discoveryDecisions?.length ? { discoveryDecisions } : {}),
+  };
 }
 
 function parseCredentialsContent(rawText: string, filePath: string): McpCredentialsFile {
@@ -672,6 +694,12 @@ export function toMcpServerView(
     verification?: McpVerificationState;
     capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
     nativeCollisions?: Partial<Record<AgentName, "enabled" | "disabled">>;
+    ownership?: McpOwnershipStatus;
+    nativePrecedence?: AgentName[];
+    nativeChange?: McpNativeChangeKind;
+    discoveryKey?: string;
+    discoveryFingerprint?: string;
+    consentStatus?: "pending" | McpConsentAction;
     env?: NodeJS.ProcessEnv;
     nowMs?: number;
   } = {},
@@ -682,11 +710,18 @@ export function toMcpServerView(
     rawVerification && (!rawVerification.fingerprint || rawVerification.fingerprint === fingerprint)
       ? rawVerification
       : { status: "not_verified" };
+  const nativePrecedence = options.nativePrecedence?.length
+    ? [...options.nativePrecedence]
+    : options.nativeCollisions
+      ? (Object.keys(options.nativeCollisions) as AgentName[])
+      : undefined;
+  const ownership: McpOwnershipStatus = options.ownership ?? (nativePrecedence?.length ? "both" : "pace");
   return {
     id: record.id,
     name: record.name,
     enabled: record.enabled,
     owner: "pace",
+    ownership,
     scope: record.scope,
     ...(record.projectPath ? { projectPath: record.projectPath } : {}),
     ...(record.agents?.length ? { agents: [...record.agents] } : {}),
@@ -699,6 +734,11 @@ export function toMcpServerView(
     ...(record.migratedFrom ? { migratedFrom: record.migratedFrom } : {}),
     ...(record.sources?.length ? { sources: record.sources.map(src => ({ ...src })) } : {}),
     ...(options.nativeCollisions && Object.keys(options.nativeCollisions).length ? { nativeCollisions: { ...options.nativeCollisions } } : {}),
+    ...(nativePrecedence?.length ? { nativePrecedence } : {}),
+    ...(options.nativeChange ? { nativeChange: options.nativeChange } : {}),
+    ...(options.discoveryKey ? { discoveryKey: options.discoveryKey } : {}),
+    ...(options.discoveryFingerprint ? { discoveryFingerprint: options.discoveryFingerprint } : {}),
+    ...(options.consentStatus ? { consentStatus: options.consentStatus } : {}),
     fingerprint,
     compatibility: mcpCompatibilityForAgents(record.transport.type, record.agents, options.capabilitiesByAgent),
   };
@@ -899,7 +939,11 @@ export async function updateMcpServer(
   });
 }
 
-export async function removeMcpServer(name: string, baseDir?: string): Promise<boolean> {
+export async function removeMcpServer(
+  name: string,
+  baseDir?: string,
+  options: { removedDiscovery?: { key: string; fingerprint: string; agents: string[] }[] } = {},
+): Promise<boolean> {
   return withMcpTransaction(baseDir, (registry, creds) => {
     const existing = registry.servers.find(item => item.name === name);
     if (!existing) return { result: false };
@@ -913,7 +957,242 @@ export async function removeMcpServer(name: string, baseDir?: string): Promise<b
       delete creds.credentials[name];
       saveCredentials = true;
     }
+    if (options.removedDiscovery?.length) {
+      const nextDecisions = [...(registry.discoveryDecisions ?? [])];
+      const now = new Date().toISOString();
+      for (const item of options.removedDiscovery) {
+        const idx = nextDecisions.findIndex(d => d.key === item.key);
+        const record: McpDiscoveryDecision = {
+          key: item.key,
+          name: existing.name,
+          decision: "removed",
+          fingerprint: item.fingerprint,
+          agents: [...new Set(item.agents)].sort(),
+          decidedAt: now,
+        };
+        if (idx >= 0) nextDecisions[idx] = record;
+        else nextDecisions.push(record);
+      }
+      registry.discoveryDecisions = nextDecisions;
+    }
     return { saveRegistry: true, saveCredentials, result: true };
+  });
+}
+
+function upsertDecision(registry: McpRegistryFile, next: McpDiscoveryDecision): void {
+  const list = registry.discoveryDecisions ? [...registry.discoveryDecisions] : [];
+  const idx = list.findIndex(item => item.key === next.key);
+  if (idx >= 0) list[idx] = next;
+  else list.push(next);
+  registry.discoveryDecisions = list;
+}
+
+/**
+ * Persist explicit user consent decisions (e.g. "Keep native configuration only")
+ * without modifying `registry.servers` or native agent configs.
+ */
+export async function recordMcpDiscoveryDecisions(
+  candidates: readonly Pick<McpConsentCandidate, "key" | "name" | "fingerprint" | "agents">[],
+  decision: McpConsentAction,
+  baseDir?: string,
+): Promise<void> {
+  if (!candidates.length) return;
+  await withMcpTransaction(baseDir, registry => {
+    const now = new Date().toISOString();
+    for (const candidate of candidates) {
+      upsertDecision(registry, {
+        key: candidate.key,
+        name: candidate.name,
+        decision,
+        fingerprint: candidate.fingerprint,
+        agents: [...new Set(candidate.agents)].sort(),
+        decidedAt: now,
+      });
+    }
+    return { saveRegistry: true, result: undefined };
+  });
+}
+
+/**
+ * Explicitly adopt user-approved discovered MCP candidates into Pace's registry.
+ * Handles `"new"`, `"expanded_agents"`, and `"changed"` candidates atomically while
+ * never copying foreign OAuth tokens, never overwriting unapproved entries, and never
+ * silently merging unrelated servers that only share a name.
+ */
+export async function adoptDiscoveredMcpCandidates(
+  candidates: readonly McpConsentCandidate[],
+  baseDir?: string,
+): Promise<{ added: string[]; updated: string[]; warnings: string[] }> {
+  if (!candidates.length) return { added: [], updated: [], warnings: [] };
+  return withMcpTransaction(baseDir, (registry, creds) => {
+    const added: string[] = [];
+    const updated: string[] = [];
+    const warnings: string[] = [];
+    let saveCredentials = false;
+    const now = new Date().toISOString();
+    const usedNames = new Set(registry.servers.map(s => s.name.toLowerCase()));
+
+    const allocateUniqueName = (baseName: string, agent: string): string => {
+      if (!usedNames.has(baseName.toLowerCase()) && !RESERVED_MCP_NAMES.has(baseName.toLowerCase())) {
+        return baseName;
+      }
+      const prefixed = `${baseName}-${agent}`;
+      if (!usedNames.has(prefixed.toLowerCase()) && !RESERVED_MCP_NAMES.has(prefixed.toLowerCase())) {
+        return prefixed;
+      }
+      for (let suffix = 2; ; suffix++) {
+        const candidate = `${prefixed}-${suffix}`;
+        if (!usedNames.has(candidate.toLowerCase()) && !RESERVED_MCP_NAMES.has(candidate.toLowerCase())) {
+          return candidate;
+        }
+      }
+    };
+
+    for (const candidate of candidates) {
+      if (RESERVED_MCP_NAMES.has(candidate.name.toLowerCase())) continue;
+      const envSecrets = candidate.envSecrets
+        ? Object.fromEntries(Object.entries(candidate.envSecrets).filter(([k]) => MCP_ENV_NAME_PATTERN.test(k)))
+        : undefined;
+      const headers = candidate.headers
+        ? Object.fromEntries(Object.entries(candidate.headers).filter(([k]) => k.trim().length > 0))
+        : undefined;
+      let validatedTransport: McpTransportConfig;
+      try {
+        validatedTransport = validateMcpTransport(
+          candidate.transport.type === "stdio"
+            ? { ...candidate.transport, envKeys: [...new Set([...(candidate.transport.envKeys ?? []), ...Object.keys(envSecrets ?? {})])] }
+            : { ...candidate.transport, headerNames: [...new Set([...(candidate.transport.headerNames ?? []), ...Object.keys(headers ?? {})])] },
+        );
+      } catch (error) {
+        warnings.push(`Skipped MCP server "${candidate.name}": ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+
+      const existing = candidate.existingServerId
+        ? registry.servers.find(s => s.id === candidate.existingServerId)
+        : undefined;
+
+      if (existing && candidate.kind === "expanded_agents") {
+        const prevSources = existing.sources ?? [];
+        const mergedSources = [...prevSources];
+        for (const src of candidate.sources) {
+          const idx = mergedSources.findIndex(s =>
+            s.agent === src.agent
+            && s.sourcePath === src.sourcePath
+            && (s.nativeName ?? existing.name).toLowerCase() === (src.nativeName ?? candidate.name).toLowerCase(),
+          );
+          if (idx >= 0) mergedSources[idx] = { ...src };
+          else mergedSources.push({ ...src });
+        }
+        existing.sources = mergedSources;
+        if (existing.agents?.length) {
+          existing.agents = [...new Set([...existing.agents, ...candidate.agents])];
+        }
+        existing.updatedAt = now;
+        upsertDecision(registry, {
+          key: candidate.key,
+          name: existing.name,
+          decision: "adopted",
+          fingerprint: candidate.fingerprint,
+          agents: [...new Set(candidate.agents)].sort(),
+          serverId: existing.id,
+          decidedAt: now,
+        });
+        updated.push(existing.name);
+        continue;
+      }
+
+      if (existing && candidate.kind === "changed") {
+        const prevEndpoint = canonicalMcpEndpoint(existing.transport);
+        const nextEndpoint = canonicalMcpEndpoint(validatedTransport);
+        const transportChanged = existing.transport.type !== validatedTransport.type || prevEndpoint !== nextEndpoint;
+        const hasSecrets = Boolean((envSecrets && Object.keys(envSecrets).length) || (headers && Object.keys(headers).length));
+        if (transportChanged && creds.credentials[existing.id]) {
+          delete creds.credentials[existing.id];
+          saveCredentials = true;
+        }
+        existing.transport = validatedTransport;
+        existing.sources = candidate.sources.map(src => ({ ...src }));
+        if (existing.agents?.length && candidate.newAgents?.length) {
+          existing.agents = [...new Set([...existing.agents, ...candidate.newAgents])];
+        }
+        if (candidate.requiresReauth) existing.requiresReauth = true;
+        else if (transportChanged && existing.transport.type !== "stdio" && !existing.transport.bearerTokenEnvVar && !headers) existing.requiresReauth = true;
+        if (hasSecrets) {
+          const nextRev = serverCredentialRevision(existing) + 1;
+          existing.credentialRevision = nextRev;
+          creds.credentials[existing.id] = {
+            ...(transportChanged ? undefined : creds.credentials[existing.id]),
+            binding: mcpCredentialBinding(existing),
+            revision: nextRev,
+            ...(envSecrets && Object.keys(envSecrets).length ? { envSecrets } : {}),
+            ...(headers && Object.keys(headers).length ? { headers } : {}),
+          };
+          saveCredentials = true;
+        }
+        existing.updatedAt = now;
+        upsertDecision(registry, {
+          key: candidate.key,
+          name: existing.name,
+          decision: "adopted",
+          fingerprint: candidate.fingerprint,
+          agents: [...new Set(candidate.agents)].sort(),
+          serverId: existing.id,
+          decidedAt: now,
+        });
+        updated.push(existing.name);
+        continue;
+      }
+
+      // New adoption (or existing record disappeared) — avoid merging unrelated colliding names.
+      const primaryAgent = candidate.agents[0] ?? "codex";
+      const targetName = allocateUniqueName(candidate.name, primaryAgent);
+      const renamed = targetName.toLowerCase() !== candidate.name.toLowerCase();
+      if (renamed) {
+        warnings.push(`MCP server "${candidate.name}" conflicts with a different server of the same name; registered as "${targetName}".`);
+      }
+      const hasSecrets = Boolean((envSecrets && Object.keys(envSecrets).length) || (headers && Object.keys(headers).length));
+      const record: McpServerRecord = {
+        id: randomUUID(),
+        name: targetName,
+        enabled: candidate.enabled,
+        scope: candidate.scope,
+        ...(candidate.scope === "project" && candidate.projectPath ? { projectPath: resolve(candidate.projectPath) } : {}),
+        agents: [...new Set(candidate.agents)],
+        transport: validatedTransport,
+        sources: candidate.sources.map(src => ({
+          ...src,
+          ...(renamed ? { nativeName: src.nativeName ?? candidate.name } : {}),
+        })),
+        ...(candidate.requiresReauth ? { requiresReauth: true } : {}),
+        credentialRevision: hasSecrets ? 1 : 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      registry.servers.push(record);
+      usedNames.add(targetName.toLowerCase());
+      added.push(targetName);
+      upsertDecision(registry, {
+        key: candidate.key,
+        name: targetName,
+        decision: "adopted",
+        fingerprint: candidate.fingerprint,
+        agents: [...new Set(candidate.agents)].sort(),
+        serverId: record.id,
+        decidedAt: now,
+      });
+      if (hasSecrets) {
+        creds.credentials[record.id] = {
+          binding: mcpCredentialBinding(record),
+          revision: 1,
+          ...(envSecrets && Object.keys(envSecrets).length ? { envSecrets } : {}),
+          ...(headers && Object.keys(headers).length ? { headers } : {}),
+        };
+        saveCredentials = true;
+      }
+    }
+
+    return { saveRegistry: true, saveCredentials, result: { added, updated, warnings } };
   });
 }
 

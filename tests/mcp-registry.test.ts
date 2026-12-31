@@ -687,3 +687,86 @@ it("auto-discovers Codex and AGY native configs non-destructively, merges identi
   // Duplicate warnings are deduplicated.
   expect(new Set(third.warnings).size).toBe(third.warnings.length);
 });
+
+it("separates read-only discovery from consent, remembers decisions, detects changes/expansions/removals, and never re-prompts unchanged entries", async () => {
+  const { adoptDiscoveredMcpCandidates, inspectNativeMcpDiscovery, recordMcpDiscoveryDecisions } = await import("../src/core/mcp/index.js");
+  const { mkdir } = await import("node:fs/promises");
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-consent-"));
+  const codexHome = await mkdtemp(join(tmpdir(), "pace-consent-codex-"));
+  const agyHome = await mkdtemp(join(tmpdir(), "pace-consent-agy-"));
+  dirs.push(base, codexHome, agyHome);
+
+  await writeFile(join(codexHome, "config.toml"), [
+    "[mcp_servers.argent]",
+    'command = "/usr/local/bin/argent"',
+    'args = ["--stdio"]',
+    "",
+    "[mcp_servers.Figma]",
+    'url = "https://mcp.figma.com/mcp"',
+    'scopes = ["read"]',
+  ].join("\n"), "utf8");
+  await writeFile(join(codexHome, ".credentials.json"), JSON.stringify({
+    mcp_oauth: { Figma: { server_name: "Figma", access_token: "never-copy-me" } },
+  }), "utf8");
+
+  // 1. Empty registry: discovery is strictly read-only.
+  const scan1 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect((await loadMcpRegistry(base)).servers).toEqual([]);
+  expect(scan1.pendingConsent.map(c => c.name).sort()).toEqual(["Figma", "argent"]);
+  expect(scan1.views.every(v => v.ownership === "native")).toBe(true);
+
+  // 2. Adopt `argent`, keep `Figma` native-only.
+  const argentCandidate = scan1.pendingConsent.find(c => c.name === "argent")!;
+  const figmaCandidate = scan1.pendingConsent.find(c => c.name === "Figma")!;
+  await adoptDiscoveredMcpCandidates([argentCandidate], base);
+  await recordMcpDiscoveryDecisions([figmaCandidate], "native_only", base);
+
+  // Restart / repeat refresh: zero pending prompts, `argent` is both (native takes precedence), `Figma` stays native-only.
+  const scan2 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(scan2.pendingConsent).toEqual([]);
+  expect(scan2.views.find(v => v.name === "argent")?.ownership).toBe("both");
+  expect(scan2.views.find(v => v.name === "Figma")?.ownership).toBe("native");
+  expect(scan2.views.find(v => v.name === "Figma")?.consentStatus).toBe("native_only");
+
+  // 3. Adding `argent` to AGY requests explicit expanded-agent approval without auto-broadening `agents`.
+  await mkdir(join(agyHome, "config"), { recursive: true });
+  await writeFile(join(agyHome, "config", "mcp_config.json"), JSON.stringify({
+    mcpServers: { argent: { command: "/usr/local/bin/argent", args: ["--stdio"] } },
+  }), "utf8");
+  const scan3 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(scan3.pendingConsent).toHaveLength(1);
+  expect(scan3.pendingConsent[0]).toMatchObject({ name: "argent", kind: "expanded_agents", newAgents: ["agy"] });
+  expect((await getMcpServer("argent", base))?.agents).toEqual(["codex"]);
+
+  // Approve expanded agent -> `argent` now covers codex + agy; repeat scan has zero prompts.
+  await adoptDiscoveredMcpCandidates(scan3.pendingConsent, base);
+  expect((await getMcpServer("argent", base))?.agents?.sort()).toEqual(["agy", "codex"]);
+  expect((await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome })).pendingConsent).toEqual([]);
+
+  // 3b. Adding a security-relevant native option (`trust: true`) triggers re-consent without overwriting Pace's copy.
+  await writeFile(join(agyHome, "config", "mcp_config.json"), JSON.stringify({
+    mcpServers: { argent: { command: "/usr/local/bin/argent", args: ["--stdio"], trust: true } },
+  }), "utf8");
+  const scan3b = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(scan3b.pendingConsent).toHaveLength(1);
+  expect(scan3b.pendingConsent[0]).toMatchObject({ name: "argent", kind: "changed", securityChange: true });
+  await adoptDiscoveredMcpCandidates(scan3b.pendingConsent, base);
+  expect((await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome })).pendingConsent).toEqual([]);
+
+  // 4. Materially changing `argent`'s command flags `changed` without overwriting Pace's record!
+  await writeFile(join(codexHome, "config.toml"), [
+    "[mcp_servers.argent]",
+    'command = "/opt/new/argent"',
+    'args = ["--stdio"]',
+  ].join("\n"), "utf8");
+  const scan4 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(scan4.pendingConsent.some(c => c.kind === "changed" && c.name === "argent" && c.securityChange)).toBe(true);
+  expect((await getMcpServer("argent", base))?.transport).toMatchObject({ command: "/usr/local/bin/argent" });
+
+  // 5. Removing native config marks `nativeChange: "removed"` while preserving Pace copy!
+  await writeFile(join(codexHome, "config.toml"), "", "utf8");
+  await writeFile(join(agyHome, "config", "mcp_config.json"), JSON.stringify({ mcpServers: {} }), "utf8");
+  const scan5 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(scan5.views.find(v => v.name === "argent")).toMatchObject({ ownership: "pace", nativeChange: "removed" });
+  expect(existsSync(mcpCredentialsPath(base))).toBe(false);
+});

@@ -10,16 +10,21 @@ import {
   MCP_ENV_NAME_PATTERN,
   MCP_NAME_PATTERN,
   RESERVED_MCP_NAMES,
+  adoptDiscoveredMcpCandidates,
+  inspectNativeMcpDiscovery,
   isSecurityRelevantMcpOption,
   isTransportSupportedForAgent,
+  recordMcpDiscoveryDecisions,
   redactMcpSecrets,
   summarizeMcpOptions,
   type McpAgentCapabilities,
+  type McpConsentCandidate,
   type McpServerScope,
   type McpServerView,
   type McpSessionAttachment,
   type McpVerificationState,
 } from "../core/mcp/index.js";
+import { McpConsentDialog } from "./McpConsentDialog.js";
 import { discoverAndListMcpViews, executePaceMcpCommand, testMcpServer } from "../integrations/mcp-service.js";
 import type { AgentName } from "../shared/usage.js";
 
@@ -35,16 +40,20 @@ export type McpManagerService = {
     signal?: AbortSignal,
     verifications?: ReadonlyMap<string, McpVerificationState>,
     capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>,
-  ) => Promise<{ views: McpServerView[]; warnings: string[] }>;
+  ) => Promise<{ views: McpServerView[]; pendingConsent?: McpConsentCandidate[]; warnings: string[] }>;
+  adopt?: (candidates: readonly McpConsentCandidate[]) => Promise<{ added: string[]; updated: string[]; warnings: string[] }>;
+  recordDecision?: (candidates: readonly McpConsentCandidate[], decision: "native_only" | "removed") => Promise<void>;
   run: (args: string[], project: string, options?: { signal?: AbortSignal; onOutput?: (text: string) => void }) => Promise<string>;
   test?: (name: string, options?: { signal?: AbortSignal }) => Promise<McpVerificationState>;
 };
 
 const defaultService: McpManagerService = {
   list: async (project, _signal, verifications, capabilitiesByAgent) =>
-    (await discoverAndListMcpViews({ project, verifications, capabilitiesByAgent })).views,
+    (await inspectNativeMcpDiscovery({ project, verifications, capabilitiesByAgent })).views,
   listWithWarnings: (project, _signal, verifications, capabilitiesByAgent) =>
     discoverAndListMcpViews({ project, verifications, capabilitiesByAgent }),
+  adopt: candidates => adoptDiscoveredMcpCandidates(candidates),
+  recordDecision: (candidates, decision) => recordMcpDiscoveryDecisions(candidates, decision),
   run: async (args, project, options) => {
     const res = await executePaceMcpCommand(args, project, options);
     if (res.code !== 0) throw new Error(res.stderr || res.stdout || "MCP operation failed.");
@@ -171,11 +180,25 @@ function allAttachmentLabels(
   return results;
 }
 
+function isTransportUnsupportedForAllTargets(item: McpServerView): boolean {
+  const targets = item.agents?.length ? item.agents : AGENT_NAMES;
+  return targets.length > 0 && targets.every(agent => item.compatibility[agent].status === "unsupported");
+}
+
+function ownershipLabel(item: McpServerView): string {
+  switch (item.ownership) {
+    case "native": return "Native-only";
+    case "both": return "Both (native takes precedence)";
+    default: return "Pace-managed";
+  }
+}
+
 function shortListStatus(
   item: McpServerView,
   sessionMcp: Partial<Record<AgentName, McpSessionAttachment>> | undefined,
   sessionId: string | undefined,
 ): { label: string; tone: BadgeTone } {
+  if (item.ownership === "native") return { label: "Native-only", tone: "muted" };
   if (!item.enabled) return { label: "Disabled", tone: "muted" };
   if (item.verification.status === "failed") return { label: "Failed", tone: "error" };
   if (
@@ -186,6 +209,7 @@ function shortListStatus(
   ) {
     return { label: item.authStatus === "oauth_expired" ? "Auth expired" : "Auth required", tone: "warning" };
   }
+  if (isTransportUnsupportedForAllTargets(item)) return { label: "Unsupported", tone: "warning" };
   if (item.verification.status === "verified_in_session") return { label: "Verified", tone: "success" };
   if (item.verification.status === "verified_independent") {
     const count = item.verification.tools?.length ?? 0;
@@ -206,7 +230,12 @@ function detailStatusSummary(
   sessionId: string | undefined,
 ): string {
   const parts: string[] = [];
-  if (!item.enabled) return "disabled";
+  if (item.ownership === "native") {
+    return item.enabled ? "native config only (not managed by Pace)" : "disabled in native config";
+  }
+  if (!item.enabled) {
+    return item.ownership === "both" ? "disabled (Pace copy only; native active)" : "disabled";
+  }
   if (item.verification.status === "failed") {
     parts.push("failed");
   } else if (
@@ -216,6 +245,8 @@ function detailStatusSummary(
     || item.authStatus === "env_missing"
   ) {
     parts.push(item.authStatus === "oauth_expired" ? "auth required (expired)" : "auth required");
+  } else if (isTransportUnsupportedForAllTargets(item)) {
+    parts.push("unsupported transport");
   } else {
     const attached = allAttachmentLabels(sessionMcp, sessionId, item);
     if (attached.length) parts.push(...attached);
@@ -231,13 +262,14 @@ function detailStatusSummary(
 }
 
 function connectionTone(item: McpServerView): BadgeTone {
-  if (!item.enabled) return "muted";
+  if (item.ownership === "native" || !item.enabled) return "muted";
   if (item.verification.status === "failed") return "error";
   if (
     item.verification.status === "auth_required"
     || item.authStatus === "auth_required"
     || item.authStatus === "oauth_expired"
     || item.authStatus === "env_missing"
+    || isTransportUnsupportedForAllTargets(item)
   ) return "warning";
   if (item.verification.status === "verified_independent" || item.verification.status === "verified_in_session") return "success";
   return "muted";
@@ -298,6 +330,9 @@ export function McpManager({
   const theme = useTheme();
   const [servers, setServers] = useState<McpServerView[]>([]);
   const [discoveryWarnings, setDiscoveryWarnings] = useState<string[]>([]);
+  const [pendingConsent, setPendingConsent] = useState<McpConsentCandidate[]>([]);
+  const [consentCandidates, setConsentCandidates] = useState<McpConsentCandidate[]>([]);
+  const dismissedConsentKeysRef = useRef(new Set<string>());
   const [screen, setScreen] = useState<Screen>("list");
   const [index, setIndex] = useState(0);
   const [selected, setSelected] = useState<McpServerView>();
@@ -399,11 +434,15 @@ export function McpManager({
       } else {
         const result = service.listWithWarnings
           ? await service.listWithWarnings(project, controller.signal, verifications, capabilitiesRef.current)
-          : { views: await service.list(project, controller.signal, verifications, capabilitiesRef.current), warnings: [] };
+          : { views: await service.list(project, controller.signal, verifications, capabilitiesRef.current), pendingConsent: [], warnings: [] };
         if (current()) {
           syncVerifications(result.views);
           setServers(result.views);
           setDiscoveryWarnings(result.warnings);
+          const nextPending = result.pendingConsent ?? [];
+          setPendingConsent(nextPending);
+          const unprompted = nextPending.filter(c => !dismissedConsentKeysRef.current.has(`${c.key}:${c.fingerprint}`));
+          if (unprompted.length) setConsentCandidates(unprompted);
           restoreSelection(result.views);
         }
       }
@@ -417,11 +456,12 @@ export function McpManager({
         try {
           const result = service.listWithWarnings
             ? await service.listWithWarnings(project, controller.signal, verifications, capabilitiesRef.current)
-            : { views: await service.list(project, controller.signal, verifications, capabilitiesRef.current), warnings: [] };
+            : { views: await service.list(project, controller.signal, verifications, capabilitiesRef.current), pendingConsent: [], warnings: [] };
           if (current()) {
             syncVerifications(result.views);
             setServers(result.views);
             setDiscoveryWarnings(result.warnings);
+            setPendingConsent(result.pendingConsent ?? []);
             restoreSelection(result.views);
           }
         } catch (failure) {
@@ -432,6 +472,48 @@ export function McpManager({
       }
       if (current()) { operation.current = undefined; setBusy(""); }
     }
+  };
+
+  const applyConsent = async (selectedCandidates: McpConsentCandidate[], declinedCandidates: McpConsentCandidate[]) => {
+    setConsentCandidates([]);
+    if (!service.adopt && !service.recordDecision) return;
+    const controller = new AbortController();
+    operation.current = controller;
+    setBusy("Saving MCP choices…");
+    setError(""); setMessage("");
+    try {
+      const notes: string[] = [];
+      if (selectedCandidates.length && service.adopt) {
+        const res = await service.adopt(selectedCandidates);
+        if (res.added.length) notes.push(`Added: ${res.added.join(", ")}`);
+        if (res.updated.length) notes.push(`Updated: ${res.updated.join(", ")}`);
+        if (res.warnings.length) notes.push(...res.warnings);
+      }
+      if (declinedCandidates.length && service.recordDecision) {
+        await service.recordDecision(declinedCandidates, "native_only");
+        notes.push(`Kept native-only: ${declinedCandidates.map(c => c.name).join(", ")}`);
+      }
+      if (mounted.current) {
+        setMessage(notes.join(" · ") || "Saved. Changes apply on the next turn.");
+        const result = service.listWithWarnings
+          ? await service.listWithWarnings(project, controller.signal, verifications, capabilitiesRef.current)
+          : { views: await service.list(project, controller.signal, verifications, capabilitiesRef.current), pendingConsent: [], warnings: [] };
+        syncVerifications(result.views);
+        setServers(result.views);
+        setDiscoveryWarnings(result.warnings);
+        setPendingConsent(result.pendingConsent ?? []);
+        restoreSelection(result.views);
+      }
+    } catch (failure) {
+      if (mounted.current) setError(redactMcpSecrets(String(failure)));
+    } finally {
+      if (mounted.current) { operation.current = undefined; setBusy(""); }
+    }
+  };
+
+  const dismissConsent = (candidates: McpConsentCandidate[]) => {
+    for (const c of candidates) dismissedConsentKeysRef.current.add(`${c.key}:${c.fingerprint}`);
+    setConsentCandidates([]);
   };
 
   useEffect(() => {
@@ -508,25 +590,36 @@ export function McpManager({
     }
   };
 
-  const actions = selected?.transport.type === "http" || selected?.transport.type === "sse"
+  const selectedCandidate = selected?.discoveryKey
+    ? pendingConsent.find(c => c.key === selected.discoveryKey)
+    : undefined;
+  const actions = selected?.ownership === "native"
     ? [
-        ...(service.test ? ["Test connection"] : []),
-        "Edit server",
-        selected.enabled ? "Disable server" : "Enable server",
-        "Log in with OAuth",
-        "Log out",
+        ...(selectedCandidate || selected.discoveryKey ? ["Add to Pace"] : []),
         ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
-        "Remove server",
         "Back",
       ]
-    : [
-        ...(service.test ? ["Test connection"] : []),
-        "Edit server",
-        selected?.enabled ? "Disable server" : "Enable server",
-        ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
-        "Remove server",
-        "Back",
-      ];
+    : selected?.transport.type === "http" || selected?.transport.type === "sse"
+      ? [
+          ...(selectedCandidate ? ["Review native change"] : []),
+          ...(service.test ? ["Test connection"] : []),
+          "Edit server",
+          selected.enabled ? "Disable server" : "Enable server",
+          "Log in with OAuth",
+          "Log out",
+          ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
+          "Remove server",
+          "Back",
+        ]
+      : [
+          ...(selectedCandidate ? ["Review native change"] : []),
+          ...(service.test ? ["Test connection"] : []),
+          "Edit server",
+          selected?.enabled ? "Disable server" : "Enable server",
+          ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
+          "Remove server",
+          "Back",
+        ];
 
   const editChoices = selected?.transport.type === "stdio"
     ? ["Edit executable", "Add/update env secret", "Change scope", "Change agents", "Back"]
@@ -566,9 +659,10 @@ export function McpManager({
     : screen === "review" ? ["Save server", "Cancel"]
     : screen === "remove" ? ["Keep server", "Remove server"] : [];
 
-  const modalTrapped = useIsModalTrapped();
+  const modalTrapped = useIsModalTrapped() || consentCandidates.length > 0;
   useFocusScope("manager");
   useScopedInput((input, key) => {
+    if (consentCandidates.length > 0) return;
     if (searching && screen === "list") {
       if (key.escape || key.return) { setSearching(false); return true; }
       if (key.backspace || key.delete) { setQuery(prev => prev.slice(0, -1)); setIndex(0); return true; }
@@ -656,7 +750,25 @@ export function McpManager({
         go(selected ? "actions" : "list");
       } else if (screen === "actions") {
         const action = actions[index];
-        if (action === "Remove server") go("remove");
+        if (action === "Add to Pace" && selected) {
+          if (selectedCandidate) setConsentCandidates([selectedCandidate]);
+          else if (selected.discoveryKey && selected.discoveryFingerprint) {
+            setConsentCandidates([{
+              key: selected.discoveryKey,
+              name: selected.name,
+              kind: "new",
+              enabled: selected.enabled,
+              scope: selected.scope,
+              ...(selected.projectPath ? { projectPath: selected.projectPath } : {}),
+              agents: selected.agents ? [...selected.agents] : [...AGENT_NAMES],
+              transport: structuredClone(selected.transport),
+              fingerprint: selected.discoveryFingerprint,
+              sources: selected.sources ? selected.sources.map(s => ({ ...s })) : [],
+            }]);
+          }
+        } else if (action === "Review native change" && selectedCandidate) {
+          setConsentCandidates([selectedCandidate]);
+        } else if (action === "Remove server") go("remove");
         else if (action === "Edit server") go("edit_menu");
         else if (action === "Technical details") go("details");
         else if (action === "Back") go("list");
@@ -737,19 +849,25 @@ export function McpManager({
     if (disabledCollisionAgents.length) {
       collisionNotes.push(`Disabled in native config for ${disabledCollisionAgents.map(agentDisplayName).join(", ")} (blocks ACP entry).`);
     }
-    const actionLine = item.transport.type === "stdio"
-      ? "Enter · Test · Edit · Enable/Disable · Remove"
-      : "Enter · Test · Edit · Authenticate · Remove";
+    const actionLine = item.ownership === "native"
+      ? "Enter · Add to Pace"
+      : item.transport.type === "stdio"
+        ? "Enter · Test · Edit · Enable/Disable · Remove"
+        : "Enter · Test · Edit · Authenticate · Remove";
     return (
       <Box flexDirection="column" flexShrink={0} width={detailWidth}>
         <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
           <Text color={theme.foreground} bold wrap="truncate-end">{item.name}</Text>
           <StatusBadge
-            label={item.enabled ? "Enabled" : "Disabled"}
-            tone={item.enabled ? "success" : "muted"}
+            label={item.ownership === "native" ? "Native-only" : item.enabled ? "Enabled" : "Disabled"}
+            tone={item.ownership === "native" ? "muted" : item.enabled ? "success" : "muted"}
           />
         </Box>
         <Box marginTop={1} flexDirection="column" flexShrink={0}>
+          <Box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} width={detailWidth}>
+            <Text color={theme.muted}>Ownership</Text>
+            <Text wrap="truncate-end">{ownershipLabel(item)}</Text>
+          </Box>
           {connText.length > Math.max(20, detailWidth - 14) ? (
             <Box flexDirection="column" flexShrink={0} width={detailWidth}>
               <Text color={theme.muted}>Connection</Text>
@@ -799,6 +917,13 @@ export function McpManager({
         {collisionNotes.map((note, idx) => (
           <Text key={`col-${idx}`} color={theme.dim} wrap="truncate-end">{note}</Text>
         ))}
+        {item.nativeChange === "changed" ? (
+          <Text color={theme.warning} wrap="truncate-end">Native config changed · Enter to review</Text>
+        ) : item.nativeChange === "expanded_agents" ? (
+          <Text color={theme.warning} wrap="truncate-end">New native agent detected · Enter to review</Text>
+        ) : item.nativeChange === "removed" ? (
+          <Text color={theme.warning} wrap="truncate-end">Removed from native config (Pace copy retained)</Text>
+        ) : null}
         {screen === "list" ? (
           <Text color={theme.accent} wrap="truncate-end">{actionLine}</Text>
         ) : null}
@@ -928,6 +1053,20 @@ export function McpManager({
 
   const isFieldScreen = Boolean(fields[screen]);
   const singlePane = isFieldScreen || screen === "review" || screen === "remove" || screen === "details" ? "detail" : "nav";
+
+  if (consentCandidates.length > 0) {
+    return (
+      <Box width={width} height={height} alignItems="center" justifyContent="center">
+        <McpConsentDialog
+          candidates={consentCandidates}
+          width={Math.min(Math.max(44, width - 4), 76)}
+          onAdopt={(selectedItems, declinedItems) => void applyConsent(selectedItems, declinedItems)}
+          onKeepNative={declinedItems => void applyConsent([], declinedItems)}
+          onLater={() => dismissConsent(consentCandidates)}
+        />
+      </Box>
+    );
+  }
 
   return (
     <ManagerShell

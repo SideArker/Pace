@@ -22,14 +22,13 @@ import {
   RESERVED_MCP_NAMES,
   addMcpServer,
   clearMcpServerOAuth,
-  discoverAndSyncNativeMcpServers,
   getMcpServer,
+  inspectNativeMcpDiscovery,
   isCredentialCompatible,
   isOAuthTokenExpired,
   isRestrictiveMcpOption,
   isSecurityRelevantMcpOption,
   isTransportSupportedForAgent,
-  listMcpServerViews,
   mcpBaseDir,
   mcpConfigFingerprint,
   mcpCredentialBinding,
@@ -42,9 +41,9 @@ import {
   serverCredentialRevision,
   setMcpServerCredentials,
   summarizeMcpOptions,
-  toMcpServerView,
   updateMcpServer,
   type McpAgentCapabilities,
+  type McpConsentCandidate,
   type McpCredentialBinding,
   type McpCredentialRecord,
   type McpOAuthTokensRecord,
@@ -415,7 +414,7 @@ async function resolveHttpHeaders(
  * and prevents duplicates or shadowing of internal `pace_memory`.
  */
 export async function buildSessionMcpServers(options: {
-  agent: AgentName;
+  agent: string;
   capabilities?: McpAgentCapabilities;
   project: string;
   baseDir?: string;
@@ -435,15 +434,11 @@ export async function buildSessionMcpServers(options: {
   let registry;
   let creds;
   try {
-    const discovered = await discoverAndSyncNativeMcpServers({
-      baseDir: options.baseDir,
+    const nativeLookup = await readNativeMcpMapForAgent(options.agent, {
       codexHome: options.codexHome,
       agyHome: options.agyHome,
     });
-    const agentCollisions = discovered.nativeCollisions[options.agent];
-    if (agentCollisions) {
-      nativeMap = new Map(Object.entries(agentCollisions));
-    }
+    nativeMap = nativeLookup.map;
     ({ registry, creds } = await readConsistentMcpSnapshot(options.baseDir));
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -458,7 +453,7 @@ export async function buildSessionMcpServers(options: {
   for (const record of registry.servers) {
     if (!record.enabled) continue;
     if (!serverAppliesToProject(record, options.project)) continue;
-    if (record.agents?.length && !record.agents.includes(options.agent)) continue;
+    if (record.agents?.length && !record.agents.includes(options.agent as AgentName)) continue;
     const lower = record.name.toLowerCase();
     if (reserved.has(lower)) {
       notices.push(`MCP server "${record.name}" collides with a reserved internal server name; skipped.`);
@@ -471,12 +466,13 @@ export async function buildSessionMcpServers(options: {
     const nativeKey = (record.sources?.find(src => src.agent === options.agent)?.nativeName ?? record.name).toLowerCase();
     if (nativeMap?.has(nativeKey)) {
       const nativeState = nativeMap.get(nativeKey);
-      const agentLabel = options.agent === "codex" ? "Codex" : "AGY";
-      notices.push(
-        nativeState === "disabled"
-          ? `MCP server "${record.name}" is disabled in ${agentLabel} native config, which blocks Pace's ACP entry on ${agentLabel}.`
-          : `MCP server "${record.name}" is already defined in ${agentLabel} native config; ${agentLabel} uses its native entry (not sent again via ACP).`,
-      );
+      if (nativeState === "disabled") {
+        const agentLabel = options.agent === "codex" ? "Codex" : options.agent === "agy" ? "AGY" : options.agent;
+        notices.push(
+          `MCP server "${record.name}" is disabled in ${agentLabel} native config, which blocks Pace's ACP entry on ${agentLabel}.`,
+        );
+      }
+      // Enabled native registrations take precedence silently (normal deduplication, not a warning).
       continue;
     }
     const compat = isTransportSupportedForAgent(record.transport.type, options.capabilities);
@@ -930,21 +926,21 @@ export async function discoverAndListMcpViews(options: {
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
   verifications?: ReadonlyMap<string, McpVerificationState>;
   nowMs?: number;
-} = {}): Promise<{ views: McpServerView[]; warnings: string[] }> {
-  const discovered = await discoverAndSyncNativeMcpServers({
+} = {}): Promise<{ views: McpServerView[]; pendingConsent: McpConsentCandidate[]; warnings: string[] }> {
+  const inspected = await inspectNativeMcpDiscovery({
     baseDir: options.baseDir,
     codexHome: options.codexHome,
     agyHome: options.agyHome,
-  });
-  const views = await listMcpServerViews({
-    baseDir: options.baseDir,
     project: options.project,
     capabilitiesByAgent: options.capabilitiesByAgent,
     verifications: options.verifications,
-    nativeCollisionMaps: discovered.nativeCollisions,
     nowMs: options.nowMs,
   });
-  return { views, warnings: discovered.warnings };
+  return {
+    views: inspected.views,
+    pendingConsent: inspected.pendingConsent,
+    warnings: inspected.warnings,
+  };
 }
 
 export async function listAllMcpViews(options: {
@@ -968,8 +964,9 @@ export function formatMcpListText(views: readonly McpServerView[]): string {
     const state = v.enabled ? "enabled" : "disabled";
     const compatLabel = (a: AgentName) => v.compatibility[a].status === "supported" ? "ok" : v.compatibility[a].status === "unknown" ? "?" : "no";
     const compat = `codex:${compatLabel("codex")} agy:${compatLabel("agy")}`;
+    const ownership = v.ownership === "native" ? "native-only" : v.ownership === "both" ? "both/native" : "pace";
     const sourceLabel = v.sources?.length ? ` · source:${[...new Set(v.sources.map(s => s.agent))].join(",")}` : "";
-    return `${v.name} · ${v.transport.type} · ${state} · ${v.scope} · auth:${v.authStatus} · ${compat}${sourceLabel} · ${endpoint}`;
+    return `${v.name} · ${v.transport.type} · ${state} · ${ownership} · ${v.scope} · auth:${v.authStatus} · ${compat}${sourceLabel} · ${endpoint}`;
   }).join("\n");
 }
 
@@ -1110,29 +1107,15 @@ export async function executePaceMcpCommand(
       const name = rest.find(a => !a.startsWith("-"));
       const json = rest.includes("--json");
       if (!name) return { code: 2, stdout: "", stderr: "Usage: pace mcp get <name> [--json]" };
-      const discovered = await discoverAndSyncNativeMcpServers({
+      const inspected = await inspectNativeMcpDiscovery({
         baseDir: options.baseDir,
         codexHome: options.codexHome,
         agyHome: options.agyHome,
-      });
-      const snap = await readConsistentMcpSnapshot(options.baseDir);
-      const record = snap.registry.servers.find(item => item.name === name);
-      if (!record) return { code: 1, stdout: "", stderr: `MCP server "${name}" was not found.` };
-      const resolved = resolveBoundCredential(record, snap.creds);
-      const nativeCollisions: Partial<Record<AgentName, "enabled" | "disabled">> = {};
-      for (const agent of ["codex", "agy"] as const) {
-        const agentMap = discovered.nativeCollisions[agent];
-        if (!agentMap) continue;
-        const nativeKey = (record.sources?.find(src => src.agent === agent)?.nativeName ?? record.name).toLowerCase();
-        const state = agentMap[nativeKey];
-        if (state) nativeCollisions[agent] = state;
-      }
-      const view = toMcpServerView(record, {
-        credential: resolved.credential,
-        incompatibleCredential: resolved.incompatible,
+        project,
         capabilitiesByAgent: options.capabilitiesByAgent,
-        nativeCollisions,
       });
+      const view = inspected.views.find(item => item.name === name);
+      if (!view) return { code: 1, stdout: "", stderr: `MCP server "${name}" was not found.` };
       return { code: 0, stdout: json ? JSON.stringify(view, null, 2) : formatMcpListText([view]), stderr: "" };
     }
     if (sub === "add") {
@@ -1227,10 +1210,27 @@ export async function executePaceMcpCommand(
       const name = rest[0];
       if (!name) return { code: 2, stdout: "", stderr: "Usage: pace mcp remove <name>" };
       const existing = await getMcpServer(name, options.baseDir);
-      const removed = await removeMcpServer(name, options.baseDir);
+      let removedDiscovery: { key: string; fingerprint: string; agents: string[] }[] | undefined;
+      if (existing?.sources?.length) {
+        const inspected = await inspectNativeMcpDiscovery({
+          baseDir: options.baseDir,
+          codexHome: options.codexHome,
+          agyHome: options.agyHome,
+          project,
+        });
+        const view = inspected.views.find(v => v.id === existing.id);
+        if (view?.discoveryKey && view.discoveryFingerprint) {
+          removedDiscovery = [{
+            key: view.discoveryKey,
+            fingerprint: view.discoveryFingerprint,
+            agents: [...new Set((existing.sources ?? []).map(s => s.agent))],
+          }];
+        }
+      }
+      const removed = await removeMcpServer(name, options.baseDir, { removedDiscovery });
       if (!removed) return { code: 1, stdout: "", stderr: `MCP server "${name}" was not found.` };
       const nativeNote = existing?.sources?.length
-        ? ` Native config preserved; disable in Pace instead if you want to keep it suppressed on refresh.`
+        ? " Native config preserved; Pace will remember this removal unless the native entry changes."
         : "";
       const msg = `Removed Pace MCP server "${name}".${nativeNote}`;
       options.onOutput?.(msg + "\n");

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { Progress } from "../../core/agent.js";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
-import type { McpSessionAttachment, McpVerificationState } from "../../core/mcp/types.js";
+import type { McpConsentCandidate, McpSessionAttachment, McpVerificationState } from "../../core/mcp/types.js";
 import type { Config, ImageAttachment, OperationIntent, QueuedOperation, Session, UiMode } from "../../shared/types.js";
 import type { Skill } from "../../core/system/skills.js";
 import type { RunningProcess } from "../../ui/features/live-tasks.js";
@@ -107,6 +107,8 @@ export function useAppState(uiMode: UiMode = "inline") {
   const [liveAuthBySession, setLiveAuthBySession] = useState<Record<string, { state: AgentAuthState; accounts: AuthAccount[] }>>({});
   const [connectionBySession, setConnectionBySession] = useState<Record<string, { state: AcpConnectionState; detail?: string }>>({});
   const [sessionMcpBySession, setSessionMcpBySession] = useState<Record<string, Partial<Record<"codex" | "agy", McpSessionAttachment>>>>({});
+  const [pendingMcpConsent, setPendingMcpConsent] = useState<McpConsentCandidate[]>([]);
+  const dismissedMcpConsentKeys = useRef(new Set<string>());
   const mcpVerifications = useRef(new Map<string, McpVerificationState>());
   const [approval, setApproval] = useState<Extract<Progress, { kind: "approval" }>>();
   const [approvalDetailsOffset, setApprovalDetailsOffset] = useState(0);
@@ -305,6 +307,7 @@ export function useAppState(uiMode: UiMode = "inline") {
     shellMode, setShellMode, shellJobs,
     setShellJobs, processes, setProcesses, liveUsage, setLiveUsage,
     liveAuthBySession, setLiveAuthBySession, connectionBySession, setConnectionBySession, sessionMcpBySession, setSessionMcpBySession, mcpVerifications,
+    pendingMcpConsent, setPendingMcpConsent, dismissedMcpConsentKeys,
     approval, setApproval, approvalDetailsOffset, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, setQuestion, pendingRevision,
     setPendingRevision, runTurnRef, approvalMenu, setApprovalMenu, approvalMenuStep, setApprovalMenuStep, usageMenu, setUsageMenu, usageMenuTab, setUsageMenuTab,
     vexState, setVexState, resumeMenu, setResumeMenu, convoMenu,

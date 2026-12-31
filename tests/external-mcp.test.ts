@@ -112,7 +112,7 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   expect(verified.tools).toContain('pace_echo');
   expect(verified.detail).toContain('Not yet verified inside an agent session');
 
-  // Automatic discovery registers Codex and AGY native servers WITHOUT running any migrate command or opening /mcp.
+  // Discovery is strictly read-only until explicit consent (no silent registry mutation or transcript dedup spam).
   const originalToml = 'model = "existing-model"\n\n[mcp_servers.from_codex]\nurl = "https://public.example.com/mcp"\n';
   await writeFile(join(codexHome, 'config.toml'), originalToml);
   const { mkdir } = await import('node:fs/promises');
@@ -124,25 +124,40 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   const legacyMigrate = await executePaceMcpCommand(['migrate'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
   expect(legacyMigrate.code).toBe(2);
 
-  // First session attachment auto-discovers native entries and preserves original agent scopes + avoids duplicate native ACP attachment.
-  const codexBuilt = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
-  expect(codexBuilt.servers.map(s => s.name)).toContain('local-test');
-  expect(codexBuilt.servers.map(s => s.name)).not.toContain('from_codex');
-  expect(codexBuilt.servers.map(s => s.name)).not.toContain('from_agy');
-  expect(codexBuilt.notices.some(n => n.includes('from_codex') && n.includes('native config'))).toBe(true);
+  // Before consent, native-only discoveries are NOT silently attached over ACP.
+  const { adoptDiscoveredMcpCandidates, inspectNativeMcpDiscovery } = await import('../src/core/mcp/index.js');
+  const preConsent = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome, project: process.cwd() });
+  expect(preConsent.pendingConsent.map(c => c.name).sort()).toEqual(['from_agy', 'from_codex']);
+  expect(preConsent.views.find(v => v.name === 'from_codex')?.ownership).toBe('native');
+  const codexBefore = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(codexBefore.servers.map(s => s.name)).toContain('local-test');
+  expect(codexBefore.servers.map(s => s.name)).not.toContain('from_codex');
 
-  const agyBuiltBeforeShare = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
-  expect(agyBuiltBeforeShare.servers.map(s => s.name)).not.toContain('from_codex');
-  expect(agyBuiltBeforeShare.servers.map(s => s.name)).not.toContain('from_agy');
-  expect(agyBuiltBeforeShare.notices.some(n => n.includes('from_agy') && n.includes('native config'))).toBe(true);
+  // Explicit user consent adopts both servers into Pace's registry.
+  await adoptDiscoveredMcpCandidates(preConsent.pendingConsent, paceHome);
 
-  // Explicitly sharing `from_codex` with all compatible agents attaches it to AGY while still skipping duplicate native ACP on Codex.
+  // Enabled native registrations take precedence silently (no repetitive transcript notice!).
+  const codexAfterAdopt = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(codexAfterAdopt.servers.map(s => s.name)).not.toContain('from_codex');
+  expect(codexAfterAdopt.notices.some(n => n.includes('already defined'))).toBe(false);
+  const agyBeforeShare = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(agyBeforeShare.servers.map(s => s.name)).not.toContain('from_codex');
+  expect(agyBeforeShare.servers.map(s => s.name)).not.toContain('from_agy');
+  expect(agyBeforeShare.notices.some(n => n.includes('already defined'))).toBe(false);
+
+  // Unknown/future ACP agent with NO native discovery adapter still receives Pace-managed servers via standard ACP!
+  const unknownBuilt = await buildSessionMcpServers({ agent: 'future-acp-agent', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(unknownBuilt.servers.map(s => s.name)).toContain('local-test');
+  expect(unknownBuilt.servers.map(s => s.name)).not.toContain('from_codex');
+
+  // Explicitly sharing `from_codex` with all compatible agents attaches it to AGY while still deduplicating Codex silently.
   const shareRes = await executePaceMcpCommand(['edit', 'from_codex', '--all-agents'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
   expect(shareRes.code).toBe(0);
-  const agyBuiltAfterShare = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
-  expect(agyBuiltAfterShare.servers.map(s => s.name)).toContain('from_codex');
-  const codexBuiltAfterShare = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
-  expect(codexBuiltAfterShare.servers.map(s => s.name)).not.toContain('from_codex');
+  const agyAfterShare = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(agyAfterShare.servers.map(s => s.name)).toContain('from_codex');
+  const codexAfterShare = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(codexAfterShare.servers.map(s => s.name)).not.toContain('from_codex');
+  expect(codexAfterShare.notices.some(n => n.includes('already defined'))).toBe(false);
 
   // Native configs stay completely untouched.
   expect(await readFile(join(codexHome, 'config.toml'), 'utf8')).toBe(originalToml);
@@ -151,7 +166,8 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   // Security-relevant native restrictions (`tools.*`, `cwd`) are NOT silently discarded cross-agent.
   const restrictedToml = originalToml + '\n[mcp_servers.restricted]\ncommand = "' + process.execPath + '"\nargs = ["' + resolve('tests/fixtures/external-mcp.mjs') + '"]\ncwd = "/safe/dir"\n[mcp_servers.restricted.tools.read]\napproval_mode = "approve"\n[mcp_servers.restricted.tools.write]\napproval_mode = "prompt"\n';
   await writeFile(join(codexHome, 'config.toml'), restrictedToml);
-  await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  const restrictedScan = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome, project: process.cwd() });
+  await adoptDiscoveredMcpCandidates(restrictedScan.pendingConsent.filter(c => c.name === 'restricted'), paceHome);
   await executePaceMcpCommand(['edit', 'restricted', '--all-agents'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
   const agyRestricted = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
   expect(agyRestricted.servers.map(s => s.name)).not.toContain('restricted');
@@ -159,15 +175,15 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   await executePaceMcpCommand(['remove', 'restricted'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
   await writeFile(join(codexHome, 'config.toml'), originalToml);
 
-  // Removing a server with native provenance warns honestly that native config is preserved.
+  // Removing an adopted server remembers the removal decision instead of re-prompting or recreating it.
   expect((await executePaceMcpCommand(['remove', 'local-test'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).code).toBe(0);
   expect((await executePaceMcpCommand(['remove', 'http-test'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).code).toBe(0);
   const rmCodex = await executePaceMcpCommand(['remove', 'from_codex'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
   expect(rmCodex.code).toBe(0);
   expect(rmCodex.stdout).toContain('Native config preserved');
-  // Re-listing discovers `from_codex` & `from_agy` again inside Pace's unified registry (`owner: "pace"`).
-  const afterRemove = JSON.parse((await executePaceMcpCommand(['list', '--json'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).stdout) as Array<{ owner: string; name: string }>;
-  expect(afterRemove.map(s => `${s.owner}:${s.name}`).sort()).toEqual(['pace:from_agy', 'pace:from_codex']);
+  const afterRemove = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome, project: process.cwd() });
+  expect(afterRemove.pendingConsent).toEqual([]);
+  expect(afterRemove.views.map(s => `${s.ownership}:${s.name}`).sort()).toEqual(['both:from_agy', 'native:from_codex']);
 }, 30_000);
 
 it('surfaces corrupted MCP registry as an explicit session notice without wiping the file', async () => {

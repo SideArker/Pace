@@ -403,12 +403,11 @@ it('keeps non-blocking native option diagnostics off the main list and opens ded
   await vi.waitFor(() => expect(stdout.writes.join('')).toContain('argent'));
 });
 
-it('auto-discovers native configs on startup without opening /mcp and renders them on the first /mcp visit', async () => {
+it('shows read-only discovery consent dialog on first /mcp visit, remembers selection, and keeps declined entries native-only', async () => {
   const { mkdtemp, mkdir, rm, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { discoverAndSyncNativeMcpServers, loadMcpRegistry } = await import('../src/core/mcp/index.js');
-  const { discoverAndListMcpViews } = await import('../src/integrations/mcp-service.js');
+  const { adoptDiscoveredMcpCandidates, inspectNativeMcpDiscovery, loadMcpRegistry, recordMcpDiscoveryDecisions } = await import('../src/core/mcp/index.js');
 
   const paceHome = await mkdtemp(join(tmpdir(), 'pace-first-launch-'));
   const codexHome = await mkdtemp(join(tmpdir(), 'pace-first-codex-'));
@@ -421,12 +420,11 @@ it('auto-discovers native configs on startup without opening /mcp and renders th
     await mkdir(join(agyHome, 'config'), { recursive: true });
     await writeFile(join(agyHome, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { argent: { command: '/usr/local/bin/argent', args: ['--stdio'] } } }), 'utf8');
 
-    // Simulate startup discovery (exact call made by useAppLifecycle on launch) with empty Pace registry.
-    const startup = await discoverAndSyncNativeMcpServers({ baseDir: paceHome, codexHome, agyHome });
-    expect(startup.added.sort()).toEqual(['Figma', 'argent']);
-    expect((await loadMcpRegistry(paceHome)).servers.map(s => s.name).sort()).toEqual(['Figma', 'argent']);
+    // Read-only discovery finds both servers without mutating Pace's empty registry.
+    const startup = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome });
+    expect(startup.pendingConsent.map(c => c.name).sort()).toEqual(['Figma', 'argent']);
+    expect((await loadMcpRegistry(paceHome)).servers).toEqual([]);
 
-    // First /mcp visit uses default service backed by the real registry + discovery.
     const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: () => void; ref: () => void; unref: () => void };
     stdin.isTTY = true; stdin.setRawMode = () => {}; stdin.ref = () => {}; stdin.unref = () => {};
     const stdout = Object.assign(new Output(), { columns: 100, rows: 30 });
@@ -437,8 +435,13 @@ it('auto-discovers native configs on startup without opening /mcp and renders th
         height={29}
         onClose={() => {}}
         service={{
-          list: async (proj, _sig, vers, caps) => (await discoverAndListMcpViews({ project: proj, baseDir: paceHome, codexHome, agyHome, verifications: vers, capabilitiesByAgent: caps })).views,
-          listWithWarnings: (proj, _sig, vers, caps) => discoverAndListMcpViews({ project: proj, baseDir: paceHome, codexHome, agyHome, verifications: vers, capabilitiesByAgent: caps }),
+          list: async (proj, _sig, vers, caps) => (await inspectNativeMcpDiscovery({ project: proj, baseDir: paceHome, codexHome, agyHome, verifications: vers, capabilitiesByAgent: caps })).views,
+          listWithWarnings: async (proj, _sig, vers, caps) => {
+            const inspected = await inspectNativeMcpDiscovery({ project: proj, baseDir: paceHome, codexHome, agyHome, verifications: vers, capabilitiesByAgent: caps });
+            return { views: inspected.views, pendingConsent: inspected.pendingConsent, warnings: inspected.warnings };
+          },
+          adopt: candidates => adoptDiscoveredMcpCandidates(candidates, paceHome),
+          recordDecision: (candidates, decision) => recordMcpDiscoveryDecisions(candidates, decision, paceHome),
           run: async () => '',
         }}
       />,
@@ -447,21 +450,61 @@ it('auto-discovers native configs on startup without opening /mcp and renders th
     instances.push(instance);
     await vi.waitFor(() => {
       const frame = stdout.writes.join('');
-      expect(frame).toContain('argent');
-      expect(frame).toContain('Figma');
+      expect(frame).toContain('Discovered MCP servers');
+      expect(frame).toContain('Add selected to Pace');
+      expect(frame).toContain('Keep native configuration only');
+      expect(frame).toContain('Not now');
     });
-    const frame = stdout.writes.join('');
-    expect(frame).toContain('Enabled');
-    expect(frame).toContain('Auth required');
-    expect(frame).not.toContain('Import all from Codex config');
-    expect(frame).not.toContain('Import to Pace');
-    expect(frame).not.toContain('Discovered (native)');
+
+    // Uncheck the first candidate (Figma or argent), move to "Add selected to Pace", and confirm!
+    const dialogFrame = stdout.writes.join('');
+    const firstIsArgent = dialogFrame.indexOf('argent') < dialogFrame.indexOf('Figma');
+    stdout.writes.length = 0;
+    stdin.write('\x1b[B'); // move to second server
+    await instance.waitUntilRenderFlush();
+    stdin.write(' '); // uncheck second server
+    await instance.waitUntilRenderFlush();
+    stdin.write('\x1b[B'); // move to "Add selected to Pace"
+    await instance.waitUntilRenderFlush();
+    stdin.write('\r'); // confirm adoption
+    await vi.waitFor(() => {
+      const frame = stdout.writes.join('');
+      expect(frame).toContain('MCP servers');
+      expect(frame).toContain('Native-only');
+    });
+    const saved = (await loadMcpRegistry(paceHome)).servers;
+    expect(saved.map(s => s.name)).toEqual([firstIsArgent ? 'argent' : 'Figma']);
+    const afterFrame = stdout.writes.join('');
+    expect(afterFrame).toContain('Ownership');
+    expect(afterFrame).not.toContain('Import all from Codex config');
+    expect(afterFrame).not.toContain('Import to Pace');
   } finally {
     vi.unstubAllEnvs();
     await rm(paceHome, { recursive: true, force: true });
     await rm(codexHome, { recursive: true, force: true });
     await rm(agyHome, { recursive: true, force: true });
   }
+});
+
+it('distinguishes Pace-managed, Native-only, Both (native precedence), disabled Pace copy, and unsupported transport', async () => {
+  const ui = await manager([
+    view({ name: 'both-off', enabled: false, ownership: 'both', nativePrecedence: ['codex'] }),
+    view({
+      name: 'sse-only',
+      ownership: 'pace',
+      transport: { type: 'sse', url: 'https://sse.example.com/events' },
+      compatibility: {
+        codex: { status: 'unsupported', supported: false, reason: 'Agent does not advertise ACP SSE MCP support' },
+        agy: { status: 'unsupported', supported: false, reason: 'Agent does not advertise ACP SSE MCP support' },
+      },
+    }),
+    view({ name: 'native-only', ownership: 'native', agents: ['codex'] }),
+  ]);
+  const first = ui.frame();
+  expect(first).toContain('Both (native takes precedence)');
+  expect(first).toContain('disabled (Pace copy only; native active)');
+  expect(first).toContain('Unsupported');
+  expect(first).toContain('Native-only');
 });
 
 it.each([40, 80, 140])('keeps MCP choices and navigation visible at %i columns', async width => {

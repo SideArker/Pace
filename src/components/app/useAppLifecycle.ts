@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { PaceStore, newSession } from "../../core/sessions.js";
 import { historicalCompletionKeys } from "../../core/completion-events.js";
 import { configuredSkills } from "../../core/system/skills.js";
-import { discoverAndSyncNativeMcpServers } from "../../core/mcp/index.js";
+import { inspectNativeMcpDiscovery } from "../../core/mcp/index.js";
 import { newerPaceVersion } from "../../core/routing/pricing.js";
 import { latestNpmVersion } from "../../core/npm-version.js";
 import { loadResumeChoices } from "../resume-choices.js";
@@ -101,8 +101,13 @@ export function useAppLifecycle({ state, transcript, queue }: {
       }
       try { setSkills(await configuredSkills(loaded)); }
       catch (error) { add("error", `Could not discover skills: ${String(error)}`); }
-      try { await discoverAndSyncNativeMcpServers({ baseDir: localStore.baseDir }); }
-      catch (error) { add("error", `Could not discover MCP servers: ${String(error)}`); }
+      try {
+        const discovered = await inspectNativeMcpDiscovery({ baseDir: localStore.baseDir });
+        if (active) {
+          state.setPendingMcpConsent(discovered.pendingConsent);
+          for (const warning of discovered.warnings) add("error", warning);
+        }
+      } catch (error) { add("error", `Could not discover MCP servers: ${String(error)}`); }
       const fresh = newSession(project, loaded.routingMode, undefined, loaded.autoLaunchSkills);
       sessionRecords.current.set(fresh.id, fresh);
       thisPaceIds.current.add(fresh.id);
