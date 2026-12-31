@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { resolvePaceHome } from "../../shared/pace-home.js";
 import { dirname, join, resolve } from "node:path";
@@ -32,17 +32,38 @@ export const MCP_ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Reserved for Pace's attempt-scoped internal memory MCP; external servers may never shadow it. */
 export const RESERVED_MCP_NAMES = new Set(["pace_memory"]);
 
-const RESTRICTIVE_MCP_OPTION_RE = /^(?:enabled_tools|disabled_tools|includeTools|excludeTools|disabledTools|approval_mode|approval|sandbox|cwd|env_vars|required|tools\..+)$/i;
-const SECURITY_MCP_OPTION_RE = /^(?:trust|alwaysAllow|autoApprove|enabled_tools|disabled_tools|includeTools|excludeTools|disabledTools|approval_mode|approval|sandbox|cwd|env_vars|required|tools\..+)$/i;
+const RESTRICTIVE_MCP_OPTION_RE = /^(?:enabled_tools|disabled_tools|allowed_tools|allowedTools|allow_tools|denied_tools|deniedTools|includeTools|excludeTools|disabledTools|approval_mode|approval|permissions|permission_mode|sandbox|read_only|readOnly|cwd|working_dir|workingDirectory|working_directory|env_vars|required|tools\..+)$/i;
+const PERMISSIVE_SECURITY_MCP_OPTION_RE = /^(?:trust|alwaysAllow|autoApprove)$/i;
+
+/** True when an unsupported native MCP option restricts tools, permissions, sandbox, or working directory and must not be silently dropped when Pace runs the server. */
+export function isRestrictiveMcpOption(option: string): boolean {
+  return RESTRICTIVE_MCP_OPTION_RE.test(option.trim());
+}
 
 /** True when an unsupported native MCP option affects security, trust, permissions, or execution boundaries. */
 export function isSecurityRelevantMcpOption(option: string): boolean {
-  return SECURITY_MCP_OPTION_RE.test(option.trim());
+  return isRestrictiveMcpOption(option) || PERMISSIVE_SECURITY_MCP_OPTION_RE.test(option.trim());
 }
 
-/** True when an unsupported native MCP option restricts tools, permissions, sandbox, or working directory and must not be silently dropped cross-agent. */
-export function isRestrictiveMcpOption(option: string): boolean {
-  return RESTRICTIVE_MCP_OPTION_RE.test(option.trim());
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Hash security-relevant option key/value pairs without exposing raw values or secrets. */
+export function hashSecurityOptionValues(values: Record<string, unknown>): string | undefined {
+  const keys = Object.keys(values).sort();
+  if (!keys.length) return undefined;
+  const canonical: Record<string, unknown> = {};
+  for (const key of keys) canonical[key] = canonicalizeValue(values[key]);
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 16);
 }
 
 /** Compact repetitive per-tool keys (e.g. Codex `tools.*`) into readable summaries without losing diagnostic meaning. */
@@ -1107,9 +1128,16 @@ export async function adoptDiscoveredMcpCandidates(
         const nextEndpoint = canonicalMcpEndpoint(validatedTransport);
         const transportChanged = existing.transport.type !== validatedTransport.type || prevEndpoint !== nextEndpoint;
         const hasSecrets = Boolean((envSecrets && Object.keys(envSecrets).length) || (headers && Object.keys(headers).length));
-        if (transportChanged && creds.credentials[existing.id]) {
-          delete creds.credentials[existing.id];
-          saveCredentials = true;
+        if (transportChanged) {
+          if (creds.credentials[existing.id]) {
+            delete creds.credentials[existing.id];
+            saveCredentials = true;
+          }
+          if (creds.credentials[existing.name] && existing.name !== existing.id) {
+            delete creds.credentials[existing.name];
+            saveCredentials = true;
+          }
+          existing.credentialRevision = serverCredentialRevision(existing) + 1;
         }
         existing.transport = validatedTransport;
         existing.sources = candidate.sources.map(src => ({ ...src }));
@@ -1144,7 +1172,7 @@ export async function adoptDiscoveredMcpCandidates(
         continue;
       }
 
-      // New adoption (or existing record disappeared) — avoid merging unrelated colliding names.
+      // New adoption (or diverged/orphaned entry) — avoid merging unrelated colliding names or overwriting another agent's server.
       const primaryAgent = candidate.agents[0] ?? "codex";
       const targetName = allocateUniqueName(candidate.name, primaryAgent);
       const renamed = targetName.toLowerCase() !== candidate.name.toLowerCase();
@@ -1172,6 +1200,34 @@ export async function adoptDiscoveredMcpCandidates(
       registry.servers.push(record);
       usedNames.add(targetName.toLowerCase());
       added.push(targetName);
+      if (candidate.divergedFromServerId) {
+        const divergedFrom = registry.servers.find(s => s.id === candidate.divergedFromServerId);
+        if (divergedFrom) {
+          const remainingSources = (divergedFrom.sources ?? []).filter(src =>
+            !candidate.sources.some(cSrc =>
+              cSrc.agent === src.agent
+              && cSrc.sourcePath === src.sourcePath
+              && (cSrc.nativeName ?? candidate.name).toLowerCase() === (src.nativeName ?? divergedFrom.name).toLowerCase(),
+            ),
+          );
+          if (remainingSources.length) {
+            divergedFrom.sources = remainingSources;
+            if (divergedFrom.agents?.length) {
+              const stillBacked = new Set(remainingSources.map(s => s.agent));
+              const narrowedAgents = divergedFrom.agents.filter(a => !candidate.agents.includes(a) || stillBacked.has(a));
+              if (narrowedAgents.length) divergedFrom.agents = narrowedAgents;
+            }
+            divergedFrom.updatedAt = now;
+            if (registry.discoveryDecisions?.length) {
+              // Drop stale multi-agent decision whose fingerprint/agent set included the diverged source;
+              // the remaining record still tracks its own sources, transport, and security digests.
+              registry.discoveryDecisions = registry.discoveryDecisions.filter(dec =>
+                !(dec.serverId === divergedFrom.id && dec.decision === "adopted" && dec.agents.some(a => candidate.agents.includes(a as AgentName))),
+              );
+            }
+          }
+        }
+      }
       upsertDecision(registry, {
         key: candidate.key,
         name: targetName,

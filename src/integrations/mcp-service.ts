@@ -480,27 +480,31 @@ export async function buildSessionMcpServers(options: {
       notices.push(`MCP server "${record.name}" skipped for ${options.agent}: ${compat.reason}.`);
       continue;
     }
-    const crossAgentSources = (record.sources ?? []).filter(src => src.agent !== options.agent && src.unsupportedOptions?.length);
-    if (crossAgentSources.length) {
+    const sourcesWithOptions = (record.sources ?? []).filter(src => src.unsupportedOptions?.length);
+    if (sourcesWithOptions.length) {
+      const formatAgent = (agent: string) => agent === "codex" ? "Codex" : agent === "agy" ? "AGY" : agent;
       const restrictive: string[] = [];
       const nonRestrictive: string[] = [];
       const sourceAgents = new Set<string>();
-      for (const src of crossAgentSources) {
+      let includesSelf = false;
+      for (const src of sourcesWithOptions) {
         for (const opt of src.unsupportedOptions ?? []) {
           if (isRestrictiveMcpOption(opt)) {
             restrictive.push(opt);
-            sourceAgents.add(src.agent === "codex" ? "Codex" : "AGY");
+            sourceAgents.add(formatAgent(src.agent));
+            if (src.agent === options.agent) includesSelf = true;
           } else if (isSecurityRelevantMcpOption(opt)) {
             nonRestrictive.push(opt);
-            sourceAgents.add(src.agent === "codex" ? "Codex" : "AGY");
+            sourceAgents.add(formatAgent(src.agent));
           }
         }
       }
-      const targetLabel = options.agent === "codex" ? "Codex" : "AGY";
+      const targetLabel = formatAgent(options.agent);
       const fromLabel = [...sourceAgents].join(", ");
       if (restrictive.length) {
+        const reason = includesSelf ? "cannot be enforced by Pace" : "cannot be enforced across agents";
         notices.push(
-          `MCP server "${record.name}" skipped for ${targetLabel}: native ${fromLabel} restriction(s) (${summarizeMcpOptions(restrictive).join(", ")}) cannot be enforced across agents.`,
+          `MCP server "${record.name}" skipped for ${targetLabel}: native ${fromLabel} restriction(s) (${summarizeMcpOptions(restrictive).join(", ")}) ${reason}.`,
         );
         continue;
       }

@@ -9,6 +9,7 @@ import {
   MCP_NAME_PATTERN,
   RESERVED_MCP_NAMES,
   canonicalMcpEndpoint,
+  hashSecurityOptionValues,
   isSecurityRelevantMcpOption,
   listMcpServerViews,
   mcpCompatibilityForAgents,
@@ -20,6 +21,7 @@ import {
 import type {
   DiscoveredMcpEntry,
   McpAgentCapabilities,
+  McpConsentAction,
   McpConsentCandidate,
   McpDiscoveryDecision,
   McpDiscoveryInspection,
@@ -120,6 +122,11 @@ export function parseAgyMcpJson(
     const unsupportedOptions = Object.keys(data)
       .filter(key => !SUPPORTED_AGY_MCP_KEYS.has(key))
       .sort();
+    const securityValues: Record<string, unknown> = {};
+    for (const opt of unsupportedOptions) {
+      if (isSecurityRelevantMcpOption(opt)) securityValues[opt] = data[opt];
+    }
+    const securityOptionDigest = hashSecurityOptionValues(securityValues);
     const enabled = data.enabled !== false && data.disabled !== true;
 
     if (typeof data.command === "string" && data.command.trim()) {
@@ -140,6 +147,7 @@ export function parseAgyMcpJson(
         transport,
         ...(envSecrets ? { envSecrets } : {}),
         ...(unsupportedOptions.length ? { unsupportedOptions } : {}),
+        ...(securityOptionDigest ? { securityOptionDigest } : {}),
       });
       continue;
     }
@@ -182,6 +190,7 @@ export function parseAgyMcpJson(
         ...(headers ? { headers } : {}),
         ...(requiresReauth ? { requiresReauth: true } : {}),
         ...(unsupportedOptions.length ? { unsupportedOptions } : {}),
+        ...(securityOptionDigest ? { securityOptionDigest } : {}),
       });
       continue;
     }
@@ -212,6 +221,7 @@ const codexNativeMcpAdapter: NativeMcpAdapter = {
           ...(item.headers ? { headers: item.headers } : {}),
           ...(item.requiresReauth ? { requiresReauth: true } : {}),
           ...(item.unsupportedOptions?.length ? { unsupportedOptions: item.unsupportedOptions } : {}),
+          ...(item.securityOptionDigest ? { securityOptionDigest: item.securityOptionDigest } : {}),
         });
       }
     } catch (error) {
@@ -351,24 +361,33 @@ function stableGroupKey(name: string, transport: McpTransportConfig): string {
   return `${name.toLowerCase()}#${hash}`;
 }
 
-function computeGroupFingerprints(group: Pick<DiscoveredGroup, "transport" | "requiresReauth" | "sources">): {
+function computeGroupFingerprints(group: Pick<DiscoveredGroup, "transport" | "requiresReauth" | "sources" | "envSecrets" | "headers">): {
   fingerprint: string;
   securityFingerprint: string;
 } {
   const securityOptions = [...new Set(
     group.sources.flatMap(src => (src.unsupportedOptions ?? []).filter(isSecurityRelevantMcpOption)),
   )].sort();
+  const securityDigests = group.sources
+    .filter(src => src.securityDigest)
+    .map(src => `${src.agent}:${src.sourcePath}:${src.securityDigest}`)
+    .sort();
+  const envDigest = group.envSecrets ? hashSecurityOptionValues(group.envSecrets) : undefined;
+  const headerDigest = group.headers ? hashSecurityOptionValues(group.headers) : undefined;
   const baseTransport = canonicalTransportFingerprint(group.transport);
   const securityPayload = JSON.stringify({
     transport: baseTransport,
     requiresReauth: Boolean(group.requiresReauth),
     securityOptions,
+    securityDigests,
   });
   const securityFingerprint = createHash("sha256").update(securityPayload).digest("hex").slice(0, 16);
   const fingerprint = createHash("sha256").update(JSON.stringify({
     securityPayload,
     envKeys: group.transport.type === "stdio" ? [...(group.transport.envKeys ?? [])].sort() : [],
     headerNames: group.transport.type !== "stdio" ? [...(group.transport.headerNames ?? [])].sort() : [],
+    envDigest: envDigest ?? null,
+    headerDigest: headerDigest ?? null,
   })).digest("hex").slice(0, 16);
   return { fingerprint, securityFingerprint };
 }
@@ -385,6 +404,7 @@ function groupDiscoveredEntries(entries: readonly DiscoveredMcpEntry[]): Discove
       agent: entry.agent,
       sourcePath: entry.sourcePath,
       ...(entry.unsupportedOptions?.length ? { unsupportedOptions: [...entry.unsupportedOptions].sort() } : {}),
+      ...(entry.securityOptionDigest ? { securityDigest: entry.securityOptionDigest } : {}),
     };
     if (existing) {
       if (!existing.sources.some(s => s.agent === source.agent && s.sourcePath === source.sourcePath)) {
@@ -448,7 +468,7 @@ function decisionForGroup(
   return decisions.find(d => d.key === group.key);
 }
 
-function matchExistingRecord(
+function findCandidateRecord(
   servers: readonly McpServerRecord[],
   group: DiscoveredGroup,
   decision?: McpDiscoveryDecision,
@@ -471,6 +491,65 @@ function matchExistingRecord(
     record.name.toLowerCase() === group.name.toLowerCase()
     && sameMcpTransport(record.transport, group.transport),
   );
+}
+
+function findTransportMatchingRecord(
+  servers: readonly McpServerRecord[],
+  group: DiscoveredGroup,
+  decision: McpDiscoveryDecision | undefined,
+  matchedRecordIds: ReadonlySet<string>,
+): McpServerRecord | undefined {
+  if (decision?.serverId) {
+    const byId = servers.find(s => s.id === decision.serverId && !matchedRecordIds.has(s.id));
+    if (byId && sameMcpTransport(byId.transport, group.transport)) return byId;
+  }
+  const byExactProvenance = servers.find(record =>
+    !matchedRecordIds.has(record.id)
+    && sameMcpTransport(record.transport, group.transport)
+    && record.sources?.some(src =>
+      group.sources.some(g =>
+        src.agent === g.agent
+        && src.sourcePath === g.sourcePath
+        && (src.nativeName ?? record.name).toLowerCase() === group.name.toLowerCase(),
+      ),
+    ),
+  );
+  if (byExactProvenance) return byExactProvenance;
+  return servers.find(record =>
+    !matchedRecordIds.has(record.id)
+    && record.name.toLowerCase() === group.name.toLowerCase()
+    && sameMcpTransport(record.transport, group.transport),
+  );
+}
+
+function sourceOptionsChanged(record: McpServerRecord, group: DiscoveredGroup): boolean {
+  for (const gSrc of group.sources) {
+    const rSrc = record.sources?.find(s =>
+      s.agent === gSrc.agent
+      && s.sourcePath === gSrc.sourcePath
+      && (s.nativeName ?? record.name).toLowerCase() === group.name.toLowerCase(),
+    );
+    if (!rSrc) continue;
+    const prevSec = (rSrc.unsupportedOptions ?? []).filter(isSecurityRelevantMcpOption).sort();
+    const curSec = (gSrc.unsupportedOptions ?? []).filter(isSecurityRelevantMcpOption).sort();
+    if (JSON.stringify(prevSec) !== JSON.stringify(curSec)) return true;
+    if (rSrc.securityDigest && gSrc.securityDigest && rSrc.securityDigest !== gSrc.securityDigest) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasNewEnvOrHeaderKeys(record: McpServerRecord, group: DiscoveredGroup): boolean {
+  if (record.transport.type === "stdio" && group.transport.type === "stdio") {
+    const known = new Set(record.transport.envKeys ?? []);
+    return (group.transport.envKeys ?? []).some(k => !known.has(k));
+  }
+  if (record.transport.type !== "stdio" && group.transport.type !== "stdio") {
+    const known = new Set(record.transport.headerNames ?? []);
+    return (group.transport.headerNames ?? []).some(k => !known.has(k));
+  }
+  return false;
 }
 
 /**
@@ -502,6 +581,41 @@ export async function inspectNativeMcpDiscovery(options: {
   const decisions = registry.discoveryDecisions ?? [];
 
   const matchedRecordIds = new Set<string>();
+  const matchedByGroupKey = new Map<string, McpServerRecord>();
+  const unmatchedCandidateByGroupKey = new Map<string, McpServerRecord>();
+  const unmatchedCountByRecordId = new Map<string, number>();
+
+  // Pass 1: pair transport-matching groups first so a diverged agent never hijacks an unchanged shared record.
+  for (const group of groups) {
+    const decision = decisionForGroup(decisions, group);
+    const match = findTransportMatchingRecord(registry.servers, group, decision, matchedRecordIds);
+    if (match) {
+      matchedRecordIds.add(match.id);
+      matchedByGroupKey.set(group.key, match);
+    }
+  }
+
+  // Pass 2: classify remaining unmatched groups into single-record edits vs multi-agent divergence.
+  for (const group of groups) {
+    if (matchedByGroupKey.has(group.key)) continue;
+    const decision = decisionForGroup(decisions, group);
+    const candidate = findCandidateRecord(registry.servers, group, decision);
+    if (!candidate) continue;
+    unmatchedCandidateByGroupKey.set(group.key, candidate);
+    unmatchedCountByRecordId.set(candidate.id, (unmatchedCountByRecordId.get(candidate.id) ?? 0) + 1);
+  }
+
+  for (const group of groups) {
+    if (matchedByGroupKey.has(group.key)) continue;
+    const candidate = unmatchedCandidateByGroupKey.get(group.key);
+    if (!candidate) continue;
+    const isDiverged = matchedRecordIds.has(candidate.id) || (unmatchedCountByRecordId.get(candidate.id) ?? 0) > 1;
+    if (!isDiverged) {
+      matchedRecordIds.add(candidate.id);
+      matchedByGroupKey.set(group.key, candidate);
+    }
+  }
+
   const pendingConsent: McpConsentCandidate[] = [];
   const nativeOnlyViews: McpServerView[] = [];
   const recordMeta = new Map<string, {
@@ -510,18 +624,32 @@ export async function inspectNativeMcpDiscovery(options: {
     nativeChange?: McpNativeChangeKind;
     discoveryKey?: string;
     discoveryFingerprint?: string;
-    consentStatus?: "pending" | "adopted";
+    consentStatus?: "pending" | McpConsentAction;
   }>();
 
   for (const group of groups) {
     const decision = decisionForGroup(decisions, group);
-    const matched = matchExistingRecord(registry.servers, group, decision);
+    const matched = matchedByGroupKey.get(group.key);
+    const decisionCoversAgents = Boolean(decision && group.agents.every(a => decision.agents.includes(a)));
+    const declinedUnchanged = Boolean(
+      decision
+      && (decision.decision === "native_only" || decision.decision === "removed")
+      && decision.fingerprint === group.fingerprint
+      && decisionCoversAgents,
+    );
 
     if (matched) {
-      matchedRecordIds.add(matched.id);
       const nativePrecedence = [...group.agents];
       const isManuallyCreatedPace = !matched.sources?.length && !matched.migratedFrom;
       const transportDiffers = !sameMcpTransport(matched.transport, group.transport);
+      const decisionAgentsShrank = Boolean(
+        decision
+        && decision.decision === "adopted"
+        && group.agents.length < decision.agents.length
+        && group.agents.every(a => decision.agents.includes(a)),
+      );
+      const optChanged = !isManuallyCreatedPace && sourceOptionsChanged(matched, group);
+      const newKeys = !isManuallyCreatedPace && hasNewEnvOrHeaderKeys(matched, group);
       const knownSecurity = [...new Set(
         (matched.sources ?? []).flatMap(src => (src.unsupportedOptions ?? []).filter(isSecurityRelevantMcpOption)),
       )].sort();
@@ -529,60 +657,78 @@ export async function inspectNativeMcpDiscovery(options: {
         group.sources.flatMap(src => (src.unsupportedOptions ?? []).filter(isSecurityRelevantMcpOption)),
       )].sort();
       const securityChanged = !isManuallyCreatedPace
-        && JSON.stringify(knownSecurity) !== JSON.stringify(currentSecurity);
+        && (
+          optChanged
+          || (!decisionAgentsShrank && JSON.stringify(knownSecurity) !== JSON.stringify(currentSecurity))
+        );
       const newAgents = !isManuallyCreatedPace && matched.agents?.length
         ? group.agents.filter(agent => !matched.agents!.includes(agent))
         : [];
+      const fingerprintChanged = Boolean(
+        decision
+        && decision.decision === "adopted"
+        && decision.fingerprint !== group.fingerprint
+        && !(decisionAgentsShrank && !optChanged && !newKeys && !transportDiffers),
+      );
       const changedSinceDecision = !isManuallyCreatedPace
-        && Boolean(
-          transportDiffers
-          || securityChanged
-          || (decision && decision.decision === "adopted" && decision.fingerprint !== group.fingerprint),
-        );
+        && Boolean(transportDiffers || securityChanged || fingerprintChanged);
 
       let nativeChange: McpNativeChangeKind | undefined;
+      let consentStatus: "pending" | McpConsentAction = "adopted";
       if (changedSinceDecision) {
         nativeChange = "changed";
-        pendingConsent.push({
-          key: group.key,
-          name: matched.name,
-          kind: "changed",
-          enabled: matched.enabled,
-          scope: matched.scope,
-          ...(matched.projectPath ? { projectPath: matched.projectPath } : {}),
-          agents: [...new Set([...(matched.agents ?? []), ...group.agents])].sort() as AgentName[],
-          ...(newAgents.length ? { newAgents: newAgents as AgentName[] } : {}),
-          transport: structuredClone(group.transport),
-          ...(group.envSecrets ? { envSecrets: { ...group.envSecrets } } : {}),
-          ...(group.headers ? { headers: { ...group.headers } } : {}),
-          ...(group.requiresReauth ? { requiresReauth: true } : {}),
-          fingerprint: group.fingerprint,
-          sources: group.sources.map(s => ({ ...s })),
-          existingServerId: matched.id,
-          existingServerName: matched.name,
-          securityChange: securityChanged || transportDiffers,
-          summary: securityChanged
-            ? `Security options changed (${summarizeMcpOptions(currentSecurity).join(", ") || "none"})`
-            : "Native command or endpoint changed",
-        });
+        if (declinedUnchanged) {
+          consentStatus = decision!.decision;
+        } else {
+          consentStatus = "pending";
+          pendingConsent.push({
+            key: group.key,
+            name: matched.name,
+            kind: "changed",
+            enabled: matched.enabled,
+            scope: matched.scope,
+            ...(matched.projectPath ? { projectPath: matched.projectPath } : {}),
+            agents: [...new Set([...(matched.agents ?? []), ...group.agents])].sort() as AgentName[],
+            ...(newAgents.length ? { newAgents: newAgents as AgentName[] } : {}),
+            transport: structuredClone(group.transport),
+            ...(group.envSecrets ? { envSecrets: { ...group.envSecrets } } : {}),
+            ...(group.headers ? { headers: { ...group.headers } } : {}),
+            ...(group.requiresReauth ? { requiresReauth: true } : {}),
+            fingerprint: group.fingerprint,
+            sources: group.sources.map(s => ({ ...s })),
+            existingServerId: matched.id,
+            existingServerName: matched.name,
+            securityChange: securityChanged || transportDiffers || fingerprintChanged,
+            summary: securityChanged
+              ? `Security options changed (${summarizeMcpOptions(currentSecurity).join(", ") || "updated"})`
+              : transportDiffers
+                ? "Native command or endpoint changed"
+                : "Native configuration changed",
+          });
+        }
       } else if (newAgents.length) {
         nativeChange = "expanded_agents";
-        pendingConsent.push({
-          key: group.key,
-          name: matched.name,
-          kind: "expanded_agents",
-          enabled: matched.enabled,
-          scope: matched.scope,
-          ...(matched.projectPath ? { projectPath: matched.projectPath } : {}),
-          agents: [...new Set([...(matched.agents ?? []), ...group.agents])].sort() as AgentName[],
-          newAgents: newAgents as AgentName[],
-          transport: structuredClone(matched.transport),
-          fingerprint: group.fingerprint,
-          sources: group.sources.map(s => ({ ...s })),
-          existingServerId: matched.id,
-          existingServerName: matched.name,
-          summary: `Also configured in ${newAgents.map(a => a === "codex" ? "Codex" : "AGY").join(", ")}`,
-        });
+        if (declinedUnchanged) {
+          consentStatus = decision!.decision;
+        } else {
+          consentStatus = "pending";
+          pendingConsent.push({
+            key: group.key,
+            name: matched.name,
+            kind: "expanded_agents",
+            enabled: matched.enabled,
+            scope: matched.scope,
+            ...(matched.projectPath ? { projectPath: matched.projectPath } : {}),
+            agents: [...new Set([...(matched.agents ?? []), ...group.agents])].sort() as AgentName[],
+            newAgents: newAgents as AgentName[],
+            transport: structuredClone(matched.transport),
+            fingerprint: group.fingerprint,
+            sources: group.sources.map(s => ({ ...s })),
+            existingServerId: matched.id,
+            existingServerName: matched.name,
+            summary: `Also configured in ${newAgents.map(a => a === "codex" ? "Codex" : a === "agy" ? "AGY" : a).join(", ")}`,
+          });
+        }
       }
 
       recordMeta.set(matched.id, {
@@ -591,19 +737,15 @@ export async function inspectNativeMcpDiscovery(options: {
         ...(nativeChange ? { nativeChange } : {}),
         discoveryKey: group.key,
         discoveryFingerprint: group.fingerprint,
-        consentStatus: nativeChange ? "pending" : "adopted",
+        consentStatus,
       });
       continue;
     }
 
-    // No Pace-managed record matches this native group.
-    const rememberedUnchanged = Boolean(
-      decision
-      && (decision.decision === "native_only" || decision.decision === "removed")
-      && decision.fingerprint === group.fingerprint,
-    );
-    const consentStatus = rememberedUnchanged ? decision!.decision : "pending";
-    if (!rememberedUnchanged) {
+    // No Pace-managed record owns this group (either genuinely new or diverged from a shared record).
+    const divergedFrom = unmatchedCandidateByGroupKey.get(group.key);
+    const consentStatus = declinedUnchanged ? decision!.decision : "pending";
+    if (!declinedUnchanged) {
       pendingConsent.push({
         key: group.key,
         name: group.name,
@@ -618,7 +760,14 @@ export async function inspectNativeMcpDiscovery(options: {
         ...(group.requiresReauth ? { requiresReauth: true } : {}),
         fingerprint: group.fingerprint,
         sources: group.sources.map(s => ({ ...s })),
-        ...(decision ? { securityChange: true, summary: "Native config changed since previous decision" } : {}),
+        ...(divergedFrom ? {
+          divergedFromServerId: divergedFrom.id,
+          securityChange: true,
+          summary: `Diverged from "${divergedFrom.name}"; adopting creates an independent copy`,
+        } : decision ? {
+          securityChange: true,
+          summary: "Native config changed since previous decision",
+        } : {}),
       });
     }
     const authStatus = group.transport.type === "stdio"
@@ -644,7 +793,7 @@ export async function inspectNativeMcpDiscovery(options: {
       discoveryKey: group.key,
       discoveryFingerprint: group.fingerprint,
       consentStatus,
-      ...(decision && !rememberedUnchanged ? { nativeChange: "changed" as const } : {}),
+      ...(!declinedUnchanged && (decision || divergedFrom) ? { nativeChange: "changed" as const } : {}),
       compatibility: mcpCompatibilityForAgents(group.transport.type, group.agents, options.capabilitiesByAgent),
     });
   }

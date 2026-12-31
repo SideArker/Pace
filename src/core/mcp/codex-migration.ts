@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { MCP_NAME_PATTERN, McpStorageError, RESERVED_MCP_NAMES } from "./registry.js";
+import { MCP_NAME_PATTERN, McpStorageError, RESERVED_MCP_NAMES, hashSecurityOptionValues, isSecurityRelevantMcpOption } from "./registry.js";
 import type { McpTransportConfig } from "./types.js";
 
 const SUPPORTED_CODEX_MCP_KEYS = new Set([
@@ -27,6 +27,7 @@ export type ParsedCodexMcpEntry = {
   headers?: Record<string, string>;
   requiresReauth?: boolean;
   unsupportedOptions?: string[];
+  securityOptionDigest?: string;
 };
 
 export function codexConfigPath(codexHome?: string): string {
@@ -181,6 +182,7 @@ export function parseCodexMcpToml(
 ): { entries: ParsedCodexMcpEntry[]; warnings: string[] } {
   const rawByName = new Map<string, Record<string, unknown>>();
   const extraSubtables = new Map<string, Set<string>>();
+  const subtableValues = new Map<string, Record<string, Record<string, unknown>>>();
   const warnings: string[] = [];
   let currentPath: string[] = [];
   const lines = content.split(/\r?\n/);
@@ -239,6 +241,13 @@ export function parseCodexMcpToml(
       const sub = (bucket[currentPath[2]] as Record<string, unknown> | undefined) ?? {};
       sub[key] = val;
       bucket[currentPath[2]] = sub;
+    } else if (currentPath.length >= 3) {
+      const subKey = currentPath.slice(2).join(".");
+      const perServer = subtableValues.get(currentPath[1]) ?? {};
+      const subBucket = perServer[subKey] ?? {};
+      subBucket[key] = val;
+      perServer[subKey] = subBucket;
+      subtableValues.set(currentPath[1], perServer);
     }
   }
 
@@ -253,6 +262,14 @@ export function parseCodexMcpToml(
       if (!SUPPORTED_CODEX_MCP_KEYS.has(key)) unsupportedSet.add(key);
     }
     const unsupportedOptions = [...unsupportedSet].sort();
+    const securityValues: Record<string, unknown> = {};
+    const perServerSubs = subtableValues.get(name) ?? {};
+    for (const opt of unsupportedOptions) {
+      if (!isSecurityRelevantMcpOption(opt)) continue;
+      if (opt in perServerSubs) securityValues[opt] = perServerSubs[opt];
+      else if (opt in data) securityValues[opt] = data[opt];
+    }
+    const securityOptionDigest = hashSecurityOptionValues(securityValues);
 
     const enabled = data.enabled !== false;
     if (typeof data.command === "string" && data.command.trim()) {
@@ -271,6 +288,7 @@ export function parseCodexMcpToml(
         },
         ...(rawEnv && Object.keys(rawEnv).length ? { envSecrets: rawEnv } : {}),
         ...(unsupportedOptions.length ? { unsupportedOptions } : {}),
+        ...(securityOptionDigest ? { securityOptionDigest } : {}),
       });
       continue;
     }
@@ -304,6 +322,7 @@ export function parseCodexMcpToml(
         ...(rawHeaders && Object.keys(rawHeaders).length ? { headers: rawHeaders } : {}),
         ...(requiresReauth ? { requiresReauth: true } : {}),
         ...(unsupportedOptions.length ? { unsupportedOptions } : {}),
+        ...(securityOptionDigest ? { securityOptionDigest } : {}),
       });
       continue;
     }

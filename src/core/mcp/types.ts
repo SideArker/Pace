@@ -45,6 +45,8 @@ export type McpProvenance = {
   /** Original server name in the native config when renamed to avoid colliding with an unrelated server. */
   nativeName?: string;
   unsupportedOptions?: string[];
+  /** SHA-256 digest (hex slice) of security-relevant native option values (never raw values or secrets). */
+  securityDigest?: string;
 };
 
 export type McpServerRecord = {
@@ -177,6 +179,8 @@ export type DiscoveredMcpEntry = {
   headers?: Record<string, string>;
   requiresReauth?: boolean;
   unsupportedOptions?: string[];
+  /** In-memory SHA-256 digest of security-relevant option values (never persisted verbatim). */
+  securityOptionDigest?: string;
 };
 
 export type McpConsentCandidate = {
@@ -198,6 +202,8 @@ export type McpConsentCandidate = {
   sources: McpProvenance[];
   existingServerId?: string;
   existingServerName?: string;
+  /** Set when a shared native entry diverged from an existing server that still has a matching source. */
+  divergedFromServerId?: string;
   securityChange?: boolean;
   summary?: string;
 };

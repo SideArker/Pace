@@ -753,14 +753,15 @@ it("separates read-only discovery from consent, remembers decisions, detects cha
   await adoptDiscoveredMcpCandidates(scan3b.pendingConsent, base);
   expect((await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome })).pendingConsent).toEqual([]);
 
-  // 4. Materially changing `argent`'s command flags `changed` without overwriting Pace's record!
+  // 4. Materially changing Codex's command while AGY stays on the original command triggers divergence
+  // (independent copy candidate), NOT an overwrite of AGY's shared record!
   await writeFile(join(codexHome, "config.toml"), [
     "[mcp_servers.argent]",
     'command = "/opt/new/argent"',
     'args = ["--stdio"]',
   ].join("\n"), "utf8");
   const scan4 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
-  expect(scan4.pendingConsent.some(c => c.kind === "changed" && c.name === "argent" && c.securityChange)).toBe(true);
+  expect(scan4.pendingConsent.some(c => c.name === "argent" && c.divergedFromServerId && c.securityChange)).toBe(true);
   expect((await getMcpServer("argent", base))?.transport).toMatchObject({ command: "/usr/local/bin/argent" });
 
   // 5. Removing native config marks `nativeChange: "removed"` while preserving Pace copy!
@@ -769,4 +770,164 @@ it("separates read-only discovery from consent, remembers decisions, detects cha
   const scan5 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
   expect(scan5.views.find(v => v.name === "argent")).toMatchObject({ ownership: "pace", nativeChange: "removed" });
   expect(existsSync(mcpCredentialsPath(base))).toBe(false);
+});
+
+it("handles shared MCP divergence without overwriting the other agent, persists Keep native-only on changes/expansions, and detects security value changes without exposing secrets", async () => {
+  const { adoptDiscoveredMcpCandidates, inspectNativeMcpDiscovery, recordMcpDiscoveryDecisions } = await import("../src/core/mcp/index.js");
+  const { mkdir } = await import("node:fs/promises");
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-diverge-"));
+  const codexHome = await mkdtemp(join(tmpdir(), "pace-div-codex-"));
+  const agyHome = await mkdtemp(join(tmpdir(), "pace-div-agy-"));
+  dirs.push(base, codexHome, agyHome);
+  await mkdir(join(agyHome, "config"), { recursive: true });
+
+  const codexPath = join(codexHome, "config.toml");
+  const agyPath = join(agyHome, "config", "mcp_config.json");
+
+  // 1. Both agents initially share identical HTTP server `shared`.
+  const codexShared = [
+    "[mcp_servers.shared]",
+    'url = "https://shared-a.example.com/mcp"',
+    'cwd = "/safe/dir"',
+    "[mcp_servers.shared.env]",
+    'API_SECRET = "codex-env-secret-111"',
+    "[mcp_servers.shared.tools.read]",
+    'approval_mode = "prompt"',
+  ].join("\n");
+  const agyShared = JSON.stringify({
+    mcpServers: { shared: { serverUrl: "https://shared-a.example.com/mcp" } },
+  });
+  await writeFile(codexPath, codexShared, "utf8");
+  await writeFile(agyPath, agyShared, "utf8");
+
+  const initialScan = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(initialScan.pendingConsent).toHaveLength(1);
+  await adoptDiscoveredMcpCandidates(initialScan.pendingConsent, base);
+  const sharedBefore = (await getMcpServer("shared", base))!;
+  expect(sharedBefore.agents?.sort()).toEqual(["agy", "codex"]);
+
+  // Give Pace its own bound OAuth token on `shared` to confirm credential isolation across divergence.
+  await setMcpServerCredentials("shared", {
+    oauthTokens: { access_token: "pace-shared-tok-a", token_type: "Bearer" },
+  }, base, { expectedBinding: mcpCredentialBinding(sharedBefore) });
+
+  // 2. Codex diverges to a different endpoint while AGY remains on shared-a.
+  const codexDiverged = [
+    "[mcp_servers.shared]",
+    'url = "https://shared-b.example.com/mcp"',
+  ].join("\n");
+  await writeFile(codexPath, codexDiverged, "utf8");
+  const divScan = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  // Only Codex's diverged entry prompts; untouched AGY must NOT trigger a spurious re-prompt.
+  expect(divScan.pendingConsent).toHaveLength(1);
+  const divCandidate = divScan.pendingConsent[0]!;
+  expect(divCandidate).toMatchObject({
+    name: "shared",
+    kind: "new",
+    divergedFromServerId: sharedBefore.id,
+    agents: ["codex"],
+    transport: { type: "http", url: "https://shared-b.example.com/mcp" },
+  });
+  expect(divCandidate.existingServerId).toBeUndefined();
+
+  // Declining the diverged entry ("Keep native configuration only") persists across repeated scans.
+  await recordMcpDiscoveryDecisions([divCandidate], "native_only", base);
+  const afterDeclineDiv = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(afterDeclineDiv.pendingConsent).toEqual([]);
+  expect(await getMcpServer("shared", base)).toMatchObject({
+    transport: { url: "https://shared-a.example.com/mcp" },
+  });
+
+  // Approving Codex's diverged entry later creates an independent copy without overwriting AGY or copying credentials.
+  await adoptDiscoveredMcpCandidates([divCandidate], base);
+  const afterAdoptDiv = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(afterAdoptDiv.pendingConsent).toEqual([]);
+  const agyRecord = (await getMcpServer("shared", base))!;
+  const codexRecord = (await getMcpServer("shared-codex", base))!;
+  expect(agyRecord.transport).toMatchObject({ url: "https://shared-a.example.com/mcp" });
+  expect(agyRecord.agents).toEqual(["agy"]);
+  expect(codexRecord.transport).toMatchObject({ url: "https://shared-b.example.com/mcp" });
+  expect(codexRecord.agents).toEqual(["codex"]);
+  expect(codexRecord.sources?.[0]?.nativeName).toBe("shared");
+  const credsAfterDiv = await loadMcpCredentials(base);
+  expect(credsAfterDiv.credentials[agyRecord.id]?.oauthTokens?.access_token).toBe("pace-shared-tok-a");
+  expect(credsAfterDiv.credentials[codexRecord.id]?.oauthTokens).toBeUndefined();
+
+  // 3. Declining `expanded_agents` ("Keep native configuration only") survives repeated scans/restarts.
+  const soloCodex = [
+    "[mcp_servers.solo]",
+    'url = "https://solo.example.com/mcp"',
+    'cwd = "/safe/solo"',
+    "[mcp_servers.solo.tools.read]",
+    'approval_mode = "prompt"',
+  ].join("\n");
+  await writeFile(codexPath, soloCodex, "utf8");
+  const soloInit = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  await adoptDiscoveredMcpCandidates(soloInit.pendingConsent.filter(c => c.name === "solo"), base);
+  await writeFile(agyPath, JSON.stringify({
+    mcpServers: {
+      shared: { serverUrl: "https://shared-a.example.com/mcp" },
+      solo: { serverUrl: "https://solo.example.com/mcp" },
+    },
+  }), "utf8");
+  const soloExpanded = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const expCandidate = soloExpanded.pendingConsent.find(c => c.name === "solo" && c.kind === "expanded_agents")!;
+  expect(expCandidate).toBeDefined();
+  await recordMcpDiscoveryDecisions([expCandidate], "native_only", base);
+  const soloAfterDeclineExp = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(soloAfterDeclineExp.pendingConsent.filter(c => c.name === "solo")).toEqual([]);
+  expect(soloAfterDeclineExp.views.find(v => v.name === "solo")).toMatchObject({
+    nativeChange: "expanded_agents",
+    consentStatus: "native_only",
+    agents: ["codex"],
+  });
+
+  // 4. Security-relevant VALUE change (`approval_mode = "prompt"` -> `"approve"`, `cwd` change) triggers renewed consent without exposing raw values/secrets!
+  const soloSecurityChanged = [
+    "[mcp_servers.solo]",
+    'url = "https://solo.example.com/mcp"',
+    'cwd = "/unsafe/secret-dir-xyz"',
+    "[mcp_servers.solo.tools.read]",
+    'approval_mode = "approve"',
+  ].join("\n");
+  await writeFile(codexPath, soloSecurityChanged, "utf8");
+  const soloSecScan = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const secCandidate = soloSecScan.pendingConsent.find(c => c.name === "solo")!;
+  expect(secCandidate).toMatchObject({ kind: "changed", securityChange: true });
+
+  // Declining that changed entry persists across restarts without nagging again.
+  await recordMcpDiscoveryDecisions([secCandidate], "native_only", base);
+  expect((await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome })).pendingConsent.filter(c => c.name === "solo")).toEqual([]);
+
+  // Raw option values and native secrets must never appear in `mcp.json` or candidate summaries.
+  const persistedReg = await readFile(mcpRegistryPath(base), "utf8");
+  expect(persistedReg).not.toContain("/unsafe/secret-dir-xyz");
+  expect(persistedReg).not.toContain("codex-env-secret-111");
+  expect(JSON.stringify(secCandidate)).not.toContain("/unsafe/secret-dir-xyz");
+
+  // 5. Single-owner endpoint change invalidates old credentials AND bumps credentialRevision even without new secrets.
+  const codexRecordBefore = (await getMcpServer("shared-codex", base))!;
+  await setMcpServerCredentials("shared-codex", {
+    oauthTokens: { access_token: "old-codex-tok", token_type: "Bearer" },
+  }, base, { expectedBinding: mcpCredentialBinding(codexRecordBefore) });
+  const revBefore = (await getMcpServer("shared-codex", base))!.credentialRevision ?? 0;
+  await writeFile(codexPath, [
+    "[mcp_servers.shared]",
+    'url = "https://shared-c.example.com/mcp"',
+    "",
+    soloSecurityChanged,
+  ].join("\n"), "utf8");
+  const codexMoved = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const movedCandidate = codexMoved.pendingConsent.find(c => c.existingServerId === codexRecordBefore.id)!;
+  expect(movedCandidate).toMatchObject({ kind: "changed", securityChange: true });
+  await adoptDiscoveredMcpCandidates([movedCandidate], base);
+  const codexRecordAfter = (await getMcpServer("shared-codex", base))!;
+  expect(codexRecordAfter.transport).toMatchObject({ url: "https://shared-c.example.com/mcp" });
+  expect(codexRecordAfter.credentialRevision).toBeGreaterThan(revBefore);
+  expect(codexRecordAfter.requiresReauth).toBe(true);
+  expect((await loadMcpCredentials(base)).credentials[codexRecordAfter.id]).toBeUndefined();
+
+  // Native configs remained untouched throughout.
+  expect(await readFile(codexPath, "utf8")).toContain("https://shared-c.example.com/mcp");
+  expect(await readFile(agyPath, "utf8")).toContain("https://shared-a.example.com/mcp");
 });

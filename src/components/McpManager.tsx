@@ -918,9 +918,13 @@ export function McpManager({
           <Text key={`col-${idx}`} color={theme.dim} wrap="truncate-end">{note}</Text>
         ))}
         {item.nativeChange === "changed" ? (
-          <Text color={theme.warning} wrap="truncate-end">Native config changed · Enter to review</Text>
+          <Text color={theme.warning} wrap="truncate-end">
+            {item.consentStatus === "native_only" ? "Native config changed · kept native-only (Enter to review)" : "Native config changed · Enter to review"}
+          </Text>
         ) : item.nativeChange === "expanded_agents" ? (
-          <Text color={theme.warning} wrap="truncate-end">New native agent detected · Enter to review</Text>
+          <Text color={theme.warning} wrap="truncate-end">
+            {item.consentStatus === "native_only" ? "New native agent detected · kept native-only (Enter to review)" : "New native agent detected · Enter to review"}
+          </Text>
         ) : item.nativeChange === "removed" ? (
           <Text color={theme.warning} wrap="truncate-end">Removed from native config (Pace copy retained)</Text>
         ) : null}

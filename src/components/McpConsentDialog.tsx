@@ -93,7 +93,9 @@ export function McpConsentDialog({
             ? (item.securityChange ? "changed · security" : "changed")
             : item.kind === "expanded_agents"
               ? `+${(item.newAgents ?? []).map(agentLabel).join(", ")}`
-              : "";
+              : item.divergedFromServerId
+                ? "diverged · separate copy"
+                : "";
           return (
             <Box key={item.key} flexDirection="row" justifyContent="space-between" gap={2}>
               <Text color={focused ? theme.primary : theme.foreground} bold={focused} wrap="truncate-end">

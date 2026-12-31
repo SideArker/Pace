@@ -163,7 +163,8 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   expect(await readFile(join(codexHome, 'config.toml'), 'utf8')).toBe(originalToml);
   expect(await readFile(join(agyHome, 'config', 'mcp_config.json'), 'utf8')).toBe(originalAgy);
 
-  // Security-relevant native restrictions (`tools.*`, `cwd`) are NOT silently discarded cross-agent.
+  // Security-relevant native restrictions (`tools.*`, `cwd`) are NOT silently discarded cross-agent
+  // OR when falling back to the original agent after its native entry disappears (fail-closed).
   const restrictedToml = originalToml + '\n[mcp_servers.restricted]\ncommand = "' + process.execPath + '"\nargs = ["' + resolve('tests/fixtures/external-mcp.mjs') + '"]\ncwd = "/safe/dir"\n[mcp_servers.restricted.tools.read]\napproval_mode = "approve"\n[mcp_servers.restricted.tools.write]\napproval_mode = "prompt"\n';
   await writeFile(join(codexHome, 'config.toml'), restrictedToml);
   const restrictedScan = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome, project: process.cwd() });
@@ -172,8 +173,23 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   const agyRestricted = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
   expect(agyRestricted.servers.map(s => s.name)).not.toContain('restricted');
   expect(agyRestricted.notices.some(n => n.includes('restricted') && n.includes('cwd') && n.includes('tools.* (2 entries)'))).toBe(true);
-  await executePaceMcpCommand(['remove', 'restricted'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
+  // Remove `restricted` from Codex native config: Pace MUST fail closed on Codex too!
   await writeFile(join(codexHome, 'config.toml'), originalToml);
+  const codexFallbackRestricted = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(codexFallbackRestricted.servers.map(s => s.name)).not.toContain('restricted');
+  expect(codexFallbackRestricted.notices.some(n => n.includes('restricted') && n.includes('cwd') && n.includes('cannot be enforced by Pace'))).toBe(true);
+  await executePaceMcpCommand(['remove', 'restricted'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
+
+  // Non-restrictive native options (`trust`) still emit an explicit notice on fallback to the original agent.
+  const trustAgy = JSON.stringify({ mcpServers: { trusted_srv: { command: process.execPath, args: [resolve('tests/fixtures/external-mcp.mjs')], trust: true } } }, null, 2);
+  await writeFile(join(agyHome, 'config', 'mcp_config.json'), trustAgy);
+  const trustScan = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome, project: process.cwd() });
+  await adoptDiscoveredMcpCandidates(trustScan.pendingConsent.filter(c => c.name === 'trusted_srv'), paceHome);
+  await writeFile(join(agyHome, 'config', 'mcp_config.json'), originalAgy);
+  const agyFallbackTrust = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(agyFallbackTrust.servers.map(s => s.name)).toContain('trusted_srv');
+  expect(agyFallbackTrust.notices.some(n => n.includes('trusted_srv') && n.includes('trust') && n.includes('approval policy'))).toBe(true);
+  await executePaceMcpCommand(['remove', 'trusted_srv'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
 
   // Removing an adopted server remembers the removal decision instead of re-prompting or recreating it.
   expect((await executePaceMcpCommand(['remove', 'local-test'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).code).toBe(0);
