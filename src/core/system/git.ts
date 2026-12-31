@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { constants, existsSync, readFileSync, statSync } from "node:fs";
+import { lstat, open, readlink, realpath } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -142,26 +142,51 @@ export async function readGitDiffFiles(projectPath: string): Promise<{ isRepo: b
 
 export async function readGitFileDiff(projectPath: string, file: GitDiffFile): Promise<string> {
   if (file.untracked) {
-    const abs = resolve(projectPath, file.path);
-    const info = await stat(abs);
-    if (info.size > MAX_UNTRACKED_DIFF_BYTES) {
-      return `--- /dev/null\n+++ b/${file.path}\n(untracked file too large to preview: ${Math.round(info.size / 1024)} KiB)`;
+    const root = resolve(projectPath);
+    const abs = resolve(root, file.path);
+    if (abs !== root && !abs.startsWith(root + sep)) {
+      return `--- /dev/null\n+++ b/${file.path}\n(untracked path outside repository not previewed)`;
     }
-    const buf = await readFile(abs);
-    if (buf.includes(0)) {
-      return `--- /dev/null\n+++ b/${file.path}\nBinary untracked file (${buf.length} bytes)`;
+    const info = await lstat(abs);
+    if (info.isSymbolicLink()) {
+      const target = await readlink(abs).catch(() => "(unreadable target)");
+      return `--- /dev/null\n+++ b/${file.path}\n(untracked symlink not previewed -> ${target})`;
     }
-    const text = buf.toString("utf8").replace(/\r\n?/g, "\n");
-    if (!text) return `--- /dev/null\n+++ b/${file.path}\n(empty untracked file)`;
-    const hadTrailingNewline = text.endsWith("\n");
-    const lines = hadTrailingNewline ? text.slice(0, -1).split("\n") : text.split("\n");
-    return [
-      "--- /dev/null",
-      `+++ b/${file.path}`,
-      `@@ -0,0 +1,${lines.length} @@`,
-      ...lines.map(line => `+${line}`),
-      ...(hadTrailingNewline ? [] : ["\\ No newline at end of file"]),
-    ].join("\n");
+    if (!info.isFile()) {
+      return `--- /dev/null\n+++ b/${file.path}\n(untracked non-regular file not previewed)`;
+    }
+    const [realRoot, realParent] = await Promise.all([realpath(root), realpath(dirname(abs))]);
+    if (realParent !== realRoot && !realParent.startsWith(realRoot + sep)) {
+      return `--- /dev/null\n+++ b/${file.path}\n(untracked path outside repository not previewed)`;
+    }
+    const noFollowFlag = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    const handle = await open(abs, constants.O_RDONLY | noFollowFlag);
+    try {
+      const fdInfo = await handle.stat();
+      if (!fdInfo.isFile()) {
+        return `--- /dev/null\n+++ b/${file.path}\n(untracked non-regular file not previewed)`;
+      }
+      if (fdInfo.size > MAX_UNTRACKED_DIFF_BYTES) {
+        return `--- /dev/null\n+++ b/${file.path}\n(untracked file too large to preview: ${Math.round(fdInfo.size / 1024)} KiB)`;
+      }
+      const buf = await handle.readFile();
+      if (buf.includes(0)) {
+        return `--- /dev/null\n+++ b/${file.path}\nBinary untracked file (${buf.length} bytes)`;
+      }
+      const text = buf.toString("utf8").replace(/\r\n?/g, "\n");
+      if (!text) return `--- /dev/null\n+++ b/${file.path}\n(empty untracked file)`;
+      const hadTrailingNewline = text.endsWith("\n");
+      const lines = hadTrailingNewline ? text.slice(0, -1).split("\n") : text.split("\n");
+      return [
+        "--- /dev/null",
+        `+++ b/${file.path}`,
+        `@@ -0,0 +1,${lines.length} @@`,
+        ...lines.map(line => `+${line}`),
+        ...(hadTrailingNewline ? [] : ["\\ No newline at end of file"]),
+      ].join("\n");
+    } finally {
+      await handle.close();
+    }
   }
   const paths = file.previousPath ? [file.previousPath, file.path] : [file.path];
   if (await hasGitHead(projectPath)) {

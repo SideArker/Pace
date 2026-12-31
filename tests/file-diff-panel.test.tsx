@@ -591,3 +591,28 @@ it("hides raw @@ hunk headers in unified and side-by-side diffs while preserving
   expect(ui.frame()).not.toContain("@@");
   expect(ui.frame()).toContain("⋯");
 });
+
+it("refuses to follow untracked symlinks or paths escaping the repository in Git diff preview", async () => {
+  const { symlink } = await import("node:fs/promises");
+  const { readGitFileDiff } = await import("../src/core/system/git.js");
+  execFileSync("git", ["init"], { cwd: project, stdio: "ignore" });
+  const secretPath = join(directory, "outside-secret.txt");
+  await writeFile(secretPath, "TOP_SECRET_OUTSIDE_REPO\n", "utf8");
+  await symlink(secretPath, join(project, "escape-link.txt"));
+  const outsideDir = join(directory, "outside-dir");
+  await mkdir(outsideDir);
+  await writeFile(join(outsideDir, "nested.txt"), "NESTED_SECRET\n", "utf8");
+  await symlink(outsideDir, join(project, "dir-link"));
+
+  const direct = await readGitFileDiff(project, { path: "escape-link.txt", status: "Created", staged: false, unstaged: false, untracked: true });
+  expect(direct).not.toContain("TOP_SECRET_OUTSIDE_REPO");
+  expect(direct).toContain("symlink not previewed");
+
+  const viaDir = await readGitFileDiff(project, { path: "dir-link/nested.txt", status: "Created", staged: false, unstaged: false, untracked: true });
+  expect(viaDir).not.toContain("NESTED_SECRET");
+  expect(viaDir).toContain("outside repository not previewed");
+
+  const traversal = await readGitFileDiff(project, { path: "../outside-secret.txt", status: "Created", staged: false, unstaged: false, untracked: true });
+  expect(traversal).not.toContain("TOP_SECRET_OUTSIDE_REPO");
+  expect(traversal).toContain("outside repository not previewed");
+});
