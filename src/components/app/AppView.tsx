@@ -53,7 +53,7 @@ export function AppView({ model }: { model: AppController }) {
   const {
     lines, lineRevision, lineChangedFrom, staticHistory, session, transcriptRevision, showHeader, vexState, terminalDimensions, busy,
     liveUsage, workingTip, diffOpen, setDiffOpen, onClear, setTranscriptRevision, setSession,
-    rememberSession, mcpOpen, setMcpOpen, agentsOpen, setAgentsOpen, outputsExpanded, modelMenu, menuModels, availableModels,
+    rememberSession, mcpOpen, setMcpOpen, agentsOpen, setAgentsOpen, outputsExpanded, modelMenu, menuModels, filteredMenuModels, availableModels,
     menuEfforts, modelCatalogStatus, menuModel, menuIndex, config, approvalMenu, usageMenu, manualMenu, manualWizard,
     manualStage, manualOptions, convoMenu, queueMenu, queued, status, runningIds, shellJobs,
     backgroundApprovals, backgroundQuestions, approval, approvalDetailsOffset, question, pickerFocused, cancelArmed,
@@ -347,7 +347,7 @@ export function AppView({ model }: { model: AppController }) {
     onClose={() => closeToSettingsOrChat(() => model.setRulesOpen(false))} />;
 
   const menusSlot = <>
-    {foreground === "model" ? <ModelMenu agentSetup={model.agentSetup} nativeModes={model.nativeModes} mode={modelMenu!} models={menuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} agentCatalogStatus={model.agentCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} config={config} /> : null}
+    {foreground === "model" ? <ModelMenu mode={modelMenu!} models={filteredMenuModels} availableModels={availableModels.map(modelKey)} efforts={menuEfforts} catalogStatus={modelCatalogStatus} agentCatalogStatus={model.agentCatalogStatus} selectedModel={menuModel} selectedIndex={menuIndex} activeFilter={model.modelMenuFilter} tabs={model.modelMenuTabs} maxHeight={model.modelMenuMaxHeight} config={config} /> : null}
     {foreground === "approvalMode" ? <ApprovalModeMenu selectedIndex={menuIndex} items={approvalMenuItems} title={approvalMenuTitle(model.approvalMenuStep)} summaryLines={model.approvalSummaryLines} width={chatWidth} maxHeight={approvalMenuMaxHeight} /> : null}
     {foreground === "usage" ? <UsageMenu providers={usageProviders} display={config?.usageDisplay} activeRoute={activeUsageRoute} session={session} tab={model.usageMenuTab} selectedIndex={menuIndex} width={chatWidth} maxVisible={Math.max(4, Math.min(10, terminalRows - 14))} /> : null}
     {foreground === "manual" ? <ManualWorkflowMenu title={manualWizard.step === "workflow" ? "Manual workflow" : `${manualWizard.shape} · ${manualStage} · ${manualWizard.step}`} options={manualOptions} selectedIndex={menuIndex} /> : null}

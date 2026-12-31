@@ -48,7 +48,9 @@ export function useAppInput(options: {
   setOutputsExpanded: Dispatch<SetStateAction<boolean>>;
   setExpansionLevel?: Dispatch<SetStateAction<TranscriptExpansionLevel>>;
   redrawTranscript: () => void;
-  modelMenu: "models" | "efforts" | "functions" | undefined;
+  modelMenu: "models" | "efforts" | undefined;
+  modelMenuTabs?: readonly string[];
+  onCycleModelFilter?: (delta: 1 | -1) => void;
   approvalMenu: boolean;
   setApprovalMenu: Dispatch<SetStateAction<boolean>>;
   approvalMenuStep: ApprovalMenuStep;
@@ -67,9 +69,7 @@ export function useAppInput(options: {
   selectManualRoute?: (route: Route | string) => Promise<void>;
   manualOptions?: string[];
   selectManualOption?: (index: number) => void;
-  setModelMenu: Dispatch<SetStateAction<"models" | "efforts" | "functions" | undefined>>;
-  nativeModes?: { id: string }[];
-  selectNativeMode?: (id: string) => Promise<void>;
+  setModelMenu: Dispatch<SetStateAction<"models" | "efforts" | undefined>>;
   menuModels: string[];
   menuEfforts: readonly string[];
   menuIndex: number;
@@ -544,26 +544,28 @@ export function useAppInput(options: {
       if (handleCancelEscape()) return true;
     }
     if (modelMenu) {
-      const size = Math.max(1, modelMenu === "models" ? menuModels.length : modelMenu === "functions" ? options.nativeModes?.length ?? 0 : menuEfforts.length);
+      const size = Math.max(1, modelMenu === "models" ? menuModels.length : menuEfforts.length);
       if (key.escape) {
         setModelMenu(modelMenu === "models" ? undefined : "models");
         setMenuIndex(0);
-      } else if (input.toLowerCase() === "f" && modelMenu !== "functions") {
-        if (modelMenu === "models" && menuModels[menuIndex]) setMenuModel(menuModels[menuIndex]!);
-        setModelMenu("functions");
-        setMenuIndex(0);
-      }
-      else if (key.return && modelMenu === "functions") {
-        const mode = options.nativeModes?.[menuIndex]; if (mode) void options.selectNativeMode?.(mode.id);
-      } else if (key.upArrow || key.downArrow || key.tab)
-        setMenuIndex((value) => (value + (key.upArrow ? -1 : 1) + size) % size);
-      else if (key.return && modelMenu === "models") {
-        setMenuModel(menuModels[menuIndex]!);
+      } else if (key.tab && modelMenu === "models" && options.onCycleModelFilter && (options.modelMenuTabs?.length ?? 0) > 1) {
+        options.onCycleModelFilter(key.shift ? -1 : 1);
+      } else if (key.upArrow || key.downArrow || (key.tab && modelMenu === "efforts")) {
+        setMenuIndex((value) => (value + (key.upArrow || key.shift ? -1 : 1) + size) % size);
+      } else if (key.return && modelMenu === "models") {
+        const picked = menuModels[menuIndex];
+        if (!picked) return true;
+        setMenuModel(picked);
         setModelMenu("efforts");
         setMenuIndex(0);
       } else if (input === " " || (key.return && modelMenu === "efforts")) {
-        if (modelMenu === "models") toggleModel(menuModels[menuIndex]!);
-        else if (modelMenu === "efforts") toggleEffort(menuEfforts[menuIndex]!);
+        if (modelMenu === "models") {
+          const picked = menuModels[menuIndex];
+          if (picked) toggleModel(picked);
+        } else if (modelMenu === "efforts") {
+          const picked = menuEfforts[menuIndex];
+          if (picked) toggleEffort(picked);
+        }
       } else if (input.toLowerCase() === "m" && modelMenu === "efforts") {
         void selectManualRoute?.(menuEfforts[menuIndex]!);
       }

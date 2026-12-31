@@ -343,10 +343,30 @@ it('does not trigger repeated disk discovery reads when capabilitiesByAgent gets
   expect(list).toHaveBeenCalledTimes(1);
 });
 
-it('surfaces discovery warnings concisely on first visit with empty Pace registry', async () => {
+it('keeps non-blocking native option diagnostics off the main list and opens deduplicated technical details on demand', async () => {
   const listWithWarnings = vi.fn(async () => ({
-    views: [],
-    warnings: ['Could not parse AGY MCP config /tmp/settings.json: Unexpected token'],
+    views: [
+      view({
+        name: 'argent',
+        agents: ['codex', 'agy'],
+        sources: [
+          {
+            agent: 'codex',
+            sourcePath: '/home/user/.codex/config.toml',
+            unsupportedOptions: ['tools.screenshot', 'tools.tap', 'tools.boot'],
+          },
+          {
+            agent: 'agy',
+            sourcePath: '/home/user/.gemini/settings.json',
+            unsupportedOptions: ['trust'],
+          },
+        ],
+      }),
+    ],
+    warnings: [
+      'Could not parse AGY MCP config /tmp/settings.json: Unexpected token',
+      'Could not parse AGY MCP config /tmp/settings.json: Unexpected token',
+    ],
   }));
   const list = vi.fn(async () => []);
   const run = vi.fn<McpManagerService['run']>(async () => 'Saved');
@@ -359,8 +379,28 @@ it('surfaces discovery warnings concisely on first visit with empty Pace registr
     { stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000 },
   );
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join('')).toContain('Could not parse AGY MCP config'));
+  await vi.waitFor(() => expect(stdout.writes.join('')).toContain('Native option details available'));
+  const mainFrame = stdout.writes.join('');
+  // Main view does NOT dump raw tools.* or trust lists.
+  expect(mainFrame).not.toContain('tools.screenshot');
+  expect(mainFrame).not.toContain('Unsupported native options');
+  expect(mainFrame).toContain('Could not parse AGY MCP config');
+
+  // Press `d` to inspect compacted, source-scoped technical details on demand.
+  stdout.writes.length = 0;
+  stdin.write('d');
+  await vi.waitFor(() => expect(stdout.writes.join('')).toContain('Technical details'));
+  const detailFrame = stdout.writes.join('');
+  expect(detailFrame).toContain('tools.* (3 entries)');
+  expect(detailFrame).toContain('trust');
+  expect(detailFrame).toContain('Security-relevant options');
+  expect(detailFrame).toContain('Config errors (1)');
   expect(listWithWarnings).toHaveBeenCalledTimes(1);
+
+  // Esc returns cleanly to the manager list.
+  stdout.writes.length = 0;
+  stdin.write('\x1b');
+  await vi.waitFor(() => expect(stdout.writes.join('')).toContain('argent'));
 });
 
 it('auto-discovers native configs on startup without opening /mcp and renders them on the first /mcp visit', async () => {

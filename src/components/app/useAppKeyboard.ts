@@ -152,7 +152,8 @@ export function useAppKeyboard({ state, transcript, queue, conversations, routin
     openSessions: sortedSessions, pickerChoices: conversations.pickerChoices, activateSession, approval, setApprovalDetailsOffset, approvalSelectedIndex, setApprovalSelectedIndex, question, focusPicker, pendingApprovals,
     activeSessionId, jobs, outputsExpanded, setOutputsExpanded, setExpansionLevel,
     redrawTranscript: () => { onClear(); setTranscriptRevision(value => value + 1); },
-    modelMenu, setModelMenu, menuModels, menuEfforts, nativeModes: routing.nativeModes, selectNativeMode: routing.selectNativeMode,
+    modelMenu, setModelMenu, menuModels: routing.filteredMenuModels, menuEfforts,
+    modelMenuTabs: routing.modelMenuTabs, onCycleModelFilter: routing.cycleModelMenuFilter,
     approvalMenu, setApprovalMenu: (value) => {
       const next = typeof value === "function" ? value(approvalMenu) : value;
       setApprovalMenu(next);

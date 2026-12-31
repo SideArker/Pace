@@ -29,6 +29,7 @@ import {
   setMcpServerCredentials,
   setMcpTxUnlinkHookForTesting,
   setMcpWriteHookForTesting,
+  summarizeMcpOptions,
   updateMcpServer,
   withMcpLock,
 } from "../src/core/mcp/index.js";
@@ -679,4 +680,10 @@ it("auto-discovers Codex and AGY native configs non-destructively, merges identi
   await writeFile(agySettingsPath, "{ invalid json", "utf8");
   const third = await discoverAndSyncNativeMcpServers({ baseDir: base, codexHome, agyHome });
   expect(third.warnings.some(w => w.includes("settings.json"))).toBe(true);
+  // Non-blocking per-server unsupported options & OAuth notices stay attached to provenance instead of spamming global warnings.
+  expect(first.warnings.some(w => w.includes("unsupported option"))).toBe(false);
+  expect(first.warnings.some(w => w.includes("were not copied"))).toBe(false);
+  expect(summarizeMcpOptions(["tools.a", "tools.b", "tools.c", "cwd", "cwd"])).toEqual(["cwd", "tools.* (3 entries)"]);
+  // Duplicate warnings are deduplicated.
+  expect(new Set(third.warnings).size).toBe(third.warnings.length);
 });

@@ -253,9 +253,6 @@ export function parseCodexMcpToml(
       if (!SUPPORTED_CODEX_MCP_KEYS.has(key)) unsupportedSet.add(key);
     }
     const unsupportedOptions = [...unsupportedSet].sort();
-    if (unsupportedOptions.length) {
-      warnings.push(`Codex MCP server "${name}" has unsupported option(s): ${unsupportedOptions.join(", ")}.`);
-    }
 
     const enabled = data.enabled !== false;
     if (typeof data.command === "string" && data.command.trim()) {
@@ -295,9 +292,6 @@ export function parseCodexMcpToml(
         !bearer &&
         !(rawHeaders && Object.keys(rawHeaders).length) &&
         (hasTomlOAuthIndicator || hasCodexOAuthHint);
-      if (requiresReauth) {
-        warnings.push(`Codex OAuth credentials for "${name}" were not copied; run 'pace mcp login ${name}' in Pace.`);
-      }
       entries.push({
         name,
         enabled,

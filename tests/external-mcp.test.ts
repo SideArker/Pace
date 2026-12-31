@@ -148,6 +148,17 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   expect(await readFile(join(codexHome, 'config.toml'), 'utf8')).toBe(originalToml);
   expect(await readFile(join(agyHome, 'config', 'mcp_config.json'), 'utf8')).toBe(originalAgy);
 
+  // Security-relevant native restrictions (`tools.*`, `cwd`) are NOT silently discarded cross-agent.
+  const restrictedToml = originalToml + '\n[mcp_servers.restricted]\ncommand = "' + process.execPath + '"\nargs = ["' + resolve('tests/fixtures/external-mcp.mjs') + '"]\ncwd = "/safe/dir"\n[mcp_servers.restricted.tools.read]\napproval_mode = "approve"\n[mcp_servers.restricted.tools.write]\napproval_mode = "prompt"\n';
+  await writeFile(join(codexHome, 'config.toml'), restrictedToml);
+  await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  await executePaceMcpCommand(['edit', 'restricted', '--all-agents'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
+  const agyRestricted = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
+  expect(agyRestricted.servers.map(s => s.name)).not.toContain('restricted');
+  expect(agyRestricted.notices.some(n => n.includes('restricted') && n.includes('cwd') && n.includes('tools.* (2 entries)'))).toBe(true);
+  await executePaceMcpCommand(['remove', 'restricted'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
+  await writeFile(join(codexHome, 'config.toml'), originalToml);
+
   // Removing a server with native provenance warns honestly that native config is preserved.
   expect((await executePaceMcpCommand(['remove', 'local-test'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).code).toBe(0);
   expect((await executePaceMcpCommand(['remove', 'http-test'], process.cwd(), { baseDir: paceHome, codexHome, agyHome })).code).toBe(0);

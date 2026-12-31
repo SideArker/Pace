@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import React from "react";
 import { PassThrough, Writable } from "node:stream";
 import { render } from "ink";
@@ -27,12 +30,22 @@ class Terminal extends Writable {
 }
 
 const instances: ReturnType<typeof render>[] = [];
-afterEach(() => {
+const tempDirs: string[] = [];
+afterEach(async () => {
   for (const instance of instances.splice(0)) instance.unmount();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-it("renders /models Functions capabilities and applies native ACP modes without mutating Pace Bash approvalMode", async () => {
+it("removes Functions from /models while keeping native ACP modes accessible via /approval without mutating Bash approvalMode", async () => {
+  const paceHome = await mkdtemp(join(tmpdir(), "pace-fn-home-"));
+  const codexHome = await mkdtemp(join(tmpdir(), "pace-fn-codex-"));
+  const agyHome = await mkdtemp(join(tmpdir(), "pace-fn-agy-"));
+  tempDirs.push(paceHome, codexHome, agyHome);
+  vi.stubEnv("PACE_HOME", paceHome);
+  vi.stubEnv("CODEX_HOME", codexHome);
+  vi.stubEnv("GEMINI_HOME", agyHome);
   const agyRoute = { agent: "agy", backend: "acp", model: "gemini-4-neon" };
   let savedConfig = {
     ...structuredClone(DEFAULT_CONFIG),
@@ -86,31 +99,33 @@ it("renders /models Functions capabilities and applies native ACP modes without 
     stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000,
   });
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Request Approval (requested)"));
   const submit = async (text: string) => {
     stdin.write(text); await instance.waitUntilRenderFlush();
     stdin.write("\r"); await instance.waitUntilRenderFlush();
   };
 
   // Switch active session manually to agy/gemini-4-neon using native defaults
+  stdout.writes.length = 0;
   await submit("/models");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("gemini-4-neon"));
-  // Categories begin with Codex; Up wraps to the final Agy model.
-  stdin.write("\x1b[A"); await instance.waitUntilRenderFlush();
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Agent Models"));
+  expect(stdout.writes.join("")).toContain("All");
+  expect(stdout.writes.join("")).toContain("Codex");
+  expect(stdout.writes.join("")).toContain("AGY");
+  expect(stdout.writes.join("")).not.toContain("F Functions");
+
+  // Pressing `f` in /models no longer opens a Functions screen.
   stdout.writes.length = 0;
   stdin.write("f"); await instance.waitUntilRenderFlush();
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Functions · agy"));
-  const rendered = stdout.writes.join("");
-  expect(rendered).toContain("compaction: unknown");
-  expect(rendered).toContain("memory: partial");
-  expect(rendered).toContain("request-review · Ask before external edits");
-  expect(rendered).not.toContain("workspace-write · Codex sandbox");
+  await new Promise(r => setTimeout(r, 30));
+  expect(stdout.writes.join("")).not.toContain("Functions ·");
 
-  // Close Functions -> select agy model manually -> apply native mode via /approval accept-edits -> verify Bash approvalMode stays request-approval
+  // Tab cycles to Codex, then AGY (concise label without redundant Agy/ prefix).
+  stdin.write("\t"); await instance.waitUntilRenderFlush();
   stdout.writes.length = 0;
-  stdin.write("\x1b");
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Agent Models"));
-  stdin.write("\x1b[A"); await instance.waitUntilRenderFlush();
+  stdin.write("\t"); await instance.waitUntilRenderFlush();
+  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("gemini-4-neon"));
+  expect(stdout.writes.join("")).not.toContain("Agy/gemini-4-neon");
   stdin.write("\r"); await instance.waitUntilRenderFlush();
   await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Use native defaults"));
   stdin.write("m"); await instance.waitUntilRenderFlush();

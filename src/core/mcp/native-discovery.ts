@@ -94,9 +94,6 @@ export function parseAgyMcpJson(
     const unsupportedOptions = Object.keys(data)
       .filter(key => !SUPPORTED_AGY_MCP_KEYS.has(key))
       .sort();
-    if (unsupportedOptions.length) {
-      warnings.push(`AGY MCP server "${name}" has unsupported option(s): ${unsupportedOptions.join(", ")}.`);
-    }
     const enabled = data.enabled !== false && data.disabled !== true;
 
     if (typeof data.command === "string" && data.command.trim()) {
@@ -144,9 +141,6 @@ export function parseAgyMcpJson(
       const headers = toStringRecord(data.headers, k => k.trim().length > 0);
       const hasOAuthIndicator = Object.keys(data).some(k => AGY_OAUTH_INDICATOR_KEYS.has(k));
       const requiresReauth = !headers && hasOAuthIndicator;
-      if (requiresReauth) {
-        warnings.push(`AGY OAuth credentials for "${name}" were not copied; authenticate in Pace if needed.`);
-      }
       const transport: McpTransportConfig = {
         type: transportType,
         url,
@@ -285,7 +279,7 @@ export async function discoverAndSyncNativeMcpServers(options: {
     merged: synced.merged,
     skippedReserved: synced.skippedReserved,
     needsReauth: synced.needsReauth,
-    warnings: [...warnings, ...synced.warnings],
+    warnings: [...new Set([...warnings, ...synced.warnings])],
     nativeCollisions,
   };
 }

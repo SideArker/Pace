@@ -27,6 +27,31 @@ export const MCP_ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Reserved for Pace's attempt-scoped internal memory MCP; external servers may never shadow it. */
 export const RESERVED_MCP_NAMES = new Set(["pace_memory"]);
 
+const RESTRICTIVE_MCP_OPTION_RE = /^(?:enabled_tools|disabled_tools|includeTools|excludeTools|disabledTools|approval_mode|approval|sandbox|cwd|env_vars|required|tools\..+)$/i;
+const SECURITY_MCP_OPTION_RE = /^(?:trust|alwaysAllow|autoApprove|enabled_tools|disabled_tools|includeTools|excludeTools|disabledTools|approval_mode|approval|sandbox|cwd|env_vars|required|tools\..+)$/i;
+
+/** True when an unsupported native MCP option affects security, trust, permissions, or execution boundaries. */
+export function isSecurityRelevantMcpOption(option: string): boolean {
+  return SECURITY_MCP_OPTION_RE.test(option.trim());
+}
+
+/** True when an unsupported native MCP option restricts tools, permissions, sandbox, or working directory and must not be silently dropped cross-agent. */
+export function isRestrictiveMcpOption(option: string): boolean {
+  return RESTRICTIVE_MCP_OPTION_RE.test(option.trim());
+}
+
+/** Compact repetitive per-tool keys (e.g. Codex `tools.*`) into readable summaries without losing diagnostic meaning. */
+export function summarizeMcpOptions(options: readonly string[]): string[] {
+  const unique = [...new Set(options.map(opt => opt.trim()).filter(Boolean))].sort();
+  const toolEntries = unique.filter(opt => opt.toLowerCase().startsWith("tools."));
+  const other = unique.filter(opt => !opt.toLowerCase().startsWith("tools."));
+  if (!toolEntries.length) return other;
+  const label = toolEntries.length === 1
+    ? toolEntries[0]!
+    : `tools.* (${toolEntries.length} entries)`;
+  return [...other, label];
+}
+
 const OAUTH_EXPIRY_SKEW_MS = 30_000;
 
 export class McpStorageError extends Error {
@@ -1157,7 +1182,20 @@ export async function syncDiscoveredMcpServers(
       }
 
       // 1. Exact provenance match: already discovered from this exact source & native key.
-      if (registry.servers.some(record => matchesProvenance(record, entry))) {
+      const existingByProvenance = registry.servers.find(record => matchesProvenance(record, entry));
+      if (existingByProvenance) {
+        const src = existingByProvenance.sources?.find(s =>
+          s.agent === entry.agent
+          && s.sourcePath === entry.sourcePath
+          && (s.nativeName ?? existingByProvenance.name).toLowerCase() === entry.name.toLowerCase(),
+        );
+        const nextUnsupported = entry.unsupportedOptions?.length ? [...entry.unsupportedOptions].sort() : undefined;
+        const prevUnsupported = src?.unsupportedOptions?.length ? [...src.unsupportedOptions].sort() : undefined;
+        if (src && JSON.stringify(prevUnsupported ?? []) !== JSON.stringify(nextUnsupported ?? [])) {
+          if (nextUnsupported) src.unsupportedOptions = nextUnsupported;
+          else delete src.unsupportedOptions;
+          saveRegistry = true;
+        }
         continue;
       }
 

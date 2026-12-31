@@ -12,6 +12,7 @@ import { measureQuestionPanelHeight } from "../QuestionPanel.js";
 import { measureApprovalModeMenuRows } from "../ConversationMenus.js";
 import { availableDockPanels } from "../BottomPanel.js";
 import { measureCommandMenuLayout } from "../CommandMenu.js";
+import { measureModelMenuLayout } from "../ModelMenu.js";
 import { composerInputWidth, visibleInputRows } from "../composer-display.js";
 import { computeAttachmentStripRows } from "../../ui/features/ImagePreview.js";
 import { resolveConversationSelectionIndex } from "../conversation-menu-utils.js";
@@ -366,6 +367,9 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
   const approvalMenuMaxHeight = foreground === "approvalMode"
     ? Math.max(5, preliminaryBodyHeight - composerChromeRows - draftExtraRows - minStatusRows - nonApprovalBannerRows - totalNoticeRows - 1)
     : undefined;
+  const modelMenuMaxHeight = foreground === "model"
+    ? Math.max(5, preliminaryBodyHeight - composerChromeRows - draftExtraRows - minStatusRows - nonApprovalBannerRows - totalNoticeRows - 1)
+    : undefined;
   const menuOverlayRows = foreground === "search"
     ? (completion.matches.length > 0
         ? measureCommandMenuLayout({
@@ -377,7 +381,18 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
         : 1)
     : foreground === "approvalMode"
       ? measureApprovalModeMenuRows(approvalMenuItems.length, approvalSummaryLines.length, approvalMenuMaxHeight ?? 10)
-    : !terminalTooSmall(terminalColumns, terminalRows) && ["model", "approvalMode", "usage", "manual", "conversation", "queue", "resume"].includes(foreground)
+    : foreground === "model" && !terminalTooSmall(terminalColumns, terminalRows)
+      ? measureModelMenuLayout({
+          mode: routing.modelMenu ?? "models",
+          models: routing.filteredMenuModels,
+          efforts: routing.menuEfforts,
+          activeFilter: routing.modelMenuFilter,
+          tabs: routing.modelMenuTabs,
+          catalogStatus: routing.modelCatalogStatus,
+          selectedIndex: routing.menuIndex,
+          maxHeight: modelMenuMaxHeight,
+        }).rows
+    : !terminalTooSmall(terminalColumns, terminalRows) && ["usage", "manual", "conversation", "queue", "resume"].includes(foreground)
       ? Math.min(10, Math.max(4, terminalRows - 10))
       : hasCompactDockOverlay
         ? Math.min(8, 3 + (planTasksSummary?.items.length ?? 0))
@@ -565,7 +580,7 @@ export function useAppController(onClear: () => void, uiMode: UiMode = "inline")
     openPlanReader, handleArtifactAction, sessionArtifacts, activeTaskCounts, handleExecutePlan: planning.handleExecutePlan, handleVerifyPlan: planning.handleVerifyPlan, compactSession: execution.compact, onClear: modeClear, saveTheme, saveUsageDisplay, saveConfig,
     viewportState, updateViewportState, sessionLiveTasks, liveStatusFocused: effectiveLiveStatusFocused, activeConnection,
     layoutBudget, approvalMaxHeight, hasLiveStatus, composerChromeRows, draftExtraRows, maxComposerRows, extraBannerRows, menuOverlayRows, commandMenuMaxHeight, attachmentStripLayout,
-    approvalMenuItems, approvalMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,
+    approvalMenuItems, approvalMenuMaxHeight, modelMenuMaxHeight, approvalLabel, approvalTone, approvalSummaryLines,
     hasVisibleActivity: activitySummary.hasActivity,
     hasActiveThinking: activitySummary.hasThinking,
   };

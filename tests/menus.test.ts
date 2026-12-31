@@ -124,11 +124,12 @@ it("limits resume and model menus while retaining selected entry", () => {
   expect(resume).not.toContain("prompt0");
   expect(resume).not.toContain("prompt11");
 
-  const models = Array.from({ length: 12 }, (_, index) => `model${index}`);
+  const models = Array.from({ length: 16 }, (_, index) => `model${index}`);
   const model = renderToString(React.createElement(ModelMenu, { mode: "models", models, selectedModel: "model8", selectedIndex: 8 }));
   expect(model).toContain("model8");
   expect(model).not.toContain("model0");
-  expect(model).not.toContain("model11");
+  expect(model).not.toContain("model15");
+  expect(model).toContain("of 16");
 });
 
 it("shows discovered model status and its supported reasoning choices", () => {

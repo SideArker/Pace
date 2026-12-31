@@ -338,6 +338,20 @@ describe("application keyboard input", () => {
     expect(events.setModelMenu).toHaveBeenCalledWith(undefined);
   });
 
+  it("model menu cycles ACP filter tabs forward with Tab and backwards with Shift+Tab", async () => {
+    const onCycleModelFilter = vi.fn();
+    const { options } = fixture({
+      modelMenu: "models",
+      modelMenuTabs: ["all", "codex", "agy"],
+      onCycleModelFilter,
+    });
+    const ui = await mount(options);
+    await ui.key("", { tab: true });
+    expect(onCycleModelFilter).toHaveBeenLastCalledWith(1);
+    await ui.key("", { tab: true, shift: true });
+    expect(onCycleModelFilter).toHaveBeenLastCalledWith(-1);
+  });
+
   it("effort menu toggles on Enter and Escape returns to models", async () => {
     const { options, events } = fixture({ modelMenu: "efforts", menuIndex: 0 });
     const ui = await mount(options);

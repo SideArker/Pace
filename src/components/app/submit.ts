@@ -404,7 +404,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
         if (jobs.current.has(session.id)) { add("error", "Wait for the active turn before changing its mode."); return; }
         if (parts[0]) {
           const setup = routing.agentSetups.find(item => item.agent === session.route.agent);
-          if (!setup?.modes.some(item => item.id === parts[0]) || parts.length !== 1) { add("error", "Choose a native mode ID shown in /models Functions."); return; }
+          if (!setup?.modes.some(item => item.id === parts[0]) || parts.length !== 1) { add("error", "Choose a native mode ID available in /approval."); return; }
           await routing.saveNativeMode(parts[0]);
           notify("success", `${session.route.agent} mode: ${parts[0]}.`, session.id);
         } else { setApprovalMenuStep("scope"); setApprovalMenu(true); setMenuIndex(0); }
@@ -446,6 +446,7 @@ export function createSubmit({ state, transcript, queue, routing, completion, se
           add("error", "Type /models to open the menu, or /models manager for the full view.");
           return;
         }
+        routing.setModelMenuFilter("all");
         setModelMenu("models");
         setMenuIndex(0);
         return;

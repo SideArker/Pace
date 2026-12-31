@@ -26,6 +26,8 @@ import {
   getMcpServer,
   isCredentialCompatible,
   isOAuthTokenExpired,
+  isRestrictiveMcpOption,
+  isSecurityRelevantMcpOption,
   isTransportSupportedForAgent,
   listMcpServerViews,
   mcpBaseDir,
@@ -39,6 +41,7 @@ import {
   serverAppliesToProject,
   serverCredentialRevision,
   setMcpServerCredentials,
+  summarizeMcpOptions,
   toMcpServerView,
   updateMcpServer,
   type McpAgentCapabilities,
@@ -480,6 +483,36 @@ export async function buildSessionMcpServers(options: {
     if (!compat.supported) {
       notices.push(`MCP server "${record.name}" skipped for ${options.agent}: ${compat.reason}.`);
       continue;
+    }
+    const crossAgentSources = (record.sources ?? []).filter(src => src.agent !== options.agent && src.unsupportedOptions?.length);
+    if (crossAgentSources.length) {
+      const restrictive: string[] = [];
+      const nonRestrictive: string[] = [];
+      const sourceAgents = new Set<string>();
+      for (const src of crossAgentSources) {
+        for (const opt of src.unsupportedOptions ?? []) {
+          if (isRestrictiveMcpOption(opt)) {
+            restrictive.push(opt);
+            sourceAgents.add(src.agent === "codex" ? "Codex" : "AGY");
+          } else if (isSecurityRelevantMcpOption(opt)) {
+            nonRestrictive.push(opt);
+            sourceAgents.add(src.agent === "codex" ? "Codex" : "AGY");
+          }
+        }
+      }
+      const targetLabel = options.agent === "codex" ? "Codex" : "AGY";
+      const fromLabel = [...sourceAgents].join(", ");
+      if (restrictive.length) {
+        notices.push(
+          `MCP server "${record.name}" skipped for ${targetLabel}: native ${fromLabel} restriction(s) (${summarizeMcpOptions(restrictive).join(", ")}) cannot be enforced across agents.`,
+        );
+        continue;
+      }
+      if (nonRestrictive.length) {
+        notices.push(
+          `MCP server "${record.name}" attached to ${targetLabel} without native ${fromLabel} option(s) (${summarizeMcpOptions(nonRestrictive).join(", ")}); ${targetLabel} uses its own approval policy.`,
+        );
+      }
     }
     const resolvedCred = resolveBoundCredential(record, creds);
     const fingerprint = mcpConfigFingerprint(record);

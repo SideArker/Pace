@@ -10,8 +10,10 @@ import {
   MCP_ENV_NAME_PATTERN,
   MCP_NAME_PATTERN,
   RESERVED_MCP_NAMES,
+  isSecurityRelevantMcpOption,
   isTransportSupportedForAgent,
   redactMcpSecrets,
+  summarizeMcpOptions,
   type McpAgentCapabilities,
   type McpServerScope,
   type McpServerView,
@@ -57,6 +59,7 @@ const agentDisplayName = (agent: AgentName) => agent === "codex" ? "Codex" : "AG
 type Screen =
   | "list"
   | "actions"
+  | "details"
   | "edit_menu"
   | "edit_url"
   | "edit_bearer"
@@ -238,6 +241,10 @@ function connectionTone(item: McpServerView): BadgeTone {
   ) return "warning";
   if (item.verification.status === "verified_independent" || item.verification.status === "verified_in_session") return "success";
   return "muted";
+}
+
+function serverHasDiagnostics(item: McpServerView | undefined): boolean {
+  return Boolean(item?.sources?.some(src => src.unsupportedOptions?.length));
 }
 
 function formatSourceSummary(item: McpServerView): string {
@@ -508,6 +515,7 @@ export function McpManager({
         selected.enabled ? "Disable server" : "Enable server",
         "Log in with OAuth",
         "Log out",
+        ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
         "Remove server",
         "Back",
       ]
@@ -515,6 +523,7 @@ export function McpManager({
         ...(service.test ? ["Test connection"] : []),
         "Edit server",
         selected?.enabled ? "Disable server" : "Enable server",
+        ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
         "Remove server",
         "Back",
       ];
@@ -545,6 +554,7 @@ export function McpManager({
   const choices = screen === "list"
     ? [...filteredServers.map(item => item.name), ...listFooterActions]
     : screen === "actions" ? actions
+    : screen === "details" ? ["Back"]
     : screen === "edit_menu" ? editChoices
     : screen === "scope" || screen === "edit_scope" ? scopeChoices
     : screen === "agents" || screen === "edit_agents" ? agentChoices
@@ -570,6 +580,7 @@ export function McpManager({
       else if (screen === "list" && query) { setQuery(""); setIndex(0); }
       else if (["edit_url", "edit_bearer", "edit_command", "edit_env_name", "edit_env_value", "edit_scope", "edit_agents"].includes(screen)) go("edit_menu");
       else if (screen === "edit_menu") go("actions");
+      else if (screen === "details") go(selected ? "actions" : "list");
       else if (screen !== "list") go("list");
       else onClose();
       return true;
@@ -578,6 +589,22 @@ export function McpManager({
     if (screen === "list" && input === "/") {
       setSearching(true);
       return true;
+    }
+    if (input.toLowerCase() === "d" && !key.ctrl && !key.meta) {
+      if (screen === "list" && previewServer && (serverHasDiagnostics(previewServer) || discoveryWarnings.length > 0)) {
+        setSelected(previewServer);
+        lastFocusedName.current = previewServer.name;
+        go("details");
+        return true;
+      }
+      if (screen === "actions" && selected && (serverHasDiagnostics(selected) || discoveryWarnings.length > 0)) {
+        go("details");
+        return true;
+      }
+      if (screen === "list" && !previewServer && discoveryWarnings.length > 0) {
+        go("details");
+        return true;
+      }
     }
     if (!choices.length) return;
     if (key.upArrow || key.downArrow || key.tab) {
@@ -625,10 +652,13 @@ export function McpManager({
       } else if (screen === "edit_agents" && selected) {
         const agentArgs = index === 1 ? ["--agent", "codex"] : index === 2 ? ["--agent", "agy"] : ["--all-agents"];
         void perform(["edit", selected.name, ...agentArgs], undefined, selected.name);
+      } else if (screen === "details") {
+        go(selected ? "actions" : "list");
       } else if (screen === "actions") {
         const action = actions[index];
         if (action === "Remove server") go("remove");
         else if (action === "Edit server") go("edit_menu");
+        else if (action === "Technical details") go("details");
         else if (action === "Back") go("list");
         else if (action === "Test connection" && selected) void perform(undefined, selected.name);
         else if ((action === "Enable server" || action === "Disable server") && selected) {
@@ -772,6 +802,61 @@ export function McpManager({
         {screen === "list" ? (
           <Text color={theme.accent} wrap="truncate-end">{actionLine}</Text>
         ) : null}
+        {screen === "list" && serverHasDiagnostics(item) ? (
+          <Text color={theme.dim} wrap="truncate-end">Native option details available · press d</Text>
+        ) : null}
+      </Box>
+    );
+  };
+
+  const uniqueDiscoveryWarnings = useMemo(() => [...new Set(discoveryWarnings)], [discoveryWarnings]);
+
+  const detailsPanel = () => {
+    return (
+      <Box flexDirection="column" flexShrink={0} width={detailWidth}>
+        <Text color={theme.foreground} bold wrap="truncate-end">
+          {selected ? `${selected.name} · Technical details` : "Discovery diagnostics"}
+        </Text>
+        {selected?.sources?.length ? (
+          <Box flexDirection="column" flexShrink={0} marginTop={1}>
+            {selected.sources.map((src, idx) => {
+              const summarized = src.unsupportedOptions?.length ? summarizeMcpOptions(src.unsupportedOptions) : [];
+              const securityCount = src.unsupportedOptions?.filter(isSecurityRelevantMcpOption).length ?? 0;
+              return (
+                <Box key={`src-${idx}`} flexDirection="column" flexShrink={0} marginBottom={idx < selected.sources!.length - 1 ? 1 : 0}>
+                  <Text color={theme.secondary} wrap="truncate-end">
+                    {agentDisplayName(src.agent)} · {src.sourcePath}
+                  </Text>
+                  {src.nativeName ? (
+                    <Text color={theme.dim} wrap="truncate-end">Native name: {src.nativeName}</Text>
+                  ) : null}
+                  {summarized.length ? (
+                    <Text color={theme.muted} wrap="wrap">
+                      Unsupported native options: {summarized.join(", ")}
+                    </Text>
+                  ) : (
+                    <Text color={theme.dim}>No unsupported native options.</Text>
+                  )}
+                  {securityCount > 0 ? (
+                    <Text color={theme.warning} wrap="wrap">
+                      Security-relevant options are not silently dropped when sharing across agents.
+                    </Text>
+                  ) : null}
+                </Box>
+              );
+            })}
+          </Box>
+        ) : selected ? (
+          <Text color={theme.dim} wrap="wrap">No native provenance diagnostics for this server.</Text>
+        ) : null}
+        {uniqueDiscoveryWarnings.length ? (
+          <Box flexDirection="column" flexShrink={0} marginTop={1}>
+            <Text color={theme.warning} bold>Config errors ({uniqueDiscoveryWarnings.length})</Text>
+            {uniqueDiscoveryWarnings.map((warning, idx) => (
+              <Text key={`cfg-err-${idx}`} color={theme.warning} wrap="wrap">{warning}</Text>
+            ))}
+          </Box>
+        ) : null}
       </Box>
     );
   };
@@ -790,6 +875,7 @@ export function McpManager({
       ) : null}
       {screen === "list" && !busy && previewServer ? serverDetailCard(previewServer) : null}
       {(screen === "actions" || screen === "edit_menu") && selected ? serverDetailCard(selected) : null}
+      {screen === "details" ? detailsPanel() : null}
       {screen === "remove" ? (
         <Text wrap="wrap">
           Remove {selected?.name} from your Pace MCP registry (including stored Pace credentials)?
@@ -828,18 +914,20 @@ export function McpManager({
           <Text wrap="wrap">{output.trim().split("\n").slice(-8).join("\n")}</Text>
         </Box>
       ) : null}
-      {screen === "list" && discoveryWarnings.length && !busy ? (
+      {screen === "list" && uniqueDiscoveryWarnings.length && !busy ? (
         <Box flexDirection="column" flexShrink={0} marginTop={1}>
-          {discoveryWarnings.slice(0, 3).map((warning, idx) => (
-            <Text key={`warn-${idx}`} color={theme.warning} wrap="truncate-end">{warning}</Text>
-          ))}
+          <Text color={theme.warning} wrap="truncate-end">
+            {uniqueDiscoveryWarnings.length === 1
+              ? `${uniqueDiscoveryWarnings[0]} · d details`
+              : `${uniqueDiscoveryWarnings.length} config error(s) · press d for details`}
+          </Text>
         </Box>
       ) : null}
     </Box>
   );
 
   const isFieldScreen = Boolean(fields[screen]);
-  const singlePane = isFieldScreen || screen === "review" || screen === "remove" ? "detail" : "nav";
+  const singlePane = isFieldScreen || screen === "review" || screen === "remove" || screen === "details" ? "detail" : "nav";
 
   return (
     <ManagerShell

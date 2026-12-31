@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { filterModelsByAgent, modelMenuTabsFor } from "../ModelMenu.js";
 import type { AuthAccount } from "@agentclientprotocol/sdk/unstable";
 import type { AcpConnectionState, AgentAuthState } from "../../shared/acp-contracts.js";
 import type { Config, ManualWorkflow, Route, Session } from "../../shared/types.js";
@@ -78,13 +79,16 @@ export function useModelRouting({
   const modelCatalogRequest = useRef<Record<"codex" | "agy", number>>({ codex: 0, agy: 0 });
   const manifestRequest = useRef(0);
   const [modelMenu, setModelMenu] = useState<
-    "models" | "efforts" | "functions" | undefined
+    "models" | "efforts" | undefined
   >();
+  const [modelMenuFilter, setModelMenuFilter] = useState<string>("all");
   const [manualMenu, setManualMenu] = useState(false);
   const [workflowOnly, setWorkflowOnly] = useState(false);
   const [manualWizard, setManualWizard] = useState<ManualWizard>({ step: "workflow", stageIndex: 0, routes: {} });
   const [menuModel, setMenuModel] = useState("");
   const [menuIndex, setMenuIndex] = useState(0);
+  const activeModelKeyRef = useRef<string | undefined>(undefined);
+  const lastFilteredRef = useRef<string[]>([]);
 
   const setupByAgent = new Map(agentSetups.map(setup => [setup.agent, setup]));
   const isAgentSelectable = (agent: string) =>
@@ -107,6 +111,52 @@ export function useModelRouting({
     return groupModels([...byKey.values()]);
   })();
   const menuModels = allModels.map(modelKey);
+  const modelMenuTabs = useMemo(
+    () => modelMenuTabsFor(menuModels, agentCatalogStatus),
+    [menuModels.join("\0"), agentCatalogStatus.codex, agentCatalogStatus.agy],
+  );
+  const effectiveModelMenuFilter = modelMenuTabs.includes(modelMenuFilter) ? modelMenuFilter : "all";
+  const filteredMenuModels = useMemo(
+    () => filterModelsByAgent(menuModels, effectiveModelMenuFilter),
+    [menuModels.join("\0"), effectiveModelMenuFilter],
+  );
+  useEffect(() => {
+    if (modelMenu !== "models") {
+      lastFilteredRef.current = filteredMenuModels;
+      return;
+    }
+    const prev = lastFilteredRef.current;
+    const listChanged = prev.length !== filteredMenuModels.length || prev.some((item, i) => item !== filteredMenuModels[i]);
+    if (listChanged) {
+      lastFilteredRef.current = filteredMenuModels;
+      const anchor = activeModelKeyRef.current;
+      if (anchor) {
+        const preservedIdx = filteredMenuModels.indexOf(anchor);
+        if (preservedIdx >= 0) {
+          if (preservedIdx !== menuIndex) setMenuIndex(preservedIdx);
+          return;
+        }
+      }
+      const clamped = filteredMenuModels.length > 0 ? Math.max(0, Math.min(menuIndex, filteredMenuModels.length - 1)) : 0;
+      if (clamped !== menuIndex) setMenuIndex(clamped);
+      activeModelKeyRef.current = filteredMenuModels[clamped];
+      return;
+    }
+    activeModelKeyRef.current = filteredMenuModels[menuIndex];
+  }, [modelMenu, filteredMenuModels, menuIndex]);
+  const cycleModelMenuFilter = (delta: 1 | -1) => {
+    if (modelMenuTabs.length <= 1) return;
+    const currentIdx = Math.max(0, modelMenuTabs.indexOf(effectiveModelMenuFilter));
+    const nextFilter = modelMenuTabs[(currentIdx + delta + modelMenuTabs.length) % modelMenuTabs.length]!;
+    const currentKey = filteredMenuModels[menuIndex] ?? activeModelKeyRef.current;
+    const nextFiltered = filterModelsByAgent(menuModels, nextFilter);
+    const preservedIdx = currentKey ? nextFiltered.indexOf(currentKey) : -1;
+    const nextIndex = preservedIdx >= 0 ? preservedIdx : 0;
+    setModelMenuFilter(nextFilter);
+    lastFilteredRef.current = nextFiltered;
+    activeModelKeyRef.current = nextFiltered[nextIndex];
+    setMenuIndex(nextIndex);
+  };
   const manifestModels = currentVersionManifest().models;
   const effortsByModel = Object.fromEntries(
     menuModels.map(key => [key, supportedEffortsForModel(key, allModels, availableModels, manifestModels)]),
@@ -473,6 +523,7 @@ export function useModelRouting({
     availableModels, setKnownModels, modelCatalogStatus, agentCatalogStatus, publishAgentSetup,
     agentSetups, agentSetup, sessionAgentState, nativeModes, selectNativeMode, saveNativeMode, clearNativeMode, modelMenu, setModelMenu, manualMenu, setManualMenu,
     setWorkflowOnly, manualWizard, setManualWizard, menuModel, setMenuModel, menuIndex, setMenuIndex,
+    modelMenuFilter: effectiveModelMenuFilter, setModelMenuFilter, modelMenuTabs, filteredMenuModels, cycleModelMenuFilter,
     menuModels, menuEfforts, effortsByModel, refreshModelCatalog, toggleModel, toggleEffort, applyNativeDefaultsForModel, saveRouting, selectManualRoute,
     enabledModels, manualRoutes, availableWorkflows, manualStage, manualOptions, saveWorkflow, selectManualOption, pendingRoutePreview,
   };
