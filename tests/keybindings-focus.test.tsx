@@ -48,7 +48,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountApp(dimensions?: { columns: number; rows: number }) {
+async function mountApp(
+  dimensions?: { columns: number; rows: number },
+  getState?: () => appState.AppState | undefined,
+) {
   vi.spyOn(memoryConfig, "loadMemory").mockResolvedValue({ state: "unconfigured" });
   vi.spyOn(globalMemory, "loadGlobalMemory").mockResolvedValue({});
   vi.spyOn(PaceStore.prototype, "loadConfig").mockResolvedValue({
@@ -95,7 +98,15 @@ async function mountApp(dimensions?: { columns: number; rows: number }) {
     maxFps: 1000,
   });
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join("")).toMatch(/Ask Pace or type \/|Resize terminal/));
+  await vi.waitFor(() => {
+    const out = stdout.writes.join("");
+    if (getState) {
+      const current = getState();
+      expect(Boolean(current?.session && current?.config && current?.status === "Ready")).toBe(true);
+    } else {
+      expect(out).toMatch(/Ask Pace or type \/|Resize terminal/);
+    }
+  });
   await instance.waitUntilRenderFlush();
   return {
     stdout,
@@ -210,7 +221,7 @@ describe("FocusProvider and ShortcutHelpModal", () => {
       return state;
     });
 
-    const ui = await mountApp({ columns: 100, rows: 30 });
+    const ui = await mountApp({ columns: 100, rows: 30 }, () => state);
 
     // Type draft first, then open F1 help — modal typing must not leak into draft.
     ui.stdin.write("hello ");
@@ -279,7 +290,7 @@ describe("FocusProvider and ShortcutHelpModal", () => {
       return state;
     });
 
-    const ui = await mountApp({ columns: 40, rows: 10 });
+    const ui = await mountApp({ columns: 40, rows: 10 }, () => state);
     ui.stdin.write("\x1bOP");
     await vi.waitFor(() => {
       expect(state.helpOpen).toBe(true);
@@ -297,7 +308,7 @@ describe("FocusProvider and ShortcutHelpModal", () => {
       return state;
     });
 
-    const ui = await mountApp({ columns: 100, rows: 30 });
+    const ui = await mountApp({ columns: 100, rows: 30 }, () => state);
     const multilinePaste = Array.from({ length: 12 }, (_, i) => `line-${i + 1}`).join("\n");
     ui.stdin.write("prefix ");
     await vi.waitFor(() => expect(state.draft).toBe("prefix "));
@@ -333,7 +344,7 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     });
     const saveConfig = vi.spyOn(PaceStore.prototype, "saveConfig").mockResolvedValue();
 
-    const ui = await mountApp({ columns: 100, rows: 30 });
+    const ui = await mountApp({ columns: 100, rows: 30 }, () => state);
 
     state.setThemeOpen(true);
     await vi.waitFor(() => expect(ui.output()).toContain("Live preview"));
