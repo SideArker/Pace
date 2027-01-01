@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parseTomlObject } from "./adapters/toml-edit.js";
 import { MCP_NAME_PATTERN, McpStorageError, RESERVED_MCP_NAMES, hashSecurityOptionValues, isSecurityRelevantMcpOption } from "./registry.js";
 import type { McpTransportConfig } from "./types.js";
 
@@ -40,111 +41,6 @@ function codexCredentialsPath(codexHome?: string): string {
   return join(dir, ".credentials.json");
 }
 
-function stripTomlComment(line: string): string {
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (escaped) { escaped = false; continue; }
-    if (inDouble && ch === "\\") { escaped = true; continue; }
-    if (!inSingle && ch === '"') { inDouble = !inDouble; continue; }
-    if (!inDouble && ch === "'") { inSingle = !inSingle; continue; }
-    if (!inSingle && !inDouble && ch === "#") return line.slice(0, i);
-  }
-  return line;
-}
-
-function unquoteTomlString(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    return JSON.parse(trimmed) as string;
-  }
-  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-function splitTopLevel(text: string, sep = ","): string[] {
-  const parts: string[] = [];
-  let cur = "";
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (escaped) { cur += ch; escaped = false; continue; }
-    if (inDouble && ch === "\\") { cur += ch; escaped = true; continue; }
-    if (!inSingle && ch === '"') { inDouble = !inDouble; cur += ch; continue; }
-    if (!inDouble && ch === "'") { inSingle = !inSingle; cur += ch; continue; }
-    if (!inSingle && !inDouble) {
-      if (ch === "[" || ch === "{") depth++;
-      else if (ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
-      else if (ch === sep && depth === 0) {
-        if (cur.trim()) parts.push(cur.trim());
-        cur = "";
-        continue;
-      }
-    }
-    cur += ch;
-  }
-  if (cur.trim()) parts.push(cur.trim());
-  return parts;
-}
-
-function parseTomlValue(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (trimmed === "true") return true;
-  if (trimmed === "false") return false;
-  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
-  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
-    return unquoteTomlString(trimmed);
-  }
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    const inner = trimmed.slice(1, -1).trim();
-    if (!inner) return [];
-    return splitTopLevel(inner, ",").map(parseTomlValue);
-  }
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    const inner = trimmed.slice(1, -1).trim();
-    const out: Record<string, unknown> = {};
-    if (!inner) return out;
-    for (const pair of splitTopLevel(inner, ",")) {
-      const eq = pair.indexOf("=");
-      if (eq < 0) continue;
-      const key = unquoteTomlString(pair.slice(0, eq));
-      out[key] = parseTomlValue(pair.slice(eq + 1));
-    }
-    return out;
-  }
-  return trimmed;
-}
-
-function parseSectionPath(header: string): string[] {
-  const parts: string[] = [];
-  let cur = "";
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  for (let i = 0; i < header.length; i++) {
-    const ch = header[i]!;
-    if (escaped) { cur += ch; escaped = false; continue; }
-    if (inDouble && ch === "\\") { cur += ch; escaped = true; continue; }
-    if (!inSingle && ch === '"') { inDouble = !inDouble; cur += ch; continue; }
-    if (!inDouble && ch === "'") { inSingle = !inSingle; cur += ch; continue; }
-    if (!inSingle && !inDouble && ch === ".") {
-      if (cur.trim()) parts.push(unquoteTomlString(cur));
-      cur = "";
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur.trim()) parts.push(unquoteTomlString(cur));
-  return parts;
-}
-
 /**
  * Check read-only whether Codex stores OAuth credentials for specific MCP servers without ever copying tokens.
  * Returns lowercased server names or URLs that appear in Codex's local credential metadata, or an empty set.
@@ -172,7 +68,8 @@ async function readCodexOAuthServerHints(codexHome?: string): Promise<Set<string
 }
 
 /**
- * Pure file-only parser for `[mcp_servers.<name>]` sections in `~/.codex/config.toml`.
+ * Pure file-only parser for `[mcp_servers.<name>]` sections in `~/.codex/config.toml` backed by
+ * `@decimalturn/toml-patch` so inline tables, nested tables, quoted keys, and multiline values parse identically to edits.
  * Never spawns `codex` CLI and never mutates the source file.
  * Audits unsupported Codex TOML options explicitly instead of dropping them silently.
  */
@@ -180,95 +77,54 @@ export function parseCodexMcpToml(
   content: string,
   oauthHints?: ReadonlySet<string>,
 ): { entries: ParsedCodexMcpEntry[]; warnings: string[] } {
-  const rawByName = new Map<string, Record<string, unknown>>();
-  const extraSubtables = new Map<string, Set<string>>();
-  const subtableValues = new Map<string, Record<string, Record<string, unknown>>>();
   const warnings: string[] = [];
-  let currentPath: string[] = [];
-  const lines = content.split(/\r?\n/);
-
-  for (let i = 0; i < lines.length; i++) {
-    let line = stripTomlComment(lines[i]!).trim();
-    if (!line) continue;
-
-    const openCount = (s: string) => {
-      let sq = false, dq = false, esc = false, br = 0, cu = 0;
-      for (const ch of s) {
-        if (esc) { esc = false; continue; }
-        if (dq && ch === "\\") { esc = true; continue; }
-        if (!sq && ch === '"') { dq = !dq; continue; }
-        if (!dq && ch === "'") { sq = !sq; continue; }
-        if (!sq && !dq) {
-          if (ch === "[") br++; else if (ch === "]") br--;
-          else if (ch === "{") cu++; else if (ch === "}") cu--;
-        }
-      }
-      return br + cu;
+  let root: Record<string, unknown>;
+  try {
+    root = parseTomlObject(content);
+  } catch (error) {
+    return {
+      entries: [],
+      warnings: [`Could not parse Codex MCP TOML: ${error instanceof Error ? error.message : String(error)}`],
     };
-    while (!line.startsWith("[") && openCount(line) > 0 && i + 1 < lines.length) {
-      i++;
-      line += " " + stripTomlComment(lines[i]!).trim();
-    }
-
-    if (line.startsWith("[")) {
-      if (!line.endsWith("]")) continue;
-      const inner = line.startsWith("[[") && line.endsWith("]]") ? line.slice(2, -2).trim() : line.slice(1, -1).trim();
-      currentPath = parseSectionPath(inner);
-      if (currentPath[0] === "mcp_servers" && currentPath[1]) {
-        if (!rawByName.has(currentPath[1])) rawByName.set(currentPath[1], {});
-        if (currentPath.length >= 3 && currentPath[2] !== "env" && currentPath[2] !== "http_headers") {
-          const subs = extraSubtables.get(currentPath[1]) ?? new Set<string>();
-          subs.add(currentPath.slice(2).join("."));
-          extraSubtables.set(currentPath[1], subs);
-        }
-      }
-      continue;
-    }
-
-    if (currentPath[0] !== "mcp_servers" || !currentPath[1]) continue;
-    const eq = line.indexOf("=");
-    if (eq < 0) continue;
-    const key = unquoteTomlString(line.slice(0, eq));
-    let val: unknown;
-    try { val = parseTomlValue(line.slice(eq + 1)); } catch {
-      warnings.push(`Skipped unparseable value for ${currentPath.join(".")}.${key}`);
-      continue;
-    }
-    const bucket = rawByName.get(currentPath[1])!;
-    if (currentPath.length === 2) {
-      bucket[key] = val;
-    } else if (currentPath.length === 3 && (currentPath[2] === "env" || currentPath[2] === "http_headers")) {
-      const sub = (bucket[currentPath[2]] as Record<string, unknown> | undefined) ?? {};
-      sub[key] = val;
-      bucket[currentPath[2]] = sub;
-    } else if (currentPath.length >= 3) {
-      const subKey = currentPath.slice(2).join(".");
-      const perServer = subtableValues.get(currentPath[1]) ?? {};
-      const subBucket = perServer[subKey] ?? {};
-      subBucket[key] = val;
-      perServer[subKey] = subBucket;
-      subtableValues.set(currentPath[1], perServer);
-    }
+  }
+  const mcpServers = root.mcp_servers;
+  if (mcpServers === undefined) return { entries: [], warnings };
+  if (!mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) {
+    return { entries: [], warnings: ["Codex config has an invalid mcp_servers section."] };
   }
 
   const entries: ParsedCodexMcpEntry[] = [];
-  for (const [name, data] of rawByName) {
+  for (const [name, rawServer] of Object.entries(mcpServers as Record<string, unknown>)) {
     if (!MCP_NAME_PATTERN.test(name)) {
       warnings.push(`Skipped Codex MCP server "${name}" (invalid server name).`);
       continue;
     }
-    const unsupportedSet = new Set<string>(extraSubtables.get(name) ?? []);
-    for (const key of Object.keys(data)) {
-      if (!SUPPORTED_CODEX_MCP_KEYS.has(key)) unsupportedSet.add(key);
+    if (!rawServer || typeof rawServer !== "object" || Array.isArray(rawServer)) {
+      warnings.push(`Skipped Codex MCP server "${name}" (invalid entry format).`);
+      continue;
     }
-    const unsupportedOptions = [...unsupportedSet].sort();
+    const data = rawServer as Record<string, unknown>;
+    const unsupportedSet = new Set<string>();
     const securityValues: Record<string, unknown> = {};
-    const perServerSubs = subtableValues.get(name) ?? {};
-    for (const opt of unsupportedOptions) {
-      if (!isSecurityRelevantMcpOption(opt)) continue;
-      if (opt in perServerSubs) securityValues[opt] = perServerSubs[opt];
-      else if (opt in data) securityValues[opt] = data[opt];
+
+    for (const [key, val] of Object.entries(data)) {
+      if (SUPPORTED_CODEX_MCP_KEYS.has(key)) continue;
+      if (val && typeof val === "object" && !Array.isArray(val)) {
+        const subEntries = Object.entries(val as Record<string, unknown>);
+        if (subEntries.length > 0 && key === "tools") {
+          for (const [subKey, subVal] of subEntries) {
+            const optName = `${key}.${subKey}`;
+            unsupportedSet.add(optName);
+            if (isSecurityRelevantMcpOption(optName)) securityValues[optName] = subVal;
+          }
+          continue;
+        }
+      }
+      unsupportedSet.add(key);
+      if (isSecurityRelevantMcpOption(key)) securityValues[key] = val;
     }
+
+    const unsupportedOptions = [...unsupportedSet].sort();
     const securityOptionDigest = hashSecurityOptionValues(securityValues);
 
     const enabled = data.enabled !== false;

@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
+    "@decimalturn/toml-patch": "^3.3.7",
     "@inkjs/ui": "^2.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@sidearker/vex-mcp": "^0.1.4",

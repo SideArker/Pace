@@ -6,18 +6,19 @@ import { codexConfigPath, parseCodexMcpToml, readCodexConfigMcpEntries } from ".
 import {
   MCP_ENV_NAME_PATTERN,
   MCP_NAME_PATTERN,
+  McpStaleMutationError,
+  canonicalMcpEndpoint,
   hashSecurityOptionValues,
   isSecurityRelevantMcpOption,
 } from "../registry.js";
 import type { DiscoveredMcpEntry, McpTransportConfig } from "../types.js";
 import {
   formatTomlKey,
-  formatTomlString,
-  formatTomlStringArray,
+  hashConfigContent,
+  parseTomlObject,
+  patchTomlDocument,
   readCodexEnabledPlugins,
   readTomlTableStringValue,
-  removeTomlTableTree,
-  upsertTomlTableKeys,
   writeConfigFileAtomic,
 } from "./toml-edit.js";
 import {
@@ -73,6 +74,63 @@ function pickLatestVersionDir(versions: string[]): string | undefined {
     if (cmp !== undefined && cmp !== 0) return cmp;
     return a.localeCompare(b);
   }).at(-1);
+}
+
+function canonicalEntryHash(raw: unknown): string {
+  if (raw === undefined) return "ABSENT";
+  return hashConfigContent(JSON.stringify(raw, (_k, v) => {
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(v as Record<string, unknown>).sort()) {
+        sorted[key] = (v as Record<string, unknown>)[key];
+      }
+      return sorted;
+    }
+    return v;
+  }));
+}
+
+function asTable(parent: Record<string, unknown>, key: string): Record<string, unknown> {
+  const existing = parent[key];
+  if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+    return existing as Record<string, unknown>;
+  }
+  const created: Record<string, unknown> = {};
+  parent[key] = created;
+  return created;
+}
+
+function endpointFromRawCodexServer(raw: Record<string, unknown>): string | undefined {
+  if (typeof raw.command === "string" && raw.command.trim()) {
+    const args = Array.isArray(raw.args) ? raw.args.map(String) : [];
+    return canonicalMcpEndpoint({ type: "stdio", command: raw.command.trim(), args });
+  }
+  if (typeof raw.url === "string" && raw.url.trim()) {
+    try {
+      return canonicalMcpEndpoint({ type: "http", url: raw.url.trim() });
+    } catch {
+      return raw.url.trim();
+    }
+  }
+  return undefined;
+}
+
+function hasCodexCredentials(raw: Record<string, unknown>): boolean {
+  return Boolean(
+    raw.bearer_token_env_var
+    || (raw.http_headers && typeof raw.http_headers === "object" && Object.keys(raw.http_headers as object).length)
+    || (raw.env_http_headers && typeof raw.env_http_headers === "object" && Object.keys(raw.env_http_headers as object).length)
+    || (raw.env && typeof raw.env === "object" && Object.keys(raw.env as object).length),
+  );
+}
+
+async function readOptionalFile(filePath: string): Promise<string | null> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 async function readCodexPluginMcpEntries(
@@ -227,68 +285,96 @@ type CodexMutationPayload =
     serverName: string;
     enabled?: boolean;
     transport?: McpTransportConfig;
+    clearExistingCredentials?: boolean;
     envSecrets?: Record<string, string>;
     headers?: Record<string, string>;
     unsetEnvKeys?: string[];
   };
 
 function applyCodexTomlPayload(content: string, payload: CodexMutationPayload): string {
+  return patchTomlDocument(content, doc => {
+    if (payload.mode === "plugin_toggle") {
+      const plugins = asTable(doc, "plugins");
+      const entry = asTable(plugins, payload.pluginId);
+      entry.enabled = payload.enabled;
+      return;
+    }
+
+    if (payload.mode === "remove") {
+      const mcpServers = doc.mcp_servers;
+      if (mcpServers && typeof mcpServers === "object" && !Array.isArray(mcpServers)) {
+        delete (mcpServers as Record<string, unknown>)[payload.serverName];
+      }
+      return;
+    }
+
+    const mcpServers = asTable(doc, "mcp_servers");
+    const srv = asTable(mcpServers, payload.serverName);
+    if (payload.enabled !== undefined) {
+      srv.enabled = payload.enabled;
+    }
+    if (payload.clearExistingCredentials) {
+      delete srv.bearer_token_env_var;
+      delete srv.http_headers;
+      delete srv.env_http_headers;
+      delete srv.env;
+    }
+    if (payload.transport) {
+      if (payload.transport.type === "stdio") {
+        srv.command = payload.transport.command;
+        srv.args = [...payload.transport.args];
+        delete srv.url;
+        delete srv.bearer_token_env_var;
+        delete srv.http_headers;
+        delete srv.env_http_headers;
+      } else {
+        srv.url = payload.transport.url;
+        if (payload.transport.bearerTokenEnvVar) {
+          srv.bearer_token_env_var = payload.transport.bearerTokenEnvVar;
+        } else {
+          delete srv.bearer_token_env_var;
+        }
+        delete srv.command;
+        delete srv.args;
+        delete srv.env;
+      }
+    }
+    if (payload.envSecrets || payload.unsetEnvKeys?.length) {
+      const prevEnv = srv.env && typeof srv.env === "object" && !Array.isArray(srv.env)
+        ? { ...(srv.env as Record<string, unknown>) }
+        : {};
+      for (const k of payload.unsetEnvKeys ?? []) {
+        if (MCP_ENV_NAME_PATTERN.test(k)) delete prevEnv[k];
+      }
+      for (const [k, v] of Object.entries(payload.envSecrets ?? {})) {
+        if (MCP_ENV_NAME_PATTERN.test(k)) prevEnv[k] = v;
+      }
+      if (Object.keys(prevEnv).length) srv.env = prevEnv;
+      else delete srv.env;
+    }
+    if (payload.headers && Object.keys(payload.headers).length) {
+      const prevHeaders = srv.http_headers && typeof srv.http_headers === "object" && !Array.isArray(srv.http_headers)
+        ? { ...(srv.http_headers as Record<string, unknown>) }
+        : {};
+      for (const [k, v] of Object.entries(payload.headers)) {
+        if (k.trim()) prevHeaders[k] = v;
+      }
+      if (Object.keys(prevHeaders).length) srv.http_headers = prevHeaders;
+    }
+  });
+}
+
+function readCodexRawTarget(parsed: Record<string, unknown>, payload: CodexMutationPayload): unknown {
   if (payload.mode === "plugin_toggle") {
-    return upsertTomlTableKeys(content, ["plugins", payload.pluginId], {
-      enabled: payload.enabled ? "true" : "false",
-    });
+    const plugins = parsed.plugins;
+    return plugins && typeof plugins === "object" && !Array.isArray(plugins)
+      ? (plugins as Record<string, unknown>)[payload.pluginId]
+      : undefined;
   }
-  if (payload.mode === "remove") {
-    return removeTomlTableTree(content, ["mcp_servers", payload.serverName]);
-  }
-  let next = content;
-  const basePath = ["mcp_servers", payload.serverName];
-  const updates: Record<string, string | null> = {};
-  if (payload.enabled !== undefined) {
-    updates.enabled = payload.enabled ? "true" : "false";
-  }
-  if (payload.transport) {
-    if (payload.transport.type === "stdio") {
-      updates.command = formatTomlString(payload.transport.command);
-      updates.args = formatTomlStringArray(payload.transport.args);
-      updates.url = null;
-      updates.bearer_token_env_var = null;
-      next = removeTomlTableTree(next, [...basePath, "http_headers"]);
-    } else {
-      updates.url = formatTomlString(payload.transport.url);
-      updates.bearer_token_env_var = payload.transport.bearerTokenEnvVar
-        ? formatTomlString(payload.transport.bearerTokenEnvVar)
-        : null;
-      updates.command = null;
-      updates.args = null;
-      next = removeTomlTableTree(next, [...basePath, "env"]);
-    }
-  }
-  if (Object.keys(updates).length) {
-    next = upsertTomlTableKeys(next, basePath, updates);
-  }
-  if (payload.envSecrets || payload.unsetEnvKeys?.length) {
-    const envUpdates: Record<string, string | null> = {};
-    for (const k of payload.unsetEnvKeys ?? []) {
-      if (MCP_ENV_NAME_PATTERN.test(k)) envUpdates[k] = null;
-    }
-    for (const [k, v] of Object.entries(payload.envSecrets ?? {})) {
-      if (MCP_ENV_NAME_PATTERN.test(k)) envUpdates[k] = formatTomlString(v);
-    }
-    if (Object.keys(envUpdates).length) {
-      next = upsertTomlTableKeys(next, [...basePath, "env"], envUpdates);
-    }
-  }
-  if (payload.headers && Object.keys(payload.headers).length) {
-    const headerUpdates: Record<string, string | null> = {};
-    for (const [k, v] of Object.entries(payload.headers)) {
-      if (k.trim()) headerUpdates[k] = formatTomlString(v);
-    }
-    if (Object.keys(headerUpdates).length) {
-      next = upsertTomlTableKeys(next, [...basePath, "http_headers"], headerUpdates);
-    }
-  }
-  return next;
+  const mcpServers = parsed.mcp_servers;
+  return mcpServers && typeof mcpServers === "object" && !Array.isArray(mcpServers)
+    ? (mcpServers as Record<string, unknown>)[payload.serverName]
+    : undefined;
 }
 
 export const codexNativeMcpAdapter: NativeMcpAdapter = {
@@ -409,17 +495,43 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
     const projectTargetPath = request.scope === "project" && (request.projectPath ?? options.project)
       ? join(resolve(request.projectPath ?? options.project!), ".codex", "config.toml")
       : undefined;
-    const sourceKind = target?.sourceKind ?? (request.scope === "project" ? "project" : "user");
-    const targetPath = target?.sourcePath ?? projectTargetPath ?? defaultUserPath;
+    const sourceKind = target?.sourceKind ?? request.targetRef?.sourceKind ?? (request.scope === "project" ? "project" : "user");
+    const targetPath = target?.sourcePath ?? request.targetRef?.sourcePath ?? projectTargetPath ?? defaultUserPath;
+    const pluginId = target?.pluginId ?? request.targetRef?.pluginId;
+    const registrationKey = request.targetRef?.registrationKey;
+
+    let currentRaw: string | null = null;
+    let parsed: Record<string, unknown>;
+    try {
+      currentRaw = await readOptionalFile(targetPath);
+      parsed = parseTomlObject(currentRaw ?? "");
+    } catch (error) {
+      return {
+        agent: "codex",
+        agentDisplayName: "Codex",
+        kind: request.kind,
+        serverName: request.name,
+        ...(registrationKey ? { registrationKey } : {}),
+        targetPath,
+        sourceKind,
+        summary: `Cannot safely parse Codex config ${targetPath}.`,
+        changes: [],
+        restartRequired: false,
+        writable: false,
+        reason: `Refusing to edit invalid TOML in ${targetPath}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    const expectedFileHash = hashConfigContent(currentRaw);
 
     if (sourceKind === "plugin") {
       if (request.kind === "enable" || request.kind === "disable") {
-        if (!target?.pluginId) {
+        if (!pluginId) {
           return {
             agent: "codex",
             agentDisplayName: "Codex",
             kind: request.kind,
             serverName: request.name,
+            ...(registrationKey ? { registrationKey } : {}),
             targetPath,
             sourceKind,
             summary: `Cannot ${request.kind} "${request.name}" (missing plugin identifier).`,
@@ -430,26 +542,28 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
           };
         }
         const enabling = request.kind === "enable";
+        const payload: CodexMutationPayload = { mode: "plugin_toggle", pluginId, enabled: enabling };
+        const expectedEntryFingerprint = canonicalEntryHash(readCodexRawTarget(parsed, payload));
         return {
           agent: "codex",
           agentDisplayName: "Codex",
           kind: request.kind,
           serverName: request.name,
+          ...(registrationKey ? { registrationKey } : {}),
           targetPath,
           sourceKind,
-          pluginId: target.pluginId,
+          pluginId,
           affectsWholePlugin: true,
-          summary: `${enabling ? "Enable" : "Disable"} Codex plugin "${target.pluginId}"`,
+          expectedFileHash,
+          expectedEntryFingerprint,
+          summary: `${enabling ? "Enable" : "Disable"} Codex plugin "${pluginId}"`,
           changes: [
-            `Set [plugins.${formatTomlKey(target.pluginId)}] enabled = ${enabling ? "true" : "false"}`,
-            `Affects all skills and MCP servers provided by plugin "${target.pluginId}".`,
+            `Set [plugins.${formatTomlKey(pluginId)}] enabled = ${enabling ? "true" : "false"}`,
+            `Affects all skills and MCP servers provided by plugin "${pluginId}".`,
           ],
           restartRequired: true,
           writable: true,
-          applyData: {
-            targetPath,
-            payload: { mode: "plugin_toggle", pluginId: target.pluginId, enabled: enabling } satisfies CodexMutationPayload,
-          },
+          applyData: { targetPath, payload },
         };
       }
       return {
@@ -457,53 +571,97 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
         agentDisplayName: "Codex",
         kind: request.kind,
         serverName: request.name,
+        ...(registrationKey ? { registrationKey } : {}),
         targetPath,
         sourceKind,
-        pluginId: target?.pluginId,
+        ...(pluginId ? { pluginId } : {}),
         summary: `Plugin-managed MCP server "${request.name}" cannot be edited or removed directly.`,
         changes: [],
         restartRequired: true,
         writable: false,
-        reason: `Managed by Codex plugin "${target?.pluginId ?? request.name}". You can enable or disable the plugin instead.`,
+        reason: `Managed by Codex plugin "${pluginId ?? request.name}". You can enable or disable the plugin instead.`,
       };
     }
 
-    if (request.kind === "enable" || request.kind === "disable") {
-      const enabling = request.kind === "enable";
+    const existingServers = parsed.mcp_servers && typeof parsed.mcp_servers === "object" && !Array.isArray(parsed.mcp_servers)
+      ? parsed.mcp_servers as Record<string, unknown>
+      : {};
+    const existingEntry = existingServers[request.name] as Record<string, unknown> | undefined;
+
+    if (request.kind === "add" && existingEntry !== undefined) {
       return {
         agent: "codex",
         agentDisplayName: "Codex",
         kind: request.kind,
         serverName: request.name,
+        ...(registrationKey ? { registrationKey } : {}),
         targetPath,
         sourceKind,
+        summary: `Codex MCP server "${request.name}" already exists.`,
+        changes: [],
+        restartRequired: false,
+        writable: false,
+        reason: `"${request.name}" already exists in ${targetPath}. Edit the existing entry instead.`,
+      };
+    }
+
+    if ((request.kind === "enable" || request.kind === "disable" || request.kind === "edit" || request.kind === "remove") && !existingEntry) {
+      return {
+        agent: "codex",
+        agentDisplayName: "Codex",
+        kind: request.kind,
+        serverName: request.name,
+        ...(registrationKey ? { registrationKey } : {}),
+        targetPath,
+        sourceKind,
+        summary: `Codex MCP server "${request.name}" was not found in ${targetPath}.`,
+        changes: [],
+        restartRequired: false,
+        writable: false,
+        reason: `"${request.name}" was not found in ${targetPath}. Refresh and try again.`,
+      };
+    }
+
+    const expectedEntryFingerprint = request.kind === "add" ? "ABSENT" : canonicalEntryHash(existingEntry);
+
+    if (request.kind === "enable" || request.kind === "disable") {
+      const enabling = request.kind === "enable";
+      const payload: CodexMutationPayload = { mode: "upsert_server", serverName: request.name, enabled: enabling };
+      return {
+        agent: "codex",
+        agentDisplayName: "Codex",
+        kind: request.kind,
+        serverName: request.name,
+        ...(registrationKey ? { registrationKey } : {}),
+        targetPath,
+        sourceKind,
+        expectedFileHash,
+        expectedEntryFingerprint,
         summary: `${enabling ? "Enable" : "Disable"} "${request.name}" in Codex`,
         changes: [`Set [mcp_servers.${formatTomlKey(request.name)}] enabled = ${enabling ? "true" : "false"}`],
         restartRequired: true,
         writable: true,
-        applyData: {
-          targetPath,
-          payload: { mode: "upsert_server", serverName: request.name, enabled: enabling } satisfies CodexMutationPayload,
-        },
+        applyData: { targetPath, payload },
       };
     }
 
     if (request.kind === "remove") {
+      const payload: CodexMutationPayload = { mode: "remove", serverName: request.name };
       return {
         agent: "codex",
         agentDisplayName: "Codex",
         kind: "remove",
         serverName: request.name,
+        ...(registrationKey ? { registrationKey } : {}),
         targetPath,
         sourceKind,
+        expectedFileHash,
+        expectedEntryFingerprint,
         summary: `Remove "${request.name}" from Codex`,
         changes: [`Remove [mcp_servers.${formatTomlKey(request.name)}] and its subtables.`],
         restartRequired: true,
         writable: true,
-        applyData: {
-          targetPath,
-          payload: { mode: "remove", serverName: request.name } satisfies CodexMutationPayload,
-        },
+        applyData: { targetPath, payload },
       };
     }
 
@@ -514,6 +672,7 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
         agentDisplayName: "Codex",
         kind: request.kind,
         serverName: request.name,
+        ...(registrationKey ? { registrationKey } : {}),
         targetPath,
         sourceKind,
         summary: `Cannot configure SSE server "${request.name}" natively in Codex.`,
@@ -523,6 +682,16 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
         reason: "Codex native config.toml supports stdio and streamable HTTP, not SSE.",
       };
     }
+
+    const prevEndpoint = existingEntry ? endpointFromRawCodexServer(existingEntry) : undefined;
+    const nextEndpoint = request.transport ? canonicalMcpEndpoint(request.transport) : undefined;
+    const endpointChanged = Boolean(
+      request.kind === "edit"
+      && existingEntry
+      && nextEndpoint
+      && prevEndpoint !== nextEndpoint,
+    );
+    const clearExistingCredentials = Boolean(endpointChanged && existingEntry && hasCodexCredentials(existingEntry));
 
     const changes: string[] = [];
     if (request.transport?.type === "stdio") {
@@ -536,6 +705,9 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
         changes.push("clear bearer_token_env_var (if set)");
       }
     }
+    if (clearExistingCredentials) {
+      changes.push("Clear existing credentials/headers because the endpoint changed.");
+    }
     for (const key of Object.keys(request.envSecrets ?? {}).sort()) {
       changes.push(`env.${key} = [masked]`);
     }
@@ -546,29 +718,32 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
       changes.push(`http_headers.${key} = [masked]`);
     }
 
+    const payload: CodexMutationPayload = {
+      mode: "upsert_server",
+      serverName: request.name,
+      ...(request.kind === "add" ? { enabled: true } : {}),
+      ...(request.transport ? { transport: request.transport } : {}),
+      ...(clearExistingCredentials ? { clearExistingCredentials: true } : {}),
+      ...(request.envSecrets ? { envSecrets: request.envSecrets } : {}),
+      ...(request.headers ? { headers: request.headers } : {}),
+      ...(request.unsetEnvKeys ? { unsetEnvKeys: request.unsetEnvKeys } : {}),
+    };
+
     return {
       agent: "codex",
       agentDisplayName: "Codex",
       kind: request.kind,
       serverName: request.name,
+      ...(registrationKey ? { registrationKey } : {}),
       targetPath,
       sourceKind,
+      expectedFileHash,
+      expectedEntryFingerprint,
       summary: `${request.kind === "add" ? "Add" : "Update"} "${request.name}" in Codex`,
       changes,
       restartRequired: true,
       writable: true,
-      applyData: {
-        targetPath,
-        payload: {
-          mode: "upsert_server",
-          serverName: request.name,
-          ...(request.kind === "add" ? { enabled: true } : {}),
-          ...(request.transport ? { transport: request.transport } : {}),
-          ...(request.envSecrets ? { envSecrets: request.envSecrets } : {}),
-          ...(request.headers ? { headers: request.headers } : {}),
-          ...(request.unsetEnvKeys ? { unsetEnvKeys: request.unsetEnvKeys } : {}),
-        } satisfies CodexMutationPayload,
-      },
+      applyData: { targetPath, payload },
     };
   },
 
@@ -580,14 +755,25 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
       throw new Error(plan.reason ?? `Cannot modify Codex MCP configuration at ${plan.targetPath}.`);
     }
     const { targetPath, payload } = plan.applyData as { targetPath: string; payload: CodexMutationPayload };
-    let current = "";
-    try {
-      current = await readFile(targetPath, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const currentRaw = await readOptionalFile(targetPath);
+    if (plan.expectedFileHash !== undefined && hashConfigContent(currentRaw) !== plan.expectedFileHash) {
+      throw new McpStaleMutationError(
+        `Codex config ${targetPath} changed after consent was requested; refresh and review before retrying.`,
+      );
     }
-    const next = applyCodexTomlPayload(current, payload);
-    if (next === current) {
+    const parsed = parseTomlObject(currentRaw ?? "");
+    if (plan.expectedEntryFingerprint !== undefined) {
+      const currentEntryHash = canonicalEntryHash(readCodexRawTarget(parsed, payload));
+      if (currentEntryHash !== plan.expectedEntryFingerprint) {
+        throw new McpStaleMutationError(
+          `Codex MCP server "${plan.serverName}" changed in ${targetPath}; refresh and review before retrying.`,
+        );
+      }
+    }
+    const next = applyCodexTomlPayload(currentRaw ?? "", payload);
+    // Final strict validation before atomic write so invalid TOML can never overwrite a valid config.
+    parseTomlObject(next);
+    if (next === (currentRaw ?? "")) {
       return { changed: false, summary: `No changes needed for "${plan.serverName}" in Codex.`, restartRequired: false };
     }
     await writeConfigFileAtomic(targetPath, next);

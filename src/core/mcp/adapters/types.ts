@@ -28,10 +28,23 @@ export type NativeMcpAdapterCapabilities = {
 
 export type NativeMcpChangeKind = "enable" | "disable" | "add" | "edit" | "remove";
 
+export type NativeMcpTargetRef = {
+  agent: AgentName;
+  name: string;
+  sourcePath: string;
+  sourceKind?: McpSourceKind;
+  pluginId?: string;
+  registrationKey?: string;
+  expectedEntryFingerprint?: string;
+  expectedFileHash?: string;
+  project?: string;
+};
+
 export type NativeMcpChangeRequest = {
   kind: NativeMcpChangeKind;
   name: string;
   target?: DiscoveredMcpEntry;
+  targetRef?: Partial<NativeMcpTargetRef>;
   transport?: McpTransportConfig;
   envSecrets?: Record<string, string>;
   headers?: Record<string, string>;
@@ -45,10 +58,15 @@ export type NativeMcpChangePlan = {
   agentDisplayName: string;
   kind: NativeMcpChangeKind;
   serverName: string;
+  registrationKey?: string;
   targetPath: string;
   sourceKind: McpSourceKind;
   pluginId?: string;
   affectsWholePlugin?: boolean;
+  /** Content hash of target config file captured when plan was built (for concurrency detection). */
+  expectedFileHash?: string;
+  /** Fingerprint of target entry captured when plan was built (or "ABSENT" for add). */
+  expectedEntryFingerprint?: string;
   summary: string;
   /** Human-readable description of requested changes (never includes secret values). */
   changes: string[];
@@ -101,5 +119,12 @@ export class McpConsentRequiredError extends Error {
   constructor(message = "Explicit user consent is required before modifying native agent configuration.") {
     super(message);
     this.name = "McpConsentRequiredError";
+  }
+}
+
+export class McpAmbiguousTargetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "McpAmbiguousTargetError";
   }
 }
