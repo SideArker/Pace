@@ -3,6 +3,7 @@ import {
   MCP_ENV_NAME_PATTERN,
   MCP_NAME_PATTERN,
   RESERVED_MCP_NAMES,
+  getNativeMcpDisplayName,
   type McpAgentCapabilities,
   type McpServerScope,
   type McpServerView,
@@ -68,7 +69,7 @@ export function findHitRegion(regions: readonly HitRegion[], row: number, col: n
 }
 
 export function agentDisplayName(agent: AgentName): string {
-  return agent === "codex" ? "Codex" : agent === "agy" ? "AGY" : agent;
+  return getNativeMcpDisplayName(agent);
 }
 
 export function resolveDiscoveredAgents(
@@ -99,14 +100,37 @@ export function resolveDiscoveredAgents(
 }
 
 export function isAgentEnabledForServer(item: McpServerView, agent: AgentName): boolean {
+  const effective = item.effectiveAgents?.[agent];
+  if (effective) {
+    return effective.configured === "enabled";
+  }
+  if (item.nativeChange === "removed") return false;
   return item.enabled && (!item.agents?.length || item.agents.includes(agent));
 }
 
 export function assignedAgentsSummary(item: McpServerView, agents: readonly AgentName[]): string {
+  if (item.effectiveAgents) {
+    const active = agents.filter(agent => item.effectiveAgents?.[agent]?.configured === "enabled");
+    if (active.length) return active.map(agentDisplayName).join(" · ");
+    const configured = agents.filter(agent => {
+      const cfg = item.effectiveAgents?.[agent]?.configured;
+      return cfg === "enabled" || cfg === "disabled";
+    });
+    if (configured.length) return configured.map(agentDisplayName).join(" · ");
+  }
   if (item.agents?.length) {
     return item.agents.map(agentDisplayName).join(" · ");
   }
   return agents.map(agentDisplayName).join(" · ");
+}
+
+export function isServerEffectivelyEnabled(item: McpServerView, agents: readonly AgentName[]): boolean {
+  if (item.nativeChange === "removed") return false;
+  if (item.effectiveAgents) {
+    if (Object.values(item.effectiveAgents).some(eff => eff?.activeNatively)) return true;
+    if (Object.keys(item.effectiveAgents).length > 0 && item.origin !== "standalone") return false;
+  }
+  return item.enabled || agents.some(agent => item.effectiveAgents?.[agent]?.activeNatively);
 }
 
 export function isTransportUnsupportedForAllTargets(item: McpServerView, agents: readonly AgentName[]): boolean {
@@ -145,7 +169,8 @@ export function serverListStatus(
   sessionMcp: Partial<Record<AgentName, McpSessionAttachment>> | undefined,
   sessionId: string | undefined,
 ): { label: string; tone: BadgeTone } {
-  if (!item.enabled) return { label: "Disabled", tone: "muted" };
+  if (item.nativeChange === "removed") return { label: "Removed", tone: "warning" };
+  if (!isServerEffectivelyEnabled(item, agents)) return { label: "Disabled", tone: "muted" };
   if (item.verification.status === "failed") return { label: "Failed", tone: "error" };
   if (hasAuthIssue(item)) return { label: "Auth", tone: "warning" };
   if (isTransportUnsupportedForAllTargets(item, agents)) return { label: "Unsupp.", tone: "warning" };
@@ -165,7 +190,8 @@ export function serverDetailStatus(
   sessionMcp: Partial<Record<AgentName, McpSessionAttachment>> | undefined,
   sessionId: string | undefined,
 ): { label: string; tone: BadgeTone } {
-  if (!item.enabled) return { label: "Disabled", tone: "muted" };
+  if (item.nativeChange === "removed") return { label: "Removed", tone: "warning" };
+  if (!isServerEffectivelyEnabled(item, agents)) return { label: "Disabled", tone: "muted" };
   if (item.verification.status === "failed") return { label: "Failed", tone: "error" };
   if (hasAuthIssue(item)) {
     return { label: item.authStatus === "oauth_expired" ? "Auth expired" : "Auth required", tone: "warning" };
@@ -191,6 +217,16 @@ export function agentAvailability(
   sessionId: string | undefined,
   agentInfo?: McpAgentInfo,
 ): { label: string; tone: BadgeTone } {
+  const effective = item.effectiveAgents?.[agent];
+  if (item.nativeChange === "removed" && !effective?.activeNatively) {
+    return { label: "Removed", tone: "warning" };
+  }
+  if (effective && effective.configured === "unconfigured") {
+    return { label: "—", tone: "muted" };
+  }
+  if (effective && effective.configured === "disabled") {
+    return { label: effective.readOnly ? "Read-only" : "—", tone: "muted" };
+  }
   if (!isAgentEnabledForServer(item, agent)) {
     return { label: "—", tone: "muted" };
   }
@@ -200,11 +236,11 @@ export function agentAvailability(
   if (hasAuthIssue(item)) {
     return { label: item.authStatus === "oauth_expired" ? "Auth expired" : "Auth required", tone: "warning" };
   }
-  if (item.nativeCollisions?.[agent] === "disabled") {
+  if (!effective && item.nativeCollisions?.[agent] === "disabled") {
     return { label: "Blocked natively", tone: "warning" };
   }
   const compat = item.compatibility[agent];
-  if (compat?.status === "unsupported") {
+  if (compat?.status === "unsupported" && !effective?.activeNatively) {
     return { label: "Unsupported", tone: "warning" };
   }
   if (agentInfo?.installed === false || agentInfo?.status === "missing" || agentInfo?.status === "unavailable") {
@@ -219,6 +255,12 @@ export function agentAvailability(
   }
   if (item.verification.status === "verified_in_session") {
     return { label: "Verified", tone: "success" };
+  }
+  if (effective?.readOnly) {
+    return { label: "Read-only", tone: "warning" };
+  }
+  if (effective?.activeNatively) {
+    return { label: "Available", tone: "success" };
   }
   if (item.verification.status === "verified_independent") {
     return { label: "Available", tone: "success" };
@@ -250,8 +292,13 @@ export function formatAuthDetail(item: McpServerView): string {
 }
 
 export function formatSourceDetail(item: McpServerView): string {
+  if (item.nativeChange === "removed") return "Removed from native configuration";
   if (item.sources?.length) {
+    const pluginSources = [...new Set(item.sources.filter(src => src.sourceKind === "plugin").map(src => agentDisplayName(src.agent)))];
     const uniqueAgents = [...new Set(item.sources.map(src => agentDisplayName(src.agent)))];
+    if (pluginSources.length === uniqueAgents.length) {
+      return `Plugin (${uniqueAgents.join(", ")})`;
+    }
     return `Native configuration (${uniqueAgents.join(", ")})`;
   }
   return "Pace configuration";
@@ -278,7 +325,12 @@ export function formatEndpoint(item: McpServerView): string {
 }
 
 export function serverHasDiagnostics(item: McpServerView | undefined): boolean {
-  return Boolean(item?.sources?.some(src => src.unsupportedOptions?.length));
+  if (!item) return false;
+  return Boolean(
+    item.hasConflict
+    || item.nativeChange === "removed"
+    || item.sources?.some(src => src.unsupportedOptions?.length || src.sourceKind === "plugin" || src.sourceKind === "legacy"),
+  );
 }
 
 export function getServerTools(item: McpServerView): McpToolInfo[] {

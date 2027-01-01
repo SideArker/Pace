@@ -1,17 +1,27 @@
+import { watch, type FSWatcher } from "node:fs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useStdin, useStdout } from "ink";
 import stringWidth from "string-width";
 import {
   MCP_ENV_NAME_PATTERN,
   adoptDiscoveredMcpCandidates,
+  getNativeMcpAdapter,
+  getNativeWatchPaths,
   inspectNativeMcpDiscovery,
   recordMcpDiscoveryDecisions,
   redactMcpSecrets,
+  resolveNativeMcpEntryForTest,
+  resolveUnsupportedAgentAdapter,
   type McpAgentCapabilities,
   type McpConsentCandidate,
   type McpServerView,
   type McpSessionAttachment,
+  type McpTransportConfig,
   type McpVerificationState,
+  type NativeMcpAdapter,
+  type NativeMcpApplyResult,
+  type NativeMcpChangePlan,
+  type NativeMcpChangeRequest,
 } from "../core/mcp/index.js";
 import { discoverAndListMcpViews, executePaceMcpCommand, testMcpServer } from "../integrations/mcp-service.js";
 import type { AgentName } from "../shared/usage.js";
@@ -35,6 +45,7 @@ import {
   type ManagerNavItem,
 } from "../ui/layouts/ManagerShell.js";
 import { estimateMcpConsentDialogHeight, McpConsentDialog } from "./McpConsentDialog.js";
+import { estimateNativeConsentDialogHeight, McpNativeConsentDialog } from "./mcp/McpNativeConsentDialog.js";
 import {
   assignedAgentsSummary,
   buildAddCommandArgs,
@@ -80,7 +91,19 @@ export type McpManagerService = {
   adopt?: (candidates: readonly McpConsentCandidate[]) => Promise<{ added: string[]; updated: string[]; warnings: string[] }>;
   recordDecision?: (candidates: readonly McpConsentCandidate[], decision: "native_only" | "removed") => Promise<void>;
   run: (args: string[], project: string, options?: { signal?: AbortSignal; onOutput?: (text: string) => void }) => Promise<string>;
-  test?: (name: string, options?: { signal?: AbortSignal }) => Promise<McpVerificationState>;
+  test?: (
+    name: string,
+    options?: { signal?: AbortSignal; target?: { agent?: AgentName; sourcePath?: string; fingerprint?: string } },
+  ) => Promise<McpVerificationState>;
+  planNativeChange?: (
+    agent: AgentName,
+    request: NativeMcpChangeRequest,
+    project: string,
+  ) => Promise<NativeMcpChangePlan>;
+  applyNativeChange?: (
+    plan: NativeMcpChangePlan,
+    consent: { approved: boolean },
+  ) => Promise<NativeMcpApplyResult>;
 };
 
 const defaultService: McpManagerService = {
@@ -96,6 +119,33 @@ const defaultService: McpManagerService = {
     return res.stdout;
   },
   test: (name, options) => testMcpServer(name, options),
+  planNativeChange: async (agent, request, project) => {
+    const adapter = getNativeMcpAdapter(agent) ?? resolveUnsupportedAgentAdapter(agent);
+    if (!adapter.planChange) {
+      return {
+        agent,
+        agentDisplayName: adapter.displayName,
+        kind: request.kind,
+        serverName: request.name,
+        targetPath: "",
+        sourceKind: "user",
+        summary: `Direct native MCP management is not supported for "${adapter.displayName}".`,
+        changes: [],
+        restartRequired: false,
+        writable: false,
+        reason: `Agent "${adapter.displayName}" does not support native MCP edits.`,
+      };
+    }
+    const target = request.target ?? await resolveNativeMcpEntryForTest(request.name, { project, agent });
+    return adapter.planChange({ ...request, target }, { project });
+  },
+  applyNativeChange: async (plan, consent) => {
+    const adapter = getNativeMcpAdapter(plan.agent) ?? resolveUnsupportedAgentAdapter(plan.agent);
+    if (!adapter.applyChange) {
+      throw new Error(plan.reason ?? `Direct native MCP management is not supported for "${adapter.displayName}".`);
+    }
+    return adapter.applyChange(plan, consent);
+  },
 };
 
 type PaneFocus = "header" | "nav" | "detail" | "form";
@@ -109,6 +159,7 @@ export function McpManager({
   capabilitiesByAgent,
   sessionMcp,
   verificationsCache,
+  nativeWatchPaths,
   width,
   height,
   onClose,
@@ -121,6 +172,7 @@ export function McpManager({
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
   sessionMcp?: Partial<Record<AgentName, McpSessionAttachment>>;
   verificationsCache?: Map<string, McpVerificationState>;
+  nativeWatchPaths?: readonly string[];
   width: number;
   height: number;
   onClose: () => void;
@@ -141,6 +193,9 @@ export function McpManager({
   const [discoveryWarnings, setDiscoveryWarnings] = useState<string[]>([]);
   const [pendingConsent, setPendingConsent] = useState<McpConsentCandidate[]>([]);
   const [consentCandidates, setConsentCandidates] = useState<McpConsentCandidate[]>([]);
+  const [nativeConsentPlans, setNativeConsentPlans] = useState<NativeMcpChangePlan[]>([]);
+  const [nativeConsentOnSuccess, setNativeConsentOnSuccess] = useState<(() => void) | undefined>(undefined);
+  const [testingServer, setTestingServer] = useState<string | undefined>(undefined);
   const dismissedConsentKeysRef = useRef(new Set<string>());
 
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -329,9 +384,17 @@ export function McpManager({
 
     try {
       if (testTarget && service.test) {
-        const result = await service.test(testTarget, { signal: controller.signal });
+        setTestingServer(testTarget);
+        const matched = servers.find(s => s.name === testTarget);
+        const primarySource = matched?.sources?.[0];
+        const result = await service.test(testTarget, {
+          signal: controller.signal,
+          target: {
+            ...(primarySource ? { agent: primarySource.agent, sourcePath: primarySource.sourcePath } : {}),
+            ...(matched?.fingerprint ? { fingerprint: matched.fingerprint } : {}),
+          },
+        });
         if (current()) {
-          const matched = servers.find(s => s.name === testTarget);
           const stamped: McpVerificationState = {
             ...result,
             ...(matched?.fingerprint && !result.fingerprint ? { fingerprint: matched.fingerprint } : {}),
@@ -375,8 +438,6 @@ export function McpManager({
           setDiscoveryWarnings(result.warnings);
           const nextPending = result.pendingConsent ?? [];
           setPendingConsent(nextPending);
-          const unprompted = nextPending.filter(c => !dismissedConsentKeysRef.current.has(`${c.key}:${c.fingerprint}`));
-          if (unprompted.length) setConsentCandidates(unprompted);
           restoreSelection(result.views);
           options?.onSuccess?.();
         }
@@ -408,6 +469,7 @@ export function McpManager({
       }
       if (current()) {
         operation.current = undefined;
+        setTestingServer(undefined);
         setBusy("");
       }
     }
@@ -470,6 +532,121 @@ export function McpManager({
     };
   }, [project, service, capabilitiesKey]);
 
+  // Auto-refresh inventory when native agent config files or plugin directories change on disk.
+  useEffect(() => {
+    const paths = nativeWatchPaths ?? getNativeWatchPaths({ project });
+    if (!paths.length) return;
+    const watchers: FSWatcher[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!mounted.current || operation.current || nativeConsentPlans.length > 0) return;
+        void perform();
+      }, 250);
+    };
+    for (const target of paths) {
+      try {
+        const w = watch(target, { persistent: false }, scheduleRefresh);
+        w.on("error", () => {});
+        watchers.push(w);
+      } catch {
+        // Missing files/directories are expected for optional configs or plugins.
+      }
+    }
+    return () => {
+      if (timer) clearTimeout(timer);
+      for (const w of watchers) {
+        try { w.close(); } catch { /* ignore */ }
+      }
+    };
+  }, [project, nativeWatchPaths, nativeConsentPlans.length]);
+
+  const queueNativePlans = async (
+    requests: ReadonlyArray<{ agent: AgentName; request: NativeMcpChangeRequest }>,
+    onSuccess?: () => void,
+  ) => {
+    if (!service.planNativeChange) {
+      setError("Direct native MCP editing is unavailable in this environment.");
+      return;
+    }
+    setError("");
+    setMessage("");
+    const writablePlans: NativeMcpChangePlan[] = [];
+    const blockedReasons: string[] = [];
+    for (const entry of requests) {
+      try {
+        const plan = await service.planNativeChange(entry.agent, entry.request, project);
+        if (plan.writable) writablePlans.push(plan);
+        else if (plan.reason) blockedReasons.push(`${plan.agentDisplayName}: ${plan.reason}`);
+      } catch (err) {
+        blockedReasons.push(redactMcpSecrets(String(err)));
+      }
+    }
+    if (!writablePlans.length) {
+      setError(blockedReasons.join(" · ") || "No writable native MCP configuration found for this action.");
+      return;
+    }
+    if (blockedReasons.length) {
+      setMessage(blockedReasons.join(" · "));
+    }
+    setNativeConsentOnSuccess(() => onSuccess);
+    setNativeConsentPlans(writablePlans);
+  };
+
+  const applyNativePlans = async (plans: readonly NativeMcpChangePlan[]) => {
+    const onSuccess = nativeConsentOnSuccess;
+    setNativeConsentPlans([]);
+    setNativeConsentOnSuccess(undefined);
+    if (!service.applyNativeChange) {
+      setError("Direct native MCP editing is unavailable in this environment.");
+      return;
+    }
+    const controller = new AbortController();
+    operation.current = controller;
+    setBusy("Updating native config…");
+    setError("");
+    setMessage("");
+    try {
+      const summaries: string[] = [];
+      let needsRestart = false;
+      for (const plan of plans) {
+        const res = await service.applyNativeChange(plan, { approved: true });
+        if (res.changed) {
+          verifications.delete(plan.serverName);
+          summaries.push(res.summary);
+          if (res.restartRequired) needsRestart = true;
+        }
+      }
+      if (mounted.current) {
+        const fallback = needsRestart ? "Updated native config. Restart active agent sessions to apply." : "No native config changes needed.";
+        setMessage(summaries.join(" · ") || fallback);
+        const result = service.listWithWarnings
+          ? await service.listWithWarnings(project, controller.signal, verifications, capabilitiesRef.current)
+          : { views: await service.list(project, controller.signal, verifications, capabilitiesRef.current), pendingConsent: [], warnings: [] };
+        syncVerifications(result.views);
+        setServers(result.views);
+        setDiscoveryWarnings(result.warnings);
+        setPendingConsent(result.pendingConsent ?? []);
+        restoreSelection(result.views);
+        onSuccess?.();
+      }
+    } catch (failure) {
+      if (mounted.current) setError(redactMcpSecrets(String(failure)));
+    } finally {
+      if (mounted.current) {
+        operation.current = undefined;
+        setBusy("");
+      }
+    }
+  };
+
+  const denyNativePlans = () => {
+    setNativeConsentPlans([]);
+    setNativeConsentOnSuccess(undefined);
+    setMessage("Cancelled. Native configuration left unchanged.");
+  };
+
   const openAddForm = () => {
     if (busy) return;
     formReturnPaneRef.current = paneFocus === "detail" ? "detail" : paneFocus === "header" ? "header" : "nav";
@@ -489,8 +666,11 @@ export function McpManager({
   const openEditForm = (item: McpServerView) => {
     if (busy) return;
     if (item.ownership === "native") {
-      openAdoptCandidate(item);
-      return;
+      const canEdit = Object.values(item.effectiveAgents ?? {}).some(eff => eff?.canEdit);
+      if (!canEdit) {
+        setError(`"${item.name}" is read-only or plugin-managed and cannot be edited directly.`);
+        return;
+      }
     }
     formReturnPaneRef.current = paneFocus === "detail" ? "detail" : paneFocus === "header" ? "header" : "nav";
     setFormError("");
@@ -573,6 +753,53 @@ export function McpManager({
         setFormError("Server no longer exists. Refresh and try again.");
         return;
       }
+      const hasNativeTargets = Boolean(
+        original.ownership === "native"
+        || Object.values(original.effectiveAgents ?? {}).some(eff => eff?.canEdit),
+      );
+      if (hasNativeTargets) {
+        const finalized = {
+          ...activeDraft,
+          args: activeDraft.argInput ? [...activeDraft.args, activeDraft.argInput] : activeDraft.args,
+        };
+        const transport: McpTransportConfig = finalized.transport === "stdio"
+          ? { type: "stdio", command: finalized.command.trim(), args: finalized.args }
+          : {
+            type: finalized.transport,
+            url: finalized.url.trim(),
+            ...(finalized.authMode === "bearer" && finalized.bearer.trim()
+              ? { bearerTokenEnvVar: finalized.bearer.trim() }
+              : {}),
+          };
+        const envSecrets = finalized.envEntries.length
+          ? Object.fromEntries(finalized.envEntries.map(e => [e.name, e.value]))
+          : undefined;
+        const requests = Object.entries(original.effectiveAgents ?? {})
+          .filter(([, eff]) => eff?.canEdit)
+          .map(([agent]) => ({
+            agent: agent as AgentName,
+            request: {
+              kind: "edit" as const,
+              name: original.name,
+              transport,
+              ...(envSecrets ? { envSecrets } : {}),
+              ...(finalized.unsetEnvKeys.length ? { unsetEnvKeys: finalized.unsetEnvKeys } : {}),
+              scope: finalized.scope,
+              ...(finalized.scope === "project" ? { projectPath: project } : {}),
+            },
+          }));
+        void queueNativePlans(requests, () => {
+          setEditDrafts(prev => {
+            const next = { ...prev };
+            delete next[formMode.name];
+            return next;
+          });
+          setFormMode(undefined);
+          setFormError("");
+          setPaneFocus("detail");
+        });
+        return;
+      }
       const args = buildEditCommandArgs(activeDraft, original, discoveredAgents);
       if (args.length <= 2) {
         setEditDrafts(prev => {
@@ -626,8 +853,17 @@ export function McpManager({
 
   const toggleAllAgentsForServer = (item: McpServerView) => {
     if (busy) return;
-    if (item.ownership === "native") {
-      openAdoptCandidate(item);
+    if (item.effectiveAgents && Object.keys(item.effectiveAgents).length > 0 && item.nativeChange !== "removed") {
+      const targetAgents = discoveredAgents.filter(agent => {
+        const eff = item.effectiveAgents?.[agent];
+        return eff && eff.configured !== "unconfigured";
+      });
+      const allEnabled = targetAgents.length > 0 && targetAgents.every(agent => item.effectiveAgents?.[agent]?.configured === "enabled");
+      const requests = targetAgents.map(agent => ({
+        agent,
+        request: { kind: (allEnabled ? "disable" : "enable") as "enable" | "disable", name: item.name },
+      }));
+      void queueNativePlans(requests);
       return;
     }
     const args = buildAllAgentsToggleArgs(item, discoveredAgents);
@@ -636,8 +872,27 @@ export function McpManager({
 
   const toggleAgentForServer = (item: McpServerView, agent: AgentName) => {
     if (busy) return;
+    const eff = item.effectiveAgents?.[agent];
+    if (eff && eff.configured !== "unconfigured" && item.nativeChange !== "removed") {
+      const nextKind: "enable" | "disable" = eff.configured === "enabled" ? "disable" : "enable";
+      void queueNativePlans([{ agent, request: { kind: nextKind, name: item.name } }]);
+      return;
+    }
     if (item.ownership === "native") {
-      openAdoptCandidate(item);
+      if (item.transport.type === "sse") {
+        setError(`"${item.name}" uses SSE which may not be supported natively by ${agent}.`);
+        return;
+      }
+      void queueNativePlans([{
+        agent,
+        request: {
+          kind: "add",
+          name: item.name,
+          transport: item.transport,
+          scope: item.scope,
+          ...(item.scope === "project" ? { projectPath: item.projectPath ?? project } : {}),
+        },
+      }]);
       return;
     }
     const args = buildAgentToggleArgs(item, agent, discoveredAgents);
@@ -646,8 +901,8 @@ export function McpManager({
 
   const toggleServerEnabled = (item: McpServerView) => {
     if (busy) return;
-    if (item.ownership === "native") {
-      openAdoptCandidate(item);
+    if (item.effectiveAgents && Object.keys(item.effectiveAgents).length > 0 && item.nativeChange !== "removed") {
+      toggleAllAgentsForServer(item);
       return;
     }
     void perform([item.enabled ? "disable" : "enable", item.name], {
@@ -704,10 +959,21 @@ export function McpManager({
         if (rmIdx >= 0) setDetailFocusIndex(rmIdx);
         break;
       }
-      case "confirm_remove":
+      case "confirm_remove": {
         setConfirmingRemove(false);
+        const removableNative = Object.entries(activeServer.effectiveAgents ?? {})
+          .filter(([, eff]) => eff?.canRemove);
+        if (activeServer.nativeChange !== "removed" && (activeServer.ownership === "native" || removableNative.length > 0)) {
+          const requests = removableNative.map(([agent]) => ({
+            agent: agent as AgentName,
+            request: { kind: "remove" as const, name: activeServer.name },
+          }));
+          void queueNativePlans(requests);
+          break;
+        }
         void perform(["remove", activeServer.name], { invalidateTarget: activeServer.name });
         break;
+      }
       case "adopt":
       case "review_change":
         openAdoptCandidate(activeServer);
@@ -1106,7 +1372,7 @@ export function McpManager({
   // Mouse click and wheel dispatcher.
   const mouseHandlerRef = useRef<(data: unknown) => void>(() => {});
   mouseHandlerRef.current = data => {
-    if (consentCandidates.length > 0 || typeof data !== "string" || !SGR_MOUSE_ANY_RE.test(data)) return;
+    if (consentCandidates.length > 0 || nativeConsentPlans.length > 0 || typeof data !== "string" || !SGR_MOUSE_ANY_RE.test(data)) return;
     const events = parseSgrMouseEvents(data);
     for (const event of events) {
       if (event.kind === "wheel") {
@@ -1145,7 +1411,7 @@ export function McpManager({
 
   useFocusScope("manager");
   useScopedInput((rawInput, key) => {
-    if (consentCandidates.length > 0) return;
+    if (consentCandidates.length > 0 || nativeConsentPlans.length > 0) return;
     const input = SGR_MOUSE_ANY_RE.test(rawInput) ? stripSgrMouseSequences(rawInput) : rawInput;
     if (SGR_MOUSE_ANY_RE.test(rawInput) && !input) return true;
 
@@ -1392,7 +1658,27 @@ export function McpManager({
     return false;
   }, { scope: "manager" });
 
-  // Consent overlay modal (separate from inline Add/Edit Server form).
+  // Explicit consent dialog before modifying native agent configuration files.
+  if (nativeConsentPlans.length > 0) {
+    const dialogWidth = Math.min(Math.max(46, width - 4), 78);
+    const dialogHeight = estimateNativeConsentDialogHeight(nativeConsentPlans, dialogWidth);
+    const originCol = Math.max(1, Math.floor((width - dialogWidth) / 2) + 1);
+    const originRow = Math.max(1, Math.floor((height - dialogHeight) / 2) + 1);
+    return (
+      <Box width={width} height={height} alignItems="center" justifyContent="center">
+        <McpNativeConsentDialog
+          plans={nativeConsentPlans}
+          width={dialogWidth}
+          originCol={originCol}
+          originRow={originRow}
+          onApprove={plans => void applyNativePlans(plans)}
+          onDeny={denyNativePlans}
+        />
+      </Box>
+    );
+  }
+
+  // Legacy consent overlay modal (only when explicitly invoked).
   if (consentCandidates.length > 0) {
     const dialogWidth = Math.min(Math.max(44, width - 4), 76);
     const dialogHeight = estimateMcpConsentDialogHeight(consentCandidates.length, dialogWidth);
@@ -1540,6 +1826,7 @@ export function McpManager({
       discoveryWarnings={discoveryWarnings}
       hasTest={Boolean(service.test)}
       hasCandidate={Boolean(activeCandidate)}
+      loadingTools={testingServer === activeServer.name}
       output={output || undefined}
       isNarrow={!layout.split}
       onToggleAllAgents={() => toggleAllAgentsForServer(activeServer)}

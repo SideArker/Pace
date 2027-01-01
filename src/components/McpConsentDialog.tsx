@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Text, useStdin } from "ink";
-import type { McpConsentCandidate } from "../core/mcp/index.js";
+import { getNativeMcpDisplayName, type McpConsentCandidate } from "../core/mcp/index.js";
 import { useTheme } from "../shared/colors.js";
 import { Dialog } from "../ui/primitives/Dialog.js";
 import {
@@ -11,7 +11,7 @@ import {
   useScopedInput,
 } from "../ui/input/index.js";
 
-const agentLabel = (agent: string) => agent === "codex" ? "Codex" : agent === "agy" ? "AGY" : agent;
+const agentLabel = (agent: string) => getNativeMcpDisplayName(agent);
 
 const SUBTITLE_TEXT = "Pace will manage its own copies; native files stay unchanged.";
 

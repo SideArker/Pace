@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import stringWidth from "string-width";
 import {
+  getNativeMcpAdapter,
   isSecurityRelevantMcpOption,
   summarizeMcpOptions,
   type McpServerView,
@@ -68,20 +69,34 @@ export function getDetailActions(
       { id: "confirm_remove", label: "Confirm remove", tone: "error" },
     ];
   }
-  if (item.ownership === "native") {
+  if (item.nativeChange === "removed") {
     const out: DetailActionSpec[] = [];
-    if (options.hasCandidate || item.discoveryKey) {
-      out.push({ id: "adopt", label: "Add to Pace", tone: "primary" });
+    if (serverHasDiagnostics(item)) {
+      out.push({ id: "diagnostics", label: "Diagnostics", tone: "muted" });
+    }
+    out.push({ id: "remove", label: "Remove", tone: "error" });
+    return out;
+  }
+  if (item.ownership === "native") {
+    const effValues = Object.values(item.effectiveAgents ?? {});
+    const canEditNative = effValues.some(eff => eff?.canEdit);
+    const canRemoveNative = effValues.some(eff => eff?.canRemove);
+    const out: DetailActionSpec[] = [];
+    if (options.hasTest) {
+      out.push({ id: "test", label: "Test connection", tone: "accent" });
+    }
+    if (canEditNative) {
+      out.push({ id: "edit", label: "Edit", tone: "accent" });
     }
     if (serverHasDiagnostics(item)) {
       out.push({ id: "diagnostics", label: "Diagnostics", tone: "muted" });
     }
+    if (canRemoveNative) {
+      out.push({ id: "remove", label: "Remove", tone: "error" });
+    }
     return out;
   }
   const out: DetailActionSpec[] = [];
-  if (options.hasCandidate) {
-    out.push({ id: "review_change", label: "Review change", tone: "accent" });
-  }
   if (options.hasTest) {
     out.push({ id: "test", label: "Test connection", tone: "accent" });
   }
@@ -206,6 +221,7 @@ export function McpServerDetail({
   discoveryWarnings,
   hasTest,
   hasCandidate,
+  loadingTools = false,
   output,
   isNarrow,
   onToggleAllAgents,
@@ -236,6 +252,7 @@ export function McpServerDetail({
   discoveryWarnings: readonly string[];
   hasTest: boolean;
   hasCandidate: boolean;
+  loadingTools?: boolean;
   output?: string;
   isNarrow: boolean;
   onToggleAllAgents: () => void;
@@ -279,11 +296,14 @@ export function McpServerDetail({
         const src = item.sources[i]!;
         const summarized = src.unsupportedOptions?.length ? summarizeMcpOptions(src.unsupportedOptions) : [];
         const securityCount = src.unsupportedOptions?.filter(isSecurityRelevantMcpOption).length ?? 0;
+        const kindTag = src.sourceKind ? ` · ${src.sourceKind}` : "";
+        const pluginTag = src.pluginId ? ` (${src.pluginId})` : "";
+        const roTag = src.readOnly ? " · read-only" : "";
         rows.push({
           key: `diag-src-${i}`,
           render: () => (
             <Text color={theme.accent} wrap="truncate-end">
-              {agentDisplayName(src.agent)} · {src.sourcePath}
+              {agentDisplayName(src.agent)}{kindTag}{pluginTag}{roTag} · {src.sourcePath}
             </Text>
           ),
         });
@@ -315,6 +335,32 @@ export function McpServerDetail({
       rows.push({
         key: "diag-none",
         render: () => <Text color={theme.dim}>No native provenance diagnostics for this server.</Text>,
+      });
+    }
+    if (item.hasConflict && item.conflictDetail) {
+      rows.push({ key: "diag-cblank", render: () => <Text>{" "}</Text> });
+      rows.push({ key: "diag-chead", render: () => <Text color={theme.warning} bold>Registration conflict</Text> });
+      wrapLines(item.conflictDetail, safeWidth).forEach((line, li) => {
+        rows.push({
+          key: `diag-c-${li}`,
+          render: () => <Text color={theme.warning}>{line}</Text>,
+        });
+      });
+    }
+    const unsupportedNotes = agents.flatMap(agent => {
+      const adapter = getNativeMcpAdapter(agent);
+      return (adapter?.capabilities.unsupportedSources ?? []).map(note => `${agentDisplayName(agent)}: ${note}`);
+    });
+    if (unsupportedNotes.length) {
+      rows.push({ key: "diag-ublank", render: () => <Text>{" "}</Text> });
+      rows.push({ key: "diag-uhead", render: () => <Text color={theme.muted} bold>Discovery limitations</Text> });
+      unsupportedNotes.forEach((note, idx) => {
+        wrapLines(note, safeWidth).forEach((line, li) => {
+          rows.push({
+            key: `diag-u-${idx}-${li}`,
+            render: () => <Text color={theme.dim}>{line}</Text>,
+          });
+        });
       });
     }
     const uniqueWarnings = [...new Set(discoveryWarnings)];
@@ -519,25 +565,14 @@ export function McpServerDetail({
     });
 
     const notes: Array<{ text: string; tone: "warning" | "muted" }> = [];
-    if (item.nativeChange === "changed") {
-      notes.push({
-        text: item.consentStatus === "native_only"
-          ? "Native config changed (kept native-only)"
-          : "Native config changed · Review change",
-        tone: "warning",
-      });
-    } else if (item.nativeChange === "expanded_agents") {
-      notes.push({
-        text: item.consentStatus === "native_only"
-          ? "New native agent detected (kept native-only)"
-          : "New native agent detected · Review change",
-        tone: "warning",
-      });
-    } else if (item.nativeChange === "removed") {
-      notes.push({ text: "Removed from native config (Pace copy retained)", tone: "warning" });
+    if (item.hasConflict) {
+      notes.push({ text: "Conflicting registrations share this name · d for diagnostics", tone: "warning" });
     }
-    if (serverHasDiagnostics(item)) {
-      notes.push({ text: "Unsupported native options · d for diagnostics", tone: "muted" });
+    if (item.nativeChange === "removed") {
+      notes.push({ text: "Removed from native config (not active)", tone: "warning" });
+    }
+    if (serverHasDiagnostics(item) && !item.hasConflict && item.nativeChange !== "removed") {
+      notes.push({ text: "See source details · d for diagnostics", tone: "muted" });
     }
     const uniqueWarnings = [...new Set(discoveryWarnings)];
     if (uniqueWarnings.length) {
@@ -572,12 +607,16 @@ export function McpServerDetail({
         : "/ Find tool";
     const searchWidth = Math.min(20, Math.max(12, Math.floor(safeWidth * 0.36)));
 
+    const cachedTag = item.verification.status === "cached_metadata" ? " · cached" : "";
     rows.push({
       key: "tools-head",
       isFocused: searchFocused,
       render: () => (
         <Box flexDirection="row" justifyContent="space-between" width={safeWidth} backgroundColor={searchFocused && !toolSearching ? theme.selection : undefined}>
-          <Text color={theme.accent} bold>TOOLS ({filtered.length}{toolQuery.trim() && filtered.length !== allTools.length ? `/${allTools.length}` : ""})</Text>
+          <Text color={theme.accent} bold>
+            TOOLS ({filtered.length}{toolQuery.trim() && filtered.length !== allTools.length ? `/${allTools.length}` : ""})
+            {cachedTag ? <Text color={theme.dim} bold={false}>{cachedTag}</Text> : null}
+          </Text>
           <Box width={searchWidth} justifyContent="flex-end">
             <Text color={searchFocused ? theme.primary : theme.muted} wrap="truncate-end">{searchText}</Text>
           </Box>
@@ -592,15 +631,24 @@ export function McpServerDetail({
     rows.push({ key: "tools-head-div", render: () => <Divider width={safeWidth} /> });
 
     const showRowDividers = safeHeight >= 22 && filtered.length <= 10;
-    if (!allTools.length) {
-      const emptyMsg = item.verification.status === "verified_independent"
-        ? "No tools reported by this server."
-        : hasTest
-          ? "Run Test connection to discover tools."
-          : "No tool metadata loaded.";
+    if (loadingTools) {
+      rows.push({
+        key: "tools-loading",
+        render: () => <Text color={theme.warning} wrap="truncate-end">Loading tools…</Text>,
+      });
+    } else if (!allTools.length) {
+      const emptyMsg = item.verification.status === "auth_required"
+        ? "Authentication required to discover tools."
+        : item.verification.status === "failed"
+          ? "Connection failed. Run Test connection to retry."
+          : item.verification.status === "verified_independent"
+            ? "No tools reported by this server."
+            : hasTest
+              ? "Run Test connection to discover tools."
+              : "No tool metadata loaded.";
       rows.push({
         key: "tools-empty",
-        render: () => <Text color={theme.muted} wrap="truncate-end">{emptyMsg}</Text>,
+        render: () => <Text color={item.verification.status === "failed" ? theme.error : item.verification.status === "auth_required" ? theme.warning : theme.muted} wrap="truncate-end">{emptyMsg}</Text>,
       });
     } else if (!filtered.length) {
       rows.push({
@@ -711,9 +759,13 @@ export function McpServerDetail({
 
     // Inline remove confirmation prompt
     if (confirmingRemove) {
-      const removeText = item.sources?.length
-        ? `Remove ${item.name} from Pace? Native config is kept unchanged.`
-        : `Remove ${item.name} and its stored Pace credentials?`;
+      const removeText = item.nativeChange === "removed"
+        ? `Remove stale ${item.name} entry from Pace?`
+        : item.ownership === "native" || Object.values(item.effectiveAgents ?? {}).some(eff => eff?.canRemove)
+          ? `Continue to review removing ${item.name} from native agent config?`
+          : item.sources?.length
+            ? `Remove ${item.name} from Pace? Native config is kept unchanged.`
+            : `Remove ${item.name} and its stored Pace credentials?`;
       wrapLines(removeText, safeWidth).forEach((line, li) => {
         bottomRows.push({
           key: `rm-msg-${li}`,
