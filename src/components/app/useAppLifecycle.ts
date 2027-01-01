@@ -102,9 +102,8 @@ export function useAppLifecycle({ state, transcript, queue }: {
       try { setSkills(await configuredSkills(loaded)); }
       catch (error) { add("error", `Could not discover skills: ${String(error)}`); }
       try {
-        const discovered = await inspectNativeMcpDiscovery({ baseDir: localStore.baseDir });
+        const discovered = await inspectNativeMcpDiscovery({ baseDir: localStore.baseDir, project });
         if (active) {
-          state.setPendingMcpConsent(discovered.pendingConsent);
           for (const warning of discovered.warnings) add("error", warning);
         }
       } catch (error) { add("error", `Could not discover MCP servers: ${String(error)}`); }
