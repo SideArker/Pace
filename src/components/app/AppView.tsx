@@ -26,7 +26,7 @@ import { PlanReaderPanel } from "../PlanReaderPanel.js";
 import { openLink } from "../../core/system/links.js";
 import { HeaderLogo, HeaderStatus } from "../Header.js";
 import { McpManager } from "../McpManager.js";
-import { McpConsentDialog } from "../McpConsentDialog.js";
+import { estimateMcpConsentDialogHeight, McpConsentDialog } from "../McpConsentDialog.js";
 import { adoptDiscoveredMcpCandidates, recordMcpDiscoveryDecisions } from "../../core/mcp/index.js";
 import { AgentManager } from "../AgentManager.js";
 import { MemoryManager } from '../MemoryManager.js';
@@ -834,11 +834,18 @@ export function AppView({ model }: { model: AppController }) {
         ? model.pendingMcpConsent.filter(c => !model.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))
         : [];
       if (!candidates.length) return null;
+      const viewHeight = Math.max(1, terminalRows - 1);
+      const dialogWidth = Math.min(Math.max(44, terminalColumns - 4), 76);
+      const dialogHeight = estimateMcpConsentDialogHeight(candidates.length, dialogWidth);
+      const originCol = Math.max(1, Math.floor((terminalColumns - dialogWidth) / 2) + 1);
+      const originRow = Math.max(1, Math.floor((viewHeight - dialogHeight) / 2) + 1);
       return (
-        <Box width={terminalColumns} height={Math.max(1, terminalRows - 1)} alignItems="center" justifyContent="center">
+        <Box width={terminalColumns} height={viewHeight} alignItems="center" justifyContent="center">
           <McpConsentDialog
             candidates={candidates}
-            width={Math.min(Math.max(44, terminalColumns - 4), 76)}
+            width={dialogWidth}
+            originCol={originCol}
+            originRow={originRow}
             onAdopt={(selectedItems, declinedItems) => {
               void (async () => {
                 try {

@@ -1,7 +1,7 @@
 import React from 'react';
 import { PassThrough, Writable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
-import { render } from 'ink';
+import { Box, render } from 'ink';
 import { afterEach, expect, it, vi } from 'vitest';
 import { McpManager, type McpManagerService } from '../src/components/McpManager.js';
 import type { McpAgentInfo } from '../src/components/mcp/model.js';
@@ -723,4 +723,94 @@ it('supports keyboard-only navigation to header Refresh / Add server and Select 
   expect(emptyUi.frame()).toContain('←/→ Switch · Enter Select');
   await emptyUi.send('\r');
   expect(emptyUi.frame()).toContain('Add MCP server');
+});
+
+it('handles keyboard and mouse input in McpConsentDialog when mounted over composer FocusProvider (AppView startup deadlock regression)', async () => {
+  const { FocusProvider, useScopedInput } = await import('../src/ui/input/index.js');
+  const { estimateMcpConsentDialogHeight, McpConsentDialog } = await import('../src/components/McpConsentDialog.js');
+
+  const onAdopt = vi.fn();
+  const onKeepNative = vi.fn();
+  const onLater = vi.fn();
+  const onGlobalInterrupt = vi.fn();
+
+  function GlobalProbe() {
+    useScopedInput((input, key) => {
+      if (key.ctrl && input.toLowerCase() === 'c') {
+        onGlobalInterrupt();
+        return true;
+      }
+      return false;
+    }, { scope: 'global', priority: 50 });
+    return null;
+  }
+
+  const candidate = {
+    key: 'figma#abc',
+    name: 'Figma',
+    kind: 'expanded_agents' as const,
+    enabled: true,
+    scope: 'global' as const,
+    agents: ['agy' as const, 'codex' as const],
+    newAgents: ['codex' as const],
+    transport: { type: 'http' as const, url: 'https://mcp.figma.com/mcp' },
+    fingerprint: 'fp-figma',
+    sources: [],
+  };
+
+  const width = 100;
+  const height = 28;
+  const dialogWidth = Math.min(Math.max(44, width - 4), 76);
+  const dialogHeight = estimateMcpConsentDialogHeight(1, dialogWidth);
+  const originCol = Math.max(1, Math.floor((width - dialogWidth) / 2) + 1);
+  const originRow = Math.max(1, Math.floor((height - dialogHeight) / 2) + 1);
+
+  const stdin = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: () => void; ref: () => void; unref: () => void };
+  stdin.isTTY = true; stdin.setRawMode = () => {}; stdin.ref = () => {}; stdin.unref = () => {};
+  const stdout = Object.assign(new Output(), { columns: width, rows: height + 1 });
+
+  const instance = render(
+    <FocusProvider initialRegion="composer">
+      <GlobalProbe />
+      <Box width={width} height={height} alignItems="center" justifyContent="center">
+        <McpConsentDialog
+          candidates={[candidate]}
+          width={dialogWidth}
+          originCol={originCol}
+          originRow={originRow}
+          onAdopt={onAdopt}
+          onKeepNative={onKeepNative}
+          onLater={onLater}
+        />
+      </Box>
+    </FocusProvider>,
+    { stdin, stdout, stderr: new PassThrough(), interactive: true, exitOnCtrlC: false, patchConsole: false, alternateScreen: false, maxFps: 1000 },
+  );
+  instances.push(instance);
+  const settle = async () => { await new Promise(r => setTimeout(r, 15)); await instance.waitUntilRenderFlush(); };
+  await settle();
+
+  // Esc must dismiss immediately instead of being dropped by FocusProvider.
+  stdin.write('\x1b');
+  await new Promise(r => setTimeout(r, 60));
+  await settle();
+  expect(onLater).toHaveBeenCalledTimes(1);
+
+  // Ctrl+C must still reach global interrupt handler.
+  stdin.write('\x03');
+  await settle();
+  expect(onGlobalInterrupt).toHaveBeenCalledTimes(1);
+
+  // ↓ moves to "Add selected to Pace", Enter confirms adoption.
+  stdin.write('\x1b[B');
+  await settle();
+  stdin.write('\r');
+  await settle();
+  expect(onAdopt).toHaveBeenCalledWith([candidate], []);
+
+  // Mouse click on "Not now" row triggers onLater directly.
+  const notNowRow = originRow + 4 + 1 + 1 + 2;
+  stdin.write(sgrClick(originCol + 6, notNowRow));
+  await settle();
+  expect(onLater).toHaveBeenCalledTimes(2);
 });

@@ -34,7 +34,7 @@ import {
   ManagerShell,
   type ManagerNavItem,
 } from "../ui/layouts/ManagerShell.js";
-import { McpConsentDialog } from "./McpConsentDialog.js";
+import { estimateMcpConsentDialogHeight, McpConsentDialog } from "./McpConsentDialog.js";
 import {
   assignedAgentsSummary,
   buildAddCommandArgs,
@@ -1395,7 +1395,7 @@ export function McpManager({
   // Consent overlay modal (separate from inline Add/Edit Server form).
   if (consentCandidates.length > 0) {
     const dialogWidth = Math.min(Math.max(44, width - 4), 76);
-    const dialogHeight = 2 + 1 + 1 + 1 + consentCandidates.length + 1 + 3 + 1;
+    const dialogHeight = estimateMcpConsentDialogHeight(consentCandidates.length, dialogWidth);
     const originCol = Math.max(1, Math.floor((width - dialogWidth) / 2) + 1);
     const originRow = Math.max(1, Math.floor((height - dialogHeight) / 2) + 1);
     return (
