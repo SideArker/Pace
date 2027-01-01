@@ -1,15 +1,16 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { AgentName } from "../../shared/usage.js";
-import { readCodexConfigMcpEntries } from "./codex-migration.js";
 import {
-  MCP_ENV_NAME_PATTERN,
-  MCP_NAME_PATTERN,
+  NATIVE_MCP_ADAPTERS,
+  getNativeMcpAdapter,
+  getNativeMcpDisplayName,
+  type NativeMcpAdapter,
+} from "./adapters/index.js";
+import {
   RESERVED_MCP_NAMES,
   canonicalMcpEndpoint,
   hashSecurityOptionValues,
+  isImportedMcpRecord,
   isSecurityRelevantMcpOption,
   listMcpServerViews,
   mcpCompatibilityForAgents,
@@ -28,237 +29,29 @@ import type {
   McpDiscoveryDecision,
   McpDiscoveryInspection,
   McpDiscoveryResult,
+  McpEffectiveAgentState,
   McpNativeChangeKind,
   McpProvenance,
   McpServerRecord,
   McpServerView,
+  McpSourceKind,
   McpTransportConfig,
   McpVerificationState,
 } from "./types.js";
 
-const SUPPORTED_AGY_MCP_KEYS = new Set([
-  "command",
-  "args",
-  "env",
-  "url",
-  "serverUrl",
-  "httpUrl",
-  "headers",
-  "type",
-  "transport",
-  "disabled",
-  "enabled",
-]);
-
-const AGY_OAUTH_INDICATOR_KEYS = new Set([
-  "oauth",
-  "scopes",
-  "oauth_resource",
-]);
-
-export type NativeMcpAdapter = {
-  agent: AgentName;
-  read: (options: { codexHome?: string; agyHome?: string }) => Promise<{ entries: DiscoveredMcpEntry[]; warnings: string[] }>;
+const SOURCE_PRIORITY: Record<McpSourceKind, number> = {
+  user: 4,
+  project: 3,
+  plugin: 2,
+  legacy: 1,
 };
 
-/** Verified user-level AGY / Gemini CLI MCP config locations (no invented project paths). */
-export function agyMcpConfigPaths(agyHome?: string): string[] {
-  const dir = agyHome ?? process.env.GEMINI_HOME ?? join(homedir(), ".gemini");
-  return [
-    join(dir, "config", "mcp_config.json"),
-    join(dir, "settings.json"),
-  ];
+function sourcePriority(kind?: McpSourceKind): number {
+  return kind ? SOURCE_PRIORITY[kind] : SOURCE_PRIORITY.user;
 }
-
-function toStringRecord(raw: unknown, filterKey?: (key: string) => boolean): Record<string, string> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (filterKey && !filterKey(k)) continue;
-    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-      out[k] = String(v);
-    }
-  }
-  return Object.keys(out).length ? out : undefined;
-}
-
-/**
- * Pure file-only parser for AGY / Gemini JSON `mcpServers` entries (`~/.gemini/config/mcp_config.json`, `~/.gemini/settings.json`).
- * Never spawns native CLIs, never mutates the file, and never copies foreign OAuth tokens.
- */
-export function parseAgyMcpJson(
-  content: string,
-  sourcePath: string,
-): { entries: DiscoveredMcpEntry[]; warnings: string[] } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content) as unknown;
-  } catch (error) {
-    return {
-      entries: [],
-      warnings: [`Could not parse AGY MCP config ${sourcePath}: ${error instanceof Error ? error.message : String(error)}`],
-    };
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { entries: [], warnings: [`AGY MCP config ${sourcePath} is not a JSON object.`] };
-  }
-  const mcpServers = (parsed as Record<string, unknown>).mcpServers;
-  if (mcpServers === undefined) return { entries: [], warnings: [] };
-  if (!mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) {
-    return { entries: [], warnings: [`AGY MCP config ${sourcePath} has an invalid mcpServers section.`] };
-  }
-
-  const entries: DiscoveredMcpEntry[] = [];
-  const warnings: string[] = [];
-
-  for (const [name, rawEntry] of Object.entries(mcpServers as Record<string, unknown>)) {
-    if (!MCP_NAME_PATTERN.test(name)) {
-      warnings.push(`Skipped AGY MCP server "${name}" in ${sourcePath} (invalid server name).`);
-      continue;
-    }
-    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
-      warnings.push(`Skipped AGY MCP server "${name}" in ${sourcePath} (invalid entry format).`);
-      continue;
-    }
-    const data = rawEntry as Record<string, unknown>;
-    const unsupportedOptions = Object.keys(data)
-      .filter(key => !SUPPORTED_AGY_MCP_KEYS.has(key))
-      .sort();
-    const securityValues: Record<string, unknown> = {};
-    for (const opt of unsupportedOptions) {
-      if (isSecurityRelevantMcpOption(opt)) securityValues[opt] = data[opt];
-    }
-    const securityOptionDigest = hashSecurityOptionValues(securityValues);
-    const enabled = data.enabled !== false && data.disabled !== true;
-
-    if (typeof data.command === "string" && data.command.trim()) {
-      const args = Array.isArray(data.args) ? data.args.map(v => String(v)) : [];
-      const envSecrets = toStringRecord(data.env, k => MCP_ENV_NAME_PATTERN.test(k));
-      const transport: McpTransportConfig = {
-        type: "stdio",
-        command: data.command.trim(),
-        args,
-        ...(envSecrets ? { envKeys: Object.keys(envSecrets).sort() } : {}),
-      };
-      entries.push({
-        agent: "agy",
-        sourcePath,
-        name,
-        enabled,
-        scope: "global",
-        transport,
-        ...(envSecrets ? { envSecrets } : {}),
-        ...(unsupportedOptions.length ? { unsupportedOptions } : {}),
-        ...(securityOptionDigest ? { securityOptionDigest } : {}),
-      });
-      continue;
-    }
-
-    const urlCandidate = [data.url, data.serverUrl, data.httpUrl].find(v => typeof v === "string" && v.trim()) as string | undefined;
-    if (urlCandidate) {
-      const url = urlCandidate.trim();
-      try {
-        const protocol = new URL(url).protocol;
-        if (protocol !== "http:" && protocol !== "https:") throw new Error("unsupported protocol");
-      } catch {
-        warnings.push(`Skipped AGY MCP server "${name}" in ${sourcePath} (invalid HTTP/HTTPS URL).`);
-        continue;
-      }
-      const declaredType = typeof data.type === "string"
-        ? data.type.toLowerCase()
-        : typeof data.transport === "string"
-          ? data.transport.toLowerCase()
-          : undefined;
-      if (declaredType && declaredType !== "http" && declaredType !== "sse" && declaredType !== "streamable-http") {
-        warnings.push(`Skipped AGY MCP server "${name}" in ${sourcePath} (unsupported transport "${declaredType}").`);
-        continue;
-      }
-      const transportType: "http" | "sse" = declaredType === "sse" ? "sse" : "http";
-      const headers = toStringRecord(data.headers, k => k.trim().length > 0);
-      const hasOAuthIndicator = Object.keys(data).some(k => AGY_OAUTH_INDICATOR_KEYS.has(k));
-      const requiresReauth = !headers && hasOAuthIndicator;
-      const transport: McpTransportConfig = {
-        type: transportType,
-        url,
-        ...(headers ? { headerNames: Object.keys(headers).sort() } : {}),
-      };
-      entries.push({
-        agent: "agy",
-        sourcePath,
-        name,
-        enabled,
-        scope: "global",
-        transport,
-        ...(headers ? { headers } : {}),
-        ...(requiresReauth ? { requiresReauth: true } : {}),
-        ...(unsupportedOptions.length ? { unsupportedOptions } : {}),
-        ...(securityOptionDigest ? { securityOptionDigest } : {}),
-      });
-      continue;
-    }
-
-    warnings.push(`Skipped AGY MCP server "${name}" in ${sourcePath} (missing command or url).`);
-  }
-
-  return { entries, warnings };
-}
-
-const codexNativeMcpAdapter: NativeMcpAdapter = {
-  agent: "codex",
-  async read(options) {
-    const warnings: string[] = [];
-    const entries: DiscoveredMcpEntry[] = [];
-    try {
-      const codex = await readCodexConfigMcpEntries(options.codexHome);
-      warnings.push(...codex.warnings);
-      for (const item of codex.entries) {
-        entries.push({
-          agent: "codex",
-          sourcePath: codex.sourcePath,
-          name: item.name,
-          enabled: item.enabled,
-          scope: "global",
-          transport: item.transport,
-          ...(item.envSecrets ? { envSecrets: item.envSecrets } : {}),
-          ...(item.headers ? { headers: item.headers } : {}),
-          ...(item.requiresReauth ? { requiresReauth: true } : {}),
-          ...(item.unsupportedOptions?.length ? { unsupportedOptions: item.unsupportedOptions } : {}),
-          ...(item.securityOptionDigest ? { securityOptionDigest: item.securityOptionDigest } : {}),
-        });
-      }
-    } catch (error) {
-      warnings.push(error instanceof Error ? error.message : String(error));
-    }
-    return { entries, warnings };
-  },
-};
-
-const agyNativeMcpAdapter: NativeMcpAdapter = {
-  agent: "agy",
-  async read(options) {
-    const warnings: string[] = [];
-    const entries: DiscoveredMcpEntry[] = [];
-    for (const path of agyMcpConfigPaths(options.agyHome)) {
-      try {
-        const content = await readFile(path, "utf8");
-        const parsed = parseAgyMcpJson(content, path);
-        entries.push(...parsed.entries);
-        warnings.push(...parsed.warnings);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        warnings.push(`Cannot read AGY MCP config ${path}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    return { entries, warnings };
-  },
-};
-
-export const NATIVE_MCP_ADAPTERS: readonly NativeMcpAdapter[] = [
-  codexNativeMcpAdapter,
-  agyNativeMcpAdapter,
-];
 
 export async function readAllNativeMcpEntries(options: {
+  project?: string;
   codexHome?: string;
   agyHome?: string;
   agents?: readonly string[];
@@ -269,8 +62,12 @@ export async function readAllNativeMcpEntries(options: {
   const adapters = options.adapters ?? NATIVE_MCP_ADAPTERS;
 
   for (const adapter of adapters) {
-    if (options.agents && !options.agents.includes(adapter.agent)) continue;
-    const result = await adapter.read({ codexHome: options.codexHome, agyHome: options.agyHome });
+    if (options.agents && !options.agents.includes(adapter.id)) continue;
+    const result = await adapter.read({
+      project: options.project,
+      codexHome: options.codexHome,
+      agyHome: options.agyHome,
+    });
     entries.push(...result.entries);
     warnings.push(...result.warnings);
   }
@@ -278,19 +75,33 @@ export async function readAllNativeMcpEntries(options: {
   return { entries, warnings: [...new Set(warnings)] };
 }
 
+/**
+ * Pick the highest-precedence native entry per (agent, lowercased server name).
+ * Order: user > project > plugin > legacy so legacy read-only configs never mask live settings.
+ */
+function pickEffectiveEntry(current: DiscoveredMcpEntry | undefined, next: DiscoveredMcpEntry): DiscoveredMcpEntry {
+  if (!current) return next;
+  const curPrio = sourcePriority(current.sourceKind);
+  const nextPrio = sourcePriority(next.sourceKind);
+  if (nextPrio !== curPrio) return nextPrio > curPrio ? next : current;
+  if (next.enabled && !current.enabled) return next;
+  return current;
+}
+
 /** Build per-agent native MCP name -> enabled/disabled maps for collision avoidance. */
 export function buildNativeCollisionMaps(
   entries: readonly DiscoveredMcpEntry[],
 ): Partial<Record<AgentName, Record<string, "enabled" | "disabled">>> {
-  const out: Partial<Record<AgentName, Record<string, "enabled" | "disabled">>> = {};
+  const chosen = new Map<string, DiscoveredMcpEntry>();
   for (const entry of entries) {
     if (RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) continue;
+    const key = `${entry.agent}\0${entry.name.toLowerCase()}`;
+    chosen.set(key, pickEffectiveEntry(chosen.get(key), entry));
+  }
+  const out: Partial<Record<AgentName, Record<string, "enabled" | "disabled">>> = {};
+  for (const entry of chosen.values()) {
     const bucket = (out[entry.agent] ??= {});
-    const key = entry.name.toLowerCase();
-    // If multiple native files for the same agent define the same name, an enabled entry wins over disabled.
-    if (bucket[key] !== "enabled") {
-      bucket[key] = entry.enabled ? "enabled" : "disabled";
-    }
+    bucket[entry.name.toLowerCase()] = entry.enabled ? "enabled" : "disabled";
   }
   return out;
 }
@@ -301,21 +112,24 @@ export function buildNativeCollisionMaps(
  */
 export async function readNativeMcpMapForAgent(
   agent: string,
-  options: { codexHome?: string; agyHome?: string; adapters?: readonly NativeMcpAdapter[] } = {},
+  options: { project?: string; codexHome?: string; agyHome?: string; adapters?: readonly NativeMcpAdapter[] } = {},
 ): Promise<{ map: Map<string, "enabled" | "disabled">; warnings: string[] }> {
   const { entries, warnings } = await readAllNativeMcpEntries({
+    project: options.project,
     codexHome: options.codexHome,
     agyHome: options.agyHome,
     agents: [agent],
     adapters: options.adapters,
   });
-  const map = new Map<string, "enabled" | "disabled">();
+  const chosen = new Map<string, DiscoveredMcpEntry>();
   for (const entry of entries) {
     if (entry.agent !== agent || RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) continue;
     const key = entry.name.toLowerCase();
-    if (map.get(key) !== "enabled") {
-      map.set(key, entry.enabled ? "enabled" : "disabled");
-    }
+    chosen.set(key, pickEffectiveEntry(chosen.get(key), entry));
+  }
+  const map = new Map<string, "enabled" | "disabled">();
+  for (const [key, entry] of chosen) {
+    map.set(key, entry.enabled ? "enabled" : "disabled");
   }
   return { map, warnings };
 }
@@ -332,6 +146,7 @@ type DiscoveredGroup = {
   headers?: Record<string, string>;
   requiresReauth?: boolean;
   sources: McpProvenance[];
+  rawEntries: DiscoveredMcpEntry[];
   fingerprint: string;
   securityFingerprint: string;
 };
@@ -461,16 +276,23 @@ function groupDiscoveredEntries(entries: readonly DiscoveredMcpEntry[]): Discove
     const source: McpProvenance = {
       agent: entry.agent,
       sourcePath: entry.sourcePath,
+      ...(entry.sourceKind ? { sourceKind: entry.sourceKind } : {}),
+      ...(entry.pluginId ? { pluginId: entry.pluginId } : {}),
+      ...(entry.readOnly ? { readOnly: true } : {}),
       ...(entry.unsupportedOptions?.length ? { unsupportedOptions: [...entry.unsupportedOptions].sort() } : {}),
       ...(entry.securityOptionDigest ? { securityDigest: entry.securityOptionDigest } : {}),
     };
     if (existing) {
-      if (!existing.sources.some(s => s.agent === source.agent && s.sourcePath === source.sourcePath)) {
+      const existingSrcIdx = existing.sources.findIndex(s => s.agent === source.agent && s.sourcePath === source.sourcePath);
+      if (existingSrcIdx < 0) {
         existing.sources.push(source);
+      } else if (sourcePriority(source.sourceKind) > sourcePriority(existing.sources[existingSrcIdx]!.sourceKind)) {
+        existing.sources[existingSrcIdx] = source;
       }
       if (!existing.agents.includes(entry.agent)) {
         existing.agents.push(entry.agent);
       }
+      existing.rawEntries.push(entry);
       if (entry.enabled) existing.enabled = true;
       continue;
     }
@@ -486,6 +308,7 @@ function groupDiscoveredEntries(entries: readonly DiscoveredMcpEntry[]): Discove
       ...(entry.headers ? { headers: { ...entry.headers } } : {}),
       ...(entry.requiresReauth ? { requiresReauth: true } : {}),
       sources: [source],
+      rawEntries: [entry],
       fingerprint: "",
       securityFingerprint: "",
     };
@@ -493,11 +316,50 @@ function groupDiscoveredEntries(entries: readonly DiscoveredMcpEntry[]): Discove
   }
   for (const group of groups) {
     group.agents.sort();
+    // Compute group enabled from highest-precedence entry per agent so disabled user config isn't masked by legacy config.
+    const perAgent = new Map<AgentName, DiscoveredMcpEntry>();
+    for (const raw of group.rawEntries) {
+      perAgent.set(raw.agent, pickEffectiveEntry(perAgent.get(raw.agent), raw));
+    }
+    group.enabled = [...perAgent.values()].some(e => e.enabled);
     const fps = computeGroupFingerprints(group);
     group.fingerprint = fps.fingerprint;
     group.securityFingerprint = fps.securityFingerprint;
   }
   return groups;
+}
+
+function buildEffectiveAgentsForGroup(
+  group: DiscoveredGroup,
+  adapters: readonly NativeMcpAdapter[],
+): Partial<Record<AgentName, McpEffectiveAgentState>> {
+  const chosen = new Map<AgentName, DiscoveredMcpEntry>();
+  for (const raw of group.rawEntries) {
+    chosen.set(raw.agent, pickEffectiveEntry(chosen.get(raw.agent), raw));
+  }
+  const out: Partial<Record<AgentName, McpEffectiveAgentState>> = {};
+  for (const [agent, entry] of chosen) {
+    const adapter = getNativeMcpAdapter(agent, adapters);
+    const sourceKind = entry.sourceKind ?? "user";
+    const isPlugin = sourceKind === "plugin";
+    const isLegacy = sourceKind === "legacy" || Boolean(entry.readOnly);
+    const canEnableDisable = Boolean(adapter?.capabilities.canEnableDisable && !isLegacy);
+    const canEdit = Boolean(adapter?.capabilities.canEdit && !isLegacy && !isPlugin);
+    const canRemove = Boolean(adapter?.capabilities.canRemove && !isLegacy && !isPlugin);
+    out[agent] = {
+      configured: entry.enabled ? "enabled" : "disabled",
+      activeNatively: entry.enabled,
+      sourceKind,
+      sourcePath: entry.sourcePath,
+      ...(entry.pluginId ? { pluginId: entry.pluginId } : {}),
+      ...(isLegacy ? { readOnly: true } : {}),
+      restartRequired: Boolean(adapter?.capabilities.restartRequired),
+      canEnableDisable,
+      canEdit,
+      canRemove,
+    };
+  }
+  return out;
 }
 
 function decisionForGroup(
@@ -596,9 +458,32 @@ function hasNewEnvOrHeaderKeys(record: McpServerRecord, group: DiscoveredGroup):
   return false;
 }
 
+async function resolveCachedVerification(
+  group: DiscoveredGroup,
+  adapters: readonly NativeMcpAdapter[],
+  options: { project?: string; codexHome?: string; agyHome?: string },
+): Promise<McpVerificationState | undefined> {
+  for (const raw of group.rawEntries) {
+    const adapter = getNativeMcpAdapter(raw.agent, adapters);
+    if (!adapter?.readCachedTools) continue;
+    const cached = await adapter.readCachedTools(raw, options).catch(() => undefined);
+    if (!cached?.tools.length) continue;
+    return {
+      status: "cached_metadata",
+      tools: cached.tools.map(t => t.name),
+      toolDetails: cached.tools,
+      detail: `${cached.sourceLabel} (${cached.tools.length} tool${cached.tools.length === 1 ? "" : "s"}; not live-verified).`,
+      source: "cached",
+      sourceLabel: cached.sourceLabel,
+    };
+  }
+  return undefined;
+}
+
 /**
  * Pure read-only discovery & consent diff against Pace's existing registry.
- * Never writes to `mcp.json`, never modifies native configs, and never copies foreign OAuth tokens.
+ * Never writes to `mcp.json`, never modifies native configs, never launches MCP processes,
+ * and never copies foreign OAuth tokens.
  */
 export async function inspectNativeMcpDiscovery(options: {
   project?: string;
@@ -612,17 +497,34 @@ export async function inspectNativeMcpDiscovery(options: {
   adapters?: readonly NativeMcpAdapter[];
 } = {}): Promise<McpDiscoveryInspection> {
   const env = options.env ?? process.env;
+  const adapters = options.adapters ?? NATIVE_MCP_ADAPTERS;
   const [{ entries, warnings }, { registry, creds }] = await Promise.all([
     readAllNativeMcpEntries({
+      project: options.project,
       codexHome: options.codexHome,
       agyHome: options.agyHome,
-      adapters: options.adapters,
+      adapters,
     }),
     readConsistentMcpSnapshot(options.baseDir),
   ]);
   const nativeCollisions = buildNativeCollisionMaps(entries);
   const groups = groupDiscoveredEntries(entries);
   const decisions = registry.discoveryDecisions ?? [];
+
+  // Track server names that appear in multiple distinct groups (different transport or credentials).
+  const groupCountByName = new Map<string, number>();
+  for (const g of groups) {
+    const k = g.name.toLowerCase();
+    groupCountByName.set(k, (groupCountByName.get(k) ?? 0) + 1);
+  }
+  const conflictDetailForName = (name: string): string | undefined => {
+    const matches = groups.filter(g => g.name.toLowerCase() === name.toLowerCase());
+    if (matches.length <= 1) return undefined;
+    const summary = matches
+      .map(g => `${g.agents.map(a => getNativeMcpDisplayName(a, adapters)).join(",")} (${g.transport.type})`)
+      .join(" vs ");
+    return `Separate registrations with different config or credentials: ${summary}.`;
+  };
 
   const matchedRecordIds = new Set<string>();
   const matchedByGroupKey = new Map<string, McpServerRecord>();
@@ -669,11 +571,27 @@ export async function inspectNativeMcpDiscovery(options: {
     discoveryKey?: string;
     discoveryFingerprint?: string;
     consentStatus?: "pending" | McpConsentAction;
+    effectiveAgents?: Partial<Record<AgentName, McpEffectiveAgentState>>;
+    nativeEnabled?: boolean;
+    hasConflict?: boolean;
+    conflictDetail?: string;
+    cachedVerification?: McpVerificationState;
   }>();
 
   for (const group of groups) {
     const decision = decisionForGroup(decisions, group);
     const matched = matchedByGroupKey.get(group.key);
+    const effectiveAgents = buildEffectiveAgentsForGroup(group, adapters);
+    const hasConflict = (groupCountByName.get(group.name.toLowerCase()) ?? 0) > 1;
+    const conflictDetail = hasConflict ? conflictDetailForName(group.name) : undefined;
+    const liveVerification = options.verifications?.get(matched?.name ?? group.name);
+    const cachedVerification = liveVerification
+      ? undefined
+      : await resolveCachedVerification(group, adapters, {
+        project: options.project,
+        codexHome: options.codexHome,
+        agyHome: options.agyHome,
+      });
     const decisionCoversAgents = Boolean(decision && group.agents.every(a => decision.agents.includes(a)));
     const lastDeclinedFingerprint = decision?.declinedFingerprint
       ?? (decision && (decision.decision === "native_only" || decision.decision === "removed") ? decision.fingerprint : undefined);
@@ -686,7 +604,7 @@ export async function inspectNativeMcpDiscovery(options: {
 
     if (matched) {
       const nativePrecedence = [...group.agents];
-      const isManuallyCreatedPace = !matched.sources?.length && !matched.migratedFrom;
+      const isManuallyCreatedPace = !isImportedMcpRecord(matched);
       const transportDiffers = !sameMcpTransport(matched.transport, group.transport);
       const authDiffers = !isManuallyCreatedPace && !entryAuthMatchesRecord(group, matched, creds);
       const adoptedDecision = decision?.decision === "adopted"
@@ -737,7 +655,7 @@ export async function inspectNativeMcpDiscovery(options: {
             key: group.key,
             name: matched.name,
             kind: "changed",
-            enabled: matched.enabled,
+            enabled: group.enabled,
             scope: matched.scope,
             ...(matched.projectPath ? { projectPath: matched.projectPath } : {}),
             agents: [...new Set([...(matched.agents ?? []), ...group.agents])].sort() as AgentName[],
@@ -770,7 +688,7 @@ export async function inspectNativeMcpDiscovery(options: {
             key: group.key,
             name: matched.name,
             kind: "expanded_agents",
-            enabled: matched.enabled,
+            enabled: group.enabled,
             scope: matched.scope,
             ...(matched.projectPath ? { projectPath: matched.projectPath } : {}),
             agents: [...new Set([...(matched.agents ?? []), ...group.agents])].sort() as AgentName[],
@@ -780,7 +698,7 @@ export async function inspectNativeMcpDiscovery(options: {
             sources: group.sources.map(s => ({ ...s })),
             existingServerId: matched.id,
             existingServerName: matched.name,
-            summary: `Also configured in ${newAgents.map(a => a === "codex" ? "Codex" : a === "agy" ? "AGY" : a).join(", ")}`,
+            summary: `Also configured in ${newAgents.map(a => getNativeMcpDisplayName(a, adapters)).join(", ")}`,
           });
         }
       }
@@ -792,11 +710,15 @@ export async function inspectNativeMcpDiscovery(options: {
         discoveryKey: group.key,
         discoveryFingerprint: group.fingerprint,
         consentStatus,
+        effectiveAgents,
+        nativeEnabled: group.enabled,
+        ...(hasConflict ? { hasConflict, conflictDetail } : {}),
+        ...(cachedVerification ? { cachedVerification } : {}),
       });
       continue;
     }
 
-    // No Pace-managed record owns this group (either genuinely new, credential-isolated sibling, or diverged from a shared record).
+    // No Pace-managed record owns this group (native-only, credential-isolated sibling, or diverged from a shared record).
     const divergedFrom = unmatchedCandidateByGroupKey.get(group.key);
     const priorDeclinedDecision = decision ?? decisions.find(d =>
       (d.decision === "native_only" || d.decision === "removed")
@@ -846,9 +768,11 @@ export async function inspectNativeMcpDiscovery(options: {
       agents: [...group.agents],
       transport: structuredClone(group.transport),
       authStatus,
-      verification: { status: "not_verified" },
+      verification: liveVerification ?? cachedVerification ?? { status: "not_verified" },
       sources: group.sources.map(s => ({ ...s })),
       nativePrecedence: [...group.agents],
+      effectiveAgents,
+      ...(hasConflict ? { hasConflict, conflictDetail } : {}),
       discoveryKey: group.key,
       discoveryFingerprint: group.fingerprint,
       consentStatus,
@@ -857,13 +781,26 @@ export async function inspectNativeMcpDiscovery(options: {
     });
   }
 
-  // Flag Pace-managed servers whose recorded native source(s) disappeared from disk.
+  // Flag imported Pace records whose recorded native source(s) disappeared from disk (never resurrected in sessions).
   for (const record of registry.servers) {
-    if (matchedRecordIds.has(record.id) || !record.sources?.length) continue;
+    if (matchedRecordIds.has(record.id) || !isImportedMcpRecord(record)) continue;
+    const inactiveAgents: Partial<Record<AgentName, McpEffectiveAgentState>> = {};
+    for (const src of record.sources ?? []) {
+      inactiveAgents[src.agent] = {
+        configured: "unconfigured",
+        activeNatively: false,
+        sourceKind: src.sourceKind,
+        sourcePath: src.sourcePath,
+        ...(src.pluginId ? { pluginId: src.pluginId } : {}),
+        readOnly: true,
+      };
+    }
     recordMeta.set(record.id, {
       ownership: "pace",
       nativePrecedence: [],
       nativeChange: "removed",
+      effectiveAgents: inactiveAgents,
+      nativeEnabled: false,
     });
   }
 
@@ -880,10 +817,22 @@ export async function inspectNativeMcpDiscovery(options: {
   const paceViews: McpServerView[] = basePaceViews.map(view => {
     const meta = view.id ? recordMeta.get(view.id) : undefined;
     if (!meta) return { ...view, ownership: view.ownership ?? "pace" };
+    const effectiveEnabled = meta.nativeChange === "removed"
+      ? false
+      : meta.nativeEnabled !== undefined
+        ? Boolean(meta.nativeEnabled)
+        : view.enabled;
+    const nextVerification = view.verification.status === "not_verified" && meta.cachedVerification
+      ? meta.cachedVerification
+      : view.verification;
     return {
       ...view,
+      enabled: effectiveEnabled,
       ownership: meta.ownership,
       nativePrecedence: meta.nativePrecedence,
+      verification: nextVerification,
+      ...(meta.effectiveAgents ? { effectiveAgents: meta.effectiveAgents } : {}),
+      ...(meta.hasConflict ? { hasConflict: meta.hasConflict, conflictDetail: meta.conflictDetail } : {}),
       ...(meta.nativeChange ? { nativeChange: meta.nativeChange } : {}),
       ...(meta.discoveryKey ? { discoveryKey: meta.discoveryKey } : {}),
       ...(meta.discoveryFingerprint ? { discoveryFingerprint: meta.discoveryFingerprint } : {}),
@@ -900,15 +849,47 @@ export async function inspectNativeMcpDiscovery(options: {
 }
 
 /**
+ * Resolve a live native DiscoveredMcpEntry (including in-memory credentials) for on-demand tool discovery.
+ * Never persists credentials or launches any MCP process.
+ */
+export async function resolveNativeMcpEntryForTest(
+  name: string,
+  options: {
+    project?: string;
+    codexHome?: string;
+    agyHome?: string;
+    agent?: AgentName;
+    sourcePath?: string;
+    adapters?: readonly NativeMcpAdapter[];
+  } = {},
+): Promise<DiscoveredMcpEntry | undefined> {
+  const { entries } = await readAllNativeMcpEntries({
+    project: options.project,
+    codexHome: options.codexHome,
+    agyHome: options.agyHome,
+    agents: options.agent ? [options.agent] : undefined,
+    adapters: options.adapters,
+  });
+  const matching = entries.filter(e =>
+    e.name.toLowerCase() === name.toLowerCase()
+    && (!options.sourcePath || e.sourcePath === options.sourcePath),
+  );
+  if (!matching.length) return undefined;
+  return matching.reduce<DiscoveredMcpEntry | undefined>((best, cur) => pickEffectiveEntry(best, cur), undefined);
+}
+
+/**
  * Legacy helper retained only for callers/tests explicitly exercising direct sync.
- * Startup and `/mcp` discovery use read-only `inspectNativeMcpDiscovery()` + explicit user consent.
+ * Startup and `/mcp` discovery use read-only `inspectNativeMcpDiscovery()` without mutating registries.
  */
 export async function discoverAndSyncNativeMcpServers(options: {
+  project?: string;
   baseDir?: string;
   codexHome?: string;
   agyHome?: string;
 } = {}): Promise<McpDiscoveryResult> {
   const { entries, warnings } = await readAllNativeMcpEntries({
+    project: options.project,
     codexHome: options.codexHome,
     agyHome: options.agyHome,
   });

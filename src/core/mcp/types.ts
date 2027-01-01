@@ -23,8 +23,11 @@ export type McpAuthStatus =
   | "oauth_expired"
   | "auth_required";
 
+export type McpSourceKind = "user" | "project" | "plugin" | "legacy";
+
 export type McpVerificationStatus =
   | "not_verified"
+  | "cached_metadata"
   | "verified_independent"
   | "verified_in_session"
   | "auth_required"
@@ -44,17 +47,39 @@ export type McpVerificationState = {
   checkedAt?: string;
   /** Config fingerprint at the time of verification so edits invalidate stale results. */
   fingerprint?: string;
+  /** Origin of tool metadata: live connection probe or cached agent metadata. */
+  source?: "live" | "cached";
+  sourceLabel?: string;
+  truncated?: boolean;
 };
 
 export type McpProvenance = {
   agent: AgentName;
   sourcePath: string;
+  sourceKind?: McpSourceKind;
+  pluginId?: string;
+  readOnly?: boolean;
   /** Original server name in the native config when renamed to avoid colliding with an unrelated server. */
   nativeName?: string;
   unsupportedOptions?: string[];
   /** SHA-256 digest (hex slice) of security-relevant native option values (never raw values or secrets). */
   securityDigest?: string;
 };
+
+export type McpEffectiveAgentState = {
+  configured: "enabled" | "disabled" | "unconfigured";
+  activeNatively: boolean;
+  sourceKind?: McpSourceKind;
+  sourcePath?: string;
+  pluginId?: string;
+  readOnly?: boolean;
+  restartRequired?: boolean;
+  canEnableDisable?: boolean;
+  canEdit?: boolean;
+  canRemove?: boolean;
+};
+
+export type McpServerOrigin = "standalone" | "imported";
 
 export type McpServerRecord = {
   /** Stable unique identity used to bind credentials (never just the server name). */
@@ -66,6 +91,8 @@ export type McpServerRecord = {
   /** When omitted, server applies to all compatible agents. */
   agents?: AgentName[];
   transport: McpTransportConfig;
+  /** Explicitly separates standalone Pace servers from legacy imported native copies. */
+  origin?: McpServerOrigin;
   migratedFrom?: AgentName;
   /** Native agent config sources that auto-registered this server (never mutated by Pace). */
   sources?: McpProvenance[];
@@ -157,6 +184,7 @@ export type McpServerView = {
   enabled: boolean;
   owner: "pace";
   ownership?: McpOwnershipStatus;
+  origin?: McpServerOrigin;
   scope: McpServerScope;
   projectPath?: string;
   agents?: AgentName[];
@@ -167,6 +195,11 @@ export type McpServerView = {
   sources?: McpProvenance[];
   /** Native agent configs containing the same server name (used to avoid duplicate ACP registrations). */
   nativeCollisions?: Partial<Record<AgentName, "enabled" | "disabled">>;
+  /** Effective per-agent configuration and native runtime availability derived directly from adapters. */
+  effectiveAgents?: Partial<Record<AgentName, McpEffectiveAgentState>>;
+  /** True when another registration shares this server name with distinct transport or credentials. */
+  hasConflict?: boolean;
+  conflictDetail?: string;
   /** Agents where an equivalent native registration takes precedence over Pace's ACP copy. */
   nativePrecedence?: AgentName[];
   nativeChange?: McpNativeChangeKind;
@@ -181,6 +214,9 @@ export type McpServerView = {
 export type DiscoveredMcpEntry = {
   agent: AgentName;
   sourcePath: string;
+  sourceKind?: McpSourceKind;
+  pluginId?: string;
+  readOnly?: boolean;
   name: string;
   enabled: boolean;
   scope: McpServerScope;

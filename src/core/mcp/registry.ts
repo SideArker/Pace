@@ -35,6 +35,15 @@ export const RESERVED_MCP_NAMES = new Set(["pace_memory"]);
 const RESTRICTIVE_MCP_OPTION_RE = /^(?:enabled_tools|disabled_tools|allowed_tools|allowedTools|allow_tools|denied_tools|deniedTools|includeTools|excludeTools|disabledTools|approval_mode|approval|permissions|permission_mode|sandbox|read_only|readOnly|cwd|working_dir|workingDirectory|working_directory|env_vars|required|tools\..+)$/i;
 const PERMISSIVE_SECURITY_MCP_OPTION_RE = /^(?:trust|alwaysAllow|autoApprove)$/i;
 
+/** True when a registry record originated from native config import rather than explicit standalone creation. */
+export function isImportedMcpRecord(
+  record: Pick<McpServerRecord, "origin" | "sources" | "migratedFrom">,
+): boolean {
+  if (record.origin === "imported") return true;
+  if (record.origin === "standalone") return false;
+  return Boolean(record.sources?.length || record.migratedFrom);
+}
+
 /** True when an unsupported native MCP option restricts tools, permissions, sandbox, or working directory and must not be silently dropped when Pace runs the server. */
 export function isRestrictiveMcpOption(option: string): boolean {
   return RESTRICTIVE_MCP_OPTION_RE.test(option.trim());
@@ -676,7 +685,10 @@ export function mcpCompatibilityForAgents(
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>,
 ): Record<AgentName, McpAgentCompatibility> {
   const result = {} as Record<AgentName, McpAgentCompatibility>;
-  for (const agent of ["codex", "agy"] as const) {
+  const knownAgents = new Set<AgentName>(["codex", "agy"]);
+  for (const agent of agents ?? []) knownAgents.add(agent);
+  for (const agent of Object.keys(capabilitiesByAgent ?? {}) as AgentName[]) knownAgents.add(agent);
+  for (const agent of knownAgents) {
     if (agents?.length && !agents.includes(agent)) {
       result[agent] = { status: "unsupported", supported: false, reason: `Scoped to ${agents.join(", ")} only` };
       continue;
@@ -755,6 +767,7 @@ export function toMcpServerView(
     enabled: record.enabled,
     owner: "pace",
     ownership,
+    origin: record.origin ?? (isImportedMcpRecord(record) ? "imported" : "standalone"),
     scope: record.scope,
     ...(record.projectPath ? { projectPath: record.projectPath } : {}),
     ...(record.agents?.length ? { agents: [...record.agents] } : {}),
@@ -820,6 +833,7 @@ export async function addMcpServer(input: {
       ...(scope === "project" && input.projectPath ? { projectPath: resolve(input.projectPath) } : {}),
       ...(input.agents?.length ? { agents: [...new Set(input.agents)] } : {}),
       transport,
+      origin: input.sources?.length || input.migratedFrom ? "imported" : "standalone",
       ...(input.migratedFrom ? { migratedFrom: input.migratedFrom } : {}),
       ...(input.sources?.length ? { sources: input.sources.map(src => ({ ...src })) } : {}),
       ...(input.requiresReauth ? { requiresReauth: true } : {}),
@@ -1264,6 +1278,7 @@ export async function adoptDiscoveredMcpCandidates(
         ...(candidate.scope === "project" && candidate.projectPath ? { projectPath: resolve(candidate.projectPath) } : {}),
         agents: [...new Set(candidate.agents)],
         transport: validatedTransport,
+        origin: "imported",
         sources: candidate.sources.map(src => ({
           ...src,
           ...(renamed ? { nativeName: src.nativeName ?? candidate.name } : {}),
@@ -1641,6 +1656,9 @@ export async function syncDiscoveredMcpServers(
         const nextSource: McpProvenance = {
           agent: entry.agent,
           sourcePath: entry.sourcePath,
+          ...(entry.sourceKind ? { sourceKind: entry.sourceKind } : {}),
+          ...(entry.pluginId ? { pluginId: entry.pluginId } : {}),
+          ...(entry.readOnly ? { readOnly: true } : {}),
           ...(sameTransportMatch.name !== entry.name ? { nativeName: entry.name } : {}),
           ...(entry.unsupportedOptions?.length ? { unsupportedOptions: [...entry.unsupportedOptions] } : {}),
         };
@@ -1672,9 +1690,13 @@ export async function syncDiscoveredMcpServers(
         ...(scope === "project" && entry.projectPath ? { projectPath: resolve(entry.projectPath) } : {}),
         agents: [entry.agent],
         transport: validatedTransport,
+        origin: "imported",
         sources: [{
           agent: entry.agent,
           sourcePath: entry.sourcePath,
+          ...(entry.sourceKind ? { sourceKind: entry.sourceKind } : {}),
+          ...(entry.pluginId ? { pluginId: entry.pluginId } : {}),
+          ...(entry.readOnly ? { readOnly: true } : {}),
           ...(renamed ? { nativeName: entry.name } : {}),
           ...(entry.unsupportedOptions?.length ? { unsupportedOptions: [...entry.unsupportedOptions] } : {}),
         }],
