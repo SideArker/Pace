@@ -309,6 +309,11 @@ export function AppView({ model }: { model: AppController }) {
       project={session.projectPath}
       sessionId={session.id}
       initialAgent={session.route.agent === "agy" ? "agy" : "codex"}
+      availableAgents={model.agentSetups.map(setup => ({
+        agent: setup.agent,
+        status: setup.status,
+        installed: setup.installed,
+      }))}
       capabilitiesByAgent={capabilitiesByAgent}
       sessionMcp={model.sessionMcpBySession[session.id]}
       verificationsCache={model.mcpVerifications.current}

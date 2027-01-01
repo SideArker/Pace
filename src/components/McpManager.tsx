@@ -1,32 +1,67 @@
-import { basename } from "node:path";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text } from "ink";
-import { PasswordInput, TextInput } from "@inkjs/ui";
-import { matchesKeybinding, useFocusScope, useIsModalTrapped, useScopedInput } from "../ui/input/index.js";
-import { useTheme } from "../shared/colors.js";
-import { Divider, StatusBadge, type BadgeTone } from "../ui/primitives/index.js";
-import { computeManagerShellLayout, ManagerList, ManagerShell, type ManagerNavItem } from "../ui/layouts/ManagerShell.js";
+import { Box, Text, useStdin, useStdout } from "ink";
+import stringWidth from "string-width";
 import {
   MCP_ENV_NAME_PATTERN,
-  MCP_NAME_PATTERN,
-  RESERVED_MCP_NAMES,
   adoptDiscoveredMcpCandidates,
   inspectNativeMcpDiscovery,
-  isSecurityRelevantMcpOption,
-  isTransportSupportedForAgent,
   recordMcpDiscoveryDecisions,
   redactMcpSecrets,
-  summarizeMcpOptions,
   type McpAgentCapabilities,
   type McpConsentCandidate,
-  type McpServerScope,
   type McpServerView,
   type McpSessionAttachment,
   type McpVerificationState,
 } from "../core/mcp/index.js";
-import { McpConsentDialog } from "./McpConsentDialog.js";
 import { discoverAndListMcpViews, executePaceMcpCommand, testMcpServer } from "../integrations/mcp-service.js";
 import type { AgentName } from "../shared/usage.js";
+import { useTheme } from "../shared/colors.js";
+import {
+  FULLSCREEN_MOUSE_DISABLE,
+  MOUSE_CLICK_WHEEL_ENABLE,
+  SGR_MOUSE_ANY_RE,
+  matchesKeybinding,
+  parseSgrMouseEvents,
+  stripSgrMouseSequences,
+  useFocusScope,
+  useScopedInput,
+} from "../ui/input/index.js";
+import { Divider } from "../ui/primitives/index.js";
+import {
+  computeManagerListWindow,
+  computeManagerShellLayout,
+  ManagerList,
+  ManagerShell,
+  type ManagerNavItem,
+} from "../ui/layouts/ManagerShell.js";
+import { McpConsentDialog } from "./McpConsentDialog.js";
+import {
+  assignedAgentsSummary,
+  buildAddCommandArgs,
+  buildAgentToggleArgs,
+  buildEditCommandArgs,
+  createAddDraft,
+  createEditDraft,
+  findHitRegion,
+  resolveDiscoveredAgents,
+  serverHasDiagnostics,
+  serverListStatus,
+  validateFormDraft,
+  type HitRegion,
+  type McpAgentInfo,
+  type McpFormDraft,
+} from "./mcp/model.js";
+import {
+  getDetailFocusItems,
+  McpServerDetail,
+  type DetailActionId,
+} from "./mcp/McpServerDetail.js";
+import {
+  getFormFieldOrder,
+  isTextFormField,
+  McpServerForm,
+  type FormFieldId,
+} from "./mcp/McpServerForm.js";
 
 export type McpManagerService = {
   list: (
@@ -62,252 +97,14 @@ const defaultService: McpManagerService = {
   test: (name, options) => testMcpServer(name, options),
 };
 
-const AGENT_NAMES: readonly AgentName[] = ["codex", "agy"];
-const agentDisplayName = (agent: AgentName) => agent === "codex" ? "Codex" : "AGY";
-
-type Screen =
-  | "list"
-  | "actions"
-  | "details"
-  | "edit_menu"
-  | "edit_url"
-  | "edit_bearer"
-  | "edit_command"
-  | "edit_env_name"
-  | "edit_env_value"
-  | "edit_scope"
-  | "edit_agents"
-  | "name"
-  | "scope"
-  | "agents"
-  | "transport"
-  | "command"
-  | "argument"
-  | "env_name"
-  | "env_value"
-  | "url"
-  | "bearer"
-  | "review"
-  | "remove";
-
-type NewServer = {
-  name: string;
-  scope: McpServerScope;
-  agents?: AgentName[];
-  transport: "stdio" | "http" | "sse";
-  command: string;
-  args: string[];
-  environment: Array<{ name: string; value: string }>;
-  pendingEnvName: string;
-  url: string;
-  bearer: string;
-};
-
-const emptyServer = (): NewServer => ({
-  name: "",
-  scope: "global",
-  transport: "stdio",
-  command: "",
-  args: [],
-  environment: [],
-  pendingEnvName: "",
-  url: "",
-  bearer: "",
-});
-
-const fields: Partial<Record<Screen, string>> = {
-  name: "Server name",
-  command: "Executable (without arguments)",
-  argument: "Next argument (Enter empty to finish)",
-  env_name: "Environment variable name (Enter empty to finish)",
-  env_value: "Environment variable value (masked)",
-  url: "Server URL",
-  bearer: "Bearer token environment variable (optional)",
-  edit_url: "New server URL",
-  edit_bearer: "Bearer token environment variable (Enter empty to clear)",
-  edit_command: "New executable (without arguments)",
-  edit_env_name: "Environment variable name to add or update",
-  edit_env_value: "Environment variable value (masked)",
-};
-
-const maskedScreens = new Set<Screen>(["env_value", "edit_env_value"]);
-
-function humanAuthLabel(status: McpServerView["authStatus"]): string {
-  switch (status) {
-    case "not_required": return "None required";
-    case "env_configured": return "Env token set";
-    case "env_missing": return "Env token missing";
-    case "oauth_authenticated": return "OAuth connected";
-    case "oauth_expired": return "OAuth expired";
-    case "auth_required": return "Sign-in required";
-    default: return status;
-  }
-}
-
-function attachmentLabel(
-  attachment: McpSessionAttachment | undefined,
-  item: McpServerView,
-  agent?: AgentName,
-): string | undefined {
-  if (!attachment) return undefined;
-  const entry = attachment.servers.find(s => s.name === item.name);
-  if (!entry) return undefined;
-  const prefix = agent ? `${agentDisplayName(agent)}: ` : "";
-  if (item.fingerprint && entry.fingerprint !== item.fingerprint) {
-    return `${prefix}session stale (config changed)`;
-  }
-  switch (attachment.lifecycle) {
-    case "active": return `${prefix}attached to session (tools unverified)`;
-    case "completed": return `${prefix}attached last turn (tools unverified)`;
-    case "reloaded": return `${prefix}attached on reload (tools unverified)`;
-    case "interrupted": return `${prefix}interrupted (reattach on next turn)`;
-  }
-}
-
-function allAttachmentLabels(
-  sessionMcp: Partial<Record<AgentName, McpSessionAttachment>> | undefined,
-  sessionId: string | undefined,
-  item: McpServerView,
-): string[] {
-  if (!sessionMcp) return [];
-  const results: string[] = [];
-  for (const agent of AGENT_NAMES) {
-    const raw = sessionMcp[agent];
-    if (!raw || (sessionId && raw.sessionId !== sessionId)) continue;
-    const label = attachmentLabel(raw, item, agent);
-    if (label) results.push(label);
-  }
-  return results;
-}
-
-function isTransportUnsupportedForAllTargets(item: McpServerView): boolean {
-  const targets = item.agents?.length ? item.agents : AGENT_NAMES;
-  return targets.length > 0 && targets.every(agent => item.compatibility[agent].status === "unsupported");
-}
-
-function ownershipLabel(item: McpServerView): string {
-  switch (item.ownership) {
-    case "native": return "Native-only";
-    case "both": return "Both (native takes precedence)";
-    default: return "Pace-managed";
-  }
-}
-
-function shortListStatus(
-  item: McpServerView,
-  sessionMcp: Partial<Record<AgentName, McpSessionAttachment>> | undefined,
-  sessionId: string | undefined,
-): { label: string; tone: BadgeTone } {
-  if (item.ownership === "native") return { label: "Native-only", tone: "muted" };
-  if (!item.enabled) return { label: "Disabled", tone: "muted" };
-  if (item.verification.status === "failed") return { label: "Failed", tone: "error" };
-  if (
-    item.verification.status === "auth_required"
-    || item.authStatus === "auth_required"
-    || item.authStatus === "oauth_expired"
-    || item.authStatus === "env_missing"
-  ) {
-    return { label: item.authStatus === "oauth_expired" ? "Auth expired" : "Auth required", tone: "warning" };
-  }
-  if (isTransportUnsupportedForAllTargets(item)) return { label: "Unsupported", tone: "warning" };
-  if (item.verification.status === "verified_in_session") return { label: "Verified", tone: "success" };
-  if (item.verification.status === "verified_independent") {
-    const count = item.verification.tools?.length ?? 0;
-    return { label: count ? `Tested (${count})` : "Tested", tone: "success" };
-  }
-  const attached = allAttachmentLabels(sessionMcp, sessionId, item);
-  if (attached.length) {
-    if (attached.some(a => a.includes("stale"))) return { label: "Stale", tone: "warning" };
-    if (attached.some(a => a.includes("interrupted"))) return { label: "Interrupted", tone: "warning" };
-    return { label: "Attached", tone: "warning" };
-  }
-  return { label: "Enabled", tone: "muted" };
-}
-
-function detailStatusSummary(
-  item: McpServerView,
-  sessionMcp: Partial<Record<AgentName, McpSessionAttachment>> | undefined,
-  sessionId: string | undefined,
-): string {
-  const parts: string[] = [];
-  if (item.ownership === "native") {
-    return item.enabled ? "native config only (not managed by Pace)" : "disabled in native config";
-  }
-  if (!item.enabled) {
-    return item.ownership === "both" ? "disabled (Pace copy only; native active)" : "disabled";
-  }
-  if (item.verification.status === "failed") {
-    parts.push("failed");
-  } else if (
-    item.verification.status === "auth_required"
-    || item.authStatus === "auth_required"
-    || item.authStatus === "oauth_expired"
-    || item.authStatus === "env_missing"
-  ) {
-    parts.push(item.authStatus === "oauth_expired" ? "auth required (expired)" : "auth required");
-  } else if (isTransportUnsupportedForAllTargets(item)) {
-    parts.push("unsupported transport");
-  } else {
-    const attached = allAttachmentLabels(sessionMcp, sessionId, item);
-    if (attached.length) parts.push(...attached);
-    if (item.verification.status === "verified_independent") {
-      const count = item.verification.tools?.length ?? 0;
-      parts.push(`verified independently (${count} ${count === 1 ? "tool" : "tools"})`);
-    } else if (item.verification.status === "verified_in_session") {
-      parts.push("verified available in session");
-    }
-    if (!parts.length) parts.push("configured (not verified)");
-  }
-  return parts.join(" · ");
-}
-
-function connectionTone(item: McpServerView): BadgeTone {
-  if (item.ownership === "native" || !item.enabled) return "muted";
-  if (item.verification.status === "failed") return "error";
-  if (
-    item.verification.status === "auth_required"
-    || item.authStatus === "auth_required"
-    || item.authStatus === "oauth_expired"
-    || item.authStatus === "env_missing"
-    || isTransportUnsupportedForAllTargets(item)
-  ) return "warning";
-  if (item.verification.status === "verified_independent" || item.verification.status === "verified_in_session") return "success";
-  return "muted";
-}
-
-function serverHasDiagnostics(item: McpServerView | undefined): boolean {
-  return Boolean(item?.sources?.some(src => src.unsupportedOptions?.length));
-}
-
-function formatSourceSummary(item: McpServerView): string {
-  if (item.sources?.length) {
-    const byAgent = new Map<AgentName, Set<string>>();
-    for (const src of item.sources) {
-      const files = byAgent.get(src.agent) ?? new Set<string>();
-      files.add(basename(src.sourcePath));
-      byAgent.set(src.agent, files);
-    }
-    return [...byAgent.entries()]
-      .map(([agent, files]) => `${agentDisplayName(agent)} (${[...files].join(", ")})`)
-      .join(" · ");
-  }
-  if (item.migratedFrom) return `${agentDisplayName(item.migratedFrom)} · Pace (${item.scope})`;
-  return `Pace (${item.scope})`;
-}
-
-function agentsCompatibilityLabel(item: McpServerView): string {
-  const targetAgents = item.agents?.length ? item.agents : AGENT_NAMES;
-  const parts = targetAgents.map(a => {
-    const status = item.compatibility[a].status;
-    return `${agentDisplayName(a)}: ${status === "supported" ? "compatible" : status === "unknown" ? "unknown" : "unsupported"}`;
-  });
-  return parts.join(" · ");
-}
+type PaneFocus = "nav" | "detail" | "form";
+type FormMode = { kind: "add" } | { kind: "edit"; name: string } | undefined;
 
 export function McpManager({
   project,
   sessionId,
   initialAgent: _initialAgent,
+  availableAgents,
   capabilitiesByAgent,
   sessionMcp,
   verificationsCache,
@@ -319,6 +116,7 @@ export function McpManager({
   project: string;
   sessionId?: string;
   initialAgent?: AgentName;
+  availableAgents?: readonly McpAgentInfo[];
   capabilitiesByAgent?: Partial<Record<AgentName, McpAgentCapabilities>>;
   sessionMcp?: Partial<Record<AgentName, McpSessionAttachment>>;
   verificationsCache?: Map<string, McpVerificationState>;
@@ -328,24 +126,50 @@ export function McpManager({
   service?: McpManagerService;
 }) {
   const theme = useTheme();
+  const { stdout } = useStdout();
+  const stdinContext = useStdin() as {
+    internal_eventEmitter?: {
+      on?: (event: string, listener: (data: unknown) => void) => void;
+      off?: (event: string, listener: (data: unknown) => void) => void;
+      removeListener?: (event: string, listener: (data: unknown) => void) => void;
+    };
+  };
+  const internal_eventEmitter = stdinContext.internal_eventEmitter;
+
   const [servers, setServers] = useState<McpServerView[]>([]);
   const [discoveryWarnings, setDiscoveryWarnings] = useState<string[]>([]);
   const [pendingConsent, setPendingConsent] = useState<McpConsentCandidate[]>([]);
   const [consentCandidates, setConsentCandidates] = useState<McpConsentCandidate[]>([]);
   const dismissedConsentKeysRef = useRef(new Set<string>());
-  const [screen, setScreen] = useState<Screen>("list");
-  const [index, setIndex] = useState(0);
-  const [selected, setSelected] = useState<McpServerView>();
-  const [server, setServer] = useState(emptyServer);
-  const [editEnvName, setEditEnvName] = useState("");
-  const [draft, setDraft] = useState("");
-  const [fieldRevision, setFieldRevision] = useState(0);
-  const [searching, setSearching] = useState(false);
-  const [query, setQuery] = useState("");
+
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [navScrollOffset, setNavScrollOffset] = useState<number | undefined>(undefined);
+  const [serverQuery, setServerQuery] = useState("");
+  const [serverSearching, setServerSearching] = useState(false);
+
+  const [paneFocus, setPaneFocus] = useState<PaneFocus>("nav");
+  const [narrowPane, setNarrowPane] = useState<"nav" | "detail">("nav");
+  const [detailFocusIndex, setDetailFocusIndex] = useState(0);
+  const [detailScrollOffset, setDetailScrollOffset] = useState(0);
+  const [toolQuery, setToolQuery] = useState("");
+  const [toolSearching, setToolSearching] = useState(false);
+  const [expandedTools, setExpandedTools] = useState<Set<string>>(() => new Set());
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+
+  const [formMode, setFormMode] = useState<FormMode>(undefined);
+  const formReturnPaneRef = useRef<"nav" | "detail">("nav");
+  const [addDraft, setAddDraft] = useState<McpFormDraft | undefined>(undefined);
+  const [editDrafts, setEditDrafts] = useState<Record<string, McpFormDraft>>({});
+  const [formFocusField, setFormFocusField] = useState<FormFieldId>("name");
+  const [formError, setFormError] = useState("");
+  const [formScrollOffset, setFormScrollOffset] = useState(0);
+
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [output, setOutput] = useState("");
+
   const localVerifications = useRef(new Map<string, McpVerificationState>());
   const verifications = verificationsCache ?? localVerifications.current;
   const capabilitiesRef = useRef(capabilitiesByAgent);
@@ -353,28 +177,119 @@ export function McpManager({
   const capabilitiesKey = useMemo(() => JSON.stringify(capabilitiesByAgent ?? {}), [capabilitiesByAgent]);
   const mounted = useRef(false);
   const operation = useRef<AbortController | undefined>(undefined);
-  const lastFocusedName = useRef<string | undefined>(undefined);
+  const lastSelectedNameRef = useRef<string | undefined>(undefined);
+
+  const detailHitsRef = useRef<HitRegion[]>([]);
+  const detailMaxScrollRef = useRef(0);
+  const detailFocusedRowRef = useRef<number | undefined>(undefined);
+  const formHitsRef = useRef<HitRegion[]>([]);
+  const formMaxScrollRef = useRef(0);
+  const formFocusedRowRef = useRef<number | undefined>(undefined);
+
+  // Enable click + wheel reporting cleanly without button-motion hover noise (Shift+drag keeps native selection).
+  useEffect(() => {
+    if (!stdout?.write) return;
+    stdout.write(MOUSE_CLICK_WHEEL_ENABLE);
+    const cleanup = () => {
+      try { stdout.write(FULLSCREEN_MOUSE_DISABLE); } catch { /* ignore closed stream */ }
+    };
+    process.once("exit", cleanup);
+    return () => {
+      process.off("exit", cleanup);
+      cleanup();
+    };
+  }, [stdout]);
+
+  const discoveredAgents = useMemo(
+    () => resolveDiscoveredAgents(servers, availableAgents, capabilitiesByAgent, sessionMcp),
+    [servers, availableAgents, capabilitiesByAgent, sessionMcp],
+  );
+  const agentInfoByName = useMemo(() => {
+    const map = new Map<AgentName, McpAgentInfo>();
+    for (const info of availableAgents ?? []) map.set(info.agent, info);
+    return map;
+  }, [availableAgents]);
 
   const filteredServers = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = serverQuery.trim().toLowerCase();
     if (!q) return servers;
     return servers.filter(item =>
       item.name.toLowerCase().includes(q)
       || item.transport.type.toLowerCase().includes(q)
       || item.scope.toLowerCase().includes(q)
+      || (item.agents?.some(a => a.toLowerCase().includes(q)) ?? false)
       || (item.sources?.some(src => src.agent.toLowerCase().includes(q)) ?? false),
     );
-  }, [servers, query]);
+  }, [servers, serverQuery]);
 
-  if (!busy && screen === "list" && filteredServers[index]) {
-    lastFocusedName.current = filteredServers[index]!.name;
+  const clampedIndex = filteredServers.length
+    ? Math.max(0, Math.min(selectedIndex, filteredServers.length - 1))
+    : 0;
+  const activeServer = filteredServers[clampedIndex];
+
+  if (!busy && activeServer) {
+    lastSelectedNameRef.current = activeServer.name;
   }
 
+  const activeDraft: McpFormDraft | undefined = formMode?.kind === "add"
+    ? addDraft
+    : formMode?.kind === "edit"
+      ? editDrafts[formMode.name]
+      : undefined;
+
+  const activeCandidate = activeServer?.discoveryKey
+    ? pendingConsent.find(c => c.key === activeServer.discoveryKey)
+    : undefined;
+
+  const hasActionsBar = Boolean(error || message || busy);
+  const layout = computeManagerShellLayout(width, height, {
+    navRatio: 0.30,
+    maxNavWidth: 44,
+    headerRows: 1,
+    hasActions: hasActionsBar,
+  });
+
+  // Auto-scroll focused detail row or form field into view when navigating by keyboard.
+  useEffect(() => {
+    if (paneFocus !== "detail") return;
+    const targetRow = detailFocusedRowRef.current;
+    if (targetRow === undefined) return;
+    const viewRows = Math.max(1, layout.bodyHeight - 1);
+    setDetailScrollOffset(prev => {
+      if (targetRow < prev) return targetRow;
+      if (targetRow >= prev + viewRows) return Math.min(detailMaxScrollRef.current, targetRow - viewRows + 1);
+      return prev;
+    });
+  }, [paneFocus, detailFocusIndex, expandedTools, layout.bodyHeight]);
+
+  useEffect(() => {
+    if (paneFocus !== "form") return;
+    const targetRow = formFocusedRowRef.current;
+    if (targetRow === undefined) return;
+    const viewRows = Math.max(1, layout.bodyHeight - 1);
+    setFormScrollOffset(prev => {
+      if (targetRow < prev) return targetRow;
+      if (targetRow >= prev + viewRows) return Math.min(formMaxScrollRef.current, targetRow - viewRows + 1);
+      return prev;
+    });
+  }, [paneFocus, formFocusField, activeDraft?.transport, activeDraft?.authMode, activeDraft?.args.length, activeDraft?.envEntries.length, activeDraft?.unsetEnvKeys.length, layout.bodyHeight]);
+
+  const resetPerServerUi = () => {
+    setToolQuery("");
+    setToolSearching(false);
+    setExpandedTools(new Set());
+    setConfirmingRemove(false);
+    setShowDiagnostics(false);
+    setDetailFocusIndex(0);
+    setDetailScrollOffset(0);
+  };
+
   const restoreSelection = (listed: McpServerView[]) => {
-    const targetName = lastFocusedName.current ?? selected?.name;
+    const targetName = lastSelectedNameRef.current;
     if (!targetName) return;
     const nextIdx = listed.findIndex(item => item.name === targetName);
-    if (nextIdx >= 0) setIndex(nextIdx);
+    if (nextIdx >= 0) setSelectedIndex(nextIdx);
+    else setSelectedIndex(prev => Math.max(0, Math.min(prev, Math.max(0, listed.length - 1))));
   };
 
   const syncVerifications = (listed: McpServerView[]) => {
@@ -386,21 +301,30 @@ export function McpManager({
     }
   };
 
-  const perform = async (args?: string[], testTarget?: string, invalidateTarget?: string) => {
+  const perform = async (
+    args?: string[],
+    options?: {
+      testTarget?: string;
+      invalidateTarget?: string;
+      selectName?: string;
+      onSuccess?: () => void;
+    },
+  ) => {
     if (operation.current) return;
     let controller = new AbortController();
     operation.current = controller;
     const current = () => mounted.current && operation.current === controller;
+    const testTarget = options?.testTarget;
     const actionLabel = testTarget
       ? `Testing ${testTarget}…`
       : args
         ? `${args[0]} ${args[1] ?? ""}…`.trim()
         : "Loading servers…";
     setBusy(actionLabel);
-    const returnName = selected?.name ?? lastFocusedName.current;
-    const returnIdx = returnName ? filteredServers.findIndex(item => item.name === returnName) : -1;
-    if (returnIdx >= 0) setIndex(returnIdx);
-    setScreen("list"); setError(""); setMessage(""); setOutput("");
+    setError("");
+    setMessage("");
+    if (args || testTarget) setOutput("");
+
     try {
       if (testTarget && service.test) {
         const result = await service.test(testTarget, { signal: controller.signal });
@@ -413,13 +337,15 @@ export function McpManager({
           verifications.set(testTarget, stamped);
           if (result.status === "verified_independent") {
             setMessage(result.detail ?? `Verified ${testTarget} independently.`);
-            if (result.tools?.length) setOutput(`Tools: ${result.tools.join(", ")}`);
+            const toolCount = result.toolDetails?.length ?? result.tools?.length ?? 0;
+            if (toolCount) setOutput(`Discovered ${toolCount} tool${toolCount === 1 ? "" : "s"}.`);
           } else {
             setError(redactMcpSecrets(result.detail ?? `${testTarget}: ${result.status}`));
           }
+          options?.onSuccess?.();
         }
       } else if (args) {
-        if (invalidateTarget) verifications.delete(invalidateTarget);
+        if (options?.invalidateTarget) verifications.delete(options.invalidateTarget);
         const secretArgs = args.filter(a => a.includes("=")).map(a => a.slice(a.indexOf("=") + 1));
         const res = await service.run(args, project, {
           signal: controller.signal,
@@ -428,8 +354,14 @@ export function McpManager({
           },
         });
         if (current()) {
-          if (res) setOutput(prev => prev || redactMcpSecrets(res, secretArgs));
+          if (res && args[0] !== "add" && args[0] !== "edit" && args[0] !== "disable" && args[0] !== "enable" && args[0] !== "remove") {
+            setOutput(prev => prev || redactMcpSecrets(res, secretArgs));
+          }
+          if (options?.selectName) {
+            lastSelectedNameRef.current = options.selectName;
+          }
           setMessage("Saved. Changes apply on the next turn.");
+          options?.onSuccess?.();
         }
       } else {
         const result = service.listWithWarnings
@@ -444,6 +376,7 @@ export function McpManager({
           const unprompted = nextPending.filter(c => !dismissedConsentKeysRef.current.has(`${c.key}:${c.fingerprint}`));
           if (unprompted.length) setConsentCandidates(unprompted);
           restoreSelection(result.views);
+          options?.onSuccess?.();
         }
       }
     } catch (failure) {
@@ -452,7 +385,8 @@ export function McpManager({
       }
     } finally {
       if ((args || testTarget) && current()) {
-        controller = new AbortController(); operation.current = controller;
+        controller = new AbortController();
+        operation.current = controller;
         try {
           const result = service.listWithWarnings
             ? await service.listWithWarnings(project, controller.signal, verifications, capabilitiesRef.current)
@@ -470,7 +404,10 @@ export function McpManager({
           }
         }
       }
-      if (current()) { operation.current = undefined; setBusy(""); }
+      if (current()) {
+        operation.current = undefined;
+        setBusy("");
+      }
     }
   };
 
@@ -480,7 +417,8 @@ export function McpManager({
     const controller = new AbortController();
     operation.current = controller;
     setBusy("Saving MCP choices…");
-    setError(""); setMessage("");
+    setError("");
+    setMessage("");
     try {
       const notes: string[] = [];
       if (selectedCandidates.length && service.adopt) {
@@ -507,7 +445,10 @@ export function McpManager({
     } catch (failure) {
       if (mounted.current) setError(redactMcpSecrets(String(failure)));
     } finally {
-      if (mounted.current) { operation.current = undefined; setBusy(""); }
+      if (mounted.current) {
+        operation.current = undefined;
+        setBusy("");
+      }
     }
   };
 
@@ -519,551 +460,846 @@ export function McpManager({
   useEffect(() => {
     mounted.current = true;
     void perform();
-    return () => { mounted.current = false; const pending = operation.current; operation.current = undefined; pending?.abort(); };
+    return () => {
+      mounted.current = false;
+      const pending = operation.current;
+      operation.current = undefined;
+      pending?.abort();
+    };
   }, [project, service, capabilitiesKey]);
 
-  const go = (next: Screen) => { setScreen(next); setIndex(0); setDraft(""); setError(""); setFieldRevision(value => value + 1); };
-
-  const addArgs = () => {
-    const common = [
-      ...(server.scope === "project" ? ["--scope", "project"] : []),
-      ...(server.agents?.length ? server.agents.flatMap(a => ["--agent", a]) : []),
-    ];
-    return server.transport === "stdio"
-      ? ["add", server.name, ...common, ...server.environment.flatMap(entry => ["--env", `${entry.name}=${entry.value}`]), "--", server.command, ...server.args]
-      : ["add", server.name, ...common, "--url", server.url, ...(server.transport === "sse" ? ["--transport", "sse"] : []), ...(server.bearer ? ["--bearer-token-env-var", server.bearer] : [])];
+  const openAddForm = () => {
+    if (busy) return;
+    formReturnPaneRef.current = paneFocus === "detail" ? "detail" : "nav";
+    setFormError("");
+    setFormScrollOffset(0);
+    setAddDraft(prev => prev ?? createAddDraft(discoveredAgents));
+    setFormMode({ kind: "add" });
+    setFormFocusField("name");
+    setPaneFocus("form");
+    setNarrowPane("detail");
+    setServerSearching(false);
+    setToolSearching(false);
+    setConfirmingRemove(false);
+    setShowDiagnostics(false);
   };
 
-  const submit = (raw: string) => {
-    const value = raw.trim();
-    if (screen === "name") {
-      if (!MCP_NAME_PATTERN.test(value)) { setError("Use letters, numbers, hyphens, or underscores for the server name."); return; }
-      if (RESERVED_MCP_NAMES.has(value.toLowerCase())) { setError(`"${value}" is reserved for Pace's internal memory MCP server.`); return; }
-      if (servers.some(item => item.name.toLowerCase() === value.toLowerCase())) {
-        setError("That server already exists. Choose a different name.");
+  const openEditForm = (item: McpServerView) => {
+    if (busy) return;
+    if (item.ownership === "native") {
+      openAdoptCandidate(item);
+      return;
+    }
+    formReturnPaneRef.current = paneFocus === "detail" ? "detail" : "nav";
+    setFormError("");
+    setFormScrollOffset(0);
+    setEditDrafts(prev => ({
+      ...prev,
+      [item.name]: prev[item.name] ?? createEditDraft(item, discoveredAgents),
+    }));
+    setFormMode({ kind: "edit", name: item.name });
+    setFormFocusField("transport");
+    setPaneFocus("form");
+    setNarrowPane("detail");
+    setServerSearching(false);
+    setToolSearching(false);
+    setConfirmingRemove(false);
+    setShowDiagnostics(false);
+  };
+
+  const closeFormPreservingDraft = () => {
+    if (formMode && activeDraft && !activeDraft.dirty) {
+      if (formMode.kind === "add") {
+        setAddDraft(undefined);
+      } else {
+        setEditDrafts(prev => {
+          const next = { ...prev };
+          delete next[formMode.name];
+          return next;
+        });
+      }
+    }
+    const targetPane = formReturnPaneRef.current === "detail" && activeServer ? "detail" : "nav";
+    setFormMode(undefined);
+    setFormError("");
+    setFormScrollOffset(0);
+    setPaneFocus(targetPane);
+    if (!layout.split) setNarrowPane(targetPane);
+  };
+
+  const updateActiveDraft = (updater: (prev: McpFormDraft) => McpFormDraft) => {
+    if (!formMode) return;
+    setFormError("");
+    if (formMode.kind === "add") {
+      setAddDraft(prev => updater(prev ?? createAddDraft(discoveredAgents)));
+    } else {
+      const targetName = formMode.name;
+      const fallback = servers.find(s => s.name === targetName);
+      setEditDrafts(prev => {
+        const current = prev[targetName] ?? (fallback ? createEditDraft(fallback, discoveredAgents) : createAddDraft(discoveredAgents));
+        return { ...prev, [targetName]: updater(current) };
+      });
+    }
+  };
+
+  const saveActiveForm = () => {
+    if (!formMode || !activeDraft || busy) return;
+    const validation = validateFormDraft(activeDraft, servers);
+    if (!validation.ok) {
+      setFormError(validation.error);
+      return;
+    }
+    if (formMode.kind === "add") {
+      const args = buildAddCommandArgs(activeDraft, discoveredAgents);
+      const savedName = activeDraft.name.trim();
+      void perform(args, {
+        selectName: savedName,
+        onSuccess: () => {
+          setAddDraft(undefined);
+          setFormMode(undefined);
+          setFormError("");
+          setPaneFocus("detail");
+          setNarrowPane("detail");
+        },
+      });
+    } else {
+      const original = servers.find(s => s.name === formMode.name);
+      if (!original) {
+        setFormError("Server no longer exists. Refresh and try again.");
         return;
       }
-      setServer(previous => ({ ...previous, name: value })); go("scope");
-    } else if (screen === "command") {
-      if (!value) { setError("Enter an executable, such as node or npx."); return; }
-      setServer(previous => ({ ...previous, command: value })); go("argument");
-    } else if (screen === "argument") {
-      if (!raw) { go("env_name"); return; }
-      setServer(previous => ({ ...previous, args: [...previous.args, raw] })); go("argument");
-    } else if (screen === "env_name") {
-      if (!value) { go("review"); return; }
-      if (!MCP_ENV_NAME_PATTERN.test(value)) { setError("Enter a valid environment variable name (e.g. API_KEY), without the value."); return; }
-      setServer(previous => ({ ...previous, pendingEnvName: value })); go("env_value");
-    } else if (screen === "env_value") {
-      const envName = server.pendingEnvName;
-      setServer(previous => ({
-        ...previous,
-        pendingEnvName: "",
-        environment: [...previous.environment.filter(e => e.name !== envName), { name: envName, value: raw }],
-      }));
-      go("env_name");
-    } else if (screen === "url") {
-      try { if (!["http:", "https:"].includes(new URL(value).protocol)) throw new Error(); }
-      catch { setError("Enter a valid http:// or https:// URL."); return; }
-      setServer(previous => ({ ...previous, url: value })); go("bearer");
-    } else if (screen === "bearer") {
-      if (value && !MCP_ENV_NAME_PATTERN.test(value)) { setError("Enter the environment variable name, not the token value."); return; }
-      setServer(previous => ({ ...previous, bearer: value })); go("review");
-    } else if (screen === "edit_url" && selected) {
-      try { if (!["http:", "https:"].includes(new URL(value).protocol)) throw new Error(); }
-      catch { setError("Enter a valid http:// or https:// URL."); return; }
-      void perform(["edit", selected.name, "--url", value], undefined, selected.name);
-    } else if (screen === "edit_bearer" && selected) {
-      if (value && !MCP_ENV_NAME_PATTERN.test(value)) { setError("Enter the environment variable name, not the token value."); return; }
-      void perform(["edit", selected.name, "--bearer-token-env-var", value], undefined, selected.name);
-    } else if (screen === "edit_command" && selected) {
-      if (!value) { setError("Enter an executable, such as node or npx."); return; }
-      void perform(["edit", selected.name, "--command", value], undefined, selected.name);
-    } else if (screen === "edit_env_name" && selected) {
-      if (!MCP_ENV_NAME_PATTERN.test(value)) { setError("Enter a valid environment variable name (e.g. API_KEY)."); return; }
-      setEditEnvName(value);
-      go("edit_env_value");
-    } else if (screen === "edit_env_value" && selected) {
-      const keyName = editEnvName;
-      setEditEnvName("");
-      void perform(["edit", selected.name, "--env", `${keyName}=${raw}`], undefined, selected.name);
+      const args = buildEditCommandArgs(activeDraft, original, discoveredAgents);
+      if (args.length <= 2) {
+        setEditDrafts(prev => {
+          const next = { ...prev };
+          delete next[formMode.name];
+          return next;
+        });
+        setFormMode(undefined);
+        setFormError("");
+        setPaneFocus("detail");
+        return;
+      }
+      void perform(args, {
+        invalidateTarget: original.name,
+        selectName: original.name,
+        onSuccess: () => {
+          setEditDrafts(prev => {
+            const next = { ...prev };
+            delete next[formMode.name];
+            return next;
+          });
+          setFormMode(undefined);
+          setFormError("");
+          setPaneFocus("detail");
+        },
+      });
     }
   };
 
-  const selectedCandidate = selected?.discoveryKey
-    ? pendingConsent.find(c => c.key === selected.discoveryKey)
-    : undefined;
-  const actions = selected?.ownership === "native"
-    ? [
-        ...(selectedCandidate || selected.discoveryKey ? ["Add to Pace"] : []),
-        ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
-        "Back",
-      ]
-    : selected?.transport.type === "http" || selected?.transport.type === "sse"
-      ? [
-          ...(selectedCandidate ? ["Review native change"] : []),
-          ...(service.test ? ["Test connection"] : []),
-          "Edit server",
-          selected.enabled ? "Disable server" : "Enable server",
-          "Log in with OAuth",
-          "Log out",
-          ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
-          "Remove server",
-          "Back",
-        ]
-      : [
-          ...(selectedCandidate ? ["Review native change"] : []),
-          ...(service.test ? ["Test connection"] : []),
-          "Edit server",
-          selected?.enabled ? "Disable server" : "Enable server",
-          ...(serverHasDiagnostics(selected) ? ["Technical details"] : []),
-          "Remove server",
-          "Back",
-        ];
-
-  const editChoices = selected?.transport.type === "stdio"
-    ? ["Edit executable", "Add/update env secret", "Change scope", "Change agents", "Back"]
-    : ["Edit URL", "Edit bearer env var", "Change scope", "Change agents", "Back"];
-
-  const chosenAgents = server.agents?.length ? server.agents : AGENT_NAMES;
-  const transportNote = (type: "http" | "sse") => {
-    const notes: string[] = [];
-    for (const a of chosenAgents) {
-      const res = isTransportSupportedForAgent(type, capabilitiesByAgent?.[a]);
-      if (res.status === "unsupported") notes.push(`${agentDisplayName(a)}: unsupported`);
-      else if (res.status === "unknown") notes.push(`${agentDisplayName(a)}: unknown`);
+  const openAdoptCandidate = (item: McpServerView) => {
+    const candidate = item.discoveryKey ? pendingConsent.find(c => c.key === item.discoveryKey) : undefined;
+    if (candidate) {
+      setConsentCandidates([candidate]);
+    } else if (item.discoveryKey && item.discoveryFingerprint) {
+      setConsentCandidates([{
+        key: item.discoveryKey,
+        name: item.name,
+        kind: "new",
+        enabled: item.enabled,
+        scope: item.scope,
+        ...(item.projectPath ? { projectPath: item.projectPath } : {}),
+        agents: item.agents ? [...item.agents] : [...discoveredAgents],
+        transport: structuredClone(item.transport),
+        fingerprint: item.discoveryFingerprint,
+        sources: item.sources ? item.sources.map(s => ({ ...s })) : [],
+      }]);
+    } else {
+      setError(`"${item.name}" is configured natively and cannot be edited by Pace.`);
     }
-    return notes.length ? ` (${notes.join(", ")})` : "";
   };
 
-  const listFooterActions = [
-    "Add server",
-    "Refresh",
-  ];
-
-  const scopeChoices = ["Global (all projects)", `Project only (${project})`];
-  const agentChoices = ["All compatible agents", "Codex only", "AGY only"];
-
-  const choices = screen === "list"
-    ? [...filteredServers.map(item => item.name), ...listFooterActions]
-    : screen === "actions" ? actions
-    : screen === "details" ? ["Back"]
-    : screen === "edit_menu" ? editChoices
-    : screen === "scope" || screen === "edit_scope" ? scopeChoices
-    : screen === "agents" || screen === "edit_agents" ? agentChoices
-    : screen === "transport" ? [
-        "Local command (stdio)",
-        `Remote URL (HTTP)${transportNote("http")}`,
-        `Remote URL (SSE)${transportNote("sse")}`,
-      ]
-    : screen === "review" ? ["Save server", "Cancel"]
-    : screen === "remove" ? ["Keep server", "Remove server"] : [];
-
-  const modalTrapped = useIsModalTrapped() || consentCandidates.length > 0;
-  useFocusScope("manager");
-  useScopedInput((input, key) => {
-    if (consentCandidates.length > 0) return;
-    if (searching && screen === "list") {
-      if (key.escape || key.return) { setSearching(false); return true; }
-      if (key.backspace || key.delete) { setQuery(prev => prev.slice(0, -1)); setIndex(0); return true; }
-      if (input && !key.ctrl && !key.meta) { setQuery(prev => prev + input); setIndex(0); return true; }
-      return true;
-    }
-    if (matchesKeybinding("manager.close", input, key)) {
-      if (operation.current) operation.current.abort();
-      else if (screen === "list" && query) { setQuery(""); setIndex(0); }
-      else if (["edit_url", "edit_bearer", "edit_command", "edit_env_name", "edit_env_value", "edit_scope", "edit_agents"].includes(screen)) go("edit_menu");
-      else if (screen === "edit_menu") go("actions");
-      else if (screen === "details") go(selected ? "actions" : "list");
-      else if (screen !== "list") go("list");
-      else onClose();
-      return true;
-    }
+  const toggleAgentForServer = (item: McpServerView, agent: AgentName) => {
     if (busy) return;
-    if (screen === "list" && input === "/") {
-      setSearching(true);
-      return true;
+    if (item.ownership === "native") {
+      openAdoptCandidate(item);
+      return;
     }
-    if (input.toLowerCase() === "d" && !key.ctrl && !key.meta) {
-      if (screen === "list" && previewServer && (serverHasDiagnostics(previewServer) || discoveryWarnings.length > 0)) {
-        setSelected(previewServer);
-        lastFocusedName.current = previewServer.name;
-        go("details");
-        return true;
-      }
-      if (screen === "actions" && selected && (serverHasDiagnostics(selected) || discoveryWarnings.length > 0)) {
-        go("details");
-        return true;
-      }
-      if (screen === "list" && !previewServer && discoveryWarnings.length > 0) {
-        go("details");
-        return true;
-      }
+    const args = buildAgentToggleArgs(item, agent, discoveredAgents);
+    void perform(args, { invalidateTarget: item.name, selectName: item.name });
+  };
+
+  const toggleServerEnabled = (item: McpServerView) => {
+    if (busy) return;
+    if (item.ownership === "native") {
+      openAdoptCandidate(item);
+      return;
     }
-    if (!choices.length) return;
-    if (key.upArrow || key.downArrow || key.tab) {
-      setIndex(value => (value + (key.upArrow || key.shift ? -1 : 1) + choices.length) % choices.length);
-      return true;
-    } else if (key.return) {
-      if (screen === "list") {
-        if (index < filteredServers.length) {
-          const item = filteredServers[index]!;
-          setSelected(item);
-          lastFocusedName.current = item.name;
-          go("actions");
+    void perform([item.enabled ? "disable" : "enable", item.name], {
+      invalidateTarget: item.name,
+      selectName: item.name,
+    });
+  };
+
+  const toggleTool = (name: string) => {
+    setExpandedTools(prev => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
+  const handleDetailAction = (actionId: DetailActionId) => {
+    if (!activeServer || busy) return;
+    switch (actionId) {
+      case "test":
+        if (service.test) void perform(undefined, { testTarget: activeServer.name });
+        break;
+      case "edit":
+        openEditForm(activeServer);
+        break;
+      case "login":
+        void perform(["login", activeServer.name], { invalidateTarget: activeServer.name, selectName: activeServer.name });
+        break;
+      case "logout":
+        void perform(["logout", activeServer.name], { invalidateTarget: activeServer.name, selectName: activeServer.name });
+        break;
+      case "remove": {
+        const nextItems = getDetailFocusItems(activeServer, discoveredAgents, toolQuery, {
+          hasTest: Boolean(service.test),
+          hasCandidate: Boolean(activeCandidate),
+          confirmingRemove: true,
+          showDiagnostics,
+        });
+        const keepIdx = nextItems.findIndex(entry => entry.kind === "action" && entry.id === "cancel_remove");
+        setConfirmingRemove(true);
+        setDetailFocusIndex(keepIdx >= 0 ? keepIdx : 0);
+        break;
+      }
+      case "cancel_remove": {
+        const nextItems = getDetailFocusItems(activeServer, discoveredAgents, toolQuery, {
+          hasTest: Boolean(service.test),
+          hasCandidate: Boolean(activeCandidate),
+          confirmingRemove: false,
+          showDiagnostics,
+        });
+        const rmIdx = nextItems.findIndex(entry => entry.kind === "action" && entry.id === "remove");
+        setConfirmingRemove(false);
+        if (rmIdx >= 0) setDetailFocusIndex(rmIdx);
+        break;
+      }
+      case "confirm_remove":
+        setConfirmingRemove(false);
+        void perform(["remove", activeServer.name], { invalidateTarget: activeServer.name });
+        break;
+      case "adopt":
+      case "review_change":
+        openAdoptCandidate(activeServer);
+        break;
+      case "diagnostics":
+        setShowDiagnostics(true);
+        setDetailScrollOffset(0);
+        setDetailFocusIndex(0);
+        break;
+      case "back_from_diagnostics":
+        setShowDiagnostics(false);
+        setDetailScrollOffset(0);
+        setDetailFocusIndex(0);
+        break;
+    }
+  };
+
+  const selectServerAt = (idx: number, focusDetail = false) => {
+    if (idx < 0 || idx >= filteredServers.length) return;
+    const target = filteredServers[idx]!;
+    if (formMode) {
+      if (activeDraft && !activeDraft.dirty) {
+        if (formMode.kind === "add") {
+          setAddDraft(undefined);
         } else {
-          const picked = listFooterActions[index - filteredServers.length];
-          if (picked === "Add server") { setServer(emptyServer()); setMessage(""); setOutput(""); go("name"); }
-          else if (picked === "Refresh") void perform();
-        }
-      } else if (screen === "scope") {
-        setServer(previous => ({ ...previous, scope: index === 1 ? "project" : "global" }));
-        go("agents");
-      } else if (screen === "agents") {
-        const pickedAgents: AgentName[] | undefined = index === 1 ? ["codex"] : index === 2 ? ["agy"] : undefined;
-        setServer(previous => ({ ...previous, agents: pickedAgents }));
-        go("transport");
-      } else if (screen === "transport") {
-        const nextType = index === 0 ? "stdio" : index === 1 ? "http" : "sse";
-        setServer(previous => ({ ...previous, transport: nextType }));
-        go(nextType === "stdio" ? "command" : "url");
-      } else if (screen === "review") {
-        if (index === 0) void perform(addArgs()); else go("list");
-      } else if (screen === "remove") {
-        if (index === 1 && selected) void perform(["remove", selected.name], undefined, selected.name); else go("actions");
-      } else if (screen === "edit_menu" && selected) {
-        const choice = editChoices[index];
-        if (choice === "Edit URL") go("edit_url");
-        else if (choice === "Edit bearer env var") go("edit_bearer");
-        else if (choice === "Edit executable") go("edit_command");
-        else if (choice === "Add/update env secret") go("edit_env_name");
-        else if (choice === "Change scope") go("edit_scope");
-        else if (choice === "Change agents") go("edit_agents");
-        else go("actions");
-      } else if (screen === "edit_scope" && selected) {
-        const nextScope = index === 1 ? "project" : "global";
-        void perform(["edit", selected.name, "--scope", nextScope], undefined, selected.name);
-      } else if (screen === "edit_agents" && selected) {
-        const agentArgs = index === 1 ? ["--agent", "codex"] : index === 2 ? ["--agent", "agy"] : ["--all-agents"];
-        void perform(["edit", selected.name, ...agentArgs], undefined, selected.name);
-      } else if (screen === "details") {
-        go(selected ? "actions" : "list");
-      } else if (screen === "actions") {
-        const action = actions[index];
-        if (action === "Add to Pace" && selected) {
-          if (selectedCandidate) setConsentCandidates([selectedCandidate]);
-          else if (selected.discoveryKey && selected.discoveryFingerprint) {
-            setConsentCandidates([{
-              key: selected.discoveryKey,
-              name: selected.name,
-              kind: "new",
-              enabled: selected.enabled,
-              scope: selected.scope,
-              ...(selected.projectPath ? { projectPath: selected.projectPath } : {}),
-              agents: selected.agents ? [...selected.agents] : [...AGENT_NAMES],
-              transport: structuredClone(selected.transport),
-              fingerprint: selected.discoveryFingerprint,
-              sources: selected.sources ? selected.sources.map(s => ({ ...s })) : [],
-            }]);
-          }
-        } else if (action === "Review native change" && selectedCandidate) {
-          setConsentCandidates([selectedCandidate]);
-        } else if (action === "Remove server") go("remove");
-        else if (action === "Edit server") go("edit_menu");
-        else if (action === "Technical details") go("details");
-        else if (action === "Back") go("list");
-        else if (action === "Test connection" && selected) void perform(undefined, selected.name);
-        else if ((action === "Enable server" || action === "Disable server") && selected) {
-          void perform([action === "Enable server" ? "enable" : "disable", selected.name], undefined, selected.name);
-        } else if (selected) {
-          void perform([action === "Log out" ? "logout" : "login", selected.name], undefined, selected.name);
+          setEditDrafts(prev => {
+            const next = { ...prev };
+            delete next[formMode.name];
+            return next;
+          });
         }
       }
+      setFormMode(undefined);
+      setFormError("");
+    }
+    if (idx !== clampedIndex) {
+      setSelectedIndex(idx);
+      setNavScrollOffset(undefined);
+      resetPerServerUi();
+    }
+    lastSelectedNameRef.current = target.name;
+    if (focusDetail) {
+      setPaneFocus("detail");
+      setNarrowPane("detail");
+    }
+  };
+
+  const detailFocusItems = useMemo(() => {
+    if (!activeServer) return [];
+    return getDetailFocusItems(activeServer, discoveredAgents, toolQuery, {
+      hasTest: Boolean(service.test),
+      hasCandidate: Boolean(activeCandidate),
+      confirmingRemove,
+      showDiagnostics,
+    });
+  }, [activeServer, discoveredAgents, toolQuery, service.test, activeCandidate, confirmingRemove, showDiagnostics]);
+
+  const clampedDetailFocusIndex = detailFocusItems.length
+    ? Math.max(0, Math.min(detailFocusIndex, detailFocusItems.length - 1))
+    : 0;
+  const activeDetailFocusItem = paneFocus === "detail" ? detailFocusItems[clampedDetailFocusIndex] : undefined;
+
+  const formFields = useMemo(() => {
+    if (!activeDraft) return [];
+    return getFormFieldOrder(activeDraft, discoveredAgents, Boolean(service.test));
+  }, [activeDraft, discoveredAgents, service.test]);
+
+  const effectiveFormFocus: FormFieldId = formFields.includes(formFocusField)
+    ? formFocusField
+    : (formFields[0] ?? "cancel");
+
+  const navInnerWidth = layout.split ? Math.max(10, layout.navWidth - 1) : layout.contentWidth;
+  // navTop has search line (1) + divider (1) = 2 rows; navTitle "SERVERS" = 1 row.
+  const navListMaxRows = Math.max(1, layout.bodyHeight - 3);
+  const detailOriginCol = layout.split ? 2 + layout.navWidth + 2 : 2;
+  const detailOriginRow = 4;
+
+  const navItems: ManagerNavItem[] = useMemo(() => filteredServers.map(item => {
+    const status = serverListStatus(item, discoveredAgents, sessionMcp, sessionId);
+    return {
+      id: `srv-${item.id ?? item.name}`,
+      label: item.name,
+      subtitle: assignedAgentsSummary(item, discoveredAgents),
+      badge: layout.compact && navInnerWidth < 24 ? undefined : status.label,
+      badgeTone: status.tone,
+    };
+  }), [filteredServers, discoveredAgents, sessionMcp, sessionId, layout.compact, navInnerWidth]);
+
+  // Build exact header hit regions aligned to right-hand header controls.
+  const showFullHeaderLabels = layout.contentWidth >= 60;
+  const refreshLabel = busy ? (showFullHeaderLabels ? "Loading…" : "…") : "Refresh";
+  const addLabel = showFullHeaderLabels ? "[ + Add server ]" : "[+ Add]";
+  const backLabel = showFullHeaderLabels ? "Esc Back" : "Esc";
+  const headerGap = 2;
+  const headerRightWidth = stringWidth(refreshLabel) + headerGap + stringWidth(addLabel) + headerGap + stringWidth(backLabel);
+  const headerRightStartCol = 2 + Math.max(0, layout.contentWidth - headerRightWidth);
+
+  const headerHits = useMemo<HitRegion[]>(() => {
+    const hits: HitRegion[] = [];
+    let c = headerRightStartCol;
+    const rLen = stringWidth(refreshLabel);
+    hits.push({
+      row: 1,
+      colStart: c,
+      colEnd: c + rLen - 1,
+      onClick: () => { if (!busy) void perform(); },
+    });
+    c += rLen + headerGap;
+    const aLen = stringWidth(addLabel);
+    hits.push({
+      row: 1,
+      colStart: c,
+      colEnd: c + aLen - 1,
+      onClick: openAddForm,
+    });
+    c += aLen + headerGap;
+    const bLen = stringWidth(backLabel);
+    hits.push({
+      row: 1,
+      colStart: c,
+      colEnd: c + bLen - 1,
+      onClick: () => {
+        if (operation.current) operation.current.abort();
+        else if (formMode) closeFormPreservingDraft();
+        else if (showDiagnostics) { setShowDiagnostics(false); setDetailFocusIndex(0); }
+        else if (!layout.split && narrowPane === "detail") { setNarrowPane("nav"); setPaneFocus("nav"); }
+        else onClose();
+      },
+    });
+    return hits;
+  }, [headerRightStartCol, refreshLabel, addLabel, backLabel, busy, formMode, showDiagnostics, layout.split, narrowPane]);
+
+  const navHits = useMemo<HitRegion[]>(() => {
+    if (!layout.split && narrowPane !== "nav") return [];
+    const hits: HitRegion[] = [];
+    // Search line sits at row 4, col 2..2+navInnerWidth-1
+    hits.push({
+      row: 4,
+      colStart: 2,
+      colEnd: 2 + navInnerWidth - 1,
+      onClick: () => {
+        setPaneFocus("nav");
+        setServerSearching(true);
+        setToolSearching(false);
+      },
+    });
+    const win = computeManagerListWindow(navItems.length, clampedIndex, navListMaxRows, true, navScrollOffset);
+    const listStartRow = 7; // header(1) + subtitle(2) + div(3) + search(4) + div(5) + SERVERS(6) + item0(7)
+    for (let offset = 0; offset < win.end - win.start; offset++) {
+      const idx = win.start + offset;
+      const topRow = listStartRow + offset * win.perItemRows;
+      for (let r = 0; r < win.perItemRows; r++) {
+        hits.push({
+          row: topRow + r,
+          colStart: 2,
+          colEnd: 2 + navInnerWidth - 1,
+          onClick: () => selectServerAt(idx, !layout.split),
+        });
+      }
+    }
+    return hits;
+  }, [layout.split, narrowPane, navInnerWidth, navItems.length, clampedIndex, navListMaxRows, navScrollOffset, filteredServers, formMode]);
+
+  const handleCloseAction = () => {
+    if (operation.current) {
+      operation.current.abort();
+      return;
+    }
+    if (formMode) {
+      closeFormPreservingDraft();
+      return;
+    }
+    if (toolSearching) {
+      setToolSearching(false);
+      return;
+    }
+    if (serverSearching) {
+      setServerSearching(false);
+      return;
+    }
+    if (confirmingRemove) {
+      setConfirmingRemove(false);
+      return;
+    }
+    if (showDiagnostics) {
+      setShowDiagnostics(false);
+      setDetailScrollOffset(0);
+      setDetailFocusIndex(0);
+      return;
+    }
+    if (paneFocus === "detail") {
+      if (toolQuery) {
+        setToolQuery("");
+        setDetailFocusIndex(0);
+        return;
+      }
+      setPaneFocus("nav");
+      if (!layout.split) setNarrowPane("nav");
+      return;
+    }
+    if (serverQuery) {
+      setServerQuery("");
+      setSelectedIndex(0);
+      return;
+    }
+    onClose();
+  };
+
+  const addPendingEnv = () => {
+    if (!activeDraft) return;
+    const name = activeDraft.envNameInput.trim();
+    if (!name) return;
+    if (!MCP_ENV_NAME_PATTERN.test(name)) {
+      setFormError("Enter a valid environment variable name (e.g. API_KEY).");
+      return;
+    }
+    updateActiveDraft(prev => ({
+      ...prev,
+      envEntries: [...prev.envEntries.filter(e => e.name !== name), { name, value: prev.envValueInput }],
+      unsetEnvKeys: prev.unsetEnvKeys.filter(k => k !== name),
+      envNameInput: "",
+      envValueInput: "",
+      dirty: true,
+    }));
+  };
+
+  const handleFormKey = (input: string, key: Parameters<Parameters<typeof useScopedInput>[0]>[1]) => {
+    if (!activeDraft || !formMode) return true;
+    if (matchesKeybinding("manager.close", input, key)) {
+      closeFormPreservingDraft();
       return true;
+    }
+    if (busy) return true;
+
+    const currentIdx = Math.max(0, formFields.indexOf(effectiveFormFocus));
+    const moveField = (delta: number) => {
+      const nextIdx = (currentIdx + delta + formFields.length) % formFields.length;
+      setFormFocusField(formFields[nextIdx]!);
+    };
+
+    if (key.tab) {
+      moveField(key.shift ? -1 : 1);
+      return true;
+    }
+    if (key.upArrow) {
+      moveField(-1);
+      return true;
+    }
+    if (key.downArrow) {
+      moveField(1);
+      return true;
+    }
+
+    if (effectiveFormFocus === "transport") {
+      const cycle: Array<"http" | "sse" | "stdio"> = ["http", "sse", "stdio"];
+      if (key.leftArrow || key.rightArrow || input === " ") {
+        const cur = cycle.indexOf(activeDraft.transport);
+        const dir = key.leftArrow ? -1 : 1;
+        updateActiveDraft(prev => ({ ...prev, transport: cycle[(cur + dir + cycle.length) % cycle.length]!, dirty: true }));
+        return true;
+      }
+      if (key.return) {
+        moveField(1);
+        return true;
+      }
+      return true;
+    }
+
+    if (effectiveFormFocus === "scope") {
+      if (key.leftArrow || key.rightArrow || input === " ") {
+        updateActiveDraft(prev => ({ ...prev, scope: prev.scope === "global" ? "project" : "global", dirty: true }));
+        return true;
+      }
+      if (key.return) {
+        moveField(1);
+        return true;
+      }
+      return true;
+    }
+
+    if (effectiveFormFocus === "auth") {
+      const cycle: Array<"none" | "bearer" | "oauth"> = ["none", "bearer", "oauth"];
+      if (key.leftArrow || key.rightArrow || input === " ") {
+        const cur = cycle.indexOf(activeDraft.authMode);
+        const dir = key.leftArrow ? -1 : 1;
+        updateActiveDraft(prev => ({ ...prev, authMode: cycle[(cur + dir + cycle.length) % cycle.length]!, dirty: true }));
+        return true;
+      }
+      if (key.return) {
+        moveField(1);
+        return true;
+      }
+      return true;
+    }
+
+    if (effectiveFormFocus.startsWith("agent:")) {
+      const agent = effectiveFormFocus.slice("agent:".length) as AgentName;
+      if (input === " " || key.return) {
+        updateActiveDraft(prev => ({
+          ...prev,
+          agents: prev.agents.includes(agent)
+            ? prev.agents.filter(a => a !== agent)
+            : [...prev.agents, agent],
+          dirty: true,
+        }));
+        return true;
+      }
+      if (key.leftArrow) { moveField(-1); return true; }
+      if (key.rightArrow) { moveField(1); return true; }
+      return true;
+    }
+
+    if (effectiveFormFocus === "env_add") {
+      if (key.return || input === " ") {
+        addPendingEnv();
+        return true;
+      }
+      if (key.leftArrow) { moveField(-1); return true; }
+      if (key.rightArrow) { moveField(1); return true; }
+      return true;
+    }
+
+    if (effectiveFormFocus === "test" || effectiveFormFocus === "cancel" || effectiveFormFocus === "save") {
+      if (key.leftArrow) { moveField(-1); return true; }
+      if (key.rightArrow) { moveField(1); return true; }
+      if (key.return || input === " ") {
+        if (effectiveFormFocus === "cancel") closeFormPreservingDraft();
+        else if (effectiveFormFocus === "save") saveActiveForm();
+        else if (formMode.kind === "edit" && service.test) {
+          void perform(undefined, { testTarget: formMode.name });
+        }
+        return true;
+      }
+      return true;
+    }
+
+    if (isTextFormField(effectiveFormFocus)) {
+      if (key.return) {
+        if (effectiveFormFocus === "arg_input") {
+          if (activeDraft.argInput) {
+            updateActiveDraft(prev => ({ ...prev, args: [...prev.args, prev.argInput], argInput: "", dirty: true }));
+          } else {
+            moveField(1);
+          }
+        } else if (effectiveFormFocus === "env_value") {
+          if (activeDraft.envNameInput.trim()) addPendingEnv();
+          else moveField(1);
+        } else {
+          moveField(1);
+        }
+        return true;
+      }
+      const fieldKey: "name" | "url" | "command" | "argInput" | "bearer" | "envNameInput" | "envValueInput" =
+        effectiveFormFocus === "arg_input" ? "argInput"
+          : effectiveFormFocus === "env_name" ? "envNameInput"
+            : effectiveFormFocus === "env_value" ? "envValueInput"
+              : effectiveFormFocus;
+      if (key.ctrl && input.toLowerCase() === "u") {
+        updateActiveDraft(prev => ({ ...prev, [fieldKey]: "", dirty: true }));
+        return true;
+      }
+      if (key.backspace || key.delete) {
+        if (effectiveFormFocus === "arg_input" && !activeDraft.argInput && activeDraft.args.length) {
+          updateActiveDraft(prev => ({ ...prev, args: prev.args.slice(0, -1), dirty: true }));
+        } else {
+          updateActiveDraft(prev => ({ ...prev, [fieldKey]: prev[fieldKey].slice(0, -1), dirty: true }));
+        }
+        return true;
+      }
+      if (input && !key.ctrl && !key.meta) {
+        updateActiveDraft(prev => ({ ...prev, [fieldKey]: prev[fieldKey] + input, dirty: true }));
+        return true;
+      }
+    }
+    return true;
+  };
+
+  // Mouse click and wheel dispatcher.
+  const mouseHandlerRef = useRef<(data: unknown) => void>(() => {});
+  mouseHandlerRef.current = data => {
+    if (consentCandidates.length > 0 || typeof data !== "string" || !SGR_MOUSE_ANY_RE.test(data)) return;
+    const events = parseSgrMouseEvents(data);
+    for (const event of events) {
+      if (event.kind === "wheel") {
+        const overNav = layout.split
+          ? event.col >= 2 && event.col <= 2 + layout.navWidth - 1
+          : narrowPane === "nav";
+        if (overNav) {
+          const win = computeManagerListWindow(navItems.length, clampedIndex, navListMaxRows, true, navScrollOffset);
+          const maxStart = Math.max(0, navItems.length - win.capacity);
+          const deltaItems = event.delta < 0 ? -1 : 1;
+          setNavScrollOffset(prev => Math.max(0, Math.min(maxStart, (prev ?? win.start) + deltaItems)));
+        } else if (formMode) {
+          setFormScrollOffset(prev => Math.max(0, Math.min(formMaxScrollRef.current, prev + (event.delta < 0 ? -2 : 2))));
+        } else {
+          setDetailScrollOffset(prev => Math.max(0, Math.min(detailMaxScrollRef.current, prev + (event.delta < 0 ? -2 : 2))));
+        }
+        continue;
+      }
+      if (event.kind === "press" && event.button === "left") {
+        const activeHits = [...headerHits, ...navHits, ...(formMode ? formHitsRef.current : detailHitsRef.current)];
+        const hit = findHitRegion(activeHits, event.row, event.col);
+        if (hit) hit.onClick();
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!internal_eventEmitter?.on) return;
+    const listener = (data: unknown) => mouseHandlerRef.current(data);
+    internal_eventEmitter.on("input", listener);
+    return () => {
+      if (internal_eventEmitter.off) internal_eventEmitter.off("input", listener);
+      else internal_eventEmitter.removeListener?.("input", listener);
+    };
+  }, [internal_eventEmitter]);
+
+  useFocusScope("manager");
+  useScopedInput((rawInput, key) => {
+    if (consentCandidates.length > 0) return;
+    const input = SGR_MOUSE_ANY_RE.test(rawInput) ? stripSgrMouseSequences(rawInput) : rawInput;
+    if (SGR_MOUSE_ANY_RE.test(rawInput) && !input) return true;
+
+    if (serverSearching) {
+      if (key.escape) {
+        if (serverQuery) { setServerQuery(""); setSelectedIndex(0); setNavScrollOffset(undefined); }
+        setServerSearching(false);
+        return true;
+      }
+      if (key.return) {
+        setServerSearching(false);
+        return true;
+      }
+      if (key.backspace || key.delete) {
+        setServerQuery(prev => prev.slice(0, -1));
+        setSelectedIndex(0);
+        setNavScrollOffset(undefined);
+        return true;
+      }
+      if (input && !key.ctrl && !key.meta) {
+        setServerQuery(prev => prev + input);
+        setSelectedIndex(0);
+        setNavScrollOffset(undefined);
+        return true;
+      }
+      return true;
+    }
+
+    if (toolSearching) {
+      if (key.escape) {
+        if (toolQuery) setToolQuery("");
+        setToolSearching(false);
+        return true;
+      }
+      if (key.return) {
+        setToolSearching(false);
+        return true;
+      }
+      if (key.backspace || key.delete) {
+        setToolQuery(prev => prev.slice(0, -1));
+        return true;
+      }
+      if (input && !key.ctrl && !key.meta) {
+        setToolQuery(prev => prev + input);
+        return true;
+      }
+      return true;
+    }
+
+    if (formMode && paneFocus === "form") {
+      return handleFormKey(input, key);
+    }
+
+    if (matchesKeybinding("manager.close", input, key)) {
+      handleCloseAction();
+      return true;
+    }
+
+    if (busy) return true;
+
+    if (input.toLowerCase() === "d" && !key.ctrl && !key.meta && activeServer && (serverHasDiagnostics(activeServer) || discoveryWarnings.length > 0)) {
+      setShowDiagnostics(prev => !prev);
+      setDetailScrollOffset(0);
+      setDetailFocusIndex(0);
+      setPaneFocus("detail");
+      setNarrowPane("detail");
+      return true;
+    }
+
+    if (paneFocus === "nav") {
+      if (input === "/") {
+        setServerSearching(true);
+        return true;
+      }
+      if (input.toLowerCase() === "a" && !key.ctrl && !key.meta) {
+        openAddForm();
+        return true;
+      }
+      if (input.toLowerCase() === "r" && !key.ctrl && !key.meta) {
+        void perform();
+        return true;
+      }
+      if (key.upArrow && filteredServers.length) {
+        const nextIdx = (clampedIndex - 1 + filteredServers.length) % filteredServers.length;
+        selectServerAt(nextIdx);
+        return true;
+      }
+      if (key.downArrow && filteredServers.length) {
+        const nextIdx = (clampedIndex + 1) % filteredServers.length;
+        selectServerAt(nextIdx);
+        return true;
+      }
+      if ((key.return || key.rightArrow || key.tab) && activeServer) {
+        setPaneFocus("detail");
+        setNarrowPane("detail");
+        setDetailFocusIndex(0);
+        return true;
+      }
+      if (input === " " && activeServer) {
+        toggleServerEnabled(activeServer);
+        return true;
+      }
+      return false;
+    }
+
+    if (paneFocus === "detail" && activeServer) {
+      if (input === "/") {
+        setToolSearching(true);
+        return true;
+      }
+      if (key.pageUp) {
+        setDetailScrollOffset(prev => Math.max(0, prev - Math.max(2, layout.bodyHeight - 3)));
+        return true;
+      }
+      if (key.pageDown) {
+        setDetailScrollOffset(prev => Math.min(detailMaxScrollRef.current, prev + Math.max(2, layout.bodyHeight - 3)));
+        return true;
+      }
+      if (key.upArrow) {
+        if (detailFocusItems.length) {
+          setDetailFocusIndex(prev => (prev - 1 + detailFocusItems.length) % detailFocusItems.length);
+        }
+        return true;
+      }
+      if (key.downArrow) {
+        if (detailFocusItems.length) {
+          setDetailFocusIndex(prev => (prev + 1) % detailFocusItems.length);
+        }
+        return true;
+      }
+      if (key.tab) {
+        if (key.shift && clampedDetailFocusIndex === 0) {
+          setPaneFocus("nav");
+          if (!layout.split) setNarrowPane("nav");
+        } else if (detailFocusItems.length) {
+          setDetailFocusIndex(prev => (prev + (key.shift ? -1 : 1) + detailFocusItems.length) % detailFocusItems.length);
+        }
+        return true;
+      }
+      if (key.leftArrow) {
+        setPaneFocus("nav");
+        if (!layout.split) setNarrowPane("nav");
+        return true;
+      }
+      if (key.return || input === " ") {
+        const current = detailFocusItems[clampedDetailFocusIndex];
+        if (!current) return true;
+        if (current.kind === "agent") {
+          toggleAgentForServer(activeServer, current.agent);
+        } else if (current.kind === "tool_search") {
+          setToolSearching(true);
+        } else if (current.kind === "tool") {
+          toggleTool(current.name);
+        } else if (current.kind === "action") {
+          handleDetailAction(current.id);
+        }
+        return true;
+      }
+      if (input.toLowerCase() === "e" && !key.ctrl && !key.meta) {
+        openEditForm(activeServer);
+        return true;
+      }
+      if (input.toLowerCase() === "a" && !key.ctrl && !key.meta) {
+        openAddForm();
+        return true;
+      }
+      if (input.toLowerCase() === "r" && !key.ctrl && !key.meta) {
+        void perform();
+        return true;
+      }
     }
     return false;
   }, { scope: "manager" });
 
-  const layout = computeManagerShellLayout(width, height, {
-    navRatio: 0.36,
-    maxNavWidth: 46,
-    headerRows: 1,
-    hasActions: Boolean(error || message || busy),
-  });
-  const detailWidth = Math.max(12, layout.detailWidth);
-  const isMaskedField = maskedScreens.has(screen);
-  const previewServer = screen === "list" ? filteredServers[index] : selected;
-
-  const navItems: ManagerNavItem[] = screen === "list"
-    ? [
-        ...filteredServers.map(item => {
-          const status = shortListStatus(item, sessionMcp, sessionId);
-          return {
-            id: `srv-${item.id ?? item.name}`,
-            label: item.name,
-            badge: layout.compact ? undefined : status.label,
-            badgeTone: status.tone,
-          };
-        }),
-        ...listFooterActions.map((label, idx) => ({
-          id: `act-${idx}`,
-          label: label === "Add server" ? "+ Add server" : label,
-          section: idx === 0 && filteredServers.length ? "Actions" : undefined,
-        })),
-      ]
-    : choices.map((label, idx) => ({ id: `${screen}-${idx}`, label }));
-
-  const headerRow = (
-    <Box flexDirection="row" justifyContent="space-between" width={layout.contentWidth}>
-      <Box flexDirection="row" gap={1} flexShrink={1}>
-        <Text color={theme.muted} wrap="truncate-end">
-          {servers.length} {servers.length === 1 ? "server" : "servers"}
-        </Text>
-        {screen === "list" ? (
-          <Text color={searching ? theme.primary : theme.dim} wrap="truncate-end">
-            {searching ? `/ ${query}▌` : query ? `filter: ${query}` : "/ search"}
-          </Text>
-        ) : null}
-      </Box>
-      <Box flexShrink={0}>
-        <Text color={theme.accent} wrap="truncate-end">+ Add server</Text>
-      </Box>
-    </Box>
-  );
-
-  const serverDetailCard = (item: McpServerView) => {
-    const connText = detailStatusSummary(item, sessionMcp, sessionId);
-    const showAuth = item.authStatus !== "not_required" || item.transport.type !== "stdio";
-    const endpoint = item.transport.type === "stdio"
-      ? `${item.transport.command} ${item.transport.args.join(" ")}`.trim()
-      : item.transport.url;
-    const unsupportedNotes = (item.agents?.length ? item.agents : AGENT_NAMES)
-      .filter(a => item.compatibility[a].status !== "supported")
-      .map(a => item.compatibility[a].reason ?? `${agentDisplayName(a)}: compatibility ${item.compatibility[a].status}`);
-    const collisionAgents = AGENT_NAMES.filter(agent => item.nativeCollisions?.[agent] === "enabled");
-    const disabledCollisionAgents = AGENT_NAMES.filter(agent => item.nativeCollisions?.[agent] === "disabled");
-    const collisionNotes: string[] = [];
-    if (collisionAgents.length) {
-      collisionNotes.push(`Native config present for ${collisionAgents.map(agentDisplayName).join(", ")} (not duplicated via ACP).`);
-    }
-    if (disabledCollisionAgents.length) {
-      collisionNotes.push(`Disabled in native config for ${disabledCollisionAgents.map(agentDisplayName).join(", ")} (blocks ACP entry).`);
-    }
-    const actionLine = item.ownership === "native"
-      ? "Enter · Add to Pace"
-      : item.transport.type === "stdio"
-        ? "Enter · Test · Edit · Enable/Disable · Remove"
-        : "Enter · Test · Edit · Authenticate · Remove";
-    return (
-      <Box flexDirection="column" flexShrink={0} width={detailWidth}>
-        <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
-          <Text color={theme.foreground} bold wrap="truncate-end">{item.name}</Text>
-          <StatusBadge
-            label={item.ownership === "native" ? "Native-only" : item.enabled ? "Enabled" : "Disabled"}
-            tone={item.ownership === "native" ? "muted" : item.enabled ? "success" : "muted"}
-          />
-        </Box>
-        <Box marginTop={1} flexDirection="column" flexShrink={0}>
-          <Box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} width={detailWidth}>
-            <Text color={theme.muted}>Ownership</Text>
-            <Text wrap="truncate-end">{ownershipLabel(item)}</Text>
-          </Box>
-          {connText.length > Math.max(20, detailWidth - 14) ? (
-            <Box flexDirection="column" flexShrink={0} width={detailWidth}>
-              <Text color={theme.muted}>Connection</Text>
-              <StatusBadge label={connText} tone={connectionTone(item)} />
-            </Box>
-          ) : (
-            <Box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} width={detailWidth}>
-              <Text color={theme.muted}>Connection</Text>
-              <Box flexShrink={1}>
-                <StatusBadge label={connText} tone={connectionTone(item)} />
-              </Box>
-            </Box>
-          )}
-          <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
-            <Text color={theme.muted}>Transport</Text>
-            <Text>{item.transport.type.toUpperCase()}</Text>
-          </Box>
-          <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
-            <Text color={theme.muted}>Agents</Text>
-            <Text>{item.agents?.length ? item.agents.map(agentDisplayName).join(", ") : "All compatible"}</Text>
-          </Box>
-          {showAuth ? (
-            <Box flexDirection="row" justifyContent="space-between" flexShrink={0} width={detailWidth}>
-              <Text color={theme.muted}>Auth</Text>
-              <Text>{humanAuthLabel(item.authStatus)}</Text>
-            </Box>
-          ) : null}
-          <Box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} width={detailWidth}>
-            <Text color={theme.dim}>Source</Text>
-            <Text color={theme.dim} wrap="truncate-end">{formatSourceSummary(item)}</Text>
-          </Box>
-        </Box>
-        <Box flexShrink={0} width={detailWidth}>
-          <Divider width={detailWidth} />
-        </Box>
-        <Text color={theme.muted}>Command / URL</Text>
-        <Text wrap="truncate-end">{endpoint}</Text>
-        <Text dimColor wrap="truncate-end">{agentsCompatibilityLabel(item)}</Text>
-        {item.verification.tools?.length ? (
-          <Text dimColor wrap="truncate-end">
-            Tools ({item.verification.tools.length}): {item.verification.tools.join(", ")}
-          </Text>
-        ) : null}
-        {unsupportedNotes.map((note, idx) => (
-          <Text key={idx} color={theme.warning} wrap="truncate-end">{note}</Text>
-        ))}
-        {collisionNotes.map((note, idx) => (
-          <Text key={`col-${idx}`} color={theme.dim} wrap="truncate-end">{note}</Text>
-        ))}
-        {item.nativeChange === "changed" ? (
-          <Text color={theme.warning} wrap="truncate-end">
-            {item.consentStatus === "native_only" ? "Native config changed · kept native-only (Enter to review)" : "Native config changed · Enter to review"}
-          </Text>
-        ) : item.nativeChange === "expanded_agents" ? (
-          <Text color={theme.warning} wrap="truncate-end">
-            {item.consentStatus === "native_only" ? "New native agent detected · kept native-only (Enter to review)" : "New native agent detected · Enter to review"}
-          </Text>
-        ) : item.nativeChange === "removed" ? (
-          <Text color={theme.warning} wrap="truncate-end">Removed from native config (Pace copy retained)</Text>
-        ) : null}
-        {screen === "list" ? (
-          <Text color={theme.accent} wrap="truncate-end">{actionLine}</Text>
-        ) : null}
-        {screen === "list" && serverHasDiagnostics(item) ? (
-          <Text color={theme.dim} wrap="truncate-end">Native option details available · press d</Text>
-        ) : null}
-      </Box>
-    );
-  };
-
-  const uniqueDiscoveryWarnings = useMemo(() => [...new Set(discoveryWarnings)], [discoveryWarnings]);
-
-  const detailsPanel = () => {
-    return (
-      <Box flexDirection="column" flexShrink={0} width={detailWidth}>
-        <Text color={theme.foreground} bold wrap="truncate-end">
-          {selected ? `${selected.name} · Technical details` : "Discovery diagnostics"}
-        </Text>
-        {selected?.sources?.length ? (
-          <Box flexDirection="column" flexShrink={0} marginTop={1}>
-            {selected.sources.map((src, idx) => {
-              const summarized = src.unsupportedOptions?.length ? summarizeMcpOptions(src.unsupportedOptions) : [];
-              const securityCount = src.unsupportedOptions?.filter(isSecurityRelevantMcpOption).length ?? 0;
-              return (
-                <Box key={`src-${idx}`} flexDirection="column" flexShrink={0} marginBottom={idx < selected.sources!.length - 1 ? 1 : 0}>
-                  <Text color={theme.secondary} wrap="truncate-end">
-                    {agentDisplayName(src.agent)} · {src.sourcePath}
-                  </Text>
-                  {src.nativeName ? (
-                    <Text color={theme.dim} wrap="truncate-end">Native name: {src.nativeName}</Text>
-                  ) : null}
-                  {summarized.length ? (
-                    <Text color={theme.muted} wrap="wrap">
-                      Unsupported native options: {summarized.join(", ")}
-                    </Text>
-                  ) : (
-                    <Text color={theme.dim}>No unsupported native options.</Text>
-                  )}
-                  {securityCount > 0 ? (
-                    <Text color={theme.warning} wrap="wrap">
-                      Security-relevant options are not silently dropped when sharing across agents.
-                    </Text>
-                  ) : null}
-                </Box>
-              );
-            })}
-          </Box>
-        ) : selected ? (
-          <Text color={theme.dim} wrap="wrap">No native provenance diagnostics for this server.</Text>
-        ) : null}
-        {uniqueDiscoveryWarnings.length ? (
-          <Box flexDirection="column" flexShrink={0} marginTop={1}>
-            <Text color={theme.warning} bold>Config errors ({uniqueDiscoveryWarnings.length})</Text>
-            {uniqueDiscoveryWarnings.map((warning, idx) => (
-              <Text key={`cfg-err-${idx}`} color={theme.warning} wrap="wrap">{warning}</Text>
-            ))}
-          </Box>
-        ) : null}
-      </Box>
-    );
-  };
-
-  const detail = (
-    <Box flexDirection="column" width={detailWidth} minHeight={0} overflowY="hidden">
-      {screen === "list" && !servers.length && !busy ? (
-        <Box marginTop={1} flexDirection="column">
-          <Text wrap="wrap">No MCP servers configured. Select Add server to connect one across compatible agents.</Text>
-        </Box>
-      ) : null}
-      {screen === "list" && servers.length > 0 && !filteredServers.length && !busy ? (
-        <Box marginTop={1} flexDirection="column">
-          <Text color={theme.muted} wrap="wrap">No servers match &quot;{query}&quot;.</Text>
-        </Box>
-      ) : null}
-      {screen === "list" && !busy && previewServer ? serverDetailCard(previewServer) : null}
-      {(screen === "actions" || screen === "edit_menu") && selected ? serverDetailCard(selected) : null}
-      {screen === "details" ? detailsPanel() : null}
-      {screen === "remove" ? (
-        <Text wrap="wrap">
-          Remove {selected?.name} from your Pace MCP registry (including stored Pace credentials)?
-          {selected?.sources?.length ? " Native agent configs are kept unchanged; disable instead to suppress it on refresh." : ""}
-        </Text>
-      ) : null}
-      {fields[screen] ? (
-        <Box flexDirection="column" marginY={1}>
-          <Text wrap="wrap">
-            {screen === "env_value"
-              ? `Value for ${server.pendingEnvName} (masked)`
-              : screen === "edit_env_value"
-                ? `Value for ${editEnvName} (masked)`
-                : fields[screen]}
-          </Text>
-          {screen === "argument" ? <Text dimColor wrap="wrap">One argument per entry. Spaces stay literal. Added: {server.args.length}</Text> : null}
-          {screen === "env_name" ? <Text dimColor wrap="wrap">Added: {server.environment.length}. Values are masked and stored in Pace (0600).</Text> : null}
-          {isMaskedField ? <Text dimColor wrap="wrap">Input is masked and stored privately in Pace (0600).</Text> : null}
-          {screen === "bearer" || screen === "edit_bearer" ? <Text dimColor wrap="wrap">Leave empty for no bearer token. OAuth remains available from the server menu.</Text> : null}
-          {isMaskedField
-            ? <PasswordInput key={`${screen}-${fieldRevision}`} isDisabled={modalTrapped} onChange={setDraft} onSubmit={submit} />
-            : <TextInput key={`${screen}-${fieldRevision}`} isDisabled={modalTrapped} onChange={setDraft} onSubmit={submit} />}
-        </Box>
-      ) : null}
-      {screen === "review" ? (
-        <Box flexDirection="column" marginY={1}>
-          <Text bold>Save {server.name} ({server.transport})?</Text>
-          <Text dimColor>Scope: {server.scope} · Agents: {server.agents?.length ? server.agents.map(agentDisplayName).join(", ") : "All compatible"}</Text>
-          <Text wrap="wrap">{server.transport === "stdio" ? `${server.command} ${server.args.map(arg => JSON.stringify(arg)).join(" ")}` : server.url}</Text>
-          {server.bearer ? <Text>Token from environment: {server.bearer}</Text> : null}
-          {server.environment.length ? <Text>Environment: {server.environment.map(entry => entry.name).join(", ")}</Text> : null}
-        </Box>
-      ) : null}
-      {output ? (
-        <Box flexDirection="column" flexShrink={1} overflowY="hidden" marginTop={1}>
-          <Text wrap="wrap">{output.trim().split("\n").slice(-8).join("\n")}</Text>
-        </Box>
-      ) : null}
-      {screen === "list" && uniqueDiscoveryWarnings.length && !busy ? (
-        <Box flexDirection="column" flexShrink={0} marginTop={1}>
-          <Text color={theme.warning} wrap="truncate-end">
-            {uniqueDiscoveryWarnings.length === 1
-              ? `${uniqueDiscoveryWarnings[0]} · d details`
-              : `${uniqueDiscoveryWarnings.length} config error(s) · press d for details`}
-          </Text>
-        </Box>
-      ) : null}
-    </Box>
-  );
-
-  const isFieldScreen = Boolean(fields[screen]);
-  const singlePane = isFieldScreen || screen === "review" || screen === "remove" || screen === "details" ? "detail" : "nav";
-
+  // Consent overlay modal (separate from inline Add/Edit Server form).
   if (consentCandidates.length > 0) {
+    const dialogWidth = Math.min(Math.max(44, width - 4), 76);
+    const dialogHeight = 2 + 1 + 1 + 1 + consentCandidates.length + 1 + 3 + 1;
+    const originCol = Math.max(1, Math.floor((width - dialogWidth) / 2) + 1);
+    const originRow = Math.max(1, Math.floor((height - dialogHeight) / 2) + 1);
     return (
       <Box width={width} height={height} alignItems="center" justifyContent="center">
         <McpConsentDialog
           candidates={consentCandidates}
-          width={Math.min(Math.max(44, width - 4), 76)}
+          width={dialogWidth}
+          originCol={originCol}
+          originRow={originRow}
           onAdopt={(selectedItems, declinedItems) => void applyConsent(selectedItems, declinedItems)}
           onKeepNative={declinedItems => void applyConsent([], declinedItems)}
           onLater={() => dismissConsent(consentCandidates)}
@@ -1072,46 +1308,218 @@ export function McpManager({
     );
   }
 
+  const headerRight = (
+    <Box flexDirection="row" gap={headerGap} flexShrink={0}>
+      <Text color={busy ? theme.warning : theme.accent}>{refreshLabel}</Text>
+      <Text color={formMode?.kind === "add" ? theme.primary : theme.accent} backgroundColor={formMode?.kind === "add" ? theme.selection : undefined} bold={formMode?.kind === "add"}>
+        {addLabel}
+      </Text>
+      <Text color={theme.muted}>{backLabel}</Text>
+    </Box>
+  );
+
+  const navTop = (
+    <Box flexDirection="column" width={navInnerWidth} flexShrink={0}>
+      <Box width={navInnerWidth} backgroundColor={serverSearching ? theme.selection : undefined}>
+        <Text color={serverSearching ? theme.primary : serverQuery ? theme.foreground : theme.muted} backgroundColor={serverSearching ? theme.selection : undefined} wrap="truncate-end">
+          {serverSearching
+            ? `/ ${serverQuery}▌`
+            : serverQuery
+              ? `/ ${serverQuery}`
+              : "/ Search servers"}
+        </Text>
+      </Box>
+      <Divider width={navInnerWidth} />
+    </Box>
+  );
+
+  const detailContent = formMode && activeDraft ? (
+    <McpServerForm
+      draft={activeDraft}
+      agents={discoveredAgents}
+      focusedField={effectiveFormFocus}
+      error={formError || undefined}
+      hasTest={Boolean(service.test)}
+      busy={Boolean(busy)}
+      width={layout.detailWidth}
+      height={layout.bodyHeight}
+      originCol={detailOriginCol}
+      originRow={detailOriginRow}
+      scrollOffset={formScrollOffset}
+      onFocusField={field => {
+        setPaneFocus("form");
+        setFormFocusField(field);
+      }}
+      onChangeDraft={updater => updateActiveDraft(updater)}
+      onAddArg={() => {
+        if (!activeDraft.argInput) return;
+        updateActiveDraft(prev => ({ ...prev, args: [...prev.args, prev.argInput], argInput: "", dirty: true }));
+      }}
+      onRemoveArg={idx => {
+        updateActiveDraft(prev => ({ ...prev, args: prev.args.filter((_, i) => i !== idx), dirty: true }));
+      }}
+      onAddEnv={addPendingEnv}
+      onRemoveExistingEnv={keyName => {
+        updateActiveDraft(prev => ({
+          ...prev,
+          unsetEnvKeys: prev.unsetEnvKeys.includes(keyName) ? prev.unsetEnvKeys : [...prev.unsetEnvKeys, keyName],
+          dirty: true,
+        }));
+      }}
+      onRemoveDraftEnv={name => {
+        updateActiveDraft(prev => ({
+          ...prev,
+          envEntries: prev.envEntries.filter(e => e.name !== name),
+          dirty: true,
+        }));
+      }}
+      onToggleAgent={agent => {
+        updateActiveDraft(prev => ({
+          ...prev,
+          agents: prev.agents.includes(agent)
+            ? prev.agents.filter(a => a !== agent)
+            : [...prev.agents, agent],
+          dirty: true,
+        }));
+      }}
+      onTest={() => {
+        if (formMode.kind === "edit" && service.test) {
+          void perform(undefined, { testTarget: formMode.name });
+        }
+      }}
+      onCancel={closeFormPreservingDraft}
+      onSave={saveActiveForm}
+      onHitsChange={(hits, maxScroll, focusedRow) => {
+        formHitsRef.current = hits;
+        formMaxScrollRef.current = maxScroll;
+        formFocusedRowRef.current = focusedRow;
+      }}
+    />
+  ) : activeServer ? (
+    <McpServerDetail
+      item={activeServer}
+      agents={discoveredAgents}
+      agentInfoByName={agentInfoByName}
+      sessionMcp={sessionMcp}
+      sessionId={sessionId}
+      width={layout.detailWidth}
+      height={layout.bodyHeight}
+      originCol={detailOriginCol}
+      originRow={detailOriginRow}
+      paneFocused={paneFocus === "detail"}
+      focusItem={activeDetailFocusItem}
+      toolQuery={toolQuery}
+      toolSearching={toolSearching}
+      expandedTools={expandedTools}
+      scrollOffset={detailScrollOffset}
+      confirmingRemove={confirmingRemove}
+      showDiagnostics={showDiagnostics}
+      discoveryWarnings={discoveryWarnings}
+      hasTest={Boolean(service.test)}
+      hasCandidate={Boolean(activeCandidate)}
+      output={output || undefined}
+      isNarrow={!layout.split}
+      onToggleAgent={agent => toggleAgentForServer(activeServer, agent)}
+      onFocusToolSearch={() => {
+        setPaneFocus("detail");
+        setToolSearching(true);
+      }}
+      onToggleTool={name => {
+        const items = getDetailFocusItems(activeServer, discoveredAgents, toolQuery, {
+          hasTest: Boolean(service.test),
+          hasCandidate: Boolean(activeCandidate),
+          confirmingRemove,
+          showDiagnostics,
+        });
+        const idx = items.findIndex(entry => entry.kind === "tool" && entry.name === name);
+        if (idx >= 0) setDetailFocusIndex(idx);
+        setPaneFocus("detail");
+        toggleTool(name);
+      }}
+      onAction={id => {
+        setPaneFocus("detail");
+        handleDetailAction(id);
+      }}
+      onBackToList={() => {
+        setPaneFocus("nav");
+        setNarrowPane("nav");
+      }}
+      onHitsChange={(hits, maxScroll, focusedRow) => {
+        detailHitsRef.current = hits;
+        detailMaxScrollRef.current = maxScroll;
+        detailFocusedRowRef.current = focusedRow;
+      }}
+    />
+  ) : (
+    <Box flexDirection="column" width={layout.detailWidth} paddingTop={1}>
+      {busy ? (
+        <Text color={theme.warning}>{busy}</Text>
+      ) : servers.length === 0 ? (
+        <Box flexDirection="column" gap={1}>
+          <Text color={theme.foreground} bold>No MCP servers configured</Text>
+          <Text color={theme.muted} wrap="wrap">Select + Add server to connect a server across your agents.</Text>
+          {discoveryWarnings.length ? (
+            <Text color={theme.warning} wrap="wrap">{discoveryWarnings[0]}</Text>
+          ) : null}
+        </Box>
+      ) : (
+        <Text color={theme.muted} wrap="wrap">No servers match &quot;{serverQuery}&quot;.</Text>
+      )}
+    </Box>
+  );
+
+  // Clear stale hit regions when right pane shows empty state.
+  if (!formMode && !activeServer) {
+    detailHitsRef.current = [];
+    detailMaxScrollRef.current = 0;
+    detailFocusedRowRef.current = undefined;
+  }
+
+  const headerSubtitle = `${servers.length} ${servers.length === 1 ? "server" : "servers"} · ${discoveredAgents.length} ${discoveredAgents.length === 1 ? "agent" : "agents"}`;
+
+  const footer = formMode
+    ? layout.contentWidth < 56
+      ? "Tab Next · Space Toggle · Enter Select · Esc Cancel"
+      : "Tab Next field · Space Toggle · Enter Select · Esc Cancel"
+    : layout.contentWidth < 56
+      ? "↑/↓ Nav · Enter Select · Space Toggle · / Search"
+      : "↑/↓ Navigate · Enter Select · Space Toggle · / Search";
+
   return (
     <ManagerShell
       title="MCP servers"
-      breadcrumb={selected && screen !== "list" && !["name", "scope", "agents", "transport", "command", "argument", "env_name", "env_value", "url", "bearer", "review"].includes(screen) ? selected.name : undefined}
-      backLabel="Esc Back"
+      headerSubtitle={headerSubtitle}
+      headerRight={headerRight}
       width={width}
       height={height}
-      navRatio={0.36}
-      maxNavWidth={46}
-      headerRow={headerRow}
-      headerRows={1}
-      navTitle={screen === "list" ? "SERVERS" : screen.toUpperCase().replace(/_/g, " ")}
+      navRatio={0.30}
+      maxNavWidth={44}
+      navTitle="SERVERS"
+      navTop={navTop}
       nav={
         <ManagerList
           items={navItems}
-          selectedIndex={index}
-          width={layout.navWidth - 1}
-          maxRows={layout.bodyHeight - 1}
-          emptyText={isFieldScreen ? "Enter value →" : "No items."}
-          focused={!isFieldScreen}
+          selectedIndex={clampedIndex}
+          width={navInnerWidth}
+          maxRows={navListMaxRows}
+          emptyText={servers.length === 0 ? "No servers yet." : "No matching servers."}
+          focused={paneFocus === "nav"}
+          highlightSelected
+          scrollOffset={navScrollOffset}
         />
       }
-      detail={detail}
-      pane={singlePane}
-      focusPane={isFieldScreen ? "detail" : "nav"}
+      detail={detailContent}
+      pane={formMode ? "detail" : layout.split ? "nav" : narrowPane}
+      focusPane={paneFocus === "nav" ? "nav" : "detail"}
       error={error || undefined}
       actions={
         busy
-          ? <Text color={theme.warning} wrap="truncate-end">{busy} · Esc cancels this operation</Text>
+          ? <Text color={theme.warning} wrap="truncate-end">{busy} · Esc cancels</Text>
           : message
             ? <Text color={theme.secondary} wrap="truncate-end">{message}</Text>
             : undefined
       }
-      footer={
-        fields[screen]
-          ? `Enter ${draft ? "continue" : layout.contentWidth < 50 ? "submit / skip" : "submit / skip optional field"} · Esc back`
-          : layout.contentWidth < 54
-            ? `↑/↓ select · Enter choose · Esc ${screen === "list" ? "close" : "back"}`
-            : `↑/↓ Navigate · / Search · Enter Select · Esc ${screen === "list" ? "close" : "back"}`
-      }
+      footer={footer}
     />
   );
 }
