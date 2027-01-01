@@ -3,6 +3,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { render } from 'ink';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RulesManager } from '../src/components/RulesManager.js';
+import { FocusProvider } from '../src/ui/input/index.js';
 import type { RuleFile } from '../src/core/rules.js';
 
 class Terminal extends Writable { isTTY = true; columns = 100; rows = 30; writes: string[] = []; override _write(chunk: Buffer, _: BufferEncoding, done: () => void) { this.writes.push(chunk.toString()); done(); } }
@@ -16,7 +17,7 @@ async function mount(width = 100, height = 28, files: RuleFile[] = [
   const onClose = vi.fn(), onMemory = vi.fn(), onNewConversation = vi.fn().mockResolvedValue(undefined);
   const stdout = Object.assign(new Terminal(), { columns: width, rows: height + 1 });
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
-  const instance = render(<RulesManager project="/project" width={width} height={height} service={service} onClose={onClose} onMemory={onMemory} onNewConversation={onNewConversation} />,
+  const instance = render(<FocusProvider><RulesManager project="/project" width={width} height={height} service={service} onClose={onClose} onMemory={onMemory} onNewConversation={onNewConversation} /></FocusProvider>,
     { stdin, stdout, stderr: new PassThrough(), patchConsole: false, alternateScreen: false, maxFps: 1000, interactive: true }); instances.push(instance);
   const settle = async () => { await new Promise(resolve => setTimeout(resolve, 10)); await instance.waitUntilRenderFlush(); };
   await settle();

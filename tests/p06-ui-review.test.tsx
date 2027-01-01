@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { render, renderToString } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
+import * as appState from "../src/components/app/useAppState.js";
 import { availableDockPanels, BottomPanel } from "../src/components/BottomPanel.js";
 import { ComposerFrame } from "../src/components/ComposerFrame.js";
 import { ResumeMenu } from "../src/components/ResumeMenu.js";
@@ -70,6 +71,13 @@ async function mountApp(options?: { columns?: number; rows?: number; alternateSc
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
 
+  let state: appState.AppState | undefined;
+  const realUseAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+    state = realUseAppState(...args);
+    return state;
+  });
+
   const stdout = Object.assign(new Terminal(), {
     columns: options?.columns ?? 120,
     rows: options?.rows ?? 30,
@@ -87,7 +95,7 @@ async function mountApp(options?: { columns?: number; rows?: number; alternateSc
     maxFps: 1000,
   });
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace"));
+  await vi.waitFor(() => expect(Boolean(state?.session && state?.config && state?.status === "Ready")).toBe(true));
   await instance.waitUntilRenderFlush();
   return { stdout, stdin, instance };
 }
