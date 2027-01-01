@@ -42,6 +42,7 @@ export type DetailActionId =
   | "back_from_diagnostics";
 
 export type DetailFocusItem =
+  | { kind: "agent_all" }
   | { kind: "agent"; agent: AgentName }
   | { kind: "tool_search" }
   | { kind: "tool"; name: string }
@@ -113,6 +114,9 @@ export function getDetailFocusItems(
     return [{ kind: "action", id: "back_from_diagnostics" }];
   }
   const items: DetailFocusItem[] = [];
+  if (agents.length > 0) {
+    items.push({ kind: "agent_all" });
+  }
   for (const agent of agents) {
     items.push({ kind: "agent", agent });
   }
@@ -204,6 +208,7 @@ export function McpServerDetail({
   hasCandidate,
   output,
   isNarrow,
+  onToggleAllAgents,
   onToggleAgent,
   onFocusToolSearch,
   onToggleTool,
@@ -233,6 +238,7 @@ export function McpServerDetail({
   hasCandidate: boolean;
   output?: string;
   isNarrow: boolean;
+  onToggleAllAgents: () => void;
   onToggleAgent: (agent: AgentName) => void;
   onFocusToolSearch: () => void;
   onToggleTool: (name: string) => void;
@@ -400,6 +406,42 @@ export function McpServerDetail({
             <Box width={availColWidth}><Text color={theme.dim}>AVAILABILITY</Text></Box>
           </Box>
         ),
+      });
+    }
+
+    if (agents.length > 0) {
+      const enabledCount = agents.filter(agent => isAgentEnabledForServer(item, agent)).length;
+      const allSelected = enabledCount === agents.length;
+      const isFocused = paneFocused && focusItem?.kind === "agent_all";
+      const rowBg = isFocused ? theme.selection : undefined;
+      const countTone: BadgeTone = allSelected ? "success" : enabledCount > 0 ? "warning" : "muted";
+      rows.push({
+        key: "agent-all",
+        isFocused,
+        render: () => (
+          <Box flexDirection="row" width={safeWidth} backgroundColor={rowBg}>
+            <Box width={agentColWidth}>
+              <Text color={isFocused ? theme.primary : theme.foreground} bold={isFocused} backgroundColor={rowBg} wrap="truncate-end">
+                All agents
+              </Text>
+            </Box>
+            <Box width={configColWidth}>
+              <Text color={allSelected ? theme.primary : theme.muted} bold={isFocused} backgroundColor={rowBg} wrap="truncate-end">
+                {allSelected ? "[x] Select all" : "[ ] Select all"}
+              </Text>
+            </Box>
+            <Box width={availColWidth}>
+              <Text color={toneColor(countTone)} backgroundColor={rowBg} wrap="truncate-end">
+                {enabledCount}/{agents.length} enabled
+              </Text>
+            </Box>
+          </Box>
+        ),
+        hits: [{
+          colStartOffset: 0,
+          colEndOffset: safeWidth - 1,
+          onClick: onToggleAllAgents,
+        }],
       });
     }
 

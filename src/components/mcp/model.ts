@@ -330,6 +330,17 @@ export function summarizeToolSchema(schema: Record<string, unknown> | undefined)
   });
 }
 
+export function buildAllAgentsToggleArgs(
+  item: McpServerView,
+  allAgents: readonly AgentName[],
+): string[] {
+  const allEnabled = allAgents.length > 0 && allAgents.every(a => isAgentEnabledForServer(item, a));
+  if (allEnabled) {
+    return ["disable", item.name];
+  }
+  return ["edit", item.name, "--enable", "--all-agents"];
+}
+
 export function buildAgentToggleArgs(
   item: McpServerView,
   agent: AgentName,

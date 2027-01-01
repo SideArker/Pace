@@ -39,6 +39,7 @@ import {
   assignedAgentsSummary,
   buildAddCommandArgs,
   buildAgentToggleArgs,
+  buildAllAgentsToggleArgs,
   buildEditCommandArgs,
   createAddDraft,
   createEditDraft,
@@ -97,7 +98,7 @@ const defaultService: McpManagerService = {
   test: (name, options) => testMcpServer(name, options),
 };
 
-type PaneFocus = "nav" | "detail" | "form";
+type PaneFocus = "header" | "nav" | "detail" | "form";
 type FormMode = { kind: "add" } | { kind: "edit"; name: string } | undefined;
 
 export function McpManager({
@@ -148,6 +149,7 @@ export function McpManager({
   const [serverSearching, setServerSearching] = useState(false);
 
   const [paneFocus, setPaneFocus] = useState<PaneFocus>("nav");
+  const [headerFocusIndex, setHeaderFocusIndex] = useState<0 | 1>(1);
   const [narrowPane, setNarrowPane] = useState<"nav" | "detail">("nav");
   const [detailFocusIndex, setDetailFocusIndex] = useState(0);
   const [detailScrollOffset, setDetailScrollOffset] = useState(0);
@@ -158,7 +160,7 @@ export function McpManager({
   const [showDiagnostics, setShowDiagnostics] = useState(false);
 
   const [formMode, setFormMode] = useState<FormMode>(undefined);
-  const formReturnPaneRef = useRef<"nav" | "detail">("nav");
+  const formReturnPaneRef = useRef<"header" | "nav" | "detail">("nav");
   const [addDraft, setAddDraft] = useState<McpFormDraft | undefined>(undefined);
   const [editDrafts, setEditDrafts] = useState<Record<string, McpFormDraft>>({});
   const [formFocusField, setFormFocusField] = useState<FormFieldId>("name");
@@ -470,7 +472,7 @@ export function McpManager({
 
   const openAddForm = () => {
     if (busy) return;
-    formReturnPaneRef.current = paneFocus === "detail" ? "detail" : "nav";
+    formReturnPaneRef.current = paneFocus === "detail" ? "detail" : paneFocus === "header" ? "header" : "nav";
     setFormError("");
     setFormScrollOffset(0);
     setAddDraft(prev => prev ?? createAddDraft(discoveredAgents));
@@ -490,7 +492,7 @@ export function McpManager({
       openAdoptCandidate(item);
       return;
     }
-    formReturnPaneRef.current = paneFocus === "detail" ? "detail" : "nav";
+    formReturnPaneRef.current = paneFocus === "detail" ? "detail" : paneFocus === "header" ? "header" : "nav";
     setFormError("");
     setFormScrollOffset(0);
     setEditDrafts(prev => ({
@@ -519,12 +521,15 @@ export function McpManager({
         });
       }
     }
-    const targetPane = formReturnPaneRef.current === "detail" && activeServer ? "detail" : "nav";
+    const targetPane: PaneFocus =
+      formReturnPaneRef.current === "detail" && activeServer ? "detail"
+        : formReturnPaneRef.current === "header" ? "header"
+          : "nav";
     setFormMode(undefined);
     setFormError("");
     setFormScrollOffset(0);
     setPaneFocus(targetPane);
-    if (!layout.split) setNarrowPane(targetPane);
+    if (!layout.split) setNarrowPane(targetPane === "detail" ? "detail" : "nav");
   };
 
   const updateActiveDraft = (updater: (prev: McpFormDraft) => McpFormDraft) => {
@@ -617,6 +622,16 @@ export function McpManager({
     } else {
       setError(`"${item.name}" is configured natively and cannot be edited by Pace.`);
     }
+  };
+
+  const toggleAllAgentsForServer = (item: McpServerView) => {
+    if (busy) return;
+    if (item.ownership === "native") {
+      openAdoptCandidate(item);
+      return;
+    }
+    const args = buildAllAgentsToggleArgs(item, discoveredAgents);
+    void perform(args, { invalidateTarget: item.name, selectName: item.name });
   };
 
   const toggleAgentForServer = (item: McpServerView, agent: AgentName) => {
@@ -883,6 +898,11 @@ export function McpManager({
       setDetailFocusIndex(0);
       return;
     }
+    if (paneFocus === "header") {
+      setPaneFocus("nav");
+      if (!layout.split) setNarrowPane("nav");
+      return;
+    }
     if (paneFocus === "detail") {
       if (toolQuery) {
         setToolQuery("");
@@ -985,6 +1005,19 @@ export function McpManager({
         moveField(1);
         return true;
       }
+      return true;
+    }
+
+    if (effectiveFormFocus === "agent:all") {
+      if (input === " " || key.return) {
+        updateActiveDraft(prev => {
+          const allChecked = discoveredAgents.length > 0 && discoveredAgents.every(a => prev.agents.includes(a));
+          return { ...prev, agents: allChecked ? [] : [...discoveredAgents], dirty: true };
+        });
+        return true;
+      }
+      if (key.leftArrow) { moveField(-1); return true; }
+      if (key.rightArrow) { moveField(1); return true; }
       return true;
     }
 
@@ -1182,6 +1215,55 @@ export function McpManager({
       return true;
     }
 
+    if (paneFocus === "header") {
+      if (input === "/") {
+        setPaneFocus("nav");
+        setServerSearching(true);
+        return true;
+      }
+      if (key.leftArrow || key.rightArrow) {
+        setHeaderFocusIndex(prev => (prev === 0 ? 1 : 0));
+        return true;
+      }
+      if (key.tab) {
+        if (key.shift) {
+          if (headerFocusIndex === 1) setHeaderFocusIndex(0);
+          else if (activeServer) {
+            setPaneFocus("detail");
+            setNarrowPane("detail");
+          } else {
+            setHeaderFocusIndex(1);
+          }
+        } else {
+          if (headerFocusIndex === 0) setHeaderFocusIndex(1);
+          else {
+            setPaneFocus("nav");
+            if (!layout.split) setNarrowPane("nav");
+          }
+        }
+        return true;
+      }
+      if (key.downArrow) {
+        setPaneFocus("nav");
+        if (!layout.split) setNarrowPane("nav");
+        return true;
+      }
+      if (key.return || input === " ") {
+        if (headerFocusIndex === 0) void perform();
+        else openAddForm();
+        return true;
+      }
+      if (input.toLowerCase() === "a" && !key.ctrl && !key.meta) {
+        openAddForm();
+        return true;
+      }
+      if (input.toLowerCase() === "r" && !key.ctrl && !key.meta) {
+        void perform();
+        return true;
+      }
+      return true;
+    }
+
     if (paneFocus === "nav") {
       if (input === "/") {
         setServerSearching(true);
@@ -1195,20 +1277,41 @@ export function McpManager({
         void perform();
         return true;
       }
-      if (key.upArrow && filteredServers.length) {
-        const nextIdx = (clampedIndex - 1 + filteredServers.length) % filteredServers.length;
-        selectServerAt(nextIdx);
+      if (key.upArrow) {
+        if (!filteredServers.length || clampedIndex === 0) {
+          setHeaderFocusIndex(1);
+          setPaneFocus("header");
+        } else {
+          selectServerAt(clampedIndex - 1);
+        }
         return true;
       }
       if (key.downArrow && filteredServers.length) {
-        const nextIdx = (clampedIndex + 1) % filteredServers.length;
-        selectServerAt(nextIdx);
+        selectServerAt((clampedIndex + 1) % filteredServers.length);
         return true;
       }
-      if ((key.return || key.rightArrow || key.tab) && activeServer) {
-        setPaneFocus("detail");
-        setNarrowPane("detail");
-        setDetailFocusIndex(0);
+      if (key.tab) {
+        if (key.shift) {
+          setHeaderFocusIndex(1);
+          setPaneFocus("header");
+        } else if (activeServer) {
+          setPaneFocus("detail");
+          setNarrowPane("detail");
+          setDetailFocusIndex(0);
+        } else {
+          setHeaderFocusIndex(1);
+          setPaneFocus("header");
+        }
+        return true;
+      }
+      if (key.return || key.rightArrow) {
+        if (activeServer) {
+          setPaneFocus("detail");
+          setNarrowPane("detail");
+          setDetailFocusIndex(0);
+        } else if (key.return) {
+          openAddForm();
+        }
         return true;
       }
       if (input === " " && activeServer) {
@@ -1260,7 +1363,9 @@ export function McpManager({
       if (key.return || input === " ") {
         const current = detailFocusItems[clampedDetailFocusIndex];
         if (!current) return true;
-        if (current.kind === "agent") {
+        if (current.kind === "agent_all") {
+          toggleAllAgentsForServer(activeServer);
+        } else if (current.kind === "agent") {
           toggleAgentForServer(activeServer, current.agent);
         } else if (current.kind === "tool_search") {
           setToolSearching(true);
@@ -1308,10 +1413,22 @@ export function McpManager({
     );
   }
 
+  const refreshFocused = paneFocus === "header" && headerFocusIndex === 0;
+  const addFocused = formMode?.kind === "add" || (paneFocus === "header" && headerFocusIndex === 1);
   const headerRight = (
     <Box flexDirection="row" gap={headerGap} flexShrink={0}>
-      <Text color={busy ? theme.warning : theme.accent}>{refreshLabel}</Text>
-      <Text color={formMode?.kind === "add" ? theme.primary : theme.accent} backgroundColor={formMode?.kind === "add" ? theme.selection : undefined} bold={formMode?.kind === "add"}>
+      <Text
+        color={busy ? theme.warning : refreshFocused ? theme.primary : theme.accent}
+        backgroundColor={refreshFocused ? theme.selection : undefined}
+        bold={refreshFocused}
+      >
+        {refreshLabel}
+      </Text>
+      <Text
+        color={addFocused ? theme.primary : theme.accent}
+        backgroundColor={addFocused ? theme.selection : undefined}
+        bold={addFocused}
+      >
         {addLabel}
       </Text>
       <Text color={theme.muted}>{backLabel}</Text>
@@ -1373,6 +1490,12 @@ export function McpManager({
           dirty: true,
         }));
       }}
+      onToggleAllAgents={() => {
+        updateActiveDraft(prev => {
+          const allChecked = discoveredAgents.length > 0 && discoveredAgents.every(a => prev.agents.includes(a));
+          return { ...prev, agents: allChecked ? [] : [...discoveredAgents], dirty: true };
+        });
+      }}
       onToggleAgent={agent => {
         updateActiveDraft(prev => ({
           ...prev,
@@ -1419,6 +1542,7 @@ export function McpManager({
       hasCandidate={Boolean(activeCandidate)}
       output={output || undefined}
       isNarrow={!layout.split}
+      onToggleAllAgents={() => toggleAllAgentsForServer(activeServer)}
       onToggleAgent={agent => toggleAgentForServer(activeServer, agent)}
       onFocusToolSearch={() => {
         setPaneFocus("detail");
@@ -1457,7 +1581,7 @@ export function McpManager({
       ) : servers.length === 0 ? (
         <Box flexDirection="column" gap={1}>
           <Text color={theme.foreground} bold>No MCP servers configured</Text>
-          <Text color={theme.muted} wrap="wrap">Select + Add server to connect a server across your agents.</Text>
+          <Text color={theme.muted} wrap="wrap">Press a or focus [ + Add server ] above to connect a server across your agents.</Text>
           {discoveryWarnings.length ? (
             <Text color={theme.warning} wrap="wrap">{discoveryWarnings[0]}</Text>
           ) : null}
@@ -1481,9 +1605,13 @@ export function McpManager({
     ? layout.contentWidth < 56
       ? "Tab Next · Space Toggle · Enter Select · Esc Cancel"
       : "Tab Next field · Space Toggle · Enter Select · Esc Cancel"
-    : layout.contentWidth < 56
-      ? "↑/↓ Nav · Enter Select · Space Toggle · / Search"
-      : "↑/↓ Navigate · Enter Select · Space Toggle · / Search";
+    : paneFocus === "header"
+      ? layout.contentWidth < 56
+        ? "←/→ Switch · Enter · ↓ List · Esc"
+        : "←/→ Switch · Enter Select · ↓ Servers · Esc Back"
+      : layout.contentWidth < 86
+        ? "↑/↓ Nav · Tab · Enter · a Add · r Ref · / Search"
+        : "↑/↓ Navigate · Tab Focus · Enter Select · Space Toggle · a Add · r Refresh · / Search";
 
   return (
     <ManagerShell

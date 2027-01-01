@@ -195,6 +195,9 @@ it('renders the approved split-pane hierarchy, header actions, and omits "Mouse 
   expect(frame).toContain('Auth');
   expect(frame).toContain('STDIO · Global');
   expect(frame).toContain('AGENT ACCESS');
+  expect(frame).toContain('All agents');
+  expect(frame).toContain('[x] Select all');
+  expect(frame).toContain('2/2 enabled');
   expect(frame).toContain('[x] Enabled');
   expect(frame).toContain('Available');
   expect(frame).toContain('Connection');
@@ -276,8 +279,13 @@ it('supports inline Add/Edit Server form inside the right detail pane with condi
   expect(ui.frame()).toContain('TEST_TOKEN');
   expect(ui.frame()).not.toContain('super-secret-999');
 
-  // Uncheck AGY so only Codex is selected.
+  // Uncheck AGY so only Codex is selected (first toggle Select all off/on to verify it!).
   await ui.send('\t'); // env_add
+  await ui.send('\t'); // agent:all (Select all)
+  await ui.send(' '); // uncheck all
+  expect(ui.frame()).toContain('[ ] Select all');
+  await ui.send(' '); // check all again
+  expect(ui.frame()).toContain('[x] Select all');
   await ui.send('\t'); // agent:codex
   await ui.send('\t'); // agent:agy
   await ui.send(' '); // uncheck AGY
@@ -356,8 +364,8 @@ it('supports interactive mouse clicks on header, server list, agent toggles, too
   // Mouse mode enabled on mount (click + wheel).
   expect(ui.raw()).toContain(MOUSE_CLICK_WHEEL_ENABLE);
 
-  // Click AGY toggle row in right pane (row 4=head, 5=meta, 6=gap, 7=AGENT ACCESS, 8=headers, 9=Codex, 10=AGY).
-  await ui.send(sgrClick(45, 10));
+  // Click AGY toggle row in right pane (row 4=head, 5=meta, 6=gap, 7=AGENT ACCESS, 8=headers, 9=All agents, 10=Codex, 11=AGY).
+  await ui.send(sgrClick(45, 11));
   expect(ui.run).toHaveBeenCalledWith(
     ['edit', 'Argent', '--agent', 'codex'],
     '/project',
@@ -365,9 +373,8 @@ it('supports interactive mouse clicks on header, server list, agent toggles, too
   );
 
   // Click `search` tool row to expand its description + parameters!
-  // After run completes, notice bar appears (reducing bodyHeight? No, detailOriginRow stays 4).
-  // Rows: 4=name, 5=meta, 6=gap, 7=AGENT ACCESS, 8=hdr, 9=Codex, 10=AGY, 11=div, 12=Conn, 13=Auth, 14=Src, 15=div, 16=TOOLS, 17=div, 18=search
-  await ui.send(sgrClick(45, 18));
+  // Rows: 4=name, 5=meta, 6=gap, 7=AGENT ACCESS, 8=hdr, 9=All agents, 10=Codex, 11=AGY, 12=div, 13=Conn, 14=Auth, 15=Src, 16=div, 17=TOOLS, 18=div, 19=search
+  await ui.send(sgrClick(45, 19));
   const expandedFrame = ui.frame();
   expect(expandedFrame).toContain('▾ search');
   expect(expandedFrame).toContain('Parameters:');
@@ -428,6 +435,7 @@ it('filters tools with / Find tool, verifies honest session/independent states, 
 
   // Focus detail pane and run Test connection via keyboard.
   await ui.send('\r');
+  await ui.send('\t'); // All agents -> Codex
   await ui.send('\t'); // Codex -> AGY
   await ui.send('\t'); // AGY -> / Find tool
   await ui.send('\t'); // / Find tool -> Test connection
@@ -525,6 +533,7 @@ it('cancels pending OAuth login with Escape and keeps diagnostics on demand with
     await new Promise<void>((_resolve, reject) => options?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }));
     return '';
   });
+  await ui.send('\t'); // All agents -> Codex
   await ui.send('\t'); // Codex -> AGY
   await ui.send('\t'); // AGY -> / Find tool
   await ui.send('\t'); // / Find tool -> Edit
@@ -668,4 +677,50 @@ it('supports switching transport and unsetting env secrets via executePaceMcpCom
   } finally {
     await rm(baseDir, { recursive: true, force: true });
   }
+});
+
+it('supports keyboard-only navigation to header Refresh / Add server and Select all toggle in details', async () => {
+  const ui = await manager([
+    view({ name: 'Argent', agents: ['codex', 'agy'] }),
+    view({ name: 'Trello', agents: ['codex'] }),
+  ], 100, 30);
+
+  // Up arrow from first server moves focus to header (+ Add server)!
+  await ui.send('\x1b[A');
+  expect(ui.frame()).toContain('←/→ Switch · Enter Select · ↓ Servers · Esc Back');
+
+  // Left arrow moves to Refresh, Enter triggers list refresh.
+  const callsBefore = ui.list.mock.calls.length;
+  await ui.send('\x1b[D');
+  await ui.send('\r');
+  expect(ui.list.mock.calls.length).toBe(callsBefore + 1);
+
+  // Right arrow moves back to [ + Add server ], Enter opens inline form without mouse!
+  await ui.send('\x1b[C');
+  await ui.send('\r');
+  expect(ui.frame()).toContain('Add MCP server');
+  await ui.send('\x1b'); // returns to header
+  await ui.send('\x1b[B'); // down returns to server list
+
+  // Select all toggle on Argent (both enabled -> disables all)
+  await ui.send('\r'); // focus detail (index 0 = All agents)
+  await ui.send(' ');
+  expect(ui.run.mock.calls[0]?.[0]).toEqual(['disable', 'Argent']);
+
+  // Switch to Trello (partial: Codex only -> Select all enables all agents)
+  await ui.send('\x1b'); // back to nav
+  await ui.send('\x1b[B'); // Trello
+  expect(ui.frame()).toContain('[ ] Select all');
+  expect(ui.frame()).toContain('1/2 enabled');
+  await ui.send('\r'); // focus detail (index 0 = All agents)
+  await ui.send(' ');
+  expect(ui.run.mock.calls[1]?.[0]).toEqual(['edit', 'Trello', '--enable', '--all-agents']);
+
+  // Empty server list: Tab focuses header [+ Add server], Enter opens inline Add form immediately.
+  const emptyUi = await manager([], 100, 26);
+  expect(emptyUi.frame()).toContain('Press a or focus [ + Add server ]');
+  await emptyUi.send('\t');
+  expect(emptyUi.frame()).toContain('←/→ Switch · Enter Select');
+  await emptyUi.send('\r');
+  expect(emptyUi.frame()).toContain('Add MCP server');
 });

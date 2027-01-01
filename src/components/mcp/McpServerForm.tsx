@@ -25,6 +25,7 @@ export type FormFieldId =
   | "env_name"
   | "env_value"
   | "env_add"
+  | "agent:all"
   | `agent:${AgentName}`
   | "test"
   | "cancel"
@@ -60,6 +61,9 @@ export function getFormFieldOrder(
     fields.push("auth");
     if (draft.authMode === "bearer") fields.push("bearer");
   }
+  if (agents.length > 0) {
+    fields.push("agent:all");
+  }
   for (const agent of agents) {
     fields.push(`agent:${agent}`);
   }
@@ -94,6 +98,7 @@ export function McpServerForm({
   onAddEnv,
   onRemoveExistingEnv,
   onRemoveDraftEnv,
+  onToggleAllAgents,
   onToggleAgent,
   onTest,
   onCancel,
@@ -118,6 +123,7 @@ export function McpServerForm({
   onAddEnv: () => void;
   onRemoveExistingEnv: (key: string) => void;
   onRemoveDraftEnv: (name: string) => void;
+  onToggleAllAgents: () => void;
   onToggleAgent: (agent: AgentName) => void;
   onTest: () => void;
   onCancel: () => void;
@@ -616,49 +622,86 @@ export function McpServerForm({
 
   if (!compact) rows.push({ key: "gap-4", render: () => <Text>{" "}</Text> });
 
-  // Row 4: AGENT ACCESS checkboxes
+  // Row 4: AGENT ACCESS checkboxes (Select all + each discovered agent)
   rows.push({
     key: "agent-access-title",
     render: () => <Text color={theme.accent} bold>AGENT ACCESS</Text>,
   });
-  const agentRowHits: Array<{ colStartOffset: number; colEndOffset: number; onClick: () => void }> = [];
-  let cursor = 0;
+  const allAgentsChecked = agents.length > 0 && agents.every(a => draft.agents.includes(a));
+  const agentBoxes: Array<{ field: FormFieldId; label: string; checked: boolean; onClick: () => void }> = [];
+  if (agents.length > 0) {
+    agentBoxes.push({
+      field: "agent:all",
+      label: `[${allAgentsChecked ? "x" : " "}] Select all`,
+      checked: allAgentsChecked,
+      onClick: () => {
+        onFocusField("agent:all");
+        onToggleAllAgents();
+      },
+    });
+  }
   for (const agent of agents) {
     const checked = draft.agents.includes(agent);
-    const label = `[${checked ? "x" : " "}] ${agentDisplayName(agent)}`;
-    const len = stringWidth(label);
-    agentRowHits.push({
-      colStartOffset: cursor,
-      colEndOffset: cursor + len - 1,
+    agentBoxes.push({
+      field: `agent:${agent}`,
+      label: `[${checked ? "x" : " "}] ${agentDisplayName(agent)}`,
+      checked,
       onClick: () => {
         onFocusField(`agent:${agent}`);
         onToggleAgent(agent);
       },
     });
-    cursor += len + 3;
   }
-  rows.push({
-    key: "agent-access-boxes",
-    isFocused: focusedField.startsWith("agent:"),
-    render: () => (
-      <Box flexDirection="row" gap={3} width={safeWidth}>
-        {agents.map(agent => {
-          const checked = draft.agents.includes(agent);
-          const focused = focusedField === `agent:${agent}`;
-          return (
-            <Text
-              key={agent}
-              color={focused ? theme.primary : checked ? theme.foreground : theme.muted}
-              backgroundColor={focused ? theme.selection : undefined}
-              bold={focused || checked}
-            >
-              [{checked ? "x" : " "}] {agentDisplayName(agent)}
-            </Text>
-          );
-        })}
-      </Box>
-    ),
-    hits: agentRowHits,
+  const boxGap = 3;
+  const agentLines: Array<typeof agentBoxes> = [];
+  let currentLine: typeof agentBoxes = [];
+  let lineCursor = 0;
+  for (const box of agentBoxes) {
+    const len = stringWidth(box.label);
+    if (currentLine.length > 0 && lineCursor + boxGap + len > safeWidth) {
+      agentLines.push(currentLine);
+      currentLine = [];
+      lineCursor = 0;
+    }
+    currentLine.push(box);
+    lineCursor += len + boxGap;
+  }
+  if (currentLine.length) agentLines.push(currentLine);
+  agentLines.forEach((lineItems, lineIdx) => {
+    const hitsForLine: Array<{ colStartOffset: number; colEndOffset: number; onClick: () => void }> = [];
+    let c = 0;
+    for (const box of lineItems) {
+      const len = stringWidth(box.label);
+      hitsForLine.push({
+        colStartOffset: c,
+        colEndOffset: c + len - 1,
+        onClick: box.onClick,
+      });
+      c += len + boxGap;
+    }
+    const lineFocused = lineItems.some(box => focusedField === box.field);
+    rows.push({
+      key: `agent-access-boxes-${lineIdx}`,
+      isFocused: lineFocused,
+      render: () => (
+        <Box flexDirection="row" gap={boxGap} width={safeWidth}>
+          {lineItems.map(box => {
+            const focused = focusedField === box.field;
+            return (
+              <Text
+                key={box.field}
+                color={focused ? theme.primary : box.checked ? theme.foreground : theme.muted}
+                backgroundColor={focused ? theme.selection : undefined}
+                bold={focused || box.checked}
+              >
+                {box.label}
+              </Text>
+            );
+          })}
+        </Box>
+      ),
+      hits: hitsForLine,
+    });
   });
 
   if (error) {
