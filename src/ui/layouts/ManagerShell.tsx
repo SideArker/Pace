@@ -46,15 +46,39 @@ export function computeManagerShellLayout(
   return { contentWidth, split, navWidth, detailWidth, bodyHeight, compact };
 }
 
+export function computeManagerListWindow(
+  itemCount: number,
+  selectedIndex: number,
+  maxRows: number,
+  hasSubtitles: boolean,
+  scrollOffset?: number,
+): { start: number; capacity: number; perItemRows: 1 | 2; end: number } {
+  if (itemCount <= 0) return { start: 0, capacity: 0, perItemRows: 1, end: 0 };
+  const safeMax = Math.max(1, maxRows);
+  const clamped = Math.max(0, Math.min(selectedIndex, itemCount - 1));
+  const perItemRows: 1 | 2 = hasSubtitles && safeMax >= 4 ? 2 : 1;
+  const maxWithoutIndicator = Math.floor(safeMax / perItemRows);
+  const needsIndicator = itemCount > maxWithoutIndicator;
+  const capacity = Math.max(1, Math.floor((safeMax - (needsIndicator ? 1 : 0)) / perItemRows));
+  const maxStart = Math.max(0, itemCount - capacity);
+  const start = scrollOffset !== undefined
+    ? Math.max(0, Math.min(scrollOffset, maxStart))
+    : Math.max(0, Math.min(clamped - Math.floor(capacity / 2), maxStart));
+  return { start, capacity, perItemRows, end: Math.min(itemCount, start + capacity) };
+}
+
 export function ManagerShell({
   title,
   breadcrumb,
+  headerSubtitle,
+  headerRight,
   backLabel = "Esc Back",
   width,
   height,
   headerRow,
   headerRows,
   navTitle,
+  navTop,
   nav,
   detail,
   pane = "nav",
@@ -70,12 +94,15 @@ export function ManagerShell({
 }: {
   title: string;
   breadcrumb?: string;
+  headerSubtitle?: string;
+  headerRight?: React.ReactNode;
   backLabel?: string;
   width: number;
   height: number;
   headerRow?: React.ReactNode;
   headerRows?: number;
   navTitle?: string;
+  navTop?: React.ReactNode;
   nav: React.ReactNode;
   detail: React.ReactNode;
   /** Used in single-pane fallback (< 78 cols) to switch cleanly between list and detail views. */
@@ -93,11 +120,11 @@ export function ManagerShell({
 }) {
   const theme = useTheme();
   const hasActions = Boolean(actions || error);
+  const extraHeaderRows = (headerSubtitle ? 1 : 0) + (headerRows ?? (headerRow ? 1 : 0));
   const layout = computeManagerShellLayout(width, height, {
     navRatio,
     maxNavWidth,
-    headerRows,
-    hasHeaderRow: Boolean(headerRow),
+    headerRows: extraHeaderRows,
     hasActions,
     forceSinglePane,
   });
@@ -113,8 +140,9 @@ export function ManagerShell({
   ) : layout.split ? (
     <Box flexDirection="row" flexGrow={1} minHeight={0} width={layout.contentWidth} overflowX="hidden" overflowY="hidden">
       <Box flexDirection="column" width={layout.navWidth} flexShrink={0} paddingRight={1} overflowX="hidden" overflowY="hidden">
+        {navTop}
         {navTitle ? (
-          <Text color={focusPane === "nav" ? theme.secondary : theme.muted} bold wrap="truncate-end">
+          <Text color={focusPane === "nav" ? theme.accent : theme.muted} bold wrap="truncate-end">
             {navTitle}
           </Text>
         ) : null}
@@ -138,7 +166,8 @@ export function ManagerShell({
     <Box flexDirection="column" flexGrow={1} minHeight={0} width={layout.contentWidth} overflowY="hidden">
       {pane === "nav" ? (
         <>
-          {navTitle ? <Text color={theme.secondary} bold wrap="truncate-end">{navTitle}</Text> : null}
+          {navTop}
+          {navTitle ? <Text color={theme.accent} bold wrap="truncate-end">{navTitle}</Text> : null}
           {nav}
         </>
       ) : (
@@ -166,14 +195,19 @@ export function ManagerShell({
       }
     >
       <Box flexDirection="row" justifyContent="space-between" width={layout.contentWidth} flexShrink={0}>
-        <Box flexDirection="row" gap={1} flexShrink={1}>
+        <Box flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
           <Text color={theme.accent} bold wrap="truncate-end">{title}</Text>
           {breadcrumb ? <Text color={theme.muted} wrap="truncate-end">/ {breadcrumb}</Text> : null}
         </Box>
         <Box flexShrink={0}>
-          <Text color={theme.muted}>{backLabel}</Text>
+          {headerRight ?? <Text color={theme.muted}>{backLabel}</Text>}
         </Box>
       </Box>
+      {headerSubtitle ? (
+        <Box flexDirection="row" width={layout.contentWidth} flexShrink={0}>
+          <Text color={theme.muted} wrap="truncate-end">{headerSubtitle}</Text>
+        </Box>
+      ) : null}
       {headerRow ? (
         <Box flexDirection="row" justifyContent="space-between" width={layout.contentWidth} flexShrink={0}>
           {headerRow}
@@ -195,6 +229,8 @@ export function ManagerList({
   maxRows,
   emptyText = "No matching items.",
   focused = true,
+  highlightSelected = false,
+  scrollOffset,
 }: {
   items: readonly ManagerNavItem[];
   selectedIndex: number;
@@ -202,19 +238,23 @@ export function ManagerList({
   maxRows: number;
   emptyText?: string;
   focused?: boolean;
+  highlightSelected?: boolean;
+  scrollOffset?: number;
 }) {
   const theme = useTheme();
   if (!items.length) {
     return <Text color={theme.muted} wrap="truncate-end">{emptyText}</Text>;
   }
-  const safeMax = Math.max(1, maxRows);
-  const clamped = Math.max(0, Math.min(selectedIndex, items.length - 1));
-  // Account for subtitle rows conservatively so the selected item always stays visible.
   const hasSubtitles = items.some(item => Boolean(item.subtitle));
-  const perItemRows = hasSubtitles && safeMax >= 4 ? 2 : 1;
-  const capacity = Math.max(1, Math.floor((safeMax - (items.length > Math.floor(safeMax / perItemRows) ? 1 : 0)) / perItemRows));
-  const start = Math.max(0, Math.min(clamped - Math.floor(capacity / 2), Math.max(0, items.length - capacity)));
-  const visible = items.slice(start, start + capacity);
+  const { start, end, perItemRows } = computeManagerListWindow(
+    items.length,
+    selectedIndex,
+    maxRows,
+    hasSubtitles,
+    scrollOffset,
+  );
+  const clamped = Math.max(0, Math.min(selectedIndex, items.length - 1));
+  const visible = items.slice(start, end);
   const safeWidth = Math.max(6, width);
   return (
     <Box flexDirection="column" width={safeWidth} overflowX="hidden" overflowY="hidden">
@@ -223,13 +263,17 @@ export function ManagerList({
         const selected = index === clamped;
         const prevSection = index > 0 ? items[index - 1]?.section : undefined;
         const showSection = Boolean(item.section && item.section !== prevSection && offset > 0);
+        const rowBg = selected && highlightSelected
+          ? (focused ? theme.selection : theme.elevated ?? theme.selection)
+          : undefined;
         return (
-          <Box key={item.id} flexDirection="column" width={safeWidth} overflowX="hidden">
+          <Box key={item.id} flexDirection="column" width={safeWidth} overflowX="hidden" backgroundColor={rowBg}>
             {showSection ? <Text color={theme.dim} wrap="truncate-end">{item.section}</Text> : null}
-            <Box flexDirection="row" justifyContent="space-between" width={safeWidth} overflowX="hidden">
+            <Box flexDirection="row" justifyContent="space-between" width={safeWidth} overflowX="hidden" backgroundColor={rowBg}>
               <Box flexGrow={1} flexShrink={1} minWidth={0} overflowX="hidden">
                 <Text
                   color={selected ? (focused ? theme.primary : theme.accent) : item.disabled ? theme.dim : theme.foreground}
+                  backgroundColor={rowBg}
                   bold={selected}
                   wrap="truncate-end"
                 >
@@ -237,13 +281,13 @@ export function ManagerList({
                 </Text>
               </Box>
               {item.badge ? (
-                <Box flexShrink={0} marginLeft={1}>
+                <Box flexShrink={0} marginLeft={1} backgroundColor={rowBg}>
                   <StatusBadge label={item.badge} tone={item.badgeTone ?? "muted"} />
                 </Box>
               ) : null}
             </Box>
             {item.subtitle && perItemRows === 2 ? (
-              <Text color={theme.muted} wrap="truncate-end">{"  "}{item.subtitle}</Text>
+              <Text color={theme.muted} backgroundColor={rowBg} wrap="truncate-end">{"  "}{item.subtitle}</Text>
             ) : null}
           </Box>
         );

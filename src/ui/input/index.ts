@@ -31,6 +31,7 @@ export {
 export {
   FULLSCREEN_MOUSE_DISABLE,
   FULLSCREEN_MOUSE_ENABLE,
+  MOUSE_CLICK_WHEEL_ENABLE,
   SGR_MOUSE_ANY_RE,
   parseSgrMouseEvents,
   stripSgrMouseSequences,

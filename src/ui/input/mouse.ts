@@ -10,6 +10,8 @@ export const SGR_MOUSE_ANY_RE = /\u001b?\[<\d+;\d+;\d+[Mm]/;
 
 /** Fullscreen enables SGR click/button-motion/wheel reporting without all-motion hover noise. */
 export const FULLSCREEN_MOUSE_ENABLE = "\u001b[?1000h\u001b[?1002h\u001b[?1006h";
+/** Managers use SGR click/wheel reporting without button-motion drag noise. */
+export const MOUSE_CLICK_WHEEL_ENABLE = "\u001b[?1000h\u001b[?1006h";
 export const FULLSCREEN_MOUSE_DISABLE = "\u001b[?1006l\u001b[?1002l\u001b[?1000l";
 
 function decodeButton(bits: number): "left" | "middle" | "right" | "none" {
