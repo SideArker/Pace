@@ -529,4 +529,53 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     expect(kill).toHaveBeenCalled();
     expect(String(acpErr)).toMatch(/aborted/i);
   });
+
+  it("keeps McpConsentDialog interactive over hidden Composer in mounted App on startup", async () => {
+    const mcpDiscovery = await import("../src/core/mcp/native-discovery.js");
+    vi.spyOn(mcpDiscovery, "inspectNativeMcpDiscovery").mockResolvedValue({
+      views: [],
+      warnings: [],
+      nativeCollisions: {},
+      pendingConsent: [{
+        key: "figma#test",
+        name: "Figma",
+        kind: "new",
+        enabled: true,
+        scope: "global",
+        agents: ["codex"],
+        transport: { type: "http", url: "https://mcp.figma.com/mcp" },
+        fingerprint: "fp-figma-test",
+        sources: [],
+      }],
+    });
+    let capturedState: appState.AppState | undefined;
+    const realUseAppState = appState.useAppState;
+    vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+      const value = realUseAppState(...args);
+      capturedState = value;
+      return value;
+    });
+    const ui = await mountApp({ columns: 100, rows: 30 }, () => capturedState);
+
+    // Wait for startup discovery to show the consent dialog over the hidden chat screen.
+    await vi.waitFor(() => expect(ui.output()).toContain("Discovered MCP servers"));
+    expect(ui.output()).toContain("Figma");
+
+    // Esc must dismiss McpConsentDialog even when Composer mounted concurrently inside display="none".
+    ui.stdout.writes.length = 0;
+    ui.stdin.write("\x1b");
+    await new Promise(r => setTimeout(r, 80));
+    await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(() => {
+      const text = ui.output();
+      expect(text).toMatch(/Ask Pace or type \//);
+      expect(text).not.toContain("Discovered MCP servers");
+    });
+
+    // Restored Composer must immediately accept keyboard input.
+    ui.stdout.writes.length = 0;
+    ui.stdin.write("hello");
+    await ui.instance.waitUntilRenderFlush();
+    await vi.waitFor(() => expect(ui.output()).toContain("hello"));
+  });
 });

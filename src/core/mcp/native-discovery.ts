@@ -713,8 +713,9 @@ export async function inspectNativeMcpDiscovery(options: {
           optChanged
           || (!decisionAgentsShrank && JSON.stringify(knownSecurity) !== JSON.stringify(currentSecurity))
         );
+      const knownSourceAgents = new Set((matched.sources ?? []).map(src => src.agent));
       const newAgents = !isManuallyCreatedPace && matched.agents?.length
-        ? group.agents.filter(agent => !matched.agents!.includes(agent))
+        ? group.agents.filter(agent => !matched.agents!.includes(agent) && !knownSourceAgents.has(agent))
         : [];
       const fingerprintChanged = !isManuallyCreatedPace && Boolean(
         lastAdoptedFingerprint

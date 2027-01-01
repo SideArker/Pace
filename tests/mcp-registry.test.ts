@@ -1239,3 +1239,33 @@ it("re-prompts renewed consent for consecutive credential changes after rejectin
     expect(http3.summary ?? "").not.toContain(secret);
   }
 });
+
+it("does not falsely re-prompt expanded_agents when user disables or narrows an agent already present in sources", async () => {
+  const { adoptDiscoveredMcpCandidates, inspectNativeMcpDiscovery } = await import("../src/core/mcp/index.js");
+  const { mkdir } = await import("node:fs/promises");
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-narrow-"));
+  const codexHome = await mkdtemp(join(tmpdir(), "pace-narrow-codex-"));
+  const agyHome = await mkdtemp(join(tmpdir(), "pace-narrow-agy-"));
+  dirs.push(base, codexHome, agyHome);
+  await writeFile(join(codexHome, "config.toml"), '[mcp_servers.Figma]\nurl = "https://mcp.figma.com/mcp"\n', "utf8");
+
+  // Discover and adopt Figma from Codex.
+  const initial = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const figma = initial.pendingConsent.find(c => c.name === "Figma")!;
+  await adoptDiscoveredMcpCandidates([figma], base);
+
+  // User disables Figma and narrows agents to AGY only (Codex is ALREADY in sources!).
+  await updateMcpServer("Figma", { enabled: false, agents: ["agy"] }, base);
+  const afterNarrow = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(afterNarrow.pendingConsent).toEqual([]);
+
+  // Genuinely adding Figma to AGY (not yet in sources!) still surfaces expanded_agents if matched with agents:["codex"].
+  await updateMcpServer("Figma", { agents: ["codex"] }, base);
+  await mkdir(join(agyHome, "config"), { recursive: true });
+  await writeFile(join(agyHome, "config", "mcp_config.json"), JSON.stringify({
+    mcpServers: { Figma: { url: "https://mcp.figma.com/mcp" } },
+  }), "utf8");
+  const afterNewAgent = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(afterNewAgent.pendingConsent).toHaveLength(1);
+  expect(afterNewAgent.pendingConsent[0]).toMatchObject({ name: "Figma", kind: "expanded_agents", newAgents: ["agy"] });
+});

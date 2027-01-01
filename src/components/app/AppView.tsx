@@ -118,6 +118,10 @@ export function AppView({ model }: { model: AppController }) {
   const activeUsageRoute = sessionUsageRoute(session);
   const tooSmall = terminalTooSmall(terminalColumns, terminalRows);
   const overlayOpen = (model.helpOpen || model.contextOpen || model.inlineDetailsOpen || Boolean(model.previewAttachment)) && !tooSmall;
+  const mcpConsentCandidates = (!busy && !overlayOpen && !tooSmall && foreground === "passive")
+    ? model.pendingMcpConsent.filter(c => !model.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))
+    : [];
+  const mcpConsentOpen = mcpConsentCandidates.length > 0;
   const overlayFlags = {
     helpOpen: model.helpOpen,
     contextOpen: model.contextOpen,
@@ -463,7 +467,7 @@ export function AppView({ model }: { model: AppController }) {
           onBlur={() => model.setAttachmentsFocused(false)}
         />
       ) : null}
-      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !model.transcriptFocused && !model.inlineArtifactFocused && !model.attachmentsFocused && !model.previewAttachment && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
+      <Composer key={session?.id} cursorRef={model.composerCursorRef} acceptInput={() => !mcpConsentOpen && !model.transcriptFocused && !model.inlineArtifactFocused && !model.attachmentsFocused && !model.previewAttachment && !effectiveLiveStatusFocused && !model.inputConsumed?.current && (!model.inputForeground || ["passive", "search"].includes(model.inputForeground.current))} value={draft} width={chatWidth} maxRows={maxComposerRows} onChange={value => { setDraft(value); setSelection(0); }} onSubmit={(value, opts) => { void submit(value, opts); }} history={history}
         attachments={shellMode ? undefined : model.draftAttachments}
         onAttachmentsRemoved={removedIds => {
           const drop = new Set(removedIds);
@@ -572,7 +576,7 @@ export function AppView({ model }: { model: AppController }) {
             return undefined;
           }
         }}
-        disabled={!session || !config || historyChanging || model.transcriptFocused || model.inlineArtifactFocused || model.attachmentsFocused || Boolean(model.previewAttachment) || effectiveLiveStatusFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
+        disabled={!session || !config || historyChanging || mcpConsentOpen || model.transcriptFocused || model.inlineArtifactFocused || model.attachmentsFocused || Boolean(model.previewAttachment) || effectiveLiveStatusFocused || !["passive", "search"].includes(foreground)} shellMode={shellMode} registeredCommands={registeredCommands}
         completion={matches[selection] ? (commandArgsWithSkills[matches[selection]!] ? `${matches[selection]} ` : matches[selection]) : matches[0] ? (commandArgsWithSkills[matches[0]!] ? `${matches[0]} ` : matches[0]) : undefined} completionStart={token?.start}
         onComplete={() => {
           const chosen = matches[selection] ?? matches[0];
@@ -829,20 +833,19 @@ export function AppView({ model }: { model: AppController }) {
       }}
       onOpenExternal={openLink}
     /> : null}
-    {(() => {
-      const candidates = (!busy && !overlayOpen && !tooSmall && foreground === "passive")
-        ? model.pendingMcpConsent.filter(c => !model.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))
-        : [];
-      if (!candidates.length) return null;
+    <Box display={overlayOpen || mcpConsentOpen ? "none" : "flex"} flexDirection="column">
+      {screen}
+    </Box>
+    {mcpConsentOpen ? (() => {
       const viewHeight = Math.max(1, terminalRows - 1);
       const dialogWidth = Math.min(Math.max(44, terminalColumns - 4), 76);
-      const dialogHeight = estimateMcpConsentDialogHeight(candidates.length, dialogWidth);
+      const dialogHeight = estimateMcpConsentDialogHeight(mcpConsentCandidates.length, dialogWidth);
       const originCol = Math.max(1, Math.floor((terminalColumns - dialogWidth) / 2) + 1);
       const originRow = Math.max(1, Math.floor((viewHeight - dialogHeight) / 2) + 1);
       return (
         <Box width={terminalColumns} height={viewHeight} alignItems="center" justifyContent="center">
           <McpConsentDialog
-            candidates={candidates}
+            candidates={mcpConsentCandidates}
             width={dialogWidth}
             originCol={originCol}
             originRow={originRow}
@@ -860,7 +863,7 @@ export function AppView({ model }: { model: AppController }) {
                     await recordMcpDiscoveryDecisions(declinedItems, "native_only", store.baseDir);
                     notes.push(`Kept native-only: ${declinedItems.map(c => c.name).join(", ")}`);
                   }
-                  model.setPendingMcpConsent(prev => prev.filter(c => !candidates.some(done => done.key === c.key && done.fingerprint === c.fingerprint)));
+                  model.setPendingMcpConsent(prev => prev.filter(c => !mcpConsentCandidates.some(done => done.key === c.key && done.fingerprint === c.fingerprint)));
                   model.notify("info", notes.join(" · ") || "MCP preferences saved.", session?.id);
                 } catch (error) {
                   model.notify("error", `Could not save MCP choices: ${String(error)}`, session?.id);
@@ -871,7 +874,7 @@ export function AppView({ model }: { model: AppController }) {
               void (async () => {
                 try {
                   await recordMcpDiscoveryDecisions(declinedItems, "native_only", store.baseDir);
-                  model.setPendingMcpConsent(prev => prev.filter(c => !candidates.some(done => done.key === c.key && done.fingerprint === c.fingerprint)));
+                  model.setPendingMcpConsent(prev => prev.filter(c => !mcpConsentCandidates.some(done => done.key === c.key && done.fingerprint === c.fingerprint)));
                   model.notify("info", `Kept native-only: ${declinedItems.map(c => c.name).join(", ")}`, session?.id);
                 } catch (error) {
                   model.notify("error", `Could not save MCP choices: ${String(error)}`, session?.id);
@@ -879,15 +882,12 @@ export function AppView({ model }: { model: AppController }) {
               })();
             }}
             onLater={() => {
-              for (const c of candidates) model.dismissedMcpConsentKeys.current.add(`${c.key}:${c.fingerprint}`);
+              for (const c of mcpConsentCandidates) model.dismissedMcpConsentKeys.current.add(`${c.key}:${c.fingerprint}`);
               model.setPendingMcpConsent(prev => [...prev]);
             }}
           />
         </Box>
       );
-    })()}
-    <Box display={overlayOpen || (!busy && !tooSmall && foreground === "passive" && model.pendingMcpConsent.some(c => !model.dismissedMcpConsentKeys.current.has(`${c.key}:${c.fingerprint}`))) ? "none" : "flex"} flexDirection="column">
-      {screen}
-    </Box>
+    })() : null}
   </>;
 }
