@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatPlanComment, parsePlanDocument } from "../src/components/plan-rows.js";
 import { PlanReaderPanel } from "../src/components/PlanReaderPanel.js";
 import App from "../src/components/App.js";
+import * as appState from "../src/components/app/useAppState.js";
 import { PaceStore } from "../src/core/sessions.js";
 import { VexRouter } from "../src/core/vex/client.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
@@ -216,13 +217,20 @@ describe("PlanReaderPanel", () => {
     const planFile = join(dir, "demo.pace-plan.md");
     try {
       await writeFile(planFile, SAMPLE_PLAN, "utf8");
+      let state: appState.AppState | undefined;
+      const realUseAppState = appState.useAppState;
+      vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+        state = realUseAppState(...args);
+        return state;
+      });
       const stdout = new Terminal();
       const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
       const instance = render(<App onClear={() => {}} />, {
         stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000,
       });
       instances.push(instance);
-      await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+      await vi.waitFor(() => expect(Boolean(state?.session && state?.config && state?.status === "Ready")).toBe(true));
+      await instance.waitUntilRenderFlush();
 
       // Ctrl+R without a plan informs the user
       stdin.write("\x12");

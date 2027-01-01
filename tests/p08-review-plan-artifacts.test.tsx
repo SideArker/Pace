@@ -676,7 +676,7 @@ describe("Inline mode contextual artifact keyboard flow", () => {
 
     try {
       const ui = mountInteractive(<App onClear={() => {}} uiMode="inline" />, 100, 26);
-      await vi.waitFor(() => expect(ui.frame()).toContain("Ask Pace or type /"));
+      await vi.waitFor(() => expect(Boolean(capturedState?.session && capturedState?.config && capturedState?.status === "Ready")).toBe(true));
       await ui.send("Create plan");
       await ui.send("\r");
       await vi.waitFor(() => expect(ui.frame()).toContain("inline-test.pace-plan.md"));

@@ -5,6 +5,7 @@ import stringWidth from "string-width";
 import { render, renderToString } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
+import * as appState from "../src/components/app/useAppState.js";
 import { UsageMenu } from "../src/components/UsageMenu.js";
 import { PaceStore } from "../src/core/sessions.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
@@ -105,6 +106,13 @@ it("opens inline /usage dialog without clearing the screen, toggles pins with En
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
 
+  let state: appState.AppState | undefined;
+  const realUseAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+    state = realUseAppState(...args);
+    return state;
+  });
+
   const stdout = new Terminal();
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const onClear = vi.fn();
@@ -112,8 +120,9 @@ it("opens inline /usage dialog without clearing the screen, toggles pins with En
     stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000,
   });
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+  await vi.waitFor(() => expect(Boolean(state?.session && state?.config && state?.status === "Ready")).toBe(true));
   await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Codex Usage"));
+  await instance.waitUntilRenderFlush();
 
   const submit = async (text: string) => {
     stdin.write(text);

@@ -652,13 +652,21 @@ it("expands the App prompt bar upwards up to 10 lines before scrolling", async (
       done();
     }
   }
+  const appState = await import("../src/components/app/useAppState.js");
+  let state: ReturnType<typeof appState.useAppState> | undefined;
+  const realUseAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+    state = realUseAppState(...args);
+    return state;
+  });
   const stdout = new Terminal();
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const instance = render(React.createElement(App, { onClear: () => {} }), {
     stdin, stdout, stderr: new PassThrough(), interactive: true, patchConsole: false, alternateScreen: false, maxFps: 1000,
   });
   try {
-    await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+    await vi.waitFor(() => expect(Boolean(state?.session && state?.config && state?.status === "Ready")).toBe(true));
+    await instance.waitUntilRenderFlush();
     for (let i = 1; i <= 10; i++) {
       stdin.write(`draftline-${String(i).padStart(2, "0")}`);
       if (i < 10) stdin.write("\x0a");

@@ -66,6 +66,15 @@ async function mount(dimensions?: { columns: number; rows: number }, saved: Sess
   vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([{ agent: "codex", limits: {} }]);
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
+  let mountedState: appState.AppState | undefined;
+  const previousUseAppState = vi.isMockFunction(appState.useAppState)
+    ? appState.useAppState.getMockImplementation()
+    : undefined;
+  const baseUseAppState = previousUseAppState ?? appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+    mountedState = baseUseAppState(...args);
+    return mountedState;
+  });
   const stdout = Object.assign(new Terminal(), dimensions);
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const onClear = vi.fn();
@@ -74,7 +83,7 @@ async function mount(dimensions?: { columns: number; rows: number }, saved: Sess
     alternateScreen: false, maxFps: 1000,
   });
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join("")).toMatch(/Ask Pace or type \/|Resize terminal/));
+  await vi.waitFor(() => expect(Boolean(mountedState?.session && mountedState?.config && mountedState?.status === "Ready")).toBe(true));
   await instance.waitUntilRenderFlush();
   return {
     stdout, stdin, instance, onClear, save, saveFeedback,
