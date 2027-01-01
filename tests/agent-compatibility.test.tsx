@@ -7,6 +7,7 @@ import { PassThrough, Writable } from "node:stream";
 import { render } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
+import * as appState from "../src/components/app/useAppState.js";
 import { AgentRunError, type AgentRunner } from "../src/core/agent.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import * as pricing from "../src/core/routing/pricing.js";
@@ -347,6 +348,13 @@ it("never shows incompatible agents as selectable in /models or allows selecting
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
 
+  let state: appState.AppState | undefined;
+  const realUseAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+    state = realUseAppState(...args);
+    return state;
+  });
+
   const stdout = new Terminal();
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const instance = render(<App onClear={() => {}} />, {
@@ -359,7 +367,7 @@ it("never shows incompatible agents as selectable in /models or allows selecting
     maxFps: 1000,
   });
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+  await vi.waitFor(() => expect(Boolean(state?.session && state?.config && state?.status === "Ready")).toBe(true));
   await instance.waitUntilRenderFlush();
 
   const submit = async (text: string) => {
@@ -490,6 +498,13 @@ it("blocks selecting unverified agents while ACP discovery is pending", async ()
     }),
   );
 
+  let state: appState.AppState | undefined;
+  const realUseAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+    state = realUseAppState(...args);
+    return state;
+  });
+
   const stdout = new Terminal();
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const instance = render(<App onClear={() => {}} />, {
@@ -502,7 +517,7 @@ it("blocks selecting unverified agents while ACP discovery is pending", async ()
     maxFps: 1000,
   });
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join("")).toContain("Ask Pace or type /"));
+  await vi.waitFor(() => expect(Boolean(state?.session && state?.config && state?.status === "Ready")).toBe(true));
   await instance.waitUntilRenderFlush();
 
   const submit = async (text: string) => {

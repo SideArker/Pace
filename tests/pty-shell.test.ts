@@ -358,7 +358,7 @@ describe.skipIf(!canRunLinuxPty)("real Linux PTY shell smoke", { timeout: 45_000
       cols: 110,
       sendKeys: ["/"],
       signalAfterMount: "SIGTERM",
-      waitText: "Vex unavailable; manual turns work",
+      waitText: "Request Approval (requested)",
       waitAfterKeys: " of ",
     });
     const small = runAtHeight(20);

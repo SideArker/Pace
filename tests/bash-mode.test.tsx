@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { render } from "ink";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/components/App.js";
+import * as appState from "../src/components/app/useAppState.js";
 import { PaceStore } from "../src/core/sessions.js";
 import { VexRouter } from "../src/core/vex/client.js";
 import { DEFAULT_CONFIG } from "../src/shared/config.js";
@@ -54,6 +55,12 @@ async function mount(dimensions?: { columns: number; rows: number }) {
   vi.spyOn(usage, "readInstalledUsage").mockResolvedValue([{ agent: "codex", limits: {} }]);
   vi.spyOn(npmVersion, "latestNpmVersion").mockResolvedValue(undefined);
   vi.spyOn(skills, "configuredSkills").mockResolvedValue([]);
+  let state: appState.AppState | undefined;
+  const realUseAppState = appState.useAppState;
+  vi.spyOn(appState, "useAppState").mockImplementation((...args) => {
+    state = realUseAppState(...args);
+    return state;
+  });
   const stdout = Object.assign(new Terminal(), dimensions);
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
   const onClear = vi.fn();
@@ -62,7 +69,7 @@ async function mount(dimensions?: { columns: number; rows: number }) {
     alternateScreen: false, maxFps: 1000, exitOnCtrlC: false,
   });
   instances.push(instance);
-  await vi.waitFor(() => expect(stdout.writes.join("")).toMatch(/Ask Pace or type \/|Resize terminal/));
+  await vi.waitFor(() => expect(Boolean(state?.session && state?.config && state?.status === "Ready")).toBe(true));
   await instance.waitUntilRenderFlush();
   return {
     stdout, stdin, instance, onClear, save, saveFeedback,
