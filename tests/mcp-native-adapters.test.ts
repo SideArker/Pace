@@ -3,7 +3,9 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  McpAmbiguousTargetError,
   McpConsentRequiredError,
+  McpStaleMutationError,
   addMcpServer,
   adoptDiscoveredMcpCandidates,
   agyNativeMcpAdapter,
@@ -11,7 +13,10 @@ import {
   getNativeMcpAdapter,
   inspectNativeMcpDiscovery,
   loadMcpRegistry,
+  mcpVerificationCacheKey,
+  parseCodexMcpToml,
   resolveNativeMcpEntryForTest,
+  resolveNativeMcpTarget,
   resolveUnsupportedAgentAdapter,
 } from "../src/core/mcp/index.js";
 import { buildSessionMcpServers, testMcpServer } from "../src/integrations/mcp-service.js";
@@ -291,7 +296,7 @@ it("never resurrects removed native MCPs via stale imported copies while preserv
   });
   expect(session.servers.map(s => s.name)).not.toContain("imported_srv");
   expect(session.servers.map(s => s.name)).toContain("standalone_srv");
-  expect(session.notices.some(n => n.includes("imported_srv") && n.includes("removed from native config"))).toBe(true);
+  expect(session.notices.some(n => n.includes("imported_srv") && /removed from .*native config/i.test(n))).toBe(true);
 });
 
 it("keeps conflicting registrations and credentials separate and computes effective per-agent availability", async () => {
@@ -435,4 +440,231 @@ it("discovers native tools with pagination, handles cursor cycles, redacts secre
   expect(errRes.status).toBe("failed");
   expect(errRes.detail).not.toContain("native-top-secret-token");
   expect(errRes.detail).toContain("[REDACTED]");
+});
+
+it("handles inline tables, nested tables, quoted keys, multiline strings, concurrency conflicts, and endpoint credential clearing safely", async () => {
+  const codexHome = await makeTemp("pace-toml-codex-");
+  const agyHome = await makeTemp("pace-toml-agy-");
+
+  const codexPath = join(codexHome, "config.toml");
+  const initialToml = [
+    "# keep this comment",
+    'developer_instructions = """',
+    "[mcp_servers.fake_inside_string]",
+    'command = "nope"',
+    '"""',
+    "",
+    "[mcp_servers.inline_srv]",
+    'command = "/usr/bin/node"',
+    'args = [',
+    '  "a",',
+    '  "b",',
+    "]",
+    'env = { KEEP = "1", OLD = "drop" }',
+    "[mcp_servers.inline_srv.tools.read]",
+    'approval_mode = "approve"',
+    "",
+    "[mcp_servers.http_srv]",
+    'url = "https://old.example/mcp"',
+    'bearer_token_env_var = "OLD_TOKEN"',
+    'http_headers = { "X-Old" = "secret-header" }',
+    "",
+    '[plugins."voice@mkt"]',
+    "enabled = true",
+    "",
+  ].join("\n");
+  await writeFile(codexPath, initialToml, "utf8");
+
+  // Multiline string containing `[mcp_servers.fake_inside_string]` MUST NOT be parsed as a server.
+  const parsed = parseCodexMcpToml(initialToml);
+  expect(parsed.entries.map(e => e.name).sort()).toEqual(["http_srv", "inline_srv"]);
+
+  // Editing inline env table produces valid TOML without duplicate [mcp_servers.inline_srv.env] sections.
+  const envEditPlan = await codexNativeMcpAdapter.planChange!(
+    {
+      kind: "edit",
+      name: "inline_srv",
+      envSecrets: { ADDED: "2" },
+      unsetEnvKeys: ["OLD"],
+    },
+    { codexHome },
+  );
+  expect(envEditPlan.writable).toBe(true);
+  await codexNativeMcpAdapter.applyChange!(envEditPlan, { approved: true });
+  const afterEnv = await readFile(codexPath, "utf8");
+  expect(afterEnv).toContain("# keep this comment");
+  expect(afterEnv).toContain("[mcp_servers.inline_srv.tools.read]");
+  expect(afterEnv).not.toContain("[mcp_servers.inline_srv.env]");
+  const reparsed = parseCodexMcpToml(afterEnv);
+  expect(reparsed.warnings).toEqual([]);
+  expect(reparsed.entries.find(e => e.name === "inline_srv")?.envSecrets).toEqual({ KEEP: "1", ADDED: "2" });
+
+  // Concurrent modification between planChange and applyChange fails closed without overwriting!
+  const stalePlan = await codexNativeMcpAdapter.planChange!(
+    { kind: "disable", name: "inline_srv" },
+    { codexHome },
+  );
+  await writeFile(codexPath, afterEnv + "\n# external concurrent edit\n", "utf8");
+  await expect(codexNativeMcpAdapter.applyChange!(stalePlan, { approved: true })).rejects.toBeInstanceOf(McpStaleMutationError);
+  expect(await readFile(codexPath, "utf8")).toContain("# external concurrent edit");
+
+  // Changing an HTTP endpoint clears bearer_token_env_var and http_headers automatically and discloses it in plan.changes.
+  const endpointPlan = await codexNativeMcpAdapter.planChange!(
+    {
+      kind: "edit",
+      name: "http_srv",
+      transport: { type: "http", url: "https://new.example/mcp" },
+    },
+    { codexHome },
+  );
+  expect(endpointPlan.changes.some(c => /Clear existing credentials/i.test(c))).toBe(true);
+  await codexNativeMcpAdapter.applyChange!(endpointPlan, { approved: true });
+  const afterHttp = parseCodexMcpToml(await readFile(codexPath, "utf8"));
+  const httpSrv = afterHttp.entries.find(e => e.name === "http_srv")!;
+  expect(httpSrv.transport).toEqual({ type: "http", url: "https://new.example/mcp" });
+  expect(httpSrv.headers).toBeUndefined();
+
+  // AGY: invalid existing JSON refuses edits; endpoint change clears headers; concurrent edit throws McpStaleMutationError.
+  await mkdir(join(agyHome, "config"), { recursive: true });
+  const agyPath = join(agyHome, "config", "mcp_config.json");
+  await writeFile(agyPath, "{ invalid json", "utf8");
+  const badJsonPlan = await agyNativeMcpAdapter.planChange!({ kind: "disable", name: "http_srv" }, { agyHome });
+  expect(badJsonPlan.writable).toBe(false);
+  expect(await readFile(agyPath, "utf8")).toBe("{ invalid json");
+
+  await writeFile(agyPath, JSON.stringify({
+    mcpServers: { http_srv: { serverUrl: "https://old.example/mcp", headers: { Authorization: "Bearer old" } } },
+  }, null, 2), "utf8");
+  const agyEndpointPlan = await agyNativeMcpAdapter.planChange!(
+    { kind: "edit", name: "http_srv", transport: { type: "http", url: "https://new.example/mcp" } },
+    { agyHome },
+  );
+  expect(agyEndpointPlan.changes.some(c => /Clear existing credentials/i.test(c))).toBe(true);
+  await agyNativeMcpAdapter.applyChange!(agyEndpointPlan, { approved: true });
+  const afterAgy = JSON.parse(await readFile(agyPath, "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+  expect(afterAgy.mcpServers.http_srv!.headers).toBeUndefined();
+});
+
+it("prevents partial per-agent native MCP resurrection when removed from Codex while AGY remains", async () => {
+  const paceHome = await makeTemp("pace-part-home-");
+  const codexHome = await makeTemp("pace-part-codex-");
+  const agyHome = await makeTemp("pace-part-agy-");
+
+  await writeFile(join(codexHome, "config.toml"), '[mcp_servers.dual_srv]\ncommand = "/usr/bin/env"\nargs = ["true"]\n', "utf8");
+  await mkdir(join(agyHome, "config"), { recursive: true });
+  await writeFile(join(agyHome, "config", "mcp_config.json"), JSON.stringify({
+    mcpServers: { dual_srv: { command: "/usr/bin/env", args: ["true"] } },
+  }), "utf8");
+
+  const scan = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome });
+  await adoptDiscoveredMcpCandidates(scan.pendingConsent, paceHome);
+
+  // Add a standalone Pace server that must survive native removals.
+  await addMcpServer({
+    name: "keep_standalone",
+    transport: { type: "stdio", command: process.execPath, args: ["-e", "process.exit(0)"] },
+  }, paceHome);
+
+  // Remove ONLY from Codex while leaving AGY untouched.
+  await writeFile(join(codexHome, "config.toml"), "", "utf8");
+
+  const codexSession = await buildSessionMcpServers({
+    agent: "codex",
+    project: process.cwd(),
+    baseDir: paceHome,
+    codexHome,
+    agyHome,
+  });
+  expect(codexSession.servers.map(s => s.name)).not.toContain("dual_srv");
+  expect(codexSession.servers.map(s => s.name)).toContain("keep_standalone");
+  expect(codexSession.notices.some(n => n.includes("dual_srv") && n.includes("Codex native config"))).toBe(true);
+});
+
+it("refuses ambiguous target resolution, isolates project-scoped tests, and never prefers an unrelated Pace record over a native selection", async () => {
+  const paceHome = await makeTemp("pace-proj-home-");
+  const codexHome = await makeTemp("pace-proj-codex-");
+  const agyHome = await makeTemp("pace-proj-agy-");
+  const projA = await makeTemp("pace-proj-a-");
+  const projB = await makeTemp("pace-proj-b-");
+
+  await mkdir(join(projA, ".codex"), { recursive: true });
+  await mkdir(join(projB, ".codex"), { recursive: true });
+  await writeFile(join(codexHome, "config.toml"), [
+    `[projects.${JSON.stringify(projA)}]`,
+    'trust_level = "trusted"',
+    `[projects.${JSON.stringify(projB)}]`,
+    'trust_level = "trusted"',
+    "",
+    "[mcp_servers.dup]",
+    'url = "https://global-codex.example/mcp"',
+  ].join("\n"), "utf8");
+  await writeFile(join(projA, ".codex", "config.toml"), '[mcp_servers.proj_srv]\nurl = "https://proj-a.example/mcp"\n', "utf8");
+  await writeFile(join(projB, ".codex", "config.toml"), '[mcp_servers.proj_srv]\nurl = "https://proj-b.example/mcp"\n', "utf8");
+
+  await mkdir(join(agyHome, "config"), { recursive: true });
+  await writeFile(join(agyHome, "config", "mcp_config.json"), JSON.stringify({
+    mcpServers: { dup: { serverUrl: "https://global-agy.example/mcp" } },
+  }), "utf8");
+
+  // Ambiguous lookup MUST throw rather than picking the first matching name.
+  await expect(resolveNativeMcpEntryForTest("dup", { codexHome, agyHome })).rejects.toBeInstanceOf(McpAmbiguousTargetError);
+
+  // Explicit target ref resolves exact registration.
+  const agyTarget = await resolveNativeMcpTarget({
+    agent: "agy",
+    name: "dup",
+    sourcePath: join(agyHome, "config", "mcp_config.json"),
+    sourceKind: "user",
+  }, { codexHome, agyHome });
+  expect(agyTarget?.transport).toEqual({ type: "http", url: "https://global-agy.example/mcp" });
+
+  // Unrelated standalone Pace record named `proj_srv` must NOT hijack testing the native project A registration.
+  await addMcpServer({
+    name: "proj_srv",
+    transport: { type: "http", url: "https://unrelated-pace.example/mcp" },
+  }, paceHome);
+
+  const scanA = await inspectNativeMcpDiscovery({ project: projA, baseDir: paceHome, codexHome, agyHome });
+  const nativeProjA = scanA.views.find(v => v.name === "proj_srv" && v.ownership === "native")!;
+  expect(nativeProjA.registrationKey).toMatch(/^native:/);
+
+  const fakeClient = {
+    connect: vi.fn(async () => {}),
+    listTools: vi.fn(async () => ({ tools: [{ name: "tool_a" }] })),
+    close: vi.fn(async () => {}),
+  };
+  const testedA = await testMcpServer("proj_srv", {
+    baseDir: paceHome,
+    project: projA,
+    codexHome,
+    agyHome,
+    client: fakeClient as never,
+    target: {
+      registrationKey: nativeProjA.registrationKey,
+      agent: "codex",
+      sourcePath: join(projA, ".codex", "config.toml"),
+      sourceKind: "project",
+      project: projA,
+    },
+  });
+  expect(testedA.status).toBe("verified_independent");
+  expect(testedA.registrationKey).toBe(nativeProjA.registrationKey);
+
+  // Plain ambiguous CLI test without target fails cleanly instead of picking one arbitrarily.
+  const ambig = await testMcpServer("proj_srv", {
+    baseDir: paceHome,
+    project: projA,
+    codexHome,
+    agyHome,
+    client: fakeClient as never,
+  });
+  expect(ambig.status).toBe("failed");
+  expect(ambig.detail).toMatch(/Multiple distinct MCP registrations/i);
+
+  // Verification cache for project A must NOT leak into project B.
+  const verMap = new Map([[mcpVerificationCacheKey(nativeProjA, projA), testedA]]);
+  const scanAWithVer = await inspectNativeMcpDiscovery({ project: projA, baseDir: paceHome, codexHome, agyHome, verifications: verMap });
+  const scanBWithVer = await inspectNativeMcpDiscovery({ project: projB, baseDir: paceHome, codexHome, agyHome, verifications: verMap });
+  expect(scanAWithVer.views.find(v => v.registrationKey === nativeProjA.registrationKey)?.verification.status).toBe("verified_independent");
+  expect(scanBWithVer.views.find(v => v.name === "proj_srv" && v.ownership === "native")?.verification.status).toBe("not_verified");
 });

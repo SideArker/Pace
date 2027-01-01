@@ -5,7 +5,7 @@ import { Box, render } from 'ink';
 import { afterEach, expect, it, vi } from 'vitest';
 import { McpManager, type McpManagerService } from '../src/components/McpManager.js';
 import type { McpAgentInfo } from '../src/components/mcp/model.js';
-import type { McpAgentCapabilities, McpServerView, McpSessionAttachment } from '../src/core/mcp/index.js';
+import { mcpVerificationCacheKey, mcpViewKey, type McpAgentCapabilities, type McpServerView, type McpSessionAttachment } from '../src/core/mcp/index.js';
 import { MOUSE_CLICK_WHEEL_ENABLE, FULLSCREEN_MOUSE_DISABLE } from '../src/ui/input/index.js';
 import type { AgentName } from '../src/shared/usage.js';
 
@@ -65,7 +65,10 @@ async function manager(
   let currentServers = servers;
   const list = vi.fn(async (_project: string, _signal?: AbortSignal, verifications?: ReadonlyMap<string, any>) =>
     currentServers.map(s => {
-      const ver = verifications?.get(s.name) ?? (s.verification.status !== 'not_verified' ? s.verification : undefined);
+      const ver = verifications?.get(mcpVerificationCacheKey(s, _project))
+        ?? verifications?.get(mcpViewKey(s))
+        ?? verifications?.get(s.name)
+        ?? (s.verification.status !== 'not_verified' ? s.verification : undefined);
       if (ver && (!ver.fingerprint || ver.fingerprint === s.fingerprint)) return { ...s, verification: ver };
       return { ...s, verification: { status: 'not_verified' as const } };
     }),
@@ -597,8 +600,9 @@ it('shows native servers directly without copy-into-Pace modal spam and requires
     await ui.send(' ');
     await vi.waitFor(() => {
       const frame = ui.frame();
+      const unwrapped = frame.replace(/\s*│\s*$/gm, '').replace(/^\s*│\s?/gm, '').replace(/\n/g, '');
       expect(frame).toContain('Confirm native changes');
-      expect(frame).toContain(join(codexHome, 'config.toml'));
+      expect(unwrapped).toContain(join(codexHome, 'config.toml'));
       expect(frame).toContain('enabled = false');
       expect(frame).toContain('Restart active Codex sessions');
     });
@@ -734,6 +738,67 @@ it('supports keyboard-only navigation to header Refresh / Add server and Select 
   expect(emptyUi.frame()).toContain('←/→ Switch · Enter Select');
   await emptyUi.send('\r');
   expect(emptyUi.frame()).toContain('Add MCP server');
+});
+
+it('keeps distinct edit drafts, selection, and verification caches for conflicting registrations sharing a name', async () => {
+  const codexSrv = view({
+    id: undefined,
+    registrationKey: 'native:shared#codex1',
+    name: 'shared',
+    ownership: 'native',
+    transport: { type: 'http', url: 'https://codex.example/mcp' },
+    fingerprint: 'fp-shared-codex',
+    effectiveAgents: {
+      codex: { configured: 'enabled', activeNatively: true, sourceKind: 'user', sourcePath: '/codex/config.toml', canEnableDisable: true, canEdit: true, canRemove: true },
+    },
+    sources: [{ agent: 'codex', sourcePath: '/codex/config.toml', sourceKind: 'user' }],
+  });
+  const agySrv = view({
+    id: undefined,
+    registrationKey: 'native:shared#agy2',
+    name: 'shared',
+    ownership: 'native',
+    transport: { type: 'http', url: 'https://agy.example/mcp' },
+    fingerprint: 'fp-shared-agy',
+    effectiveAgents: {
+      agy: { configured: 'enabled', activeNatively: true, sourceKind: 'user', sourcePath: '/agy/mcp_config.json', canEnableDisable: true, canEdit: true, canRemove: true },
+    },
+    sources: [{ agent: 'agy', sourcePath: '/agy/mcp_config.json', sourceKind: 'user' }],
+  });
+  const testFn = vi.fn(async (_name: string, opts?: { target?: { registrationKey?: string; agent?: string; sourcePath?: string; project?: string } }) => ({
+    status: 'verified_independent' as const,
+    tools: [opts?.target?.agent === 'agy' ? 'agy_tool' : 'codex_tool'],
+    toolDetails: [{ name: opts?.target?.agent === 'agy' ? 'agy_tool' : 'codex_tool', description: 'Scoped tool' }],
+    detail: 'OK',
+    source: 'live' as const,
+  }));
+  const ui = await manager([codexSrv, agySrv], 100, 30, { test: testFn });
+
+  // Move to the second conflicting `shared` (AGY) and test it.
+  await ui.send('\x1b[B'); // second row (AGY)
+  await ui.send('\r'); // focus detail
+  await ui.send('\x1b[B'); // agent_all
+  await ui.send('\x1b[B'); // agy
+  await ui.send('\x1b[B'); // tool_search
+  await ui.send('\x1b[B'); // Test connection
+  await ui.send('\r');
+  await vi.waitFor(() => expect(testFn).toHaveBeenCalledTimes(1));
+  expect(testFn.mock.calls[0]?.[1]).toMatchObject({
+    project: '/project',
+    target: {
+      registrationKey: 'native:shared#agy2',
+      agent: 'agy',
+      sourcePath: '/agy/mcp_config.json',
+      project: '/project',
+    },
+  });
+  await vi.waitFor(() => expect(ui.frame()).toContain('agy_tool'));
+
+  // Switching back to the first `shared` (Codex) must NOT show AGY's cached verification!
+  await ui.send('\x1b[D'); // back to nav
+  await ui.send('\x1b[A'); // first row (Codex)
+  expect(ui.frame()).toContain('https://codex.example/mcp');
+  expect(ui.frame()).not.toContain('agy_tool');
 });
 
 it('handles keyboard and mouse input in McpConsentDialog when mounted over composer FocusProvider (AppView startup deadlock regression)', async () => {

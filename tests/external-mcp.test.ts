@@ -177,7 +177,7 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   await writeFile(join(codexHome, 'config.toml'), originalToml);
   const codexFallbackRestricted = await buildSessionMcpServers({ agent: 'codex', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
   expect(codexFallbackRestricted.servers.map(s => s.name)).not.toContain('restricted');
-  expect(codexFallbackRestricted.notices.some(n => n.includes('restricted') && n.includes('removed from native config'))).toBe(true);
+  expect(codexFallbackRestricted.notices.some(n => n.includes('restricted') && /removed from .*native config/i.test(n))).toBe(true);
   await executePaceMcpCommand(['remove', 'restricted'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
 
   // Removing `trusted_srv` from AGY native config must likewise NOT resurrect it through Pace's imported copy.
@@ -188,7 +188,7 @@ it('manages stdio and HTTP servers in Pace registry with literal arguments, mask
   await writeFile(join(agyHome, 'config', 'mcp_config.json'), originalAgy);
   const agyFallbackTrust = await buildSessionMcpServers({ agent: 'agy', capabilities: { http: true }, project: process.cwd(), baseDir: paceHome, codexHome, agyHome });
   expect(agyFallbackTrust.servers.map(s => s.name)).not.toContain('trusted_srv');
-  expect(agyFallbackTrust.notices.some(n => n.includes('trusted_srv') && n.includes('removed from native config'))).toBe(true);
+  expect(agyFallbackTrust.notices.some(n => n.includes('trusted_srv') && /removed from .*native config/i.test(n))).toBe(true);
   await executePaceMcpCommand(['remove', 'trusted_srv'], process.cwd(), { baseDir: paceHome, codexHome, agyHome });
 
   // Removing an adopted server remembers the removal decision instead of re-prompting or recreating it.
