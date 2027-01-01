@@ -85,6 +85,8 @@ async function manager(
     ...(extra?.listWithWarnings ? { listWithWarnings: extra.listWithWarnings } : {}),
     ...(extra?.adopt ? { adopt: extra.adopt } : {}),
     ...(extra?.recordDecision ? { recordDecision: extra.recordDecision } : {}),
+    ...(extra?.planNativeChange ? { planNativeChange: extra.planNativeChange } : {}),
+    ...(extra?.applyNativeChange ? { applyNativeChange: extra.applyNativeChange } : {}),
     ...(test ? { test } : {}),
   };
   const instance = render(
@@ -547,11 +549,11 @@ it('cancels pending OAuth login with Escape and keeps diagnostics on demand with
   expect(ui.onClose).not.toHaveBeenCalled();
 });
 
-it('shows read-only discovery consent dialog on first /mcp visit and supports mouse + keyboard selection', async () => {
-  const { mkdtemp, mkdir, rm, writeFile } = await import('node:fs/promises');
+it('shows native servers directly without copy-into-Pace modal spam and requires explicit consent to edit native configs', async () => {
+  const { mkdtemp, mkdir, readFile, rm, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { adoptDiscoveredMcpCandidates, inspectNativeMcpDiscovery, loadMcpRegistry, recordMcpDiscoveryDecisions } = await import('../src/core/mcp/index.js');
+  const { getNativeMcpAdapter, inspectNativeMcpDiscovery, loadMcpRegistry, resolveNativeMcpEntryForTest } = await import('../src/core/mcp/index.js');
 
   const paceHome = await mkdtemp(join(tmpdir(), 'pace-first-launch-'));
   const codexHome = await mkdtemp(join(tmpdir(), 'pace-first-codex-'));
@@ -560,7 +562,8 @@ it('shows read-only discovery consent dialog on first /mcp visit and supports mo
     vi.stubEnv('PACE_HOME', paceHome);
     vi.stubEnv('CODEX_HOME', codexHome);
     vi.stubEnv('GEMINI_HOME', agyHome);
-    await writeFile(join(codexHome, 'config.toml'), '[mcp_servers.argent]\ncommand = "/usr/local/bin/argent"\nargs = ["--stdio"]\n\n[mcp_servers.Figma]\nurl = "https://mcp.figma.com/mcp"\nscopes = ["read"]\n', 'utf8');
+    const originalToml = '[mcp_servers.argent]\ncommand = "/usr/local/bin/argent"\nargs = ["--stdio"]\n\n[mcp_servers.Figma]\nurl = "https://mcp.figma.com/mcp"\nscopes = ["read"]\n';
+    await writeFile(join(codexHome, 'config.toml'), originalToml, 'utf8');
     await mkdir(join(agyHome, 'config'), { recursive: true });
     await writeFile(join(agyHome, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { argent: { command: '/usr/local/bin/argent', args: ['--stdio'] } } }), 'utf8');
 
@@ -570,30 +573,38 @@ it('shows read-only discovery consent dialog on first /mcp visit and supports mo
         const inspected = await inspectNativeMcpDiscovery({ project: proj, baseDir: paceHome, codexHome, agyHome, verifications: vers, capabilitiesByAgent: caps });
         return { views: inspected.views, pendingConsent: inspected.pendingConsent, warnings: inspected.warnings };
       },
-      adopt: candidates => adoptDiscoveredMcpCandidates(candidates, paceHome),
-      recordDecision: (candidates, decision) => recordMcpDiscoveryDecisions(candidates, decision, paceHome),
+      planNativeChange: async (agent, request, proj) => {
+        const adapter = getNativeMcpAdapter(agent)!;
+        const target = request.target ?? await resolveNativeMcpEntryForTest(request.name, { project: proj, codexHome, agyHome, agent });
+        return adapter.planChange!({ ...request, target }, { project: proj, codexHome, agyHome });
+      },
+      applyNativeChange: async (plan, consent) => getNativeMcpAdapter(plan.agent)!.applyChange!(plan, consent),
     });
 
+    // Native servers appear immediately without forcing adoption into Pace.
     await vi.waitFor(() => {
       const frame = ui.frame();
-      expect(frame).toContain('Discovered MCP servers');
-      expect(frame).toContain('Add selected to Pace');
+      expect(frame).toContain('argent');
+      expect(frame).toContain('Figma');
+      expect(frame).not.toContain('Discovered MCP servers');
+      expect(frame).not.toContain('Add to Pace');
     });
 
-    const dialogFrame = ui.frame();
-    const firstIsArgent = dialogFrame.indexOf('argent') < dialogFrame.indexOf('Figma');
-    await ui.send('\x1b[B'); // second server
-    await ui.send(' '); // uncheck second server
-    await ui.send('\x1b[B'); // Add selected to Pace
-    await ui.send('\r');
+    // Nothing was copied into Pace's registry.
+    expect((await loadMcpRegistry(paceHome)).servers).toHaveLength(0);
 
+    // Toggling argent opens explicit native consent dialog showing affected agent, file, and change; Esc leaves config untouched.
+    await ui.send(' ');
     await vi.waitFor(() => {
       const frame = ui.frame();
-      expect(frame).toContain('MCP servers');
-      expect(frame).not.toContain('Ownership');
+      expect(frame).toContain('Confirm native changes');
+      expect(frame).toContain(join(codexHome, 'config.toml'));
+      expect(frame).toContain('enabled = false');
+      expect(frame).toContain('Restart active Codex sessions');
     });
-    const saved = (await loadMcpRegistry(paceHome)).servers;
-    expect(saved.map(s => s.name)).toEqual([firstIsArgent ? 'argent' : 'Figma']);
+    await ui.send('\x1b');
+    await vi.waitFor(() => expect(ui.frame()).toContain('Cancelled. Native configuration left unchanged.'));
+    expect(await readFile(join(codexHome, 'config.toml'), 'utf8')).toBe(originalToml);
   } finally {
     vi.unstubAllEnvs();
     await rm(paceHome, { recursive: true, force: true });

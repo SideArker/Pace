@@ -530,23 +530,24 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     expect(String(acpErr)).toMatch(/aborted/i);
   });
 
-  it("keeps McpConsentDialog interactive over hidden Composer in mounted App on startup", async () => {
+  it("does not auto-pop copy-into-Pace McpConsentDialog on startup and keeps explicit dialog interactive over hidden Composer", async () => {
     const mcpDiscovery = await import("../src/core/mcp/native-discovery.js");
-    vi.spyOn(mcpDiscovery, "inspectNativeMcpDiscovery").mockResolvedValue({
+    const candidate = {
+      key: "figma#test",
+      name: "Figma",
+      kind: "new" as const,
+      enabled: true,
+      scope: "global" as const,
+      agents: ["codex" as const],
+      transport: { type: "http" as const, url: "https://mcp.figma.com/mcp" },
+      fingerprint: "fp-figma-test",
+      sources: [],
+    };
+    const spy = vi.spyOn(mcpDiscovery, "inspectNativeMcpDiscovery").mockResolvedValue({
       views: [],
       warnings: [],
       nativeCollisions: {},
-      pendingConsent: [{
-        key: "figma#test",
-        name: "Figma",
-        kind: "new",
-        enabled: true,
-        scope: "global",
-        agents: ["codex"],
-        transport: { type: "http", url: "https://mcp.figma.com/mcp" },
-        fingerprint: "fp-figma-test",
-        sources: [],
-      }],
+      pendingConsent: [candidate],
     });
     let capturedState: appState.AppState | undefined;
     const realUseAppState = appState.useAppState;
@@ -557,11 +558,16 @@ describe("FocusProvider and ShortcutHelpModal", () => {
     });
     const ui = await mountApp({ columns: 100, rows: 30 }, () => capturedState);
 
-    // Wait for startup discovery to show the consent dialog over the hidden chat screen.
+    // Startup runs read-only discovery WITHOUT auto-popping the copy-into-Pace consent modal.
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    await ui.instance.waitUntilRenderFlush();
+    expect(ui.output()).not.toContain("Discovered MCP servers");
+
+    // When explicitly opened over hidden Composer, Esc must dismiss it cleanly and restore Composer input.
+    capturedState!.setPendingMcpConsent([candidate]);
     await vi.waitFor(() => expect(ui.output()).toContain("Discovered MCP servers"));
     expect(ui.output()).toContain("Figma");
 
-    // Esc must dismiss McpConsentDialog even when Composer mounted concurrently inside display="none".
     ui.stdout.writes.length = 0;
     ui.stdin.write("\x1b");
     await new Promise(r => setTimeout(r, 80));
@@ -572,7 +578,6 @@ describe("FocusProvider and ShortcutHelpModal", () => {
       expect(text).not.toContain("Discovered MCP servers");
     });
 
-    // Restored Composer must immediately accept keyboard input.
     ui.stdout.writes.length = 0;
     ui.stdin.write("hello");
     await ui.instance.waitUntilRenderFlush();

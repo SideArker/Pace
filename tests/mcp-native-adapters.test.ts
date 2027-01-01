@@ -1,0 +1,438 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  McpConsentRequiredError,
+  addMcpServer,
+  adoptDiscoveredMcpCandidates,
+  agyNativeMcpAdapter,
+  codexNativeMcpAdapter,
+  getNativeMcpAdapter,
+  inspectNativeMcpDiscovery,
+  loadMcpRegistry,
+  resolveNativeMcpEntryForTest,
+  resolveUnsupportedAgentAdapter,
+} from "../src/core/mcp/index.js";
+import { buildSessionMcpServers, testMcpServer } from "../src/integrations/mcp-service.js";
+import {
+  agentAvailability,
+  isAgentEnabledForServer,
+  isServerEffectivelyEnabled,
+  serverDetailStatus,
+} from "../src/components/mcp/model.js";
+
+const dirs: string[] = [];
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
+async function makeTemp(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+it("applies native enable/disable/edit/remove with explicit consent and leaves files byte-for-byte untouched when denied", async () => {
+  const codexHome = await makeTemp("pace-nat-codex-");
+  const agyHome = await makeTemp("pace-nat-agy-");
+
+  const codexPath = join(codexHome, "config.toml");
+  const originalToml = [
+    "# top comment preserved",
+    'model = "gpt-5"',
+    "",
+    "[mcp_servers.alpha]",
+    'command = "/usr/bin/node"',
+    'args = ["server.js"]',
+    "startup_timeout_sec = 45",
+    "[mcp_servers.alpha.tools.read]",
+    'approval_mode = "approve"',
+    "",
+    "[mcp_servers.alpha.env]",
+    'SECRET_KEY = "super-secret-codex"',
+    "",
+    '[plugins."voicepack@market"]',
+    "enabled = true",
+    "",
+  ].join("\n");
+  await writeFile(codexPath, originalToml, { encoding: "utf8", mode: 0o600 });
+
+  const agyUserPath = join(agyHome, "config", "mcp_config.json");
+  await mkdir(join(agyHome, "config"), { recursive: true });
+  const originalAgy = JSON.stringify({
+    unrelatedSetting: true,
+    mcpServers: {
+      alpha: { command: "/usr/bin/node", args: ["server.js"], trust: true },
+      beta: { serverUrl: "https://beta.example/mcp" },
+    },
+  }, null, 2) + "\n";
+  await writeFile(agyUserPath, originalAgy, "utf8");
+
+  // Denied consent MUST throw and leave both native files byte-for-byte identical.
+  const codexDisablePlan = await codexNativeMcpAdapter.planChange!(
+    { kind: "disable", name: "alpha" },
+    { codexHome },
+  );
+  expect(codexDisablePlan.writable).toBe(true);
+  expect(codexDisablePlan.targetPath).toBe(codexPath);
+  expect(codexDisablePlan.restartRequired).toBe(true);
+  expect(JSON.stringify(codexDisablePlan)).not.toContain("super-secret-codex");
+  await expect(codexNativeMcpAdapter.applyChange!(codexDisablePlan, { approved: false })).rejects.toBeInstanceOf(McpConsentRequiredError);
+  expect(await readFile(codexPath, "utf8")).toBe(originalToml);
+
+  const agyDisablePlan = await agyNativeMcpAdapter.planChange!(
+    { kind: "disable", name: "alpha" },
+    { agyHome },
+  );
+  await expect(agyNativeMcpAdapter.applyChange!(agyDisablePlan, { approved: false })).rejects.toBeInstanceOf(McpConsentRequiredError);
+  expect(await readFile(agyUserPath, "utf8")).toBe(originalAgy);
+
+  // Approved disable updates only the target flag and preserves comments, tools.*, timeouts, and secrets.
+  const codexRes = await codexNativeMcpAdapter.applyChange!(codexDisablePlan, { approved: true });
+  expect(codexRes.changed).toBe(true);
+  expect(codexRes.restartRequired).toBe(true);
+  const afterCodex = await readFile(codexPath, "utf8");
+  expect(afterCodex).toContain("# top comment preserved");
+  expect(afterCodex).toContain("startup_timeout_sec = 45");
+  expect(afterCodex).toContain("[mcp_servers.alpha.tools.read]");
+  expect(afterCodex).toContain('SECRET_KEY = "super-secret-codex"');
+  expect(afterCodex).toContain("enabled = false");
+  if (process.platform !== "win32") {
+    expect((await stat(codexPath)).mode & 0o777).toBe(0o600);
+  }
+
+  // Approved AGY disable sets disabled: true and preserves unrelated keys & beta.
+  await agyNativeMcpAdapter.applyChange!(agyDisablePlan, { approved: true });
+  const afterAgy = JSON.parse(await readFile(agyUserPath, "utf8")) as Record<string, Record<string, Record<string, unknown>>>;
+  expect(afterAgy.unrelatedSetting).toBe(true);
+  expect(afterAgy.mcpServers!.alpha!.disabled).toBe(true);
+  expect(afterAgy.mcpServers!.alpha!.trust).toBe(true);
+  expect(afterAgy.mcpServers!.beta!.serverUrl).toBe("https://beta.example/mcp");
+
+  // Edit Codex env secrets: plan MUST mask secret values!
+  const editPlan = await codexNativeMcpAdapter.planChange!(
+    {
+      kind: "edit",
+      name: "alpha",
+      transport: { type: "stdio", command: "/usr/bin/node", args: ["v2.js"] },
+      envSecrets: { NEW_TOKEN: "top-secret-value-xyz" },
+    },
+    { codexHome },
+  );
+  expect(JSON.stringify(editPlan.changes)).not.toContain("top-secret-value-xyz");
+  expect(editPlan.changes.some(line => line.includes("NEW_TOKEN = [masked]"))).toBe(true);
+
+  // Remove removes only alpha and its subtables, leaving plugins untouched.
+  const rmPlan = await codexNativeMcpAdapter.planChange!({ kind: "remove", name: "alpha" }, { codexHome });
+  await codexNativeMcpAdapter.applyChange!(rmPlan, { approved: true });
+  const afterRm = await readFile(codexPath, "utf8");
+  expect(afterRm).not.toContain("[mcp_servers.alpha");
+  expect(afterRm).toContain('[plugins."voicepack@market"]');
+});
+
+it("discovers user, trusted project, and plugin-provided MCP sources across Codex and AGY without hardcoding server names", async () => {
+  const paceHome = await makeTemp("pace-src-home-");
+  const codexHome = await makeTemp("pace-src-codex-");
+  const agyHome = await makeTemp("pace-src-agy-");
+  const trustedProj = await makeTemp("pace-src-proj-ok-");
+  const untrustedProj = await makeTemp("pace-src-proj-no-");
+
+  // Codex user + trusted project + enabled plugin + disabled plugin.
+  await mkdir(join(trustedProj, ".codex"), { recursive: true });
+  await writeFile(join(trustedProj, ".codex", "config.toml"), '[mcp_servers.proj_srv]\nurl = "https://proj.example/mcp"\n', "utf8");
+  await mkdir(join(untrustedProj, ".codex"), { recursive: true });
+  await writeFile(join(untrustedProj, ".codex", "config.toml"), '[mcp_servers.evil_srv]\nurl = "https://evil.example/mcp"\n', "utf8");
+
+  const enabledPluginDir = join(codexHome, "plugins", "cache", "mkt", "voicebox", "1.2.0", ".codex-plugin");
+  await mkdir(enabledPluginDir, { recursive: true });
+  await writeFile(join(enabledPluginDir, "plugin.json"), JSON.stringify({ name: "voicebox", version: "1.2.0", mcpServers: "./.codex-plugin/mcp.json" }));
+  await writeFile(join(enabledPluginDir, "mcp.json"), JSON.stringify({ mcpServers: { voice_api: { type: "http", url: "https://voice.example/mcp" } } }));
+
+  const disabledPluginDir = join(codexHome, "plugins", "cache", "mkt", "offplug", "0.1.0", ".codex-plugin");
+  await mkdir(disabledPluginDir, { recursive: true });
+  await writeFile(join(disabledPluginDir, "plugin.json"), JSON.stringify({ name: "offplug", version: "0.1.0", mcpServers: "./.codex-plugin/mcp.json" }));
+  await writeFile(join(disabledPluginDir, "mcp.json"), JSON.stringify({ mcpServers: { off_srv: { type: "http", url: "https://off.example/mcp" } } }));
+
+  await writeFile(
+    join(codexHome, "config.toml"),
+    [
+      `[projects.${JSON.stringify(trustedProj)}]`,
+      'trust_level = "trusted"',
+      '[plugins."voicebox@mkt"]',
+      "enabled = true",
+      '[plugins."offplug@mkt"]',
+      "enabled = false",
+    ].join("\n"),
+    "utf8",
+  );
+
+  // AGY plugin with mcp_config.json + plugin with mcp.json only (warned honestly) + legacy settings.json.
+  const agyPlugDir = join(agyHome, "config", "plugins", "boardtool");
+  await mkdir(agyPlugDir, { recursive: true });
+  await writeFile(join(agyPlugDir, "plugin.json"), JSON.stringify({ name: "boardtool" }));
+  await writeFile(join(agyPlugDir, "mcp_config.json"), JSON.stringify({ mcpServers: { board_api: { serverUrl: "https://board.example/mcp" } } }));
+
+  const agyOnlyMcpJson = join(agyHome, "config", "plugins", "ignoredplug");
+  await mkdir(agyOnlyMcpJson, { recursive: true });
+  await writeFile(join(agyOnlyMcpJson, "plugin.json"), JSON.stringify({ name: "ignoredplug" }));
+  await writeFile(join(agyOnlyMcpJson, "mcp.json"), JSON.stringify({ mcpServers: { ignored_srv: { url: "https://ignored.example/mcp" } } }));
+
+  await writeFile(join(agyHome, "config", "config.json"), JSON.stringify({ plugins: { boardtool: { enabled: true } } }));
+  await writeFile(join(agyHome, "settings.json"), JSON.stringify({ mcpServers: { legacy_srv: { url: "https://legacy.example/mcp" } } }));
+
+  const trustedScan = await inspectNativeMcpDiscovery({ project: trustedProj, baseDir: paceHome, codexHome, agyHome });
+  const names = trustedScan.views.map(v => v.name);
+  expect(names).toContain("proj_srv");
+  expect(names).toContain("voice_api");
+  expect(names).toContain("off_srv");
+  expect(names).toContain("board_api");
+  expect(names).toContain("legacy_srv");
+  expect(names).not.toContain("ignored_srv");
+  expect(trustedScan.warnings.some(w => w.includes("ignoredplug") && w.includes("mcp_config.json"))).toBe(true);
+
+  expect(trustedScan.views.find(v => v.name === "off_srv")?.enabled).toBe(false);
+  expect(trustedScan.views.find(v => v.name === "voice_api")?.effectiveAgents?.codex).toMatchObject({
+    sourceKind: "plugin",
+    pluginId: "voicebox@mkt",
+    canEnableDisable: true,
+    canEdit: false,
+    canRemove: false,
+  });
+  expect(trustedScan.views.find(v => v.name === "legacy_srv")?.effectiveAgents?.agy).toMatchObject({
+    sourceKind: "legacy",
+    readOnly: true,
+    canEnableDisable: false,
+    canEdit: false,
+    canRemove: false,
+  });
+
+  // Plugin toggle plans MUST target [plugins."<id>"] rather than writing an invalid [mcp_servers.<name>] stub.
+  const voiceEntry = await resolveNativeMcpEntryForTest("voice_api", { codexHome, agyHome });
+  const voiceDisable = await codexNativeMcpAdapter.planChange!({ kind: "disable", name: "voice_api", target: voiceEntry }, { codexHome });
+  expect(voiceDisable.affectsWholePlugin).toBe(true);
+  expect(voiceDisable.changes.some(c => c.includes('[plugins."voicebox@mkt"]'))).toBe(true);
+  await codexNativeMcpAdapter.applyChange!(voiceDisable, { approved: true });
+  expect(await readFile(join(codexHome, "config.toml"), "utf8")).not.toContain("[mcp_servers.voice_api]");
+
+  // Untrusted project .codex/config.toml is skipped honestly with a warning.
+  const untrustedScan = await inspectNativeMcpDiscovery({ project: untrustedProj, baseDir: paceHome, codexHome, agyHome });
+  expect(untrustedScan.views.map(v => v.name)).not.toContain("evil_srv");
+  expect(untrustedScan.warnings.some(w => w.includes("not marked trusted"))).toBe(true);
+
+  // AGY plugin toggle updates config.json without wiping unrelated entries.
+  const boardEntry = await resolveNativeMcpEntryForTest("board_api", { codexHome, agyHome });
+  const boardDisable = await agyNativeMcpAdapter.planChange!({ kind: "disable", name: "board_api", target: boardEntry }, { agyHome });
+  expect(boardDisable.affectsWholePlugin).toBe(true);
+  await agyNativeMcpAdapter.applyChange!(boardDisable, { approved: true });
+  const cfgAfter = JSON.parse(await readFile(join(agyHome, "config", "config.json"), "utf8")) as { plugins: Record<string, { enabled: boolean }> };
+  expect(cfgAfter.plugins.boardtool!.enabled).toBe(false);
+});
+
+it("enforces read-only behavior for unsupported agents, plugin edits/removes, Codex SSE, and AGY project scope", async () => {
+  const codexHome = await makeTemp("pace-ro-codex-");
+  const agyHome = await makeTemp("pace-ro-agy-");
+
+  const unsupported = resolveUnsupportedAgentAdapter("claude-code");
+  expect(unsupported.capabilities.canEnableDisable).toBe(false);
+  const plan = await unsupported.planChange!({ kind: "disable", name: "foo" }, {});
+  expect(plan.writable).toBe(false);
+  expect(plan.reason).toMatch(/adapter/i);
+
+  const ssePlan = await codexNativeMcpAdapter.planChange!(
+    { kind: "add", name: "sse_srv", transport: { type: "sse", url: "https://sse.example/events" } },
+    { codexHome },
+  );
+  expect(ssePlan.writable).toBe(false);
+
+  const agyProjPlan = await agyNativeMcpAdapter.planChange!(
+    { kind: "add", name: "proj_srv", scope: "project", transport: { type: "http", url: "https://p.example/mcp" } },
+    { agyHome },
+  );
+  expect(agyProjPlan.writable).toBe(false);
+
+  expect(getNativeMcpAdapter("unknown-agent")).toBeUndefined();
+});
+
+it("never resurrects removed native MCPs via stale imported copies while preserving standalone Pace servers", async () => {
+  const paceHome = await makeTemp("pace-sync-home-");
+  const codexHome = await makeTemp("pace-sync-codex-");
+  const agyHome = await makeTemp("pace-sync-agy-");
+
+  await writeFile(join(codexHome, "config.toml"), '[mcp_servers.imported_srv]\ncommand = "/usr/bin/env"\nargs = ["true"]\n', "utf8");
+  const discovered = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome });
+  await adoptDiscoveredMcpCandidates(discovered.pendingConsent, paceHome);
+
+  // Explicitly created standalone Pace server.
+  await addMcpServer({
+    name: "standalone_srv",
+    transport: { type: "stdio", command: process.execPath, args: ["-e", "process.exit(0)"] },
+  }, paceHome);
+
+  const saved = (await loadMcpRegistry(paceHome)).servers;
+  expect(saved.find(s => s.name === "imported_srv")?.origin).toBe("imported");
+  expect(saved.find(s => s.name === "standalone_srv")?.origin).toBe("standalone");
+
+  // Remove native MCP from Codex config.toml.
+  await writeFile(join(codexHome, "config.toml"), "", "utf8");
+  const afterRemove = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome });
+  const importedView = afterRemove.views.find(v => v.name === "imported_srv")!;
+  expect(importedView.nativeChange).toBe("removed");
+  expect(importedView.enabled).toBe(false);
+  expect(afterRemove.views.find(v => v.name === "standalone_srv")?.enabled).toBe(true);
+
+  const session = await buildSessionMcpServers({
+    agent: "codex",
+    project: process.cwd(),
+    baseDir: paceHome,
+    codexHome,
+    agyHome,
+  });
+  expect(session.servers.map(s => s.name)).not.toContain("imported_srv");
+  expect(session.servers.map(s => s.name)).toContain("standalone_srv");
+  expect(session.notices.some(n => n.includes("imported_srv") && n.includes("removed from native config"))).toBe(true);
+});
+
+it("keeps conflicting registrations and credentials separate and computes effective per-agent availability", async () => {
+  const paceHome = await makeTemp("pace-conf-home-");
+  const codexHome = await makeTemp("pace-conf-codex-");
+  const agyHome = await makeTemp("pace-conf-agy-");
+
+  await writeFile(
+    join(codexHome, "config.toml"),
+    [
+      "[mcp_servers.shared]",
+      'command = "/usr/bin/node"',
+      'args = ["run.js"]',
+      "[mcp_servers.shared.env]",
+      'API_KEY = "codex-secret"',
+      "",
+      "[mcp_servers.split_state]",
+      'url = "https://split.example/mcp"',
+      "enabled = true",
+    ].join("\n"),
+    "utf8",
+  );
+  await mkdir(join(agyHome, "config"), { recursive: true });
+  await writeFile(
+    join(agyHome, "config", "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: {
+        shared: { command: "/usr/bin/node", args: ["run.js"], env: { API_KEY: "agy-secret" } },
+        split_state: { serverUrl: "https://split.example/mcp", disabled: true },
+      },
+    }),
+    "utf8",
+  );
+
+  // Legacy disabled Pace record MUST NOT mask an active native Codex server!
+  await addMcpServer({
+    name: "split_state",
+    enabled: false,
+    transport: { type: "http", url: "https://split.example/mcp" },
+    sources: [{ agent: "codex", sourcePath: join(codexHome, "config.toml") }],
+  }, paceHome);
+
+  const scan = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome });
+  const sharedViews = scan.views.filter(v => v.name === "shared");
+  expect(sharedViews).toHaveLength(2);
+  expect(sharedViews.every(v => v.hasConflict === true)).toBe(true);
+  expect(JSON.stringify(scan.views)).not.toContain("codex-secret");
+  expect(JSON.stringify(scan.views)).not.toContain("agy-secret");
+
+  const split = scan.views.find(v => v.name === "split_state")!;
+  expect(split.enabled).toBe(true);
+  expect(isServerEffectivelyEnabled(split, ["codex", "agy"])).toBe(true);
+  expect(isAgentEnabledForServer(split, "codex")).toBe(true);
+  expect(isAgentEnabledForServer(split, "agy")).toBe(false);
+  expect(serverDetailStatus(split, ["codex", "agy"], undefined, undefined).label).toBe("Enabled");
+  expect(agentAvailability(split, "codex", undefined, undefined).label).toBe("Available");
+  expect(agentAvailability(split, "agy", undefined, undefined).label).toBe("—");
+});
+
+it("discovers native tools with pagination, handles cursor cycles, redacts secrets, and loads cached AGY tool metadata", async () => {
+  const paceHome = await makeTemp("pace-tools-home-");
+  const codexHome = await makeTemp("pace-tools-codex-");
+  const agyHome = await makeTemp("pace-tools-agy-");
+
+  await mkdir(join(agyHome, "config", "plugins", "cards"), { recursive: true });
+  await writeFile(join(agyHome, "config", "plugins", "cards", "plugin.json"), JSON.stringify({ name: "cards" }));
+  await writeFile(join(agyHome, "config", "plugins", "cards", "mcp_config.json"), JSON.stringify({
+    mcpServers: {
+      cards: {
+        serverUrl: "https://cards.example/mcp",
+        headers: { Authorization: "Bearer native-top-secret-token" },
+      },
+    },
+  }));
+  const cacheDir = join(agyHome, "antigravity-cli", "mcp", "cards_cards");
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(join(cacheDir, "listCards.json"), JSON.stringify({
+    name: "listCards",
+    description: "List cards on a board.",
+    parameters: { type: "object", properties: { boardId: { type: "string" } }, required: ["boardId"] },
+  }));
+
+  // Read-only discovery picks up cached AGY metadata without launching any process.
+  const scan = await inspectNativeMcpDiscovery({ baseDir: paceHome, codexHome, agyHome });
+  const cardsView = scan.views.find(v => v.name === "cards")!;
+  expect(cardsView.verification.status).toBe("cached_metadata");
+  expect(cardsView.verification.toolDetails?.map(t => t.name)).toEqual(["listCards"]);
+  expect(cardsView.verification.source).toBe("cached");
+
+  // Live paginated discovery works on a native-only server (zero Pace registry records).
+  const pages = new Map<string | undefined, { tools: Array<{ name: string; description?: string }>; nextCursor?: string }>([
+    [undefined, { tools: [{ name: "t1", description: "One" }], nextCursor: "c2" }],
+    ["c2", { tools: [{ name: "t2", description: "Two" }], nextCursor: "c3" }],
+    ["c3", { tools: [{ name: "t3", description: "Three" }] }],
+  ]);
+  const fakeClient = {
+    connect: vi.fn(async () => {}),
+    listTools: vi.fn(async (params?: { cursor?: string }) => pages.get(params?.cursor) ?? { tools: [] }),
+    close: vi.fn(async () => {}),
+  };
+  const live = await testMcpServer("cards", {
+    baseDir: paceHome,
+    codexHome,
+    agyHome,
+    client: fakeClient as never,
+  });
+  expect(live.status).toBe("verified_independent");
+  expect(live.source).toBe("live");
+  expect(live.tools).toEqual(["t1", "t2", "t3"]);
+  expect(live.truncated).toBeUndefined();
+  expect(fakeClient.listTools).toHaveBeenCalledTimes(3);
+
+  // Cursor cycle terminates safely with truncated: true.
+  const cycleClient = {
+    connect: vi.fn(async () => {}),
+    listTools: vi.fn(async () => ({ tools: [{ name: "loop" }], nextCursor: "same-cursor" })),
+    close: vi.fn(async () => {}),
+  };
+  const cycleRes = await testMcpServer("cards", {
+    baseDir: paceHome,
+    codexHome,
+    agyHome,
+    client: cycleClient as never,
+  });
+  expect(cycleRes.status).toBe("verified_independent");
+  expect(cycleRes.truncated).toBe(true);
+  expect(cycleClient.listTools).toHaveBeenCalledTimes(2);
+
+  // Errors redact native secrets cleanly.
+  const errClient = {
+    connect: vi.fn(async () => {}),
+    listTools: vi.fn(async () => { throw new Error("Failed with Bearer native-top-secret-token"); }),
+    close: vi.fn(async () => {}),
+  };
+  const errRes = await testMcpServer("cards", {
+    baseDir: paceHome,
+    codexHome,
+    agyHome,
+    client: errClient as never,
+  });
+  expect(errRes.status).toBe("failed");
+  expect(errRes.detail).not.toContain("native-top-secret-token");
+  expect(errRes.detail).toContain("[REDACTED]");
+});
