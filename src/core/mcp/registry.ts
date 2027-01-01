@@ -118,9 +118,13 @@ function mcpTxPath(baseDir?: string): string {
   return join(mcpBaseDir(baseDir), ".mcp-tx.json");
 }
 
-/** Normalize an MCP transport endpoint so credentials are bound to the exact target endpoint. */
+/** Normalize an MCP transport endpoint so credentials are bound to the exact target endpoint (including stdio args). */
 export function canonicalMcpEndpoint(transport: McpTransportConfig): string {
-  if (transport.type === "stdio") return transport.command.trim();
+  if (transport.type === "stdio") {
+    const command = transport.command.trim();
+    const args = (transport.args ?? []).map(arg => String(arg));
+    return JSON.stringify([command, args]);
+  }
   const parsed = new URL(transport.url.trim());
   const normalizedPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
   return `${parsed.origin}${normalizedPath}${parsed.search}`;
@@ -155,6 +159,14 @@ export function sameCredentialBinding(left: McpCredentialBinding, right: McpCred
   );
 }
 
+function hasBoundSecretMaterial(credential?: McpCredentialRecord): boolean {
+  return Boolean(
+    credential?.oauthTokens
+    || (credential?.headers && Object.keys(credential.headers).length)
+    || (credential?.envSecrets && Object.keys(credential.envSecrets).length),
+  );
+}
+
 /** Resolve bound credentials for a server record, rejecting unbound or mismatched-endpoint credentials. */
 export function resolveBoundCredential(
   record: Pick<McpServerRecord, "id" | "name" | "transport">,
@@ -163,7 +175,7 @@ export function resolveBoundCredential(
   const byId = creds.credentials[record.id];
   if (byId) {
     if (isCredentialCompatible(record, byId)) return { credential: byId, incompatible: false };
-    return { credential: undefined, incompatible: Boolean(byId.oauthTokens || (byId.headers && Object.keys(byId.headers).length)) };
+    return { credential: undefined, incompatible: hasBoundSecretMaterial(byId) };
   }
   const legacyByName = creds.credentials[record.name];
   if (legacyByName) {
@@ -171,7 +183,7 @@ export function resolveBoundCredential(
     if (record.transport.type === "stdio" && legacyByName.envSecrets && !legacyByName.binding) {
       return { credential: legacyByName, incompatible: false };
     }
-    return { credential: undefined, incompatible: Boolean(legacyByName.oauthTokens || (legacyByName.headers && Object.keys(legacyByName.headers).length)) };
+    return { credential: undefined, incompatible: hasBoundSecretMaterial(legacyByName) };
   }
   return { credential: undefined, incompatible: false };
 }
@@ -913,7 +925,7 @@ export async function updateMcpServer(
           ? true
           : existing.requiresReauth;
 
-    const bumpCredentialRevision = saveCredentials || Boolean(patch.envSecrets || patch.headers);
+    const bumpCredentialRevision = transportChanged || saveCredentials || Boolean(patch.envSecrets || patch.headers);
     const nextRevision = bumpCredentialRevision
       ? serverCredentialRevision(existing) + 1
       : existing.credentialRevision;
@@ -1013,7 +1025,7 @@ function upsertDecision(registry: McpRegistryFile, next: McpDiscoveryDecision): 
  * without modifying `registry.servers` or native agent configs.
  */
 export async function recordMcpDiscoveryDecisions(
-  candidates: readonly Pick<McpConsentCandidate, "key" | "name" | "fingerprint" | "agents">[],
+  candidates: readonly Pick<McpConsentCandidate, "key" | "name" | "fingerprint" | "agents" | "existingServerId">[],
   decision: McpConsentAction,
   baseDir?: string,
 ): Promise<void> {
@@ -1021,12 +1033,25 @@ export async function recordMcpDiscoveryDecisions(
   await withMcpTransaction(baseDir, registry => {
     const now = new Date().toISOString();
     for (const candidate of candidates) {
+      const prev = registry.discoveryDecisions?.find(item => item.key === candidate.key);
+      const adoptedFingerprint = decision === "adopted"
+        ? candidate.fingerprint
+        : (prev?.adoptedFingerprint ?? (prev?.decision === "adopted" ? prev.fingerprint : undefined));
+      const declinedFingerprint = decision === "native_only" || decision === "removed"
+        ? candidate.fingerprint
+        : prev?.declinedFingerprint;
+      const serverId = decision === "adopted"
+        ? (candidate.existingServerId ?? prev?.serverId)
+        : (prev?.serverId ?? candidate.existingServerId);
       upsertDecision(registry, {
         key: candidate.key,
         name: candidate.name,
         decision,
         fingerprint: candidate.fingerprint,
+        ...(adoptedFingerprint ? { adoptedFingerprint } : {}),
+        ...(declinedFingerprint ? { declinedFingerprint } : {}),
         agents: [...new Set(candidate.agents)].sort(),
+        ...(serverId ? { serverId } : {}),
         decidedAt: now,
       });
     }
@@ -1115,6 +1140,7 @@ export async function adoptDiscoveredMcpCandidates(
           name: existing.name,
           decision: "adopted",
           fingerprint: candidate.fingerprint,
+          adoptedFingerprint: candidate.fingerprint,
           agents: [...new Set(candidate.agents)].sort(),
           serverId: existing.id,
           decidedAt: now,
@@ -1149,21 +1175,46 @@ export async function adoptDiscoveredMcpCandidates(
         if (hasSecrets) {
           const nextRev = serverCredentialRevision(existing) + 1;
           existing.credentialRevision = nextRev;
-          creds.credentials[existing.id] = {
-            ...(transportChanged ? undefined : creds.credentials[existing.id]),
+          const prevCred = transportChanged ? undefined : creds.credentials[existing.id];
+          const nextCred: McpCredentialRecord = {
+            ...(prevCred?.oauthTokens ? { oauthTokens: prevCred.oauthTokens } : {}),
+            ...(prevCred?.oauthClient ? { oauthClient: prevCred.oauthClient } : {}),
+            ...(prevCred?.oauthDiscovery ? { oauthDiscovery: prevCred.oauthDiscovery } : {}),
             binding: mcpCredentialBinding(existing),
             revision: nextRev,
             ...(envSecrets && Object.keys(envSecrets).length ? { envSecrets } : {}),
             ...(headers && Object.keys(headers).length ? { headers } : {}),
           };
+          creds.credentials[existing.id] = nextCred;
           saveCredentials = true;
+        } else if (!transportChanged && creds.credentials[existing.id]) {
+          const prevCred = creds.credentials[existing.id]!;
+          if (prevCred.envSecrets || prevCred.headers) {
+            const nextRev = serverCredentialRevision(existing) + 1;
+            existing.credentialRevision = nextRev;
+            const nextCred: McpCredentialRecord = { ...prevCred, binding: mcpCredentialBinding(existing), revision: nextRev };
+            delete nextCred.envSecrets;
+            delete nextCred.headers;
+            if (!nextCred.oauthTokens && !nextCred.oauthClient && !nextCred.oauthDiscovery) {
+              delete creds.credentials[existing.id];
+            } else {
+              creds.credentials[existing.id] = nextCred;
+            }
+            saveCredentials = true;
+          }
         }
         existing.updatedAt = now;
+        if (registry.discoveryDecisions?.length) {
+          registry.discoveryDecisions = registry.discoveryDecisions.filter(dec =>
+            !(dec.serverId === existing.id && dec.decision === "adopted" && dec.key !== candidate.key),
+          );
+        }
         upsertDecision(registry, {
           key: candidate.key,
           name: existing.name,
           decision: "adopted",
           fingerprint: candidate.fingerprint,
+          adoptedFingerprint: candidate.fingerprint,
           agents: [...new Set(candidate.agents)].sort(),
           serverId: existing.id,
           decidedAt: now,
@@ -1233,6 +1284,7 @@ export async function adoptDiscoveredMcpCandidates(
         name: targetName,
         decision: "adopted",
         fingerprint: candidate.fingerprint,
+        adoptedFingerprint: candidate.fingerprint,
         agents: [...new Set(candidate.agents)].sort(),
         serverId: record.id,
         decidedAt: now,
@@ -1534,11 +1586,24 @@ export async function syncDiscoveredMcpServers(
         continue;
       }
 
-      // 2. Same logical name + identical transport: merge provenance safely without overwriting user edits/disabled state.
-      const sameTransportMatch = registry.servers.find(record =>
-        record.name.toLowerCase() === entry.name.toLowerCase()
-        && sameMcpTransport(record.transport, validatedTransport),
-      );
+      // 2. Same logical name + identical transport + identical auth/credentials: merge provenance safely without overwriting user edits/disabled state.
+      const sameStringRecord = (a?: Record<string, string>, b?: Record<string, string>): boolean => {
+        const ea = Object.entries(a ?? {}).sort(([ka], [kb]) => ka.localeCompare(kb));
+        const eb = Object.entries(b ?? {}).sort(([ka], [kb]) => ka.localeCompare(kb));
+        return ea.length === eb.length && ea.every(([ka, va], idx) => ka === eb[idx]![0] && va === eb[idx]![1]);
+      };
+      const sameTransportMatch = registry.servers.find(record => {
+        const matchesName = record.name.toLowerCase() === entry.name.toLowerCase()
+          || Boolean(record.sources?.some(src => (src.nativeName ?? record.name).toLowerCase() === entry.name.toLowerCase()));
+        if (!matchesName) return false;
+        if (!sameMcpTransport(record.transport, validatedTransport)) return false;
+        if (Boolean(record.requiresReauth) !== Boolean(entry.requiresReauth)) return false;
+        const rBearer = record.transport.type !== "stdio" ? (record.transport.bearerTokenEnvVar ?? "") : "";
+        const eBearer = validatedTransport.type !== "stdio" ? (validatedTransport.bearerTokenEnvVar ?? "") : "";
+        if (rBearer !== eBearer) return false;
+        const bound = resolveBoundCredential(record, creds).credential;
+        return sameStringRecord(bound?.envSecrets, envSecrets) && sameStringRecord(bound?.headers, headers);
+      });
       if (sameTransportMatch) {
         const isPaceCreated = !sameTransportMatch.sources?.length && !sameTransportMatch.migratedFrom;
         if (isPaceCreated) {

@@ -72,7 +72,7 @@ export type McpServerRecord = {
 export type McpCredentialBinding = {
   serverId: string;
   transportType: McpTransportType;
-  /** Canonical endpoint fingerprint (origin + path + query for HTTP/SSE; executable for stdio). */
+  /** Canonical endpoint fingerprint (origin + path + query for HTTP/SSE; command + args JSON for stdio). */
   endpoint: string;
 };
 
@@ -103,15 +103,19 @@ export type McpCredentialRecord = {
 export type McpConsentAction = "adopted" | "native_only" | "removed";
 
 export type McpDiscoveryDecision = {
-  /** Stable key identifying a native MCP group (name + normalized transport or source identity). */
+  /** Stable key identifying a native MCP group (name + normalized transport + auth/credential digest). */
   key: string;
   name: string;
   decision: McpConsentAction;
-  /** Fingerprint of transport, auth hints, and security-relevant options at decision time. */
+  /** Fingerprint of transport, auth hints, credential digests, and security-relevant options at decision time. */
   fingerprint: string;
+  /** Last adopted fingerprint for this server/group, distinct from any later declined fingerprint. */
+  adoptedFingerprint?: string;
+  /** Last declined/removed fingerprint so unchanged rejections stay silent while new changes re-prompt. */
+  declinedFingerprint?: string;
   /** Agents whose native definitions were covered by this decision. */
   agents: string[];
-  /** Pace server ID when decision is `"adopted"`. */
+  /** Pace server ID when decision is `"adopted"` or linked to an adopted server record. */
   serverId?: string;
   decidedAt: string;
 };

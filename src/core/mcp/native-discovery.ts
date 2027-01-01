@@ -14,6 +14,7 @@ import {
   listMcpServerViews,
   mcpCompatibilityForAgents,
   readConsistentMcpSnapshot,
+  resolveBoundCredential,
   sameMcpTransport,
   summarizeMcpOptions,
   syncDiscoveredMcpServers,
@@ -23,6 +24,7 @@ import type {
   McpAgentCapabilities,
   McpConsentAction,
   McpConsentCandidate,
+  McpCredentialsFile,
   McpDiscoveryDecision,
   McpDiscoveryInspection,
   McpDiscoveryResult,
@@ -353,11 +355,66 @@ function canonicalTransportFingerprint(transport: McpTransportConfig): string {
   });
 }
 
-function stableGroupKey(name: string, transport: McpTransportConfig): string {
+function sameStringRecord(a?: Record<string, string>, b?: Record<string, string>): boolean {
+  const entriesA = Object.entries(a ?? {}).sort(([ka], [kb]) => ka.localeCompare(kb));
+  const entriesB = Object.entries(b ?? {}).sort(([ka], [kb]) => ka.localeCompare(kb));
+  return entriesA.length === entriesB.length
+    && entriesA.every(([ka, va], idx) => ka === entriesB[idx]![0] && va === entriesB[idx]![1]);
+}
+
+function bearerEnvFor(transport: McpTransportConfig): string {
+  return transport.type !== "stdio" ? (transport.bearerTokenEnvVar ?? "") : "";
+}
+
+function sameEntryAuth(
+  left: Pick<DiscoveredMcpEntry, "transport" | "envSecrets" | "headers" | "requiresReauth">,
+  right: Pick<DiscoveredMcpEntry, "transport" | "envSecrets" | "headers" | "requiresReauth">,
+): boolean {
+  if (Boolean(left.requiresReauth) !== Boolean(right.requiresReauth)) return false;
+  if (bearerEnvFor(left.transport) !== bearerEnvFor(right.transport)) return false;
+  return sameStringRecord(left.envSecrets, right.envSecrets) && sameStringRecord(left.headers, right.headers);
+}
+
+function entryAuthMatchesRecord(
+  entry: Pick<DiscoveredMcpEntry, "transport" | "envSecrets" | "headers" | "requiresReauth">,
+  record: McpServerRecord,
+  creds: McpCredentialsFile,
+): boolean {
+  if (bearerEnvFor(entry.transport) !== bearerEnvFor(record.transport)) return false;
+  const bound = resolveBoundCredential(record, creds).credential;
+  const recordHasOAuth = Boolean(bound?.oauthTokens?.access_token);
+  if (Boolean(entry.requiresReauth) !== Boolean(record.requiresReauth) && !(entry.requiresReauth && recordHasOAuth)) {
+    return false;
+  }
+  return sameStringRecord(entry.envSecrets, bound?.envSecrets) && sameStringRecord(entry.headers, bound?.headers);
+}
+
+function authIdentityDigest(
+  entry: Pick<DiscoveredMcpEntry, "transport" | "envSecrets" | "headers" | "requiresReauth">,
+): string | undefined {
+  const bearer = bearerEnvFor(entry.transport);
+  const envDigest = entry.envSecrets ? hashSecurityOptionValues(entry.envSecrets) : undefined;
+  const headerDigest = entry.headers ? hashSecurityOptionValues(entry.headers) : undefined;
+  if (!bearer && !entry.requiresReauth && !envDigest && !headerDigest) return undefined;
+  return createHash("sha256").update(JSON.stringify({
+    bearer,
+    requiresReauth: Boolean(entry.requiresReauth),
+    envDigest: envDigest ?? null,
+    headerDigest: headerDigest ?? null,
+  })).digest("hex").slice(0, 16);
+}
+
+function stableGroupKey(
+  name: string,
+  entry: Pick<DiscoveredMcpEntry, "transport" | "envSecrets" | "headers" | "requiresReauth">,
+): string {
+  const { transport } = entry;
   const transportId = transport.type === "stdio"
     ? `stdio:${transport.command.trim()}:${JSON.stringify(transport.args)}`
     : `${transport.type}:${(() => { try { return canonicalMcpEndpoint(transport); } catch { return transport.url.trim(); } })()}`;
-  const hash = createHash("sha256").update(transportId).digest("hex").slice(0, 12);
+  const authDigest = authIdentityDigest(entry);
+  const hashInput = authDigest ? `${transportId}\0${authDigest}` : transportId;
+  const hash = createHash("sha256").update(hashInput).digest("hex").slice(0, 12);
   return `${name.toLowerCase()}#${hash}`;
 }
 
@@ -398,7 +455,8 @@ function groupDiscoveredEntries(entries: readonly DiscoveredMcpEntry[]): Discove
     if (RESERVED_MCP_NAMES.has(entry.name.toLowerCase())) continue;
     const existing = groups.find(group =>
       group.name.toLowerCase() === entry.name.toLowerCase()
-      && sameMcpTransport(group.transport, entry.transport),
+      && sameMcpTransport(group.transport, entry.transport)
+      && sameEntryAuth(group, entry),
     );
     const source: McpProvenance = {
       agent: entry.agent,
@@ -414,29 +472,10 @@ function groupDiscoveredEntries(entries: readonly DiscoveredMcpEntry[]): Discove
         existing.agents.push(entry.agent);
       }
       if (entry.enabled) existing.enabled = true;
-      if (entry.requiresReauth) existing.requiresReauth = true;
-      if (entry.envSecrets) {
-        existing.envSecrets = { ...(existing.envSecrets ?? {}), ...entry.envSecrets };
-        if (existing.transport.type === "stdio") {
-          existing.transport = {
-            ...existing.transport,
-            envKeys: [...new Set([...(existing.transport.envKeys ?? []), ...Object.keys(entry.envSecrets)])].sort(),
-          };
-        }
-      }
-      if (entry.headers) {
-        existing.headers = { ...(existing.headers ?? {}), ...entry.headers };
-        if (existing.transport.type !== "stdio") {
-          existing.transport = {
-            ...existing.transport,
-            headerNames: [...new Set([...(existing.transport.headerNames ?? []), ...Object.keys(entry.headers)])].sort(),
-          };
-        }
-      }
       continue;
     }
     const base: DiscoveredGroup = {
-      key: stableGroupKey(entry.name, entry.transport),
+      key: stableGroupKey(entry.name, entry),
       name: entry.name,
       enabled: entry.enabled,
       scope: entry.scope,
@@ -495,17 +534,21 @@ function findCandidateRecord(
 
 function findTransportMatchingRecord(
   servers: readonly McpServerRecord[],
+  creds: McpCredentialsFile,
   group: DiscoveredGroup,
   decision: McpDiscoveryDecision | undefined,
   matchedRecordIds: ReadonlySet<string>,
 ): McpServerRecord | undefined {
   if (decision?.serverId) {
     const byId = servers.find(s => s.id === decision.serverId && !matchedRecordIds.has(s.id));
-    if (byId && sameMcpTransport(byId.transport, group.transport)) return byId;
+    if (byId && sameMcpTransport(byId.transport, group.transport) && entryAuthMatchesRecord(group, byId, creds)) {
+      return byId;
+    }
   }
   const byExactProvenance = servers.find(record =>
     !matchedRecordIds.has(record.id)
     && sameMcpTransport(record.transport, group.transport)
+    && entryAuthMatchesRecord(group, record, creds)
     && record.sources?.some(src =>
       group.sources.some(g =>
         src.agent === g.agent
@@ -518,7 +561,8 @@ function findTransportMatchingRecord(
   return servers.find(record =>
     !matchedRecordIds.has(record.id)
     && record.name.toLowerCase() === group.name.toLowerCase()
-    && sameMcpTransport(record.transport, group.transport),
+    && sameMcpTransport(record.transport, group.transport)
+    && entryAuthMatchesRecord(group, record, creds),
   );
 }
 
@@ -568,7 +612,7 @@ export async function inspectNativeMcpDiscovery(options: {
   adapters?: readonly NativeMcpAdapter[];
 } = {}): Promise<McpDiscoveryInspection> {
   const env = options.env ?? process.env;
-  const [{ entries, warnings }, { registry }] = await Promise.all([
+  const [{ entries, warnings }, { registry, creds }] = await Promise.all([
     readAllNativeMcpEntries({
       codexHome: options.codexHome,
       agyHome: options.agyHome,
@@ -585,10 +629,10 @@ export async function inspectNativeMcpDiscovery(options: {
   const unmatchedCandidateByGroupKey = new Map<string, McpServerRecord>();
   const unmatchedCountByRecordId = new Map<string, number>();
 
-  // Pass 1: pair transport-matching groups first so a diverged agent never hijacks an unchanged shared record.
+  // Pass 1: pair transport-and-credential-matching groups first so diverged agents never hijack or leak credentials across records.
   for (const group of groups) {
     const decision = decisionForGroup(decisions, group);
-    const match = findTransportMatchingRecord(registry.servers, group, decision, matchedRecordIds);
+    const match = findTransportMatchingRecord(registry.servers, creds, group, decision, matchedRecordIds);
     if (match) {
       matchedRecordIds.add(match.id);
       matchedByGroupKey.set(group.key, match);
@@ -631,10 +675,12 @@ export async function inspectNativeMcpDiscovery(options: {
     const decision = decisionForGroup(decisions, group);
     const matched = matchedByGroupKey.get(group.key);
     const decisionCoversAgents = Boolean(decision && group.agents.every(a => decision.agents.includes(a)));
+    const lastDeclinedFingerprint = decision?.declinedFingerprint
+      ?? (decision && (decision.decision === "native_only" || decision.decision === "removed") ? decision.fingerprint : undefined);
     const declinedUnchanged = Boolean(
       decision
       && (decision.decision === "native_only" || decision.decision === "removed")
-      && decision.fingerprint === group.fingerprint
+      && lastDeclinedFingerprint === group.fingerprint
       && decisionCoversAgents,
     );
 
@@ -642,11 +688,17 @@ export async function inspectNativeMcpDiscovery(options: {
       const nativePrecedence = [...group.agents];
       const isManuallyCreatedPace = !matched.sources?.length && !matched.migratedFrom;
       const transportDiffers = !sameMcpTransport(matched.transport, group.transport);
+      const authDiffers = !isManuallyCreatedPace && !entryAuthMatchesRecord(group, matched, creds);
+      const adoptedDecision = decision?.decision === "adopted"
+        ? decision
+        : decisions.find(d => d.serverId === matched.id && d.decision === "adopted");
+      const lastAdoptedFingerprint = decision?.adoptedFingerprint
+        ?? adoptedDecision?.adoptedFingerprint
+        ?? adoptedDecision?.fingerprint;
       const decisionAgentsShrank = Boolean(
-        decision
-        && decision.decision === "adopted"
-        && group.agents.length < decision.agents.length
-        && group.agents.every(a => decision.agents.includes(a)),
+        adoptedDecision
+        && group.agents.length < adoptedDecision.agents.length
+        && group.agents.every(a => adoptedDecision.agents.includes(a)),
       );
       const optChanged = !isManuallyCreatedPace && sourceOptionsChanged(matched, group);
       const newKeys = !isManuallyCreatedPace && hasNewEnvOrHeaderKeys(matched, group);
@@ -664,14 +716,13 @@ export async function inspectNativeMcpDiscovery(options: {
       const newAgents = !isManuallyCreatedPace && matched.agents?.length
         ? group.agents.filter(agent => !matched.agents!.includes(agent))
         : [];
-      const fingerprintChanged = Boolean(
-        decision
-        && decision.decision === "adopted"
-        && decision.fingerprint !== group.fingerprint
-        && !(decisionAgentsShrank && !optChanged && !newKeys && !transportDiffers),
+      const fingerprintChanged = !isManuallyCreatedPace && Boolean(
+        lastAdoptedFingerprint
+        && lastAdoptedFingerprint !== group.fingerprint
+        && !(decisionAgentsShrank && !optChanged && !newKeys && !transportDiffers && !authDiffers),
       );
       const changedSinceDecision = !isManuallyCreatedPace
-        && Boolean(transportDiffers || securityChanged || fingerprintChanged);
+        && Boolean(transportDiffers || securityChanged || authDiffers || fingerprintChanged);
 
       let nativeChange: McpNativeChangeKind | undefined;
       let consentStatus: "pending" | McpConsentAction = "adopted";
@@ -698,12 +749,14 @@ export async function inspectNativeMcpDiscovery(options: {
             sources: group.sources.map(s => ({ ...s })),
             existingServerId: matched.id,
             existingServerName: matched.name,
-            securityChange: securityChanged || transportDiffers || fingerprintChanged,
+            securityChange: securityChanged || transportDiffers || authDiffers || fingerprintChanged,
             summary: securityChanged
               ? `Security options changed (${summarizeMcpOptions(currentSecurity).join(", ") || "updated"})`
               : transportDiffers
                 ? "Native command or endpoint changed"
-                : "Native configuration changed",
+                : authDiffers
+                  ? "Native credentials or auth config changed"
+                  : "Native configuration changed",
           });
         }
       } else if (newAgents.length) {
@@ -742,14 +795,19 @@ export async function inspectNativeMcpDiscovery(options: {
       continue;
     }
 
-    // No Pace-managed record owns this group (either genuinely new or diverged from a shared record).
+    // No Pace-managed record owns this group (either genuinely new, credential-isolated sibling, or diverged from a shared record).
     const divergedFrom = unmatchedCandidateByGroupKey.get(group.key);
+    const priorDeclinedDecision = decision ?? decisions.find(d =>
+      (d.decision === "native_only" || d.decision === "removed")
+      && d.name.toLowerCase() === group.name.toLowerCase()
+      && group.agents.some(a => d.agents.includes(a)),
+    );
     const consentStatus = declinedUnchanged ? decision!.decision : "pending";
     if (!declinedUnchanged) {
       pendingConsent.push({
         key: group.key,
         name: group.name,
-        kind: decision?.decision === "native_only" || decision?.decision === "removed" ? "changed" : "new",
+        kind: priorDeclinedDecision?.decision === "native_only" || priorDeclinedDecision?.decision === "removed" ? "changed" : "new",
         enabled: group.enabled,
         scope: group.scope,
         ...(group.projectPath ? { projectPath: group.projectPath } : {}),
@@ -764,9 +822,9 @@ export async function inspectNativeMcpDiscovery(options: {
           divergedFromServerId: divergedFrom.id,
           securityChange: true,
           summary: `Diverged from "${divergedFrom.name}"; adopting creates an independent copy`,
-        } : decision ? {
+        } : priorDeclinedDecision ? {
           securityChange: true,
-          summary: "Native config changed since previous decision",
+          summary: "Native credentials or config changed since previous decision",
         } : {}),
       });
     }
@@ -793,7 +851,7 @@ export async function inspectNativeMcpDiscovery(options: {
       discoveryKey: group.key,
       discoveryFingerprint: group.fingerprint,
       consentStatus,
-      ...(!declinedUnchanged && (decision || divergedFrom) ? { nativeChange: "changed" as const } : {}),
+      ...(!declinedUnchanged && (priorDeclinedDecision || divergedFrom) ? { nativeChange: "changed" as const } : {}),
       compatibility: mcpCompatibilityForAgents(group.transport.type, group.agents, options.capabilitiesByAgent),
     });
   }

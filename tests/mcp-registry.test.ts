@@ -600,7 +600,7 @@ it("auto-discovers Codex and AGY native configs non-destructively, merges identi
   const agyConfigPath = join(agyHome, "config", "mcp_config.json");
   const originalAgyConfig = JSON.stringify({
     mcpServers: {
-      argent: { command: "/usr/local/bin/argent", args: ["--stdio", "hello world"], trust: true },
+      argent: { command: "/usr/local/bin/argent", args: ["--stdio", "hello world"], env: { ARGENT_TOKEN: "from-toml-env" }, trust: true },
       public_docs: { serverUrl: "https://agy-docs.example.com/mcp" },
       trello: { serverUrl: "https://trello.example.com/mcp", oauth: { token: "foreign-agy-token" } },
       broken: { args: ["--no-command"] },
@@ -612,7 +612,7 @@ it("auto-discovers Codex and AGY native configs non-destructively, merges identi
   const agySettingsPath = join(agyHome, "settings.json");
   const originalAgySettings = JSON.stringify({
     mcpServers: {
-      argent: { command: "/usr/local/bin/argent", args: ["--stdio", "hello world"], trust: true },
+      argent: { command: "/usr/local/bin/argent", args: ["--stdio", "hello world"], env: { ARGENT_TOKEN: "from-toml-env" }, trust: true },
     },
   }, null, 2);
   await writeFile(agySettingsPath, originalAgySettings, "utf8");
@@ -784,13 +784,11 @@ it("handles shared MCP divergence without overwriting the other agent, persists 
   const codexPath = join(codexHome, "config.toml");
   const agyPath = join(agyHome, "config", "mcp_config.json");
 
-  // 1. Both agents initially share identical HTTP server `shared`.
+  // 1. Both agents initially share identical HTTP server `shared` (no asymmetric credentials).
   const codexShared = [
     "[mcp_servers.shared]",
     'url = "https://shared-a.example.com/mcp"',
     'cwd = "/safe/dir"',
-    "[mcp_servers.shared.env]",
-    'API_SECRET = "codex-env-secret-111"',
     "[mcp_servers.shared.tools.read]",
     'approval_mode = "prompt"',
   ].join("\n");
@@ -930,4 +928,314 @@ it("handles shared MCP divergence without overwriting the other agent, persists 
   // Native configs remained untouched throughout.
   expect(await readFile(codexPath, "utf8")).toContain("https://shared-c.example.com/mcp");
   expect(await readFile(agyPath, "utf8")).toContain("https://shared-a.example.com/mcp");
+});
+
+it("isolates credentials between Codex and AGY when transports match with different env, headers, or auth", async () => {
+  const { adoptDiscoveredMcpCandidates, inspectNativeMcpDiscovery, recordMcpDiscoveryDecisions, syncDiscoveredMcpServers } = await import("../src/core/mcp/index.js");
+  const { mkdir } = await import("node:fs/promises");
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-cred-iso-"));
+  const codexHome = await mkdtemp(join(tmpdir(), "pace-iso-codex-"));
+  const agyHome = await mkdtemp(join(tmpdir(), "pace-iso-agy-"));
+  dirs.push(base, codexHome, agyHome);
+  await mkdir(join(agyHome, "config"), { recursive: true });
+
+  await writeFile(join(codexHome, "config.toml"), [
+    "[mcp_servers.api]",
+    'url = "https://same-api.example.com/mcp"',
+    "[mcp_servers.api.http_headers]",
+    'Authorization = "Bearer codex-only-header-token"',
+    "",
+    "[mcp_servers.runner]",
+    'command = "/usr/bin/node"',
+    'args = ["/opt/shared/mcp.js"]',
+    "[mcp_servers.runner.env]",
+    'SERVICE_TOKEN = "codex-only-env-token"',
+    "",
+    "[mcp_servers.authmode]",
+    'url = "https://same-auth.example.com/mcp"',
+    'bearer_token_env_var = "CODEX_API_TOKEN"',
+  ].join("\n"), "utf8");
+
+  await writeFile(join(agyHome, "config", "mcp_config.json"), JSON.stringify({
+    mcpServers: {
+      api: {
+        serverUrl: "https://same-api.example.com/mcp",
+        headers: { Authorization: "Bearer agy-only-header-token" },
+      },
+      runner: {
+        command: "/usr/bin/node",
+        args: ["/opt/shared/mcp.js"],
+        env: { SERVICE_TOKEN: "agy-only-env-token" },
+      },
+      authmode: {
+        serverUrl: "https://same-auth.example.com/mcp",
+        oauth: { scopes: ["read"] },
+      },
+    },
+  }, null, 2), "utf8");
+
+  const scan = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  // Must produce 6 distinct groups (2 per server name) with unique keys — zero merging or overwriting.
+  expect(scan.pendingConsent).toHaveLength(6);
+  expect(new Set(scan.pendingConsent.map(c => c.key)).size).toBe(6);
+
+  const codexApi = scan.pendingConsent.find(c => c.name === "api" && c.agents.includes("codex"))!;
+  const agyApi = scan.pendingConsent.find(c => c.name === "api" && c.agents.includes("agy"))!;
+  expect(codexApi.agents).toEqual(["codex"]);
+  expect(agyApi.agents).toEqual(["agy"]);
+  expect(codexApi.headers).toEqual({ Authorization: "Bearer codex-only-header-token" });
+  expect(agyApi.headers).toEqual({ Authorization: "Bearer agy-only-header-token" });
+
+  // Adopt Codex entries and decline AGY entries independently.
+  const codexCandidates = scan.pendingConsent.filter(c => c.agents.includes("codex"));
+  const agyCandidates = scan.pendingConsent.filter(c => c.agents.includes("agy"));
+  await adoptDiscoveredMcpCandidates(codexCandidates, base);
+  await recordMcpDiscoveryDecisions(agyCandidates, "native_only", base);
+
+  const afterSplitDecision = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(afterSplitDecision.pendingConsent).toEqual([]);
+  expect(afterSplitDecision.views.filter(v => v.ownership === "native" && v.consentStatus === "native_only")).toHaveLength(3);
+
+  // Adopting AGY entries creates separate records (`*-agy`) without overwriting Codex's credentials.
+  await adoptDiscoveredMcpCandidates(agyCandidates, base);
+  const creds = await loadMcpCredentials(base);
+  const codexApiRec = (await getMcpServer("api", base))!;
+  const agyApiRec = (await getMcpServer("api-agy", base))!;
+  const codexRunnerRec = (await getMcpServer("runner", base))!;
+  const agyRunnerRec = (await getMcpServer("runner-agy", base))!;
+  expect(codexApiRec.agents).toEqual(["codex"]);
+  expect(agyApiRec.agents).toEqual(["agy"]);
+  expect(agyApiRec.sources?.[0]?.nativeName).toBe("api");
+  expect(creds.credentials[codexApiRec.id]?.headers?.Authorization).toBe("Bearer codex-only-header-token");
+  expect(creds.credentials[agyApiRec.id]?.headers?.Authorization).toBe("Bearer agy-only-header-token");
+  expect(creds.credentials[codexRunnerRec.id]?.envSecrets?.SERVICE_TOKEN).toBe("codex-only-env-token");
+  expect(creds.credentials[agyRunnerRec.id]?.envSecrets?.SERVICE_TOKEN).toBe("agy-only-env-token");
+  expect((await getMcpServer("authmode", base))?.transport).toMatchObject({ bearerTokenEnvVar: "CODEX_API_TOKEN" });
+  expect((await getMcpServer("authmode-agy", base))?.requiresReauth).toBe(true);
+
+  // Repeat discovery remains silent and preserves independent ownership/credentials.
+  expect((await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome })).pendingConsent).toEqual([]);
+
+  // Legacy direct sync helper also refuses to merge identical transports with differing credentials.
+  const legacyBase = await mkdtemp(join(tmpdir(), "pace-mcp-legacy-iso-"));
+  dirs.push(legacyBase);
+  const legacySync = await syncDiscoveredMcpServers([
+    {
+      agent: "codex",
+      sourcePath: join(codexHome, "config.toml"),
+      name: "shared-legacy",
+      enabled: true,
+      scope: "global",
+      transport: { type: "stdio", command: "/usr/bin/node", args: ["srv.js"], envKeys: ["TOK"] },
+      envSecrets: { TOK: "codex-val" },
+    },
+    {
+      agent: "agy",
+      sourcePath: join(agyHome, "config", "mcp_config.json"),
+      name: "shared-legacy",
+      enabled: true,
+      scope: "global",
+      transport: { type: "stdio", command: "/usr/bin/node", args: ["srv.js"], envKeys: ["TOK"] },
+      envSecrets: { TOK: "agy-val" },
+    },
+    {
+      agent: "agy",
+      sourcePath: join(agyHome, "settings.json"),
+      name: "shared-legacy",
+      enabled: true,
+      scope: "global",
+      transport: { type: "stdio", command: "/usr/bin/node", args: ["srv.js"], envKeys: ["TOK"] },
+      envSecrets: { TOK: "agy-val" },
+    },
+  ], legacyBase);
+  expect(legacySync.added.sort()).toEqual(["shared-legacy", "shared-legacy-agy"]);
+  expect(legacySync.merged).toEqual(["shared-legacy-agy"]);
+});
+
+it("binds STDIO credentials to command + args, invalidates on arg changes, and rejects stale writes across manual edits and native adoption", async () => {
+  const { adoptDiscoveredMcpCandidates, canonicalMcpEndpoint, inspectNativeMcpDiscovery } = await import("../src/core/mcp/index.js");
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-stdio-bind-"));
+  const codexHome = await mkdtemp(join(tmpdir(), "pace-stdio-codex-"));
+  const agyHome = await mkdtemp(join(tmpdir(), "pace-stdio-agy-"));
+  dirs.push(base, codexHome, agyHome);
+
+  expect(canonicalMcpEndpoint({ type: "stdio", command: "npx", args: ["-y", "server-a"] }))
+    .not.toBe(canonicalMcpEndpoint({ type: "stdio", command: "npx", args: ["-y", "server-b"] }));
+  expect(canonicalMcpEndpoint({ type: "stdio", command: "node", args: ["--a", "b"] }))
+    .not.toBe(canonicalMcpEndpoint({ type: "stdio", command: "node", args: ["--a b"] }));
+  expect(canonicalMcpEndpoint({ type: "stdio", command: "node", args: ["a", "b"] }))
+    .not.toBe(canonicalMcpEndpoint({ type: "stdio", command: "node", args: ["b", "a"] }));
+
+  // 1. Manual edit path (`updateMcpServer`): changing args invalidates bound envSecrets and bumps credentialRevision.
+  const created = await addMcpServer({
+    name: "stdio-tool",
+    transport: { type: "stdio", command: "npx", args: ["-y", "server-a"] },
+    envSecrets: { TOKEN: "server-a-secret" },
+  }, base);
+  const oldBinding = mcpCredentialBinding(created);
+  const rev1 = created.credentialRevision ?? 0;
+
+  const updated = await updateMcpServer("stdio-tool", {
+    transport: { type: "stdio", command: "npx", args: ["-y", "server-b"] },
+  }, base);
+  expect(updated.credentialRevision).toBeGreaterThan(rev1);
+  expect(updated.transport).toEqual({ type: "stdio", command: "npx", args: ["-y", "server-b"] });
+  expect((await loadMcpCredentials(base)).credentials[created.id]).toBeUndefined();
+
+  // Tampered/stale credential carrying old args binding must be rejected as incompatible.
+  const fakeCreds = {
+    schemaVersion: 1 as const,
+    credentials: { [updated.id]: { binding: oldBinding, revision: rev1, envSecrets: { TOKEN: "leaked" } } },
+  };
+  expect(isCredentialCompatible(updated, fakeCreds.credentials[updated.id])).toBe(false);
+  expect(resolveBoundCredential(updated, fakeCreds)).toEqual({ credential: undefined, incompatible: true });
+  await expect(setMcpServerCredentials("stdio-tool", { envSecrets: { TOKEN: "stale" } }, base, {
+    expectedBinding: oldBinding,
+    expectedRevision: rev1,
+  })).rejects.toThrow(McpStaleMutationError);
+
+  // Even without stored secrets, changing args still bumps credentialRevision monotonically.
+  const rev2 = updated.credentialRevision ?? 0;
+  const updatedAgain = await updateMcpServer("stdio-tool", {
+    transport: { type: "stdio", command: "npx", args: ["-y", "server-c"] },
+  }, base);
+  expect(updatedAgain.credentialRevision).toBeGreaterThan(rev2);
+
+  // 2. Native adoption path: changing args invalidates old envSecrets and rejects stale writes.
+  const codexPath = join(codexHome, "config.toml");
+  await writeFile(codexPath, [
+    "[mcp_servers.native_stdio]",
+    'command = "npx"',
+    'args = ["-y", "native-a"]',
+    "[mcp_servers.native_stdio.env]",
+    'API_KEY = "native-a-key"',
+  ].join("\n"), "utf8");
+  const initScan = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  await adoptDiscoveredMcpCandidates(initScan.pendingConsent, base);
+  const nativeA = (await getMcpServer("native_stdio", base))!;
+  const nativeABinding = mcpCredentialBinding(nativeA);
+  const nativeARev = nativeA.credentialRevision ?? 0;
+
+  // Change args with NO env secrets -> old secret deleted, revision bumped, stale write rejected.
+  await writeFile(codexPath, [
+    "[mcp_servers.native_stdio]",
+    'command = "npx"',
+    'args = ["-y", "native-b"]',
+  ].join("\n"), "utf8");
+  const changedScan = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const changedCand = changedScan.pendingConsent.find(c => c.name === "native_stdio")!;
+  expect(changedCand).toMatchObject({ kind: "changed", existingServerId: nativeA.id, securityChange: true });
+  await adoptDiscoveredMcpCandidates([changedCand], base);
+  const nativeB = (await getMcpServer("native_stdio", base))!;
+  expect(nativeB.credentialRevision).toBeGreaterThan(nativeARev);
+  expect((await loadMcpCredentials(base)).credentials[nativeB.id]).toBeUndefined();
+  await expect(setMcpServerCredentials("native_stdio", { envSecrets: { API_KEY: "stale" } }, base, {
+    expectedBinding: nativeABinding,
+    expectedRevision: nativeARev,
+  })).rejects.toThrow(McpStaleMutationError);
+
+  // Change args WITH new secret -> only new secret stored under new binding.
+  await writeFile(codexPath, [
+    "[mcp_servers.native_stdio]",
+    'command = "npx"',
+    'args = ["-y", "native-c"]',
+    "[mcp_servers.native_stdio.env]",
+    'API_KEY = "native-c-key"',
+  ].join("\n"), "utf8");
+  const changedScanC = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const candC = changedScanC.pendingConsent.find(c => c.name === "native_stdio")!;
+  await adoptDiscoveredMcpCandidates([candC], base);
+  const nativeC = (await getMcpServer("native_stdio", base))!;
+  expect(nativeC.credentialRevision).toBeGreaterThan(nativeB.credentialRevision ?? 0);
+  expect(resolveBoundCredential(nativeC, await loadMcpCredentials(base)).credential?.envSecrets).toEqual({ API_KEY: "native-c-key" });
+});
+
+it("re-prompts renewed consent for consecutive credential changes after rejecting earlier changes with Keep native-only without exposing secrets", async () => {
+  const { adoptDiscoveredMcpCandidates, inspectNativeMcpDiscovery, recordMcpDiscoveryDecisions } = await import("../src/core/mcp/index.js");
+  const base = await mkdtemp(join(tmpdir(), "pace-mcp-reconsent-"));
+  const codexHome = await mkdtemp(join(tmpdir(), "pace-reconsent-codex-"));
+  const agyHome = await mkdtemp(join(tmpdir(), "pace-reconsent-agy-"));
+  dirs.push(base, codexHome, agyHome);
+  const codexPath = join(codexHome, "config.toml");
+
+  const writeNative = async (tok: string | undefined, httpHeader?: string) => {
+    const lines = [
+      "[mcp_servers.cred_srv]",
+      'command = "/usr/bin/node"',
+      'args = ["srv.js"]',
+      ...(tok ? ["[mcp_servers.cred_srv.env]", `API_TOKEN = "${tok}"`] : []),
+      "",
+      ...(httpHeader ? [
+        "[mcp_servers.declined_http]",
+        'url = "https://declined.example.com/mcp"',
+        "[mcp_servers.declined_http.http_headers]",
+        `Authorization = "Bearer ${httpHeader}"`,
+      ] : []),
+    ];
+    await writeFile(codexPath, lines.join("\n"), "utf8");
+  };
+
+  // 1. Adopt `cred_srv` with tok-v1; decline `declined_http` with hdr-v1.
+  await writeNative("secret-tok-v1", "secret-hdr-v1");
+  const scan1 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const adoptedCand = scan1.pendingConsent.find(c => c.name === "cred_srv")!;
+  const declinedHttpCand = scan1.pendingConsent.find(c => c.name === "declined_http")!;
+  await adoptDiscoveredMcpCandidates([adoptedCand], base);
+  await recordMcpDiscoveryDecisions([declinedHttpCand], "native_only", base);
+  expect((await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome })).pendingConsent).toEqual([]);
+
+  // 2. Change tok-v1 -> tok-v2 and hdr-v1 -> hdr-v2 -> BOTH must prompt renewed consent.
+  await writeNative("secret-tok-v2", "secret-hdr-v2");
+  const scan2 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const cand2 = scan2.pendingConsent.find(c => c.name === "cred_srv")!;
+  const http2 = scan2.pendingConsent.find(c => c.name === "declined_http")!;
+  expect(cand2).toMatchObject({ kind: "changed", securityChange: true });
+  expect(http2).toMatchObject({ kind: "changed", securityChange: true });
+
+  // Reject v2 for both -> unchanged v2 stays silent on repeat scan.
+  await recordMcpDiscoveryDecisions([cand2, http2], "native_only", base);
+  const scan2Repeat = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(scan2Repeat.pendingConsent).toEqual([]);
+  expect(scan2Repeat.views.find(v => v.name === "cred_srv")).toMatchObject({ consentStatus: "native_only", nativeChange: "changed" });
+
+  // 3. Consecutive change tok-v2 -> tok-v3 and hdr-v2 -> hdr-v3 MUST re-prompt again!
+  await writeNative("secret-tok-v3", "secret-hdr-v3");
+  const scan3 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const cand3 = scan3.pendingConsent.find(c => c.name === "cred_srv")!;
+  const http3 = scan3.pendingConsent.find(c => c.name === "declined_http")!;
+  expect(cand3).toMatchObject({ kind: "changed", securityChange: true });
+  expect(http3).toMatchObject({ kind: "changed", securityChange: true });
+  await recordMcpDiscoveryDecisions([cand3, http3], "native_only", base);
+  expect((await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome })).pendingConsent).toEqual([]);
+
+  // 4. Another change tok-v3 -> tok-v4 re-prompts; adopting removes stale secret cleanly if env is removed later.
+  await writeNative("secret-tok-v4", "secret-hdr-v3");
+  const scan4 = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(scan4.pendingConsent.map(c => c.name)).toEqual(["cred_srv"]);
+
+  // 5. Reverting back to the already-adopted tok-v1 clears pending prompt cleanly.
+  await writeNative("secret-tok-v1", "secret-hdr-v3");
+  const scanRevert = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  expect(scanRevert.pendingConsent).toEqual([]);
+  expect(scanRevert.views.find(v => v.name === "cred_srv")).toMatchObject({ consentStatus: "adopted" });
+  expect(scanRevert.views.find(v => v.name === "cred_srv")?.nativeChange).toBeUndefined();
+
+  // 6. Verify removing env secrets in native config and adopting clears stale envSecrets in Pace credentials.
+  await writeNative(undefined, "secret-hdr-v3");
+  const scanNoEnv = await inspectNativeMcpDiscovery({ baseDir: base, codexHome, agyHome });
+  const noEnvCand = scanNoEnv.pendingConsent.find(c => c.name === "cred_srv")!;
+  expect(noEnvCand).toMatchObject({ kind: "changed", securityChange: true });
+  const revBeforeDrop = (await getMcpServer("cred_srv", base))!.credentialRevision ?? 0;
+  await adoptDiscoveredMcpCandidates([noEnvCand], base);
+  const afterDrop = (await getMcpServer("cred_srv", base))!;
+  expect(afterDrop.credentialRevision).toBeGreaterThan(revBeforeDrop);
+  expect((await loadMcpCredentials(base)).credentials[afterDrop.id]).toBeUndefined();
+
+  // 7. No raw secrets ever appear in mcp.json or candidate metadata summaries.
+  const regText = await readFile(mcpRegistryPath(base), "utf8");
+  for (const secret of ["secret-tok-v1", "secret-tok-v2", "secret-tok-v3", "secret-tok-v4", "secret-hdr-v1", "secret-hdr-v2", "secret-hdr-v3"]) {
+    expect(regText).not.toContain(secret);
+    expect(cand3.summary ?? "").not.toContain(secret);
+    expect(http3.summary ?? "").not.toContain(secret);
+  }
 });
