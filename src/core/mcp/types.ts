@@ -47,6 +47,10 @@ export type McpVerificationState = {
   checkedAt?: string;
   /** Config fingerprint at the time of verification so edits invalidate stale results. */
   fingerprint?: string;
+  /** Unambiguous registration identity this verification belongs to. */
+  registrationKey?: string;
+  /** Normalized project path this verification was performed under. */
+  project?: string;
   /** Origin of tool metadata: live connection probe or cached agent metadata. */
   source?: "live" | "cached";
   sourceLabel?: string;
@@ -180,6 +184,8 @@ export type McpAgentCompatibility = {
 
 export type McpServerView = {
   id?: string;
+  /** Stable, unambiguous identity for this registration (unique across conflicts and Pace/native entries). */
+  registrationKey?: string;
   name: string;
   enabled: boolean;
   owner: "pace";

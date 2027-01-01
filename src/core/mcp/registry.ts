@@ -35,6 +35,32 @@ export const RESERVED_MCP_NAMES = new Set(["pace_memory"]);
 const RESTRICTIVE_MCP_OPTION_RE = /^(?:enabled_tools|disabled_tools|allowed_tools|allowedTools|allow_tools|denied_tools|deniedTools|includeTools|excludeTools|disabledTools|approval_mode|approval|permissions|permission_mode|sandbox|read_only|readOnly|cwd|working_dir|workingDirectory|working_directory|env_vars|required|tools\..+)$/i;
 const PERMISSIVE_SECURITY_MCP_OPTION_RE = /^(?:trust|alwaysAllow|autoApprove)$/i;
 
+/** Stable, unambiguous identity for a view across Pace records and native-only registrations. */
+export function mcpViewKey(
+  view: Pick<McpServerView, "registrationKey" | "id" | "discoveryKey" | "name" | "scope" | "projectPath">,
+): string {
+  if (view.registrationKey) return view.registrationKey;
+  if (view.id) return `pace:${view.id}`;
+  if (view.discoveryKey) {
+    if (view.scope === "project" && view.projectPath) {
+      const projHash = createHash("sha256").update(resolve(view.projectPath)).digest("hex").slice(0, 8);
+      return `native:${view.discoveryKey}@${projHash}`;
+    }
+    return `native:${view.discoveryKey}`;
+  }
+  return `name:${view.name}`;
+}
+
+/** Project-scoped cache key for verification states so results never bleed across projects or registrations. */
+export function mcpVerificationCacheKey(
+  viewOrKey: string | Pick<McpServerView, "registrationKey" | "id" | "discoveryKey" | "name" | "scope" | "projectPath">,
+  project?: string,
+): string {
+  const regKey = typeof viewOrKey === "string" ? viewOrKey : mcpViewKey(viewOrKey);
+  const scopePrefix = project ? resolve(project) : "";
+  return `${scopePrefix}\0${regKey}`;
+}
+
 /** True when a registry record originated from native config import rather than explicit standalone creation. */
 export function isImportedMcpRecord(
   record: Pick<McpServerRecord, "origin" | "sources" | "migratedFrom">,
@@ -763,6 +789,7 @@ export function toMcpServerView(
   const ownership: McpOwnershipStatus = options.ownership ?? (nativePrecedence?.length ? "both" : "pace");
   return {
     id: record.id,
+    registrationKey: `pace:${record.id}`,
     name: record.name,
     enabled: record.enabled,
     owner: "pace",
@@ -1741,6 +1768,11 @@ export async function listMcpServerViews(options: {
   nowMs?: number;
 } = {}): Promise<McpServerView[]> {
   const { registry, creds } = await readConsistentMcpSnapshot(options.baseDir);
+  const nameCounts = new Map<string, number>();
+  for (const r of registry.servers) {
+    const k = r.name.toLowerCase();
+    nameCounts.set(k, (nameCounts.get(k) ?? 0) + 1);
+  }
   return registry.servers
     .filter(record => options.includeAllProjects || !options.project || serverAppliesToProject(record, options.project))
     .map(record => {
@@ -1755,10 +1787,15 @@ export async function listMcpServerViews(options: {
           if (state) nativeCollisions[agent] = state;
         }
       }
+      const regKey = `pace:${record.id}`;
+      const scopedKey = mcpVerificationCacheKey(regKey, options.project);
+      const verification = options.verifications?.get(scopedKey)
+        ?? options.verifications?.get(regKey)
+        ?? ((nameCounts.get(record.name.toLowerCase()) ?? 0) === 1 ? options.verifications?.get(record.name) : undefined);
       return toMcpServerView(record, {
         credential: resolved.credential,
         incompatibleCredential: resolved.incompatible,
-        verification: options.verifications?.get(record.name),
+        verification,
         capabilitiesByAgent: options.capabilitiesByAgent,
         nativeCollisions,
         env: options.env,

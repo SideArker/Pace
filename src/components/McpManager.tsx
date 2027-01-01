@@ -8,22 +8,26 @@ import {
   getNativeMcpAdapter,
   getNativeWatchPaths,
   inspectNativeMcpDiscovery,
+  mcpVerificationCacheKey,
+  mcpViewKey,
   recordMcpDiscoveryDecisions,
   redactMcpSecrets,
   resolveNativeMcpEntryForTest,
+  resolveNativeMcpTarget,
   resolveUnsupportedAgentAdapter,
   type McpAgentCapabilities,
   type McpConsentCandidate,
   type McpServerView,
   type McpSessionAttachment,
+  type McpSourceKind,
   type McpTransportConfig,
   type McpVerificationState,
-  type NativeMcpAdapter,
   type NativeMcpApplyResult,
   type NativeMcpChangePlan,
   type NativeMcpChangeRequest,
+  type NativeMcpTargetRef,
 } from "../core/mcp/index.js";
-import { discoverAndListMcpViews, executePaceMcpCommand, testMcpServer } from "../integrations/mcp-service.js";
+import { discoverAndListMcpViews, executePaceMcpCommand, testMcpServer, type McpTestTarget } from "../integrations/mcp-service.js";
 import type { AgentName } from "../shared/usage.js";
 import { useTheme } from "../shared/colors.js";
 import {
@@ -93,7 +97,7 @@ export type McpManagerService = {
   run: (args: string[], project: string, options?: { signal?: AbortSignal; onOutput?: (text: string) => void }) => Promise<string>;
   test?: (
     name: string,
-    options?: { signal?: AbortSignal; target?: { agent?: AgentName; sourcePath?: string; fingerprint?: string } },
+    options?: { signal?: AbortSignal; project?: string; target?: McpTestTarget },
   ) => Promise<McpVerificationState>;
   planNativeChange?: (
     agent: AgentName,
@@ -118,7 +122,10 @@ const defaultService: McpManagerService = {
     if (res.code !== 0) throw new Error(res.stderr || res.stdout || "MCP operation failed.");
     return res.stdout;
   },
-  test: (name, options) => testMcpServer(name, options),
+  test: (name, options) => testMcpServer(name, {
+    ...options,
+    project: options?.project ?? options?.target?.project,
+  }),
   planNativeChange: async (agent, request, project) => {
     const adapter = getNativeMcpAdapter(agent) ?? resolveUnsupportedAgentAdapter(agent);
     if (!adapter.planChange) {
@@ -127,8 +134,9 @@ const defaultService: McpManagerService = {
         agentDisplayName: adapter.displayName,
         kind: request.kind,
         serverName: request.name,
-        targetPath: "",
-        sourceKind: "user",
+        ...(request.targetRef?.registrationKey ? { registrationKey: request.targetRef.registrationKey } : {}),
+        targetPath: request.targetRef?.sourcePath ?? "",
+        sourceKind: request.targetRef?.sourceKind ?? "user",
         summary: `Direct native MCP management is not supported for "${adapter.displayName}".`,
         changes: [],
         restartRequired: false,
@@ -136,7 +144,24 @@ const defaultService: McpManagerService = {
         reason: `Agent "${adapter.displayName}" does not support native MCP edits.`,
       };
     }
-    const target = request.target ?? await resolveNativeMcpEntryForTest(request.name, { project, agent });
+    const target = request.target
+      ?? (request.targetRef?.sourcePath
+        ? await resolveNativeMcpTarget({
+          agent,
+          name: request.name,
+          sourcePath: request.targetRef.sourcePath,
+          sourceKind: request.targetRef.sourceKind,
+          pluginId: request.targetRef.pluginId,
+          registrationKey: request.targetRef.registrationKey,
+          project: request.targetRef.project ?? project,
+        })
+        : request.kind === "add"
+          ? undefined
+          : await resolveNativeMcpEntryForTest(request.name, {
+            project,
+            agent,
+            registrationKey: request.targetRef?.registrationKey,
+          }));
     return adapter.planChange({ ...request, target }, { project });
   },
   applyNativeChange: async (plan, consent) => {
@@ -148,8 +173,52 @@ const defaultService: McpManagerService = {
   },
 };
 
+function buildNativeTargetRef(
+  item: McpServerView,
+  agent: AgentName,
+  project: string,
+): Partial<NativeMcpTargetRef> {
+  const eff = item.effectiveAgents?.[agent];
+  const src = item.sources?.find(s => s.agent === agent && (!eff?.sourcePath || s.sourcePath === eff.sourcePath))
+    ?? item.sources?.find(s => s.agent === agent);
+  const sourcePath = eff?.sourcePath ?? src?.sourcePath;
+  const sourceKind: McpSourceKind | undefined = eff?.sourceKind ?? src?.sourceKind;
+  const pluginId = eff?.pluginId ?? src?.pluginId;
+  return {
+    agent,
+    name: item.name,
+    registrationKey: mcpViewKey(item),
+    project,
+    ...(sourcePath ? { sourcePath } : {}),
+    ...(sourceKind ? { sourceKind } : {}),
+    ...(pluginId ? { pluginId } : {}),
+  };
+}
+
+function buildTestTarget(item: McpServerView, project: string): McpTestTarget {
+  const regKey = mcpViewKey(item);
+  const effEntries = Object.entries(item.effectiveAgents ?? {});
+  const preferredEff = effEntries.find(([, eff]) => eff?.activeNatively) ?? effEntries[0];
+  const sourceAgent = (preferredEff?.[0] as AgentName | undefined) ?? item.sources?.[0]?.agent;
+  const sourcePath = preferredEff?.[1]?.sourcePath ?? item.sources?.find(s => s.agent === sourceAgent)?.sourcePath;
+  const sourceKind = preferredEff?.[1]?.sourceKind ?? item.sources?.find(s => s.agent === sourceAgent)?.sourceKind;
+  const pluginId = preferredEff?.[1]?.pluginId ?? item.sources?.find(s => s.agent === sourceAgent)?.pluginId;
+  const isPaceRecord = Boolean(item.id && item.ownership !== "native" && !regKey.startsWith("native:"));
+  return {
+    registrationKey: regKey,
+    ...(isPaceRecord && item.id ? { id: item.id } : {}),
+    ...(item.origin ? { origin: item.origin } : {}),
+    ...(sourceAgent ? { agent: sourceAgent } : {}),
+    ...(sourcePath ? { sourcePath } : {}),
+    ...(sourceKind ? { sourceKind } : {}),
+    ...(pluginId ? { pluginId } : {}),
+    ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
+    project,
+  };
+}
+
 type PaneFocus = "header" | "nav" | "detail" | "form";
-type FormMode = { kind: "add" } | { kind: "edit"; name: string } | undefined;
+type FormMode = { kind: "add" } | { kind: "edit"; key: string; name: string } | undefined;
 
 export function McpManager({
   project,
@@ -195,7 +264,7 @@ export function McpManager({
   const [consentCandidates, setConsentCandidates] = useState<McpConsentCandidate[]>([]);
   const [nativeConsentPlans, setNativeConsentPlans] = useState<NativeMcpChangePlan[]>([]);
   const [nativeConsentOnSuccess, setNativeConsentOnSuccess] = useState<(() => void) | undefined>(undefined);
-  const [testingServer, setTestingServer] = useState<string | undefined>(undefined);
+  const [testingServerKey, setTestingServerKey] = useState<string | undefined>(undefined);
   const dismissedConsentKeysRef = useRef(new Set<string>());
 
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -234,7 +303,8 @@ export function McpManager({
   const capabilitiesKey = useMemo(() => JSON.stringify(capabilitiesByAgent ?? {}), [capabilitiesByAgent]);
   const mounted = useRef(false);
   const operation = useRef<AbortController | undefined>(undefined);
-  const lastSelectedNameRef = useRef<string | undefined>(undefined);
+  const lastSelectedKeyRef = useRef<string | undefined>(undefined);
+  const lastSelectedNameFallbackRef = useRef<string | undefined>(undefined);
 
   const detailHitsRef = useRef<HitRegion[]>([]);
   const detailMaxScrollRef = useRef(0);
@@ -285,13 +355,14 @@ export function McpManager({
   const activeServer = filteredServers[clampedIndex];
 
   if (!busy && activeServer) {
-    lastSelectedNameRef.current = activeServer.name;
+    lastSelectedKeyRef.current = mcpViewKey(activeServer);
+    lastSelectedNameFallbackRef.current = undefined;
   }
 
   const activeDraft: McpFormDraft | undefined = formMode?.kind === "add"
     ? addDraft
     : formMode?.kind === "edit"
-      ? editDrafts[formMode.name]
+      ? editDrafts[formMode.key]
       : undefined;
 
   const activeCandidate = activeServer?.discoveryKey
@@ -342,18 +413,34 @@ export function McpManager({
   };
 
   const restoreSelection = (listed: McpServerView[]) => {
-    const targetName = lastSelectedNameRef.current;
-    if (!targetName) return;
-    const nextIdx = listed.findIndex(item => item.name === targetName);
-    if (nextIdx >= 0) setSelectedIndex(nextIdx);
-    else setSelectedIndex(prev => Math.max(0, Math.min(prev, Math.max(0, listed.length - 1))));
+    const targetKey = lastSelectedKeyRef.current;
+    if (targetKey) {
+      const nextIdx = listed.findIndex(item => mcpViewKey(item) === targetKey);
+      if (nextIdx >= 0) {
+        setSelectedIndex(nextIdx);
+        return;
+      }
+    }
+    const fallbackName = lastSelectedNameFallbackRef.current;
+    if (fallbackName) {
+      const matching = listed.filter(item => item.name === fallbackName);
+      if (matching.length === 1) {
+        const idx = listed.indexOf(matching[0]!);
+        lastSelectedKeyRef.current = mcpViewKey(matching[0]!);
+        lastSelectedNameFallbackRef.current = undefined;
+        setSelectedIndex(idx);
+        return;
+      }
+    }
+    setSelectedIndex(prev => Math.max(0, Math.min(prev, Math.max(0, listed.length - 1))));
   };
 
   const syncVerifications = (listed: McpServerView[]) => {
     for (const item of listed) {
-      const cached = verifications.get(item.name);
+      const cacheKey = mcpVerificationCacheKey(item, project);
+      const cached = verifications.get(cacheKey);
       if (cached?.fingerprint && item.fingerprint && cached.fingerprint !== item.fingerprint) {
-        verifications.delete(item.name);
+        verifications.delete(cacheKey);
       }
     }
   };
@@ -361,8 +448,9 @@ export function McpManager({
   const perform = async (
     args?: string[],
     options?: {
-      testTarget?: string;
-      invalidateTarget?: string;
+      testTarget?: McpServerView;
+      invalidateTarget?: McpServerView;
+      selectKey?: string;
       selectName?: string;
       onSuccess?: () => void;
     },
@@ -373,7 +461,7 @@ export function McpManager({
     const current = () => mounted.current && operation.current === controller;
     const testTarget = options?.testTarget;
     const actionLabel = testTarget
-      ? `Testing ${testTarget}…`
+      ? `Testing ${testTarget.name}…`
       : args
         ? `${args[0]} ${args[1] ?? ""}…`.trim()
         : "Loading servers…";
@@ -384,33 +472,35 @@ export function McpManager({
 
     try {
       if (testTarget && service.test) {
-        setTestingServer(testTarget);
-        const matched = servers.find(s => s.name === testTarget);
-        const primarySource = matched?.sources?.[0];
-        const result = await service.test(testTarget, {
+        const targetKey = mcpViewKey(testTarget);
+        const cacheKey = mcpVerificationCacheKey(testTarget, project);
+        setTestingServerKey(targetKey);
+        const result = await service.test(testTarget.name, {
           signal: controller.signal,
-          target: {
-            ...(primarySource ? { agent: primarySource.agent, sourcePath: primarySource.sourcePath } : {}),
-            ...(matched?.fingerprint ? { fingerprint: matched.fingerprint } : {}),
-          },
+          project,
+          target: buildTestTarget(testTarget, project),
         });
         if (current()) {
           const stamped: McpVerificationState = {
             ...result,
-            ...(matched?.fingerprint && !result.fingerprint ? { fingerprint: matched.fingerprint } : {}),
+            registrationKey: targetKey,
+            project,
+            ...(testTarget.fingerprint && !result.fingerprint ? { fingerprint: testTarget.fingerprint } : {}),
           };
-          verifications.set(testTarget, stamped);
+          verifications.set(cacheKey, stamped);
           if (result.status === "verified_independent") {
-            setMessage(result.detail ?? `Verified ${testTarget} independently.`);
+            setMessage(result.detail ?? `Verified ${testTarget.name} independently.`);
             const toolCount = result.toolDetails?.length ?? result.tools?.length ?? 0;
             if (toolCount) setOutput(`Discovered ${toolCount} tool${toolCount === 1 ? "" : "s"}.`);
           } else {
-            setError(redactMcpSecrets(result.detail ?? `${testTarget}: ${result.status}`));
+            setError(redactMcpSecrets(result.detail ?? `${testTarget.name}: ${result.status}`));
           }
           options?.onSuccess?.();
         }
       } else if (args) {
-        if (options?.invalidateTarget) verifications.delete(options.invalidateTarget);
+        if (options?.invalidateTarget) {
+          verifications.delete(mcpVerificationCacheKey(options.invalidateTarget, project));
+        }
         const secretArgs = args.filter(a => a.includes("=")).map(a => a.slice(a.indexOf("=") + 1));
         const res = await service.run(args, project, {
           signal: controller.signal,
@@ -422,8 +512,12 @@ export function McpManager({
           if (res && args[0] !== "add" && args[0] !== "edit" && args[0] !== "disable" && args[0] !== "enable" && args[0] !== "remove") {
             setOutput(prev => prev || redactMcpSecrets(res, secretArgs));
           }
-          if (options?.selectName) {
-            lastSelectedNameRef.current = options.selectName;
+          if (options?.selectKey) {
+            lastSelectedKeyRef.current = options.selectKey;
+            lastSelectedNameFallbackRef.current = undefined;
+          } else if (options?.selectName) {
+            lastSelectedKeyRef.current = undefined;
+            lastSelectedNameFallbackRef.current = options.selectName;
           }
           setMessage("Saved. Changes apply on the next turn.");
           options?.onSuccess?.();
@@ -469,7 +563,7 @@ export function McpManager({
       }
       if (current()) {
         operation.current = undefined;
-        setTestingServer(undefined);
+        setTestingServerKey(undefined);
         setBusy("");
       }
     }
@@ -613,7 +707,9 @@ export function McpManager({
       for (const plan of plans) {
         const res = await service.applyNativeChange(plan, { approved: true });
         if (res.changed) {
-          verifications.delete(plan.serverName);
+          if (plan.registrationKey) {
+            verifications.delete(mcpVerificationCacheKey(plan.registrationKey, project));
+          }
           summaries.push(res.summary);
           if (res.restartRequired) needsRestart = true;
         }
@@ -672,14 +768,15 @@ export function McpManager({
         return;
       }
     }
+    const key = mcpViewKey(item);
     formReturnPaneRef.current = paneFocus === "detail" ? "detail" : paneFocus === "header" ? "header" : "nav";
     setFormError("");
     setFormScrollOffset(0);
     setEditDrafts(prev => ({
       ...prev,
-      [item.name]: prev[item.name] ?? createEditDraft(item, discoveredAgents),
+      [key]: prev[key] ?? createEditDraft(item, discoveredAgents),
     }));
-    setFormMode({ kind: "edit", name: item.name });
+    setFormMode({ kind: "edit", key, name: item.name });
     setFormFocusField("transport");
     setPaneFocus("form");
     setNarrowPane("detail");
@@ -696,7 +793,7 @@ export function McpManager({
       } else {
         setEditDrafts(prev => {
           const next = { ...prev };
-          delete next[formMode.name];
+          delete next[formMode.key];
           return next;
         });
       }
@@ -718,11 +815,11 @@ export function McpManager({
     if (formMode.kind === "add") {
       setAddDraft(prev => updater(prev ?? createAddDraft(discoveredAgents)));
     } else {
-      const targetName = formMode.name;
-      const fallback = servers.find(s => s.name === targetName);
+      const targetKey = formMode.key;
+      const fallback = servers.find(s => mcpViewKey(s) === targetKey);
       setEditDrafts(prev => {
-        const current = prev[targetName] ?? (fallback ? createEditDraft(fallback, discoveredAgents) : createAddDraft(discoveredAgents));
-        return { ...prev, [targetName]: updater(current) };
+        const current = prev[targetKey] ?? (fallback ? createEditDraft(fallback, discoveredAgents) : createAddDraft(discoveredAgents));
+        return { ...prev, [targetKey]: updater(current) };
       });
     }
   };
@@ -748,7 +845,7 @@ export function McpManager({
         },
       });
     } else {
-      const original = servers.find(s => s.name === formMode.name);
+      const original = servers.find(s => mcpViewKey(s) === formMode.key);
       if (!original) {
         setFormError("Server no longer exists. Refresh and try again.");
         return;
@@ -781,6 +878,7 @@ export function McpManager({
             request: {
               kind: "edit" as const,
               name: original.name,
+              targetRef: buildNativeTargetRef(original, agent as AgentName, project),
               transport,
               ...(envSecrets ? { envSecrets } : {}),
               ...(finalized.unsetEnvKeys.length ? { unsetEnvKeys: finalized.unsetEnvKeys } : {}),
@@ -791,7 +889,7 @@ export function McpManager({
         void queueNativePlans(requests, () => {
           setEditDrafts(prev => {
             const next = { ...prev };
-            delete next[formMode.name];
+            delete next[formMode.key];
             return next;
           });
           setFormMode(undefined);
@@ -804,7 +902,7 @@ export function McpManager({
       if (args.length <= 2) {
         setEditDrafts(prev => {
           const next = { ...prev };
-          delete next[formMode.name];
+          delete next[formMode.key];
           return next;
         });
         setFormMode(undefined);
@@ -813,12 +911,12 @@ export function McpManager({
         return;
       }
       void perform(args, {
-        invalidateTarget: original.name,
-        selectName: original.name,
+        invalidateTarget: original,
+        selectKey: mcpViewKey(original),
         onSuccess: () => {
           setEditDrafts(prev => {
             const next = { ...prev };
-            delete next[formMode.name];
+            delete next[formMode.key];
             return next;
           });
           setFormMode(undefined);
@@ -861,13 +959,17 @@ export function McpManager({
       const allEnabled = targetAgents.length > 0 && targetAgents.every(agent => item.effectiveAgents?.[agent]?.configured === "enabled");
       const requests = targetAgents.map(agent => ({
         agent,
-        request: { kind: (allEnabled ? "disable" : "enable") as "enable" | "disable", name: item.name },
+        request: {
+          kind: (allEnabled ? "disable" : "enable") as "enable" | "disable",
+          name: item.name,
+          targetRef: buildNativeTargetRef(item, agent, project),
+        },
       }));
       void queueNativePlans(requests);
       return;
     }
     const args = buildAllAgentsToggleArgs(item, discoveredAgents);
-    void perform(args, { invalidateTarget: item.name, selectName: item.name });
+    void perform(args, { invalidateTarget: item, selectKey: mcpViewKey(item) });
   };
 
   const toggleAgentForServer = (item: McpServerView, agent: AgentName) => {
@@ -875,7 +977,14 @@ export function McpManager({
     const eff = item.effectiveAgents?.[agent];
     if (eff && eff.configured !== "unconfigured" && item.nativeChange !== "removed") {
       const nextKind: "enable" | "disable" = eff.configured === "enabled" ? "disable" : "enable";
-      void queueNativePlans([{ agent, request: { kind: nextKind, name: item.name } }]);
+      void queueNativePlans([{
+        agent,
+        request: {
+          kind: nextKind,
+          name: item.name,
+          targetRef: buildNativeTargetRef(item, agent, project),
+        },
+      }]);
       return;
     }
     if (item.ownership === "native") {
@@ -888,6 +997,7 @@ export function McpManager({
         request: {
           kind: "add",
           name: item.name,
+          targetRef: { agent, name: item.name, registrationKey: mcpViewKey(item), project },
           transport: item.transport,
           scope: item.scope,
           ...(item.scope === "project" ? { projectPath: item.projectPath ?? project } : {}),
@@ -896,7 +1006,7 @@ export function McpManager({
       return;
     }
     const args = buildAgentToggleArgs(item, agent, discoveredAgents);
-    void perform(args, { invalidateTarget: item.name, selectName: item.name });
+    void perform(args, { invalidateTarget: item, selectKey: mcpViewKey(item) });
   };
 
   const toggleServerEnabled = (item: McpServerView) => {
@@ -906,8 +1016,8 @@ export function McpManager({
       return;
     }
     void perform([item.enabled ? "disable" : "enable", item.name], {
-      invalidateTarget: item.name,
-      selectName: item.name,
+      invalidateTarget: item,
+      selectKey: mcpViewKey(item),
     });
   };
 
@@ -924,16 +1034,16 @@ export function McpManager({
     if (!activeServer || busy) return;
     switch (actionId) {
       case "test":
-        if (service.test) void perform(undefined, { testTarget: activeServer.name });
+        if (service.test) void perform(undefined, { testTarget: activeServer });
         break;
       case "edit":
         openEditForm(activeServer);
         break;
       case "login":
-        void perform(["login", activeServer.name], { invalidateTarget: activeServer.name, selectName: activeServer.name });
+        void perform(["login", activeServer.name], { invalidateTarget: activeServer, selectKey: mcpViewKey(activeServer) });
         break;
       case "logout":
-        void perform(["logout", activeServer.name], { invalidateTarget: activeServer.name, selectName: activeServer.name });
+        void perform(["logout", activeServer.name], { invalidateTarget: activeServer, selectKey: mcpViewKey(activeServer) });
         break;
       case "remove": {
         const nextItems = getDetailFocusItems(activeServer, discoveredAgents, toolQuery, {
@@ -966,12 +1076,16 @@ export function McpManager({
         if (activeServer.nativeChange !== "removed" && (activeServer.ownership === "native" || removableNative.length > 0)) {
           const requests = removableNative.map(([agent]) => ({
             agent: agent as AgentName,
-            request: { kind: "remove" as const, name: activeServer.name },
+            request: {
+              kind: "remove" as const,
+              name: activeServer.name,
+              targetRef: buildNativeTargetRef(activeServer, agent as AgentName, project),
+            },
           }));
           void queueNativePlans(requests);
           break;
         }
-        void perform(["remove", activeServer.name], { invalidateTarget: activeServer.name });
+        void perform(["remove", activeServer.name], { invalidateTarget: activeServer });
         break;
       }
       case "adopt":
@@ -1014,7 +1128,8 @@ export function McpManager({
       setNavScrollOffset(undefined);
       resetPerServerUi();
     }
-    lastSelectedNameRef.current = target.name;
+    lastSelectedKeyRef.current = mcpViewKey(target);
+    lastSelectedNameFallbackRef.current = undefined;
     if (focusDetail) {
       setPaneFocus("detail");
       setNarrowPane("detail");
@@ -1054,7 +1169,7 @@ export function McpManager({
   const navItems: ManagerNavItem[] = useMemo(() => filteredServers.map(item => {
     const status = serverListStatus(item, discoveredAgents, sessionMcp, sessionId);
     return {
-      id: `srv-${item.id ?? item.name}`,
+      id: `srv-${mcpViewKey(item)}`,
       label: item.name,
       subtitle: assignedAgentsSummary(item, discoveredAgents),
       badge: layout.compact && navInnerWidth < 24 ? undefined : status.label,
@@ -1321,7 +1436,8 @@ export function McpManager({
         if (effectiveFormFocus === "cancel") closeFormPreservingDraft();
         else if (effectiveFormFocus === "save") saveActiveForm();
         else if (formMode.kind === "edit" && service.test) {
-          void perform(undefined, { testTarget: formMode.name });
+          const target = servers.find(s => mcpViewKey(s) === formMode.key);
+          if (target) void perform(undefined, { testTarget: target });
         }
         return true;
       }
@@ -1793,7 +1909,8 @@ export function McpManager({
       }}
       onTest={() => {
         if (formMode.kind === "edit" && service.test) {
-          void perform(undefined, { testTarget: formMode.name });
+          const target = servers.find(s => mcpViewKey(s) === formMode.key);
+          if (target) void perform(undefined, { testTarget: target });
         }
       }}
       onCancel={closeFormPreservingDraft}
@@ -1826,7 +1943,7 @@ export function McpManager({
       discoveryWarnings={discoveryWarnings}
       hasTest={Boolean(service.test)}
       hasCandidate={Boolean(activeCandidate)}
-      loadingTools={testingServer === activeServer.name}
+      loadingTools={testingServerKey === mcpViewKey(activeServer)}
       output={output || undefined}
       isNarrow={!layout.split}
       onToggleAllAgents={() => toggleAllAgentsForServer(activeServer)}

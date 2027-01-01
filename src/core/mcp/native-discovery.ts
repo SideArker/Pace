@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import type { AgentName } from "../../shared/usage.js";
 import {
+  McpAmbiguousTargetError,
   NATIVE_MCP_ADAPTERS,
   getNativeMcpAdapter,
   getNativeMcpDisplayName,
   type NativeMcpAdapter,
+  type NativeMcpTargetRef,
 } from "./adapters/index.js";
 import {
   RESERVED_MCP_NAMES,
@@ -14,6 +16,8 @@ import {
   isSecurityRelevantMcpOption,
   listMcpServerViews,
   mcpCompatibilityForAgents,
+  mcpVerificationCacheKey,
+  mcpViewKey,
   readConsistentMcpSnapshot,
   resolveBoundCredential,
   sameMcpTransport,
@@ -584,7 +588,22 @@ export async function inspectNativeMcpDiscovery(options: {
     const effectiveAgents = buildEffectiveAgentsForGroup(group, adapters);
     const hasConflict = (groupCountByName.get(group.name.toLowerCase()) ?? 0) > 1;
     const conflictDetail = hasConflict ? conflictDetailForName(group.name) : undefined;
-    const liveVerification = options.verifications?.get(matched?.name ?? group.name);
+    const groupRegKey = matched
+      ? `pace:${matched.id}`
+      : mcpViewKey({
+        discoveryKey: group.key,
+        name: group.name,
+        scope: group.scope,
+        ...(group.projectPath ? { projectPath: group.projectPath } : {}),
+      });
+    const scopedVerKey = mcpVerificationCacheKey(groupRegKey, options.project);
+    const liveVerification = options.verifications?.get(scopedVerKey)
+      ?? options.verifications?.get(groupRegKey)
+      ?? (!hasConflict && matched && (groupCountByName.get(matched.name.toLowerCase()) ?? 0) === 1
+        ? options.verifications?.get(matched.name)
+        : !hasConflict && (groupCountByName.get(group.name.toLowerCase()) ?? 0) === 1
+          ? options.verifications?.get(group.name)
+          : undefined);
     const cachedVerification = liveVerification
       ? undefined
       : await resolveCachedVerification(group, adapters, {
@@ -758,7 +777,14 @@ export async function inspectNativeMcpDiscovery(options: {
         : group.requiresReauth
           ? "auth_required" as const
           : "not_required" as const;
+    const nativeRegKey = mcpViewKey({
+      discoveryKey: group.key,
+      name: group.name,
+      scope: group.scope,
+      ...(group.projectPath ? { projectPath: group.projectPath } : {}),
+    });
     nativeOnlyViews.push({
+      registrationKey: nativeRegKey,
       name: group.name,
       enabled: group.enabled,
       owner: "pace",
@@ -848,9 +874,27 @@ export async function inspectNativeMcpDiscovery(options: {
   };
 }
 
+function entryRegistrationKey(entry: DiscoveredMcpEntry): string {
+  return mcpViewKey({
+    discoveryKey: stableGroupKey(entry.name, entry),
+    name: entry.name,
+    scope: entry.scope,
+    ...(entry.projectPath ? { projectPath: entry.projectPath } : {}),
+  });
+}
+
+function sameEntryIdentity(a: DiscoveredMcpEntry, b: DiscoveredMcpEntry): boolean {
+  return a.name.toLowerCase() === b.name.toLowerCase()
+    && sameMcpTransport(a.transport, b.transport)
+    && sameEntryAuth(a, b)
+    && a.scope === b.scope
+    && (a.projectPath ?? "") === (b.projectPath ?? "");
+}
+
 /**
- * Resolve a live native DiscoveredMcpEntry (including in-memory credentials) for on-demand tool discovery.
- * Never persists credentials or launches any MCP process.
+ * Resolve a live native DiscoveredMcpEntry (including in-memory credentials) unambiguously.
+ * Never silently picks the first matching name when distinct registrations conflict;
+ * throws `McpAmbiguousTargetError` if more than one distinct registration matches.
  */
 export async function resolveNativeMcpEntryForTest(
   name: string,
@@ -860,6 +904,9 @@ export async function resolveNativeMcpEntryForTest(
     agyHome?: string;
     agent?: AgentName;
     sourcePath?: string;
+    sourceKind?: McpSourceKind;
+    pluginId?: string;
+    registrationKey?: string;
     adapters?: readonly NativeMcpAdapter[];
   } = {},
 ): Promise<DiscoveredMcpEntry | undefined> {
@@ -872,10 +919,59 @@ export async function resolveNativeMcpEntryForTest(
   });
   const matching = entries.filter(e =>
     e.name.toLowerCase() === name.toLowerCase()
-    && (!options.sourcePath || e.sourcePath === options.sourcePath),
+    && (!options.agent || e.agent === options.agent)
+    && (!options.sourcePath || e.sourcePath === options.sourcePath)
+    && (!options.sourceKind || e.sourceKind === options.sourceKind)
+    && (options.pluginId === undefined || e.pluginId === options.pluginId)
+    && (!options.registrationKey || entryRegistrationKey(e) === options.registrationKey),
   );
   if (!matching.length) return undefined;
-  return matching.reduce<DiscoveredMcpEntry | undefined>((best, cur) => pickEffectiveEntry(best, cur), undefined);
+
+  // When pinned to a specific agent/sourcePath (or single effective registration), apply source precedence.
+  if (options.agent && options.sourcePath) {
+    return matching.reduce<DiscoveredMcpEntry | undefined>((best, cur) => pickEffectiveEntry(best, cur), undefined);
+  }
+
+  // Group by (agent, registration identity) and pick highest-precedence entry per agent for identical configs.
+  const distinctGroups: DiscoveredMcpEntry[] = [];
+  for (const candidate of matching) {
+    const idx = distinctGroups.findIndex(item => sameEntryIdentity(item, candidate));
+    if (idx < 0) {
+      distinctGroups.push(candidate);
+    } else if (options.agent && candidate.agent === options.agent) {
+      distinctGroups[idx] = pickEffectiveEntry(distinctGroups[idx], candidate);
+    } else if (!options.agent && sourcePriority(candidate.sourceKind) > sourcePriority(distinctGroups[idx]!.sourceKind)) {
+      distinctGroups[idx] = candidate;
+    }
+  }
+
+  if (distinctGroups.length > 1) {
+    const desc = distinctGroups
+      .map(e => `${e.agent}:${e.sourceKind ?? "user"}:${e.sourcePath} (${e.transport.type})`)
+      .join(", ");
+    throw new McpAmbiguousTargetError(
+      `Multiple distinct MCP registrations match "${name}": ${desc}. Select a specific registration.`,
+    );
+  }
+  return distinctGroups[0];
+}
+
+/** Resolve an exact native target reference unambiguously for mutations or connection testing. */
+export async function resolveNativeMcpTarget(
+  target: Pick<NativeMcpTargetRef, "agent" | "name" | "sourcePath" | "sourceKind" | "pluginId" | "registrationKey" | "project">,
+  options: { codexHome?: string; agyHome?: string; adapters?: readonly NativeMcpAdapter[] } = {},
+): Promise<DiscoveredMcpEntry | undefined> {
+  return resolveNativeMcpEntryForTest(target.name, {
+    project: target.project,
+    codexHome: options.codexHome,
+    agyHome: options.agyHome,
+    agent: target.agent,
+    sourcePath: target.sourcePath,
+    sourceKind: target.sourceKind,
+    pluginId: target.pluginId,
+    registrationKey: target.registrationKey,
+    adapters: options.adapters,
+  });
 }
 
 /**

@@ -1,7 +1,7 @@
 import { accessSync, constants as fsConstants } from "node:fs";
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { McpServer } from "@agentclientprotocol/sdk/unstable";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -18,6 +18,7 @@ import {
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import {
   MCP_ENV_NAME_PATTERN,
+  McpAmbiguousTargetError,
   McpStaleMutationError,
   RESERVED_MCP_NAMES,
   addMcpServer,
@@ -52,10 +53,12 @@ import {
   type McpCredentialBinding,
   type McpCredentialRecord,
   type McpOAuthTokensRecord,
+  type McpServerOrigin,
   type McpServerRecord,
   type McpServerScope,
   type McpServerView,
   type McpSessionServerEntry,
+  type McpSourceKind,
   type McpToolInfo,
   type McpTransportConfig,
   type McpVerificationState,
@@ -469,8 +472,11 @@ export async function buildSessionMcpServers(options: {
   const servers: McpServer[] = [];
   const entries: McpSessionServerEntry[] = [];
   const seen = new Set<string>();
-  const presentNativeKeys = new Set(
+  const presentByAgent = new Set(
     allNativeEntries.map(entry => `${entry.agent}\0${entry.name.toLowerCase()}`),
+  );
+  const presentByAgentAndPath = new Set(
+    allNativeEntries.map(entry => `${entry.agent}\0${resolve(entry.sourcePath)}\0${entry.name.toLowerCase()}`),
   );
 
   for (const record of registry.servers) {
@@ -486,13 +492,39 @@ export async function buildSessionMcpServers(options: {
       notices.push(`Duplicate MCP server "${record.name}" skipped.`);
       continue;
     }
-    // Never resurrect a removed native MCP via a stale imported copy.
-    if (isImportedMcpRecord(record) && record.sources?.length) {
-      const anySourcePresent = record.sources.some(src =>
-        presentNativeKeys.has(`${src.agent}\0${(src.nativeName ?? record.name).toLowerCase()}`),
-      );
-      if (!anySourcePresent) {
-        notices.push(`MCP server "${record.name}" was removed from native config; skipped to avoid resurrecting it.`);
+    // Prevent both total and per-agent partial resurrection of removed native MCPs via stale imported copies.
+    if (isImportedMcpRecord(record)) {
+      const agentLabel = getNativeMcpDisplayName(options.agent);
+      const sources = record.sources ?? [];
+      const agentSources = sources.filter(src => src.agent === options.agent);
+      if (agentSources.length > 0) {
+        const stillPresentForAgent = agentSources.some(src => {
+          const nativeName = (src.nativeName ?? record.name).toLowerCase();
+          return src.sourcePath
+            ? presentByAgentAndPath.has(`${src.agent}\0${resolve(src.sourcePath)}\0${nativeName}`)
+            : presentByAgent.has(`${src.agent}\0${nativeName}`);
+        });
+        if (!stillPresentForAgent) {
+          notices.push(
+            `MCP server "${record.name}" was removed from ${agentLabel} native config; skipped to avoid resurrecting it.`,
+          );
+          continue;
+        }
+      } else if (sources.length > 0) {
+        const anySourceStillPresent = sources.some(src => {
+          const nativeName = (src.nativeName ?? record.name).toLowerCase();
+          return src.sourcePath
+            ? presentByAgentAndPath.has(`${src.agent}\0${resolve(src.sourcePath)}\0${nativeName}`)
+            : presentByAgent.has(`${src.agent}\0${nativeName}`);
+        });
+        if (!anySourceStillPresent) {
+          notices.push(`MCP server "${record.name}" was removed from native config; skipped to avoid resurrecting it.`);
+          continue;
+        }
+      } else if (record.migratedFrom === options.agent && !presentByAgent.has(`${options.agent}\0${lower}`)) {
+        notices.push(
+          `MCP server "${record.name}" was removed from ${agentLabel} native config; skipped to avoid resurrecting it.`,
+        );
         continue;
       }
     }
@@ -652,9 +684,21 @@ async function listAllToolsPaginated(
   return { toolDetails, truncated };
 }
 
+export type McpTestTarget = {
+  registrationKey?: string;
+  id?: string;
+  origin?: McpServerOrigin;
+  agent?: AgentName;
+  sourcePath?: string;
+  sourceKind?: McpSourceKind;
+  pluginId?: string;
+  fingerprint?: string;
+  project?: string;
+};
+
 /**
  * Independent MCP tool discovery and health check directly via `@modelcontextprotocol/sdk`.
- * Supports both Pace-managed records and native MCP servers (without requiring adoption into Pace).
+ * Resolves exact registration identity (never prefers an unrelated Pace copy over a selected native registration).
  * Follows MCP `tools/list` pagination with cycle/page caps and redacts all credentials.
  */
 export async function testMcpServer(
@@ -665,7 +709,7 @@ export async function testMcpServer(
     codexHome?: string;
     agyHome?: string;
     adapters?: readonly NativeMcpAdapter[];
-    target?: { agent?: AgentName; sourcePath?: string; fingerprint?: string };
+    target?: McpTestTarget;
     client?: Pick<Client, "connect" | "listTools" | "close">;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -675,21 +719,85 @@ export async function testMcpServer(
   } = {},
 ): Promise<McpVerificationState> {
   const checkedAt = new Date().toISOString();
+  const effectiveProject = options.project ?? options.target?.project;
+  const normalizedProject = effectiveProject ? resolve(effectiveProject) : undefined;
+  const target = options.target;
   const snap = await readConsistentMcpSnapshot(options.baseDir);
-  const paceRecord = snap.registry.servers.find(item => item.name === name);
-  const nativeEntry = !paceRecord
-    ? await resolveNativeMcpEntryForTest(name, {
-      project: options.project,
-      codexHome: options.codexHome,
-      agyHome: options.agyHome,
-      agent: options.target?.agent,
-      sourcePath: options.target?.sourcePath,
-      adapters: options.adapters,
-    })
-    : undefined;
+
+  let paceRecord: McpServerRecord | undefined;
+  let nativeEntry: DiscoveredMcpEntry | undefined;
+  let resolvedRegistrationKey = target?.registrationKey;
+
+  try {
+    const explicitlyPace = Boolean(target?.id || target?.registrationKey?.startsWith("pace:"));
+    const explicitlyNative = Boolean(
+      target?.registrationKey?.startsWith("native:")
+      || target?.sourcePath
+      || target?.sourceKind
+      || (target?.origin === undefined && target?.agent),
+    );
+
+    if (explicitlyPace) {
+      const targetId = target?.id ?? target!.registrationKey!.slice("pace:".length);
+      paceRecord = snap.registry.servers.find(item => item.id === targetId);
+      if (paceRecord) resolvedRegistrationKey = `pace:${paceRecord.id}`;
+    } else if (explicitlyNative) {
+      nativeEntry = await resolveNativeMcpEntryForTest(name, {
+        project: effectiveProject,
+        codexHome: options.codexHome,
+        agyHome: options.agyHome,
+        agent: target?.agent,
+        sourcePath: target?.sourcePath,
+        sourceKind: target?.sourceKind,
+        pluginId: target?.pluginId,
+        registrationKey: target?.registrationKey,
+        adapters: options.adapters,
+      });
+    } else {
+      const matchingPace = snap.registry.servers.filter(item =>
+        item.name === name && (!effectiveProject || serverAppliesToProject(item, effectiveProject)),
+      );
+      const nativeMatch = await resolveNativeMcpEntryForTest(name, {
+        project: effectiveProject,
+        codexHome: options.codexHome,
+        agyHome: options.agyHome,
+        adapters: options.adapters,
+      });
+      if (matchingPace.length > 1 || (matchingPace.length === 1 && nativeMatch && isImportedMcpRecord(matchingPace[0]!) === false)) {
+        return {
+          status: "failed",
+          detail: `Multiple distinct MCP registrations match "${name}". Select a specific registration in /mcp.`,
+          checkedAt,
+          ...(normalizedProject ? { project: normalizedProject } : {}),
+        };
+      }
+      if (matchingPace.length === 1) {
+        paceRecord = matchingPace[0];
+        resolvedRegistrationKey = `pace:${paceRecord!.id}`;
+      } else {
+        nativeEntry = nativeMatch;
+      }
+    }
+  } catch (error) {
+    if (error instanceof McpAmbiguousTargetError) {
+      return {
+        status: "failed",
+        detail: error.message,
+        checkedAt,
+        ...(normalizedProject ? { project: normalizedProject } : {}),
+      };
+    }
+    throw error;
+  }
 
   if (!paceRecord && !nativeEntry) {
-    return { status: "failed", detail: `MCP server "${name}" was not found.`, checkedAt };
+    return {
+      status: "failed",
+      detail: `MCP server "${name}" was not found.`,
+      checkedAt,
+      ...(resolvedRegistrationKey ? { registrationKey: resolvedRegistrationKey } : {}),
+      ...(normalizedProject ? { project: normalizedProject } : {}),
+    };
   }
 
   const transportConfig: McpTransportConfig = paceRecord ? paceRecord.transport : nativeEntry!.transport;
@@ -702,7 +810,12 @@ export async function testMcpServer(
     ...collectKnownSecrets(paceRecord, resolvedCred.credential, env),
     ...nativeSecrets,
   ];
-  const fingerprint = paceRecord ? mcpConfigFingerprint(paceRecord) : options.target?.fingerprint;
+  const fingerprint = paceRecord ? mcpConfigFingerprint(paceRecord) : target?.fingerprint;
+  const metaStamp = {
+    ...(fingerprint ? { fingerprint } : {}),
+    ...(resolvedRegistrationKey ? { registrationKey: resolvedRegistrationKey } : {}),
+    ...(normalizedProject ? { project: normalizedProject } : {}),
+  };
 
   const timeoutMs = options.timeoutMs ?? 15_000;
   const controller = new AbortController();
@@ -745,7 +858,7 @@ export async function testMcpServer(
               status: "auth_required",
               detail: redactMcpSecrets(resolved.missingAuthNotice, knownSecrets),
               checkedAt,
-              ...(fingerprint ? { fingerprint } : {}),
+              ...metaStamp,
             };
           }
           headers = resolved.headers;
@@ -758,7 +871,7 @@ export async function testMcpServer(
                 status: "auth_required",
                 detail: `MCP server "${name}" requires environment variable ${transportConfig.bearerTokenEnvVar}.`,
                 checkedAt,
-                ...(fingerprint ? { fingerprint } : {}),
+                ...metaStamp,
               };
             }
             headers.Authorization = `Bearer ${token}`;
@@ -783,7 +896,7 @@ export async function testMcpServer(
       ...(truncated ? { truncated: true } : {}),
       detail: `Verified independently (${tools.length} tool${tools.length === 1 ? "" : "s"}).${truncationNote} Not yet verified inside an agent session.`,
       checkedAt,
-      ...(fingerprint ? { fingerprint } : {}),
+      ...metaStamp,
     };
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
@@ -792,9 +905,9 @@ export async function testMcpServer(
       throw new Error("MCP operation cancelled.");
     }
     if (/\b401\b|\b403\b|unauthoriz|invalid_token|auth/i.test(rawMessage)) {
-      return { status: "auth_required", detail: `Authentication required (${message.slice(0, 140)}).`, checkedAt, ...(fingerprint ? { fingerprint } : {}) };
+      return { status: "auth_required", detail: `Authentication required (${message.slice(0, 140)}).`, checkedAt, ...metaStamp };
     }
-    return { status: "failed", detail: message.slice(0, 200), checkedAt, ...(fingerprint ? { fingerprint } : {}) };
+    return { status: "failed", detail: message.slice(0, 200), checkedAt, ...metaStamp };
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
