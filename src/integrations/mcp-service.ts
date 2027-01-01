@@ -640,9 +640,21 @@ export async function testMcpServer(
       new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error(options.signal?.aborted ? "MCP operation cancelled." : "MCP server test timed out.")), { once: true })),
     ]);
     const tools = listed.tools.map(t => t.name);
+    const toolDetails = listed.tools.map(t => {
+      const description = typeof t.description === "string" && t.description.trim() ? t.description.trim() : undefined;
+      const inputSchema = t.inputSchema && typeof t.inputSchema === "object" && !Array.isArray(t.inputSchema)
+        ? t.inputSchema as Record<string, unknown>
+        : undefined;
+      return {
+        name: t.name,
+        ...(description ? { description } : {}),
+        ...(inputSchema ? { inputSchema } : {}),
+      };
+    });
     return {
       status: "verified_independent",
       tools,
+      toolDetails,
       detail: `Verified independently (${tools.length} tool${tools.length === 1 ? "" : "s"}). Not yet verified inside an agent session.`,
       checkedAt,
       fingerprint,
@@ -981,7 +993,7 @@ Usage:
   pace mcp get <name> [--json]
   pace mcp add <name> [--env KEY=VALUE ...] [--scope global|project] [--agent codex|agy ...] -- <command> [args...]
   pace mcp add <name> --url <http(s)-url> [--transport http|sse] [--bearer-token-env-var VAR] [--scope global|project] [--agent codex|agy ...]
-  pace mcp edit <name> [--url <url>] [--command <cmd>] [--arg <val> ...] [--env KEY=VALUE ...] [--bearer-token-env-var VAR] [--scope global|project] [--agent codex|agy ... | --all-agents] [--enable|--disable]
+  pace mcp edit <name> [--transport stdio|http|sse] [--url <url>] [--command <cmd>] [--arg <val> ...] [--clear-args] [--env KEY=VALUE ...] [--unset-env KEY ...] [--bearer-token-env-var VAR] [--scope global|project] [--agent codex|agy ... | --all-agents] [--enable|--disable]
   pace mcp enable <name> | disable <name>
   pace mcp remove <name>
   pace mcp test <name>
@@ -1146,13 +1158,24 @@ export async function executePaceMcpCommand(
       let agents: AgentName[] | null | undefined;
       let nextTransport = structuredClone(existing.transport);
       const envSecrets: Record<string, string> = {};
+      const unsetEnvKeys: string[] = [];
       let replaceArgs: string[] | undefined;
 
       for (let i = 1; i < rest.length; i++) {
         const tok = rest[i]!;
         if (tok === "--enable") enabled = true;
         else if (tok === "--disable") enabled = false;
-        else if (tok === "--scope") {
+        else if (tok === "--transport") {
+          const val = rest[++i];
+          if (val !== "stdio" && val !== "http" && val !== "sse") {
+            throw new Error("Invalid --transport: use stdio, http, or sse.");
+          }
+          if (val !== nextTransport.type) {
+            nextTransport = val === "stdio"
+              ? { type: "stdio", command: "", args: [] }
+              : { type: val, url: "" };
+          }
+        } else if (tok === "--scope") {
           const val = rest[++i];
           if (val !== "global" && val !== "project") throw new Error("Invalid --scope: use global or project.");
           scope = val;
@@ -1181,6 +1204,12 @@ export async function executePaceMcpCommand(
             throw new Error("Invalid --env entry. Use NAME=value.");
           }
           envSecrets[pair.slice(0, eq)] = pair.slice(eq + 1);
+        } else if (tok === "--unset-env" && nextTransport.type === "stdio") {
+          const key = (rest[++i] ?? "").trim();
+          if (!MCP_ENV_NAME_PATTERN.test(key)) {
+            throw new Error("Invalid --unset-env entry. Use an environment variable name.");
+          }
+          unsetEnvKeys.push(key);
         } else {
           throw new Error(`Unsupported edit option for ${nextTransport.type} server: ${tok}`);
         }
@@ -1194,6 +1223,7 @@ export async function executePaceMcpCommand(
         ...(agents !== undefined ? { agents } : {}),
         transport: nextTransport,
         ...(Object.keys(envSecrets).length ? { envSecrets } : {}),
+        ...(unsetEnvKeys.length ? { unsetEnvKeys } : {}),
       }, options.baseDir);
       const reauthNote = updated.requiresReauth && !existing.requiresReauth
         ? " Endpoint changed: previous OAuth/header credentials were invalidated; reauthorize before use."

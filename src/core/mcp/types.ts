@@ -30,9 +30,16 @@ export type McpVerificationStatus =
   | "auth_required"
   | "failed";
 
+export type McpToolInfo = {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+};
+
 export type McpVerificationState = {
   status: McpVerificationStatus;
   tools?: string[];
+  toolDetails?: McpToolInfo[];
   detail?: string;
   checkedAt?: string;
   /** Config fingerprint at the time of verification so edits invalidate stale results. */

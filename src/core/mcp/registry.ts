@@ -855,6 +855,7 @@ export async function updateMcpServer(
     agents?: AgentName[] | null;
     transport?: McpTransportConfig;
     envSecrets?: Record<string, string>;
+    unsetEnvKeys?: string[];
     headers?: Record<string, string>;
     requiresReauth?: boolean;
     expectedBinding?: McpCredentialBinding;
@@ -907,10 +908,17 @@ export async function updateMcpServer(
       }
     }
 
-    if (patch.envSecrets && nextTransport.type === "stdio") {
-      const validKeys = Object.keys(patch.envSecrets).filter(k => MCP_ENV_NAME_PATTERN.test(k));
-      const keys = [...new Set([...(nextTransport.envKeys ?? []), ...validKeys])].sort();
-      nextTransport = { ...nextTransport, ...(keys.length ? { envKeys: keys } : {}) };
+    const unsetEnvSet = new Set(
+      (patch.unsetEnvKeys ?? [])
+        .map(k => k.trim())
+        .filter(k => MCP_ENV_NAME_PATTERN.test(k) && !(patch.envSecrets && k in patch.envSecrets)),
+    );
+    if (nextTransport.type === "stdio" && (patch.envSecrets || unsetEnvSet.size > 0)) {
+      const validKeys = patch.envSecrets ? Object.keys(patch.envSecrets).filter(k => MCP_ENV_NAME_PATTERN.test(k)) : [];
+      const keys = [...new Set([...(nextTransport.envKeys ?? []), ...validKeys])]
+        .filter(k => !unsetEnvSet.has(k))
+        .sort();
+      nextTransport = { type: "stdio", command: nextTransport.command, args: nextTransport.args, ...(keys.length ? { envKeys: keys } : {}) };
     }
     if (patch.headers && nextTransport.type !== "stdio") {
       const validNames = Object.keys(patch.headers).map(h => h.trim()).filter(Boolean);
@@ -925,7 +933,7 @@ export async function updateMcpServer(
           ? true
           : existing.requiresReauth;
 
-    const bumpCredentialRevision = transportChanged || saveCredentials || Boolean(patch.envSecrets || patch.headers);
+    const bumpCredentialRevision = transportChanged || saveCredentials || Boolean(patch.envSecrets || patch.headers || unsetEnvSet.size > 0);
     const nextRevision = bumpCredentialRevision
       ? serverCredentialRevision(existing) + 1
       : existing.credentialRevision;
@@ -947,21 +955,38 @@ export async function updateMcpServer(
 
     registry.servers[idx] = updated;
 
-    if (patch.envSecrets || patch.headers) {
+    if (patch.envSecrets || patch.headers || unsetEnvSet.size > 0) {
       const baseCred = transportChanged ? undefined : creds.credentials[updated.id];
-      const nextEnv = patch.envSecrets
-        ? { ...(baseCred?.envSecrets ?? {}), ...Object.fromEntries(Object.entries(patch.envSecrets).filter(([k]) => MCP_ENV_NAME_PATTERN.test(k))) }
-        : baseCred?.envSecrets;
+      let nextEnv = baseCred?.envSecrets ? { ...baseCred.envSecrets } : undefined;
+      if (unsetEnvSet.size > 0 && nextEnv) {
+        for (const key of unsetEnvSet) delete nextEnv[key];
+      }
+      if (patch.envSecrets) {
+        nextEnv = {
+          ...(nextEnv ?? {}),
+          ...Object.fromEntries(Object.entries(patch.envSecrets).filter(([k]) => MCP_ENV_NAME_PATTERN.test(k))),
+        };
+      }
       const nextHeaders = patch.headers
         ? { ...(baseCred?.headers ?? {}), ...Object.fromEntries(Object.entries(patch.headers).filter(([k]) => k.trim().length > 0)) }
         : baseCred?.headers;
-      creds.credentials[updated.id] = {
-        ...baseCred,
-        binding: mcpCredentialBinding(updated),
-        revision: nextRevision,
-        ...(nextEnv && Object.keys(nextEnv).length ? { envSecrets: nextEnv } : {}),
-        ...(nextHeaders && Object.keys(nextHeaders).length ? { headers: nextHeaders } : {}),
-      };
+      const hasEnv = Boolean(nextEnv && Object.keys(nextEnv).length);
+      const hasHeaders = Boolean(nextHeaders && Object.keys(nextHeaders).length);
+      const hasOAuth = Boolean(baseCred?.oauthTokens || baseCred?.oauthClient || baseCred?.oauthDiscovery);
+      if (hasEnv || hasHeaders || hasOAuth) {
+        const nextCred: McpCredentialRecord = {
+          ...baseCred,
+          binding: mcpCredentialBinding(updated),
+          revision: nextRevision,
+        };
+        if (hasEnv) nextCred.envSecrets = nextEnv;
+        else delete nextCred.envSecrets;
+        if (hasHeaders) nextCred.headers = nextHeaders;
+        else delete nextCred.headers;
+        creds.credentials[updated.id] = nextCred;
+      } else {
+        delete creds.credentials[updated.id];
+      }
       if (creds.credentials[existing.name] && existing.name !== updated.id) {
         delete creds.credentials[existing.name];
       }
