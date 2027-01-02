@@ -865,6 +865,11 @@ export function McpManager({
         || Object.values(original.effectiveAgents ?? {}).some(eff => eff?.canEdit),
       );
       if (hasNativeTargets) {
+        const liveKeys = Object.values(original.effectiveAgents ?? {}).flatMap(eff => eff?.registrationKey ? [eff.registrationKey] : []).sort();
+        if (JSON.stringify(activeDraft.nativeRegistrationKeys) !== JSON.stringify(liveKeys)) {
+          setFormError("Native registration changed while editing. Cancel and reopen the form.");
+          return;
+        }
         const finalized = {
           ...activeDraft,
           args: activeDraft.argInput ? [...activeDraft.args, activeDraft.argInput] : activeDraft.args,
@@ -890,7 +895,7 @@ export function McpManager({
               name: original.name,
               targetRef: buildNativeTargetRef(original, agent as AgentName, project),
               transport,
-              ...(finalized.credentialsReset && finalized.bearer.trim() ? { allowCredentialReuse: true } : {}),
+              ...(finalized.credentialsReset && (finalized.bearer.trim() || finalized.envEntries.length) ? { allowCredentialReuse: true } : {}),
               ...(envSecrets ? { envSecrets } : {}),
               ...(finalized.unsetEnvKeys.length ? { unsetEnvKeys: finalized.unsetEnvKeys } : {}),
               scope: finalized.scope,

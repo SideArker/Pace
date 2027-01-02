@@ -118,6 +118,7 @@ function endpointFromRawCodexServer(raw: Record<string, unknown>): string | unde
 function hasCodexCredentials(raw: Record<string, unknown>): boolean {
   return Boolean(
     raw.bearer_token_env_var
+    || (Array.isArray(raw.env_vars) && raw.env_vars.length)
     || (raw.http_headers && typeof raw.http_headers === "object" && Object.keys(raw.http_headers as object).length)
     || (raw.env_http_headers && typeof raw.env_http_headers === "object" && Object.keys(raw.env_http_headers as object).length)
     || (raw.env && typeof raw.env === "object" && Object.keys(raw.env as object).length),
@@ -317,6 +318,7 @@ function applyCodexTomlPayload(content: string, payload: CodexMutationPayload): 
       delete srv.bearer_token_env_var;
       delete srv.http_headers;
       delete srv.env_http_headers;
+      delete srv.env_vars;
       delete srv.env;
     }
     if (payload.transport) {

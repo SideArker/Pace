@@ -43,6 +43,7 @@ export type McpFormDraft = {
   envValueInput: string;
   dirty: boolean;
   credentialsReset?: boolean;
+  nativeRegistrationKeys?: string[];
 };
 
 export type McpSchemaField = {
@@ -451,6 +452,7 @@ export function createEditDraft(item: McpServerView, allAgents: readonly AgentNa
         : "none";
   return {
     mode: "edit",
+    nativeRegistrationKeys: Object.values(item.effectiveAgents ?? {}).flatMap(eff => eff?.registrationKey ? [eff.registrationKey] : []).sort(),
     originalName: item.name,
     name: item.name,
     transport: transport.type,

@@ -903,7 +903,7 @@ it.each([false, true])('uses live native edit and consent, clearing inherited cr
     vi.stubEnv('CODEX_HOME', home);
     vi.stubEnv('GEMINI_HOME', join(home, 'missing'));
     const path = join(home, 'config.toml');
-    const initial = '[mcp_servers.demo]\nurl = "https://old.example/mcp"\nbearer_token_env_var = "OLD_TOKEN"\nhttp_headers = { Authorization = "secret" }\nenv_http_headers = { XToken = "OLD_TOKEN" }\nenv = { KEY = "secret" }\n';
+    const initial = '[mcp_servers.demo]\nurl = "https://old.example/mcp"\nbearer_token_env_var = "OLD_TOKEN"\nhttp_headers = { Authorization = "secret" }\nenv_http_headers = { XToken = "OLD_TOKEN" }\nenv_vars = ["OLD_TOKEN"]\nenv = { KEY = "secret" }\n';
     await writeFile(path, initial);
     const scan = await inspectNativeMcpDiscovery({ project: '/project' });
     await adoptDiscoveredMcpCandidates(scan.pendingConsent);
@@ -944,7 +944,7 @@ it.each([false, true])('uses live native edit and consent, clearing inherited cr
     await ui.send('\r');
     await vi.waitFor(async () => expect(await readFile(path, 'utf8')).toContain('new.example'));
     const after = await readFile(path, 'utf8');
-    for (const key of ['http_headers', 'env_http_headers', 'KEY']) expect(after).not.toContain(key);
+    for (const key of ['http_headers', 'env_http_headers', 'env_vars', 'KEY']) expect(after).not.toContain(key);
     if (reuse) expect(after).toContain('bearer_token_env_var = \"OLD_TOKEN\"');
     else expect(after).not.toContain('bearer_token_env_var');
     expect(ui.run).not.toHaveBeenCalled();
@@ -957,7 +957,14 @@ it.each([false, true])('uses live native edit and consent, clearing inherited cr
       ...request, targetRef: { ...request.targetRef, registrationKey: mcpViewKey(latest) },
     }, '/project')).rejects.toThrow('exact native registration');
     const plan = await defaultMcpManagerService.planNativeChange!('codex', request, '/project');
+    await ui.send('e');
     await writeFile(path, after.replace('new.example', 'replacement.example'));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    // transport -> URL -> scope -> auth -> optional bearer -> all -> codex -> cancel -> save
+    for (let i = 0; i < (reuse ? 8 : 7); i++) await ui.send('\t');
+    await ui.send('\r');
+    await vi.waitFor(() => expect(ui.frame()).toContain('Native registration changed while editing'));
+
     await expect(defaultMcpManagerService.applyNativeChange!(plan, { approved: true })).rejects.toThrow();
     await expect(defaultMcpManagerService.planNativeChange!('codex', request, '/project')).rejects.toThrow('no longer exists');
     expect(await readFile(path, 'utf8')).toContain('replacement.example');

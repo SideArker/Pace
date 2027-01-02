@@ -673,7 +673,7 @@ it("refuses ambiguous target resolution, isolates project-scoped tests, and neve
 it("does not restore inherited credential bindings supplied with a changed endpoint", async () => {
   const codexHome = await makeTemp("pace-no-reuse-");
   const path = join(codexHome, "config.toml");
-  await writeFile(path, '[mcp_servers.demo]\nurl = "https://old.example/mcp"\nbearer_token_env_var = "OLD_TOKEN"\nhttp_headers = { Authorization = "old-secret" }\nenv_http_headers = { XToken = "OLD_TOKEN" }\nenv = { KEY = "old-secret" }\n');
+  await writeFile(path, '[mcp_servers.demo]\nurl = "https://old.example/mcp"\nbearer_token_env_var = "OLD_TOKEN"\nhttp_headers = { Authorization = "old-secret" }\nenv_http_headers = { XToken = "OLD_TOKEN" }\nenv_vars = ["OLD_TOKEN"]\nenv = { KEY = "old-secret" }\n');
   const plan = await codexNativeMcpAdapter.planChange!({ kind: "edit", name: "demo",
     transport: { type: "http", url: "https://new.example/mcp", bearerTokenEnvVar: "OLD_TOKEN" },
     envSecrets: { KEY: "old-secret" }, headers: { Authorization: "old-secret" },
