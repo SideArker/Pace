@@ -496,7 +496,8 @@ export function McpServerDetail({
       const enabled = isAgentEnabledForServer(item, agent);
       const avail = agentAvailability(item, agent, sessionMcp, sessionId, agentInfoByName.get(agent));
       const isFocused = paneFocused && focusItem?.kind === "agent" && focusItem.agent === agent;
-      const toggleText = enabled ? "[x] Enabled" : "[ ] Disabled";
+      const removed = item.effectiveAgents?.[agent]?.configured === "removed";
+      const toggleText = removed ? "Removed" : enabled ? "[x] Enabled" : "[ ] Disabled";
       const rowBg = isFocused ? theme.selection : undefined;
       rows.push({
         key: `agent-${agent}`,
@@ -520,7 +521,7 @@ export function McpServerDetail({
             </Box>
           </Box>
         ),
-        hits: [{
+        hits: removed ? [] : [{
           colStartOffset: 0,
           colEndOffset: safeWidth - 1,
           onClick: () => onToggleAgent(agent),

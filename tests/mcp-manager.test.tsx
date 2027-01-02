@@ -995,7 +995,7 @@ it('renders partial native removal consistently with session attachment and keep
       availableAgents: [{ agent: 'codex' }, { agent: 'agy' }], planNativeChange: plan,
       applyNativeChange: defaultMcpManagerService.applyNativeChange,
     });
-    expect(ui.frame()).toContain('Removed');
+    expect(ui.frame()).toMatch(/Codex\s+Removed\s+Removed/);
     await ui.send(' '); // Select all targets only the surviving AGY registration.
     await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
     expect(plan.mock.calls[0]![0]).toBe('agy');
