@@ -71,7 +71,8 @@ export type McpProvenance = {
 };
 
 export type McpEffectiveAgentState = {
-  configured: "enabled" | "disabled" | "unconfigured";
+  configured: "enabled" | "disabled" | "unconfigured" | "removed";
+  registrationKey?: string;
   activeNatively: boolean;
   sourceKind?: McpSourceKind;
   sourcePath?: string;

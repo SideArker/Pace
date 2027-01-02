@@ -230,6 +230,12 @@ export function McpServerForm({
     return out;
   };
 
+  if (draft.credentialsReset) {
+    rows.push({ key: "credentials-reset", render: () => (
+      <Text color={theme.warning} wrap="wrap">Endpoint changed: credentials cleared. Re-enter a token reference only if you trust the new endpoint.</Text>
+    ) });
+  }
+
   // Row 1: Server name + Transport
   if (twoCol) {
     rows.push({

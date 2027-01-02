@@ -42,6 +42,7 @@ export type McpFormDraft = {
   envNameInput: string;
   envValueInput: string;
   dirty: boolean;
+  credentialsReset?: boolean;
 };
 
 export type McpSchemaField = {
@@ -104,7 +105,7 @@ export function isAgentEnabledForServer(item: McpServerView, agent: AgentName): 
   if (effective) {
     return effective.configured === "enabled";
   }
-  if (item.nativeChange === "removed") return false;
+  if (item.nativeChange === "removed" || item.origin === "imported") return false;
   return item.enabled && (!item.agents?.length || item.agents.includes(agent));
 }
 
@@ -117,6 +118,7 @@ export function assignedAgentsSummary(item: McpServerView, agents: readonly Agen
       return cfg === "enabled" || cfg === "disabled";
     });
     if (configured.length) return configured.map(agentDisplayName).join(" · ");
+    if (item.origin === "imported") return "None";
   }
   if (item.agents?.length) {
     return item.agents.map(agentDisplayName).join(" · ");
@@ -218,7 +220,7 @@ export function agentAvailability(
   agentInfo?: McpAgentInfo,
 ): { label: string; tone: BadgeTone } {
   const effective = item.effectiveAgents?.[agent];
-  if (item.nativeChange === "removed" && !effective?.activeNatively) {
+  if (effective?.configured === "removed" || (item.nativeChange === "removed" && !effective?.activeNatively)) {
     return { label: "Removed", tone: "warning" };
   }
   if (effective && effective.configured === "unconfigured") {

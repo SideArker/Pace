@@ -46,6 +46,7 @@ export type NativeMcpChangeRequest = {
   target?: DiscoveredMcpEntry;
   targetRef?: Partial<NativeMcpTargetRef>;
   transport?: McpTransportConfig;
+  allowCredentialReuse?: boolean;
   envSecrets?: Record<string, string>;
   headers?: Record<string, string>;
   unsetEnvKeys?: string[];
@@ -75,6 +76,7 @@ export type NativeMcpChangePlan = {
   reason?: string;
   /** Adapter-internal opaque mutation payload; callers treat as read-only. */
   applyData?: unknown;
+  targetRef?: Partial<NativeMcpTargetRef>;
 };
 
 export type NativeMcpApplyResult = {

@@ -12,7 +12,6 @@ import {
   mcpViewKey,
   recordMcpDiscoveryDecisions,
   redactMcpSecrets,
-  resolveNativeMcpEntryForTest,
   resolveNativeMcpTarget,
   resolveUnsupportedAgentAdapter,
   type McpAgentCapabilities,
@@ -110,7 +109,7 @@ export type McpManagerService = {
   ) => Promise<NativeMcpApplyResult>;
 };
 
-const defaultService: McpManagerService = {
+export const defaultMcpManagerService: McpManagerService = {
   list: async (project, _signal, verifications, capabilitiesByAgent) =>
     (await inspectNativeMcpDiscovery({ project, verifications, capabilitiesByAgent })).views,
   listWithWarnings: (project, _signal, verifications, capabilitiesByAgent) =>
@@ -144,30 +143,31 @@ const defaultService: McpManagerService = {
         reason: `Agent "${adapter.displayName}" does not support native MCP edits.`,
       };
     }
-    const target = request.target
-      ?? (request.targetRef?.sourcePath
-        ? await resolveNativeMcpTarget({
-          agent,
-          name: request.name,
-          sourcePath: request.targetRef.sourcePath,
-          sourceKind: request.targetRef.sourceKind,
-          pluginId: request.targetRef.pluginId,
-          registrationKey: request.targetRef.registrationKey,
-          project: request.targetRef.project ?? project,
-        })
-        : request.kind === "add"
-          ? undefined
-          : await resolveNativeMcpEntryForTest(request.name, {
-            project,
-            agent,
-            registrationKey: request.targetRef?.registrationKey,
-          }));
-    return adapter.planChange({ ...request, target }, { project });
+    if (request.kind !== "add" && (!request.targetRef?.sourcePath || !request.targetRef.registrationKey?.startsWith("native:"))) {
+      throw new Error("An exact native registration must be selected. Refresh and select it again.");
+    }
+    const target = request.kind === "add" ? undefined : await resolveNativeMcpTarget({
+      agent,
+      name: request.name,
+      ...request.targetRef,
+      sourcePath: request.targetRef?.sourcePath ?? "",
+      project: request.targetRef?.project ?? project,
+    });
+    if (request.kind !== "add" && !target) {
+      throw new Error("Selected native registration no longer exists. Refresh and select it again.");
+    }
+    const plan = await adapter.planChange({ ...request, target }, { project });
+    return { ...plan, targetRef: { ...request.targetRef, agent, name: request.name, project } };
   },
   applyNativeChange: async (plan, consent) => {
     const adapter = getNativeMcpAdapter(plan.agent) ?? resolveUnsupportedAgentAdapter(plan.agent);
     if (!adapter.applyChange) {
       throw new Error(plan.reason ?? `Direct native MCP management is not supported for "${adapter.displayName}".`);
+    }
+    if (plan.kind !== "add") {
+      if (!plan.targetRef || !await resolveNativeMcpTarget({
+        ...plan.targetRef, sourcePath: plan.targetRef.sourcePath ?? "", agent: plan.agent, name: plan.serverName,
+      })) throw new Error("Selected native registration changed. Refresh and review it again.");
     }
     return adapter.applyChange(plan, consent);
   },
@@ -187,7 +187,7 @@ function buildNativeTargetRef(
   return {
     agent,
     name: item.name,
-    registrationKey: mcpViewKey(item),
+    registrationKey: eff?.registrationKey ?? (item.ownership === "native" ? mcpViewKey(item) : undefined),
     project,
     ...(sourcePath ? { sourcePath } : {}),
     ...(sourceKind ? { sourceKind } : {}),
@@ -198,14 +198,17 @@ function buildNativeTargetRef(
 function buildTestTarget(item: McpServerView, project: string): McpTestTarget {
   const regKey = mcpViewKey(item);
   const effEntries = Object.entries(item.effectiveAgents ?? {});
-  const preferredEff = effEntries.find(([, eff]) => eff?.activeNatively) ?? effEntries[0];
+  const nativeEntries = effEntries.filter(([, eff]) => eff?.sourcePath && eff.configured !== "removed");
+  const identities = new Set(nativeEntries.map(([, eff]) => eff?.registrationKey).filter(Boolean));
+  if (identities.size > 1) throw new Error("Multiple native registrations remain. Select a specific registration.");
+  const preferredEff = nativeEntries.find(([, eff]) => eff?.activeNatively) ?? nativeEntries[0];
   const sourceAgent = (preferredEff?.[0] as AgentName | undefined) ?? item.sources?.[0]?.agent;
   const sourcePath = preferredEff?.[1]?.sourcePath ?? item.sources?.find(s => s.agent === sourceAgent)?.sourcePath;
   const sourceKind = preferredEff?.[1]?.sourceKind ?? item.sources?.find(s => s.agent === sourceAgent)?.sourceKind;
   const pluginId = preferredEff?.[1]?.pluginId ?? item.sources?.find(s => s.agent === sourceAgent)?.pluginId;
-  const isPaceRecord = Boolean(item.id && item.ownership !== "native" && !regKey.startsWith("native:"));
+  const isPaceRecord = Boolean(item.id && item.ownership !== "native" && item.ownership !== "both" && !regKey.startsWith("native:"));
   return {
-    registrationKey: regKey,
+    registrationKey: isPaceRecord ? regKey : preferredEff?.[1]?.registrationKey ?? regKey,
     ...(isPaceRecord && item.id ? { id: item.id } : {}),
     ...(item.origin ? { origin: item.origin } : {}),
     ...(sourceAgent ? { agent: sourceAgent } : {}),
@@ -232,7 +235,7 @@ export function McpManager({
   width,
   height,
   onClose,
-  service = defaultService,
+  service = defaultMcpManagerService,
 }: {
   project: string;
   sessionId?: string;
@@ -677,12 +680,9 @@ export function McpManager({
         blockedReasons.push(redactMcpSecrets(String(err)));
       }
     }
-    if (!writablePlans.length) {
+    if (blockedReasons.length || !writablePlans.length) {
       setError(blockedReasons.join(" · ") || "No writable native MCP configuration found for this action.");
       return;
-    }
-    if (blockedReasons.length) {
-      setMessage(blockedReasons.join(" · "));
     }
     setNativeConsentOnSuccess(() => onSuccess);
     setNativeConsentPlans(writablePlans);
@@ -761,7 +761,7 @@ export function McpManager({
 
   const openEditForm = (item: McpServerView) => {
     if (busy) return;
-    if (item.ownership === "native") {
+    if (item.ownership === "native" || item.ownership === "both") {
       const canEdit = Object.values(item.effectiveAgents ?? {}).some(eff => eff?.canEdit);
       if (!canEdit) {
         setError(`"${item.name}" is read-only or plugin-managed and cannot be edited directly.`);
@@ -809,7 +809,17 @@ export function McpManager({
     if (!layout.split) setNarrowPane(targetPane === "detail" ? "detail" : "nav");
   };
 
-  const updateActiveDraft = (updater: (prev: McpFormDraft) => McpFormDraft) => {
+  const updateActiveDraft = (change: (prev: McpFormDraft) => McpFormDraft) => {
+    const updater = (prev: McpFormDraft): McpFormDraft => {
+      const next = change(prev);
+      if (prev.transport !== next.transport || prev.url !== next.url || prev.command !== next.command
+        || JSON.stringify(prev.args) !== JSON.stringify(next.args)) {
+        return { ...next, credentialsReset: true, authMode: "none", bearer: "", existingEnvKeys: [],
+          unsetEnvKeys: [...new Set([...next.unsetEnvKeys, ...prev.existingEnvKeys])],
+          envEntries: [], envNameInput: "", envValueInput: "" };
+      }
+      return next;
+    };
     if (!formMode) return;
     setFormError("");
     if (formMode.kind === "add") {
@@ -880,6 +890,7 @@ export function McpManager({
               name: original.name,
               targetRef: buildNativeTargetRef(original, agent as AgentName, project),
               transport,
+              ...(finalized.credentialsReset && finalized.bearer.trim() ? { allowCredentialReuse: true } : {}),
               ...(envSecrets ? { envSecrets } : {}),
               ...(finalized.unsetEnvKeys.length ? { unsetEnvKeys: finalized.unsetEnvKeys } : {}),
               scope: finalized.scope,
@@ -951,10 +962,14 @@ export function McpManager({
 
   const toggleAllAgentsForServer = (item: McpServerView) => {
     if (busy) return;
-    if (item.effectiveAgents && Object.keys(item.effectiveAgents).length > 0 && item.nativeChange !== "removed") {
+    if (item.nativeChange === "removed") {
+      setError("This native registration was removed. Restore it in native configuration.");
+      return;
+    }
+    if (item.effectiveAgents && Object.keys(item.effectiveAgents).length > 0) {
       const targetAgents = discoveredAgents.filter(agent => {
         const eff = item.effectiveAgents?.[agent];
-        return eff && eff.configured !== "unconfigured";
+        return eff && eff.configured !== "unconfigured" && eff.configured !== "removed";
       });
       const allEnabled = targetAgents.length > 0 && targetAgents.every(agent => item.effectiveAgents?.[agent]?.configured === "enabled");
       const requests = targetAgents.map(agent => ({
@@ -975,6 +990,10 @@ export function McpManager({
   const toggleAgentForServer = (item: McpServerView, agent: AgentName) => {
     if (busy) return;
     const eff = item.effectiveAgents?.[agent];
+    if (eff?.configured === "removed" || (item.origin === "imported" && !eff)) {
+      setError("This native registration was removed. Refresh native configuration to restore it.");
+      return;
+    }
     if (eff && eff.configured !== "unconfigured" && item.nativeChange !== "removed") {
       const nextKind: "enable" | "disable" = eff.configured === "enabled" ? "disable" : "enable";
       void queueNativePlans([{
@@ -1011,7 +1030,7 @@ export function McpManager({
 
   const toggleServerEnabled = (item: McpServerView) => {
     if (busy) return;
-    if (item.effectiveAgents && Object.keys(item.effectiveAgents).length > 0 && item.nativeChange !== "removed") {
+    if (item.nativeChange === "removed" || (item.effectiveAgents && Object.keys(item.effectiveAgents).length > 0)) {
       toggleAllAgentsForServer(item);
       return;
     }

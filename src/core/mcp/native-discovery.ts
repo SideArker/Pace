@@ -352,6 +352,7 @@ function buildEffectiveAgentsForGroup(
     const canRemove = Boolean(adapter?.capabilities.canRemove && !isLegacy && !isPlugin);
     out[agent] = {
       configured: entry.enabled ? "enabled" : "disabled",
+      registrationKey: entryRegistrationKey(entry),
       activeNatively: entry.enabled,
       sourceKind,
       sourcePath: entry.sourcePath,
@@ -577,6 +578,7 @@ export async function inspectNativeMcpDiscovery(options: {
     consentStatus?: "pending" | McpConsentAction;
     effectiveAgents?: Partial<Record<AgentName, McpEffectiveAgentState>>;
     nativeEnabled?: boolean;
+    nativeTransport?: McpTransportConfig;
     hasConflict?: boolean;
     conflictDetail?: string;
     cachedVerification?: McpVerificationState;
@@ -586,6 +588,13 @@ export async function inspectNativeMcpDiscovery(options: {
     const decision = decisionForGroup(decisions, group);
     const matched = matchedByGroupKey.get(group.key);
     const effectiveAgents = buildEffectiveAgentsForGroup(group, adapters);
+    if (matched && isImportedMcpRecord(matched)) {
+      for (const src of matched.sources ?? []) {
+        if (!effectiveAgents[src.agent]) {
+          effectiveAgents[src.agent] = { configured: "removed", activeNatively: false, readOnly: true };
+        }
+      }
+    }
     const hasConflict = (groupCountByName.get(group.name.toLowerCase()) ?? 0) > 1;
     const conflictDetail = hasConflict ? conflictDetailForName(group.name) : undefined;
     const groupRegKey = matched
@@ -731,6 +740,7 @@ export async function inspectNativeMcpDiscovery(options: {
         consentStatus,
         effectiveAgents,
         nativeEnabled: group.enabled,
+        nativeTransport: structuredClone(group.transport),
         ...(hasConflict ? { hasConflict, conflictDetail } : {}),
         ...(cachedVerification ? { cachedVerification } : {}),
       });
@@ -813,7 +823,7 @@ export async function inspectNativeMcpDiscovery(options: {
     const inactiveAgents: Partial<Record<AgentName, McpEffectiveAgentState>> = {};
     for (const src of record.sources ?? []) {
       inactiveAgents[src.agent] = {
-        configured: "unconfigured",
+        configured: "removed",
         activeNatively: false,
         sourceKind: src.sourceKind,
         sourcePath: src.sourcePath,
@@ -854,6 +864,7 @@ export async function inspectNativeMcpDiscovery(options: {
     return {
       ...view,
       enabled: effectiveEnabled,
+      ...(meta.nativeTransport ? { transport: meta.nativeTransport } : {}),
       ownership: meta.ownership,
       nativePrecedence: meta.nativePrecedence,
       verification: nextVerification,
@@ -926,11 +937,6 @@ export async function resolveNativeMcpEntryForTest(
     && (!options.registrationKey || entryRegistrationKey(e) === options.registrationKey),
   );
   if (!matching.length) return undefined;
-
-  // When pinned to a specific agent/sourcePath (or single effective registration), apply source precedence.
-  if (options.agent && options.sourcePath) {
-    return matching.reduce<DiscoveredMcpEntry | undefined>((best, cur) => pickEffectiveEntry(best, cur), undefined);
-  }
 
   // Group by (agent, registration identity) and pick highest-precedence entry per agent for identical configs.
   const distinctGroups: DiscoveredMcpEntry[] = [];

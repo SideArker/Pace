@@ -668,3 +668,19 @@ it("refuses ambiguous target resolution, isolates project-scoped tests, and neve
   expect(scanAWithVer.views.find(v => v.registrationKey === nativeProjA.registrationKey)?.verification.status).toBe("verified_independent");
   expect(scanBWithVer.views.find(v => v.name === "proj_srv" && v.ownership === "native")?.verification.status).toBe("not_verified");
 });
+
+
+it("does not restore inherited credential bindings supplied with a changed endpoint", async () => {
+  const codexHome = await makeTemp("pace-no-reuse-");
+  const path = join(codexHome, "config.toml");
+  await writeFile(path, '[mcp_servers.demo]\nurl = "https://old.example/mcp"\nbearer_token_env_var = "OLD_TOKEN"\nhttp_headers = { Authorization = "old-secret" }\nenv_http_headers = { XToken = "OLD_TOKEN" }\nenv = { KEY = "old-secret" }\n');
+  const plan = await codexNativeMcpAdapter.planChange!({ kind: "edit", name: "demo",
+    transport: { type: "http", url: "https://new.example/mcp", bearerTokenEnvVar: "OLD_TOKEN" },
+    envSecrets: { KEY: "old-secret" }, headers: { Authorization: "old-secret" },
+  }, { codexHome });
+  expect(plan.changes.some(c => c.includes('Clear existing credentials'))).toBe(true);
+  expect(plan.changes.some(c => c.includes('Bind bearer_token_env_var'))).toBe(false);
+  await codexNativeMcpAdapter.applyChange!(plan, { approved: true });
+  const after = await readFile(path, 'utf8');
+  for (const key of ['OLD_TOKEN', 'old-secret', 'http_headers', 'env_http_headers']) expect(after).not.toContain(key);
+});

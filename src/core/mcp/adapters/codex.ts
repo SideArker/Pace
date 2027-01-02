@@ -692,6 +692,16 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
       && prevEndpoint !== nextEndpoint,
     );
     const clearExistingCredentials = Boolean(endpointChanged && existingEntry && hasCodexCredentials(existingEntry));
+    if (endpointChanged && !request.allowCredentialReuse) {
+      request = { ...request,
+        transport: request.transport?.type === "http" && request.transport.bearerTokenEnvVar === existingEntry?.bearer_token_env_var
+          ? { type: "http", url: request.transport.url } : request.transport,
+        envSecrets: Object.fromEntries(Object.entries(request.envSecrets ?? {}).filter(([key, value]) =>
+          (existingEntry?.env as Record<string, unknown> | undefined)?.[key] !== value)),
+        headers: Object.fromEntries(Object.entries(request.headers ?? {}).filter(([key, value]) =>
+          (existingEntry?.http_headers as Record<string, unknown> | undefined)?.[key] !== value)),
+      };
+    }
 
     const changes: string[] = [];
     if (request.transport?.type === "stdio") {
@@ -700,7 +710,7 @@ export const codexNativeMcpAdapter: NativeMcpAdapter = {
     } else if (request.transport?.type === "http") {
       changes.push(`url = ${request.transport.url}`);
       if (request.transport.bearerTokenEnvVar) {
-        changes.push(`bearer_token_env_var = ${request.transport.bearerTokenEnvVar}`);
+        changes.push(`Bind bearer_token_env_var = ${request.transport.bearerTokenEnvVar}${endpointChanged ? " to the changed endpoint (explicit credential reuse)" : ""}`);
       } else if (request.kind === "edit") {
         changes.push("clear bearer_token_env_var (if set)");
       }

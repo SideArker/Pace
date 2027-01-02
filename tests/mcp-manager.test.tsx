@@ -3,7 +3,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import { Box, render } from 'ink';
 import { afterEach, expect, it, vi } from 'vitest';
-import { McpManager, type McpManagerService } from '../src/components/McpManager.js';
+import { McpManager, defaultMcpManagerService, type McpManagerService } from '../src/components/McpManager.js';
 import type { McpAgentInfo } from '../src/components/mcp/model.js';
 import { mcpVerificationCacheKey, mcpViewKey, type McpAgentCapabilities, type McpServerView, type McpSessionAttachment } from '../src/core/mcp/index.js';
 import { MOUSE_CLICK_WHEEL_ENABLE, FULLSCREEN_MOUSE_DISABLE } from '../src/ui/input/index.js';
@@ -889,4 +889,148 @@ it('handles keyboard and mouse input in McpConsentDialog when mounted over compo
   stdin.write(sgrClick(originCol + 6, notNowRow));
   await settle();
   expect(onLater).toHaveBeenCalledTimes(2);
+});
+
+
+it.each([false, true])('uses live native edit and consent, clearing inherited credentials unless explicitly re-entered (reuse=%s)', async reuse => {
+  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { inspectNativeMcpDiscovery, adoptDiscoveredMcpCandidates } = await import('../src/core/mcp/index.js');
+  const home = await mkdtemp(join(tmpdir(), 'pace-manager-workflow-'));
+  try {
+    vi.stubEnv('PACE_HOME', home);
+    vi.stubEnv('CODEX_HOME', home);
+    vi.stubEnv('GEMINI_HOME', join(home, 'missing'));
+    const path = join(home, 'config.toml');
+    const initial = '[mcp_servers.demo]\nurl = "https://old.example/mcp"\nbearer_token_env_var = "OLD_TOKEN"\nhttp_headers = { Authorization = "secret" }\nenv_http_headers = { XToken = "OLD_TOKEN" }\nenv = { KEY = "secret" }\n';
+    await writeFile(path, initial);
+    const scan = await inspectNativeMcpDiscovery({ project: '/project' });
+    await adoptDiscoveredMcpCandidates(scan.pendingConsent);
+    // Native config changes after adoption: the edit form must show the live endpoint.
+    const live = initial.replace('old.example', 'live.example');
+    await writeFile(path, live);
+    const listWithWarnings = async () => {
+      const scan = await inspectNativeMcpDiscovery({ project: '/project' });
+      return { views: scan.views, warnings: scan.warnings };
+    };
+    const ui = await manager([], 120, 45, {
+      availableAgents: [{ agent: 'codex' }], listWithWarnings,
+      planNativeChange: defaultMcpManagerService.planNativeChange,
+      applyNativeChange: defaultMcpManagerService.applyNativeChange,
+    });
+    await ui.send('\r');
+    await ui.send('e');
+    expect(ui.frame()).toContain('live.example');
+    await ui.send('\t'); // transport -> URL
+    await ui.send('\x15'); // clear URL
+    await ui.type('https://new.example/mcp');
+    expect(ui.frame()).toContain('credentials cleared');
+    // Explicit reuse requires selecting bearer auth and re-entering the cleared reference.
+    if (reuse) {
+      await ui.send('\t'); await ui.send('\t'); // URL -> scope -> auth
+      await ui.send(' '); await ui.send('\t'); // none -> bearer -> reference
+      await ui.type('OLD_TOKEN');
+      for (let i = 0; i < 4; i++) await ui.send('\t'); // all, codex, cancel, save
+    } else {
+      for (let i = 0; i < 6; i++) await ui.send('\t');
+    }
+    await ui.send('\r');
+    await vi.waitFor(() => expect(ui.frame()).toContain('Confirm native change'));
+    if (reuse) expect(ui.frame()).toMatch(/explicit[\s│]*credential reuse/);
+    else expect(ui.frame()).not.toContain('Bind bearer_token_env_var');
+    expect(await readFile(path, 'utf8')).toBe(live);
+    await ui.send('\x1b[B');
+    await ui.send('\r');
+    await vi.waitFor(async () => expect(await readFile(path, 'utf8')).toContain('new.example'));
+    const after = await readFile(path, 'utf8');
+    for (const key of ['http_headers', 'env_http_headers', 'KEY']) expect(after).not.toContain(key);
+    if (reuse) expect(after).toContain('bearer_token_env_var = \"OLD_TOKEN\"');
+    else expect(after).not.toContain('bearer_token_env_var');
+    expect(ui.run).not.toHaveBeenCalled();
+
+    const latest = (await listWithWarnings()).views.find(v => v.name === 'demo')!;
+    const eff = latest.effectiveAgents!.codex!;
+    const request = { kind: 'disable' as const, name: latest.name, targetRef: { agent: 'codex' as const,
+      sourcePath: eff.sourcePath!, sourceKind: eff.sourceKind, registrationKey: eff.registrationKey } };
+    await expect(defaultMcpManagerService.planNativeChange!('codex', {
+      ...request, targetRef: { ...request.targetRef, registrationKey: mcpViewKey(latest) },
+    }, '/project')).rejects.toThrow('exact native registration');
+    const plan = await defaultMcpManagerService.planNativeChange!('codex', request, '/project');
+    await writeFile(path, after.replace('new.example', 'replacement.example'));
+    await expect(defaultMcpManagerService.applyNativeChange!(plan, { approved: true })).rejects.toThrow();
+    await expect(defaultMcpManagerService.planNativeChange!('codex', request, '/project')).rejects.toThrow('no longer exists');
+    expect(await readFile(path, 'utf8')).toContain('replacement.example');
+  } finally { vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); }
+});
+
+
+it('renders partial native removal consistently with session attachment and keeps standalone servers usable', async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { inspectNativeMcpDiscovery, adoptDiscoveredMcpCandidates, addMcpServer } = await import('../src/core/mcp/index.js');
+  const home = await mkdtemp(join(tmpdir(), 'pace-removed-ui-'));
+  try {
+    vi.stubEnv('PACE_HOME', home); vi.stubEnv('CODEX_HOME', home); vi.stubEnv('GEMINI_HOME', home);
+    await writeFile(join(home, 'config.toml'), '[mcp_servers.dual]\ncommand = "node"\nargs = []\n');
+    await mkdir(join(home, 'config'));
+    await writeFile(join(home, 'config/mcp_config.json'), JSON.stringify({ mcpServers: { dual: { command: 'node', args: [] } } }));
+    await adoptDiscoveredMcpCandidates((await inspectNativeMcpDiscovery()).pendingConsent);
+    await addMcpServer({ name: 'standalone', transport: { type: 'stdio', command: 'node', args: [] } });
+    await writeFile(join(home, 'config.toml'), '');
+    const scan = await inspectNativeMcpDiscovery();
+    const dual = scan.views.find(v => v.name === 'dual')!;
+    expect(dual.effectiveAgents?.codex?.configured).toBe('removed');
+    const { isAgentEnabledForServer, agentAvailability } = await import('../src/components/mcp/model.js');
+    expect(isAgentEnabledForServer(dual, 'codex')).toBe(false);
+    expect(agentAvailability(dual, 'codex', undefined, undefined).label).toBe('Removed');
+    expect(isAgentEnabledForServer(dual, 'agy')).toBe(true);
+    const { buildSessionMcpServers } = await import('../src/integrations/mcp-service.js');
+    const session = await buildSessionMcpServers({ agent: 'codex', project: '/project' });
+    expect(session.servers.map(s => s.name)).not.toContain('dual');
+    expect(session.servers.map(s => s.name)).toContain('standalone');
+    const plan = vi.fn(defaultMcpManagerService.planNativeChange!);
+    const ui = await manager([dual, ...scan.views.filter(v => v.name !== 'dual')], 100, 34, {
+      availableAgents: [{ agent: 'codex' }, { agent: 'agy' }], planNativeChange: plan,
+      applyNativeChange: defaultMcpManagerService.applyNativeChange,
+    });
+    expect(ui.frame()).toContain('Removed');
+    await ui.send(' '); // Select all targets only the surviving AGY registration.
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
+    expect(plan.mock.calls[0]![0]).toBe('agy');
+    expect(ui.run).not.toHaveBeenCalled();
+    await ui.send('\x1b');
+    expect(await import('node:fs/promises').then(fs => fs.readFile(join(home, 'config.toml'), 'utf8'))).toBe('');
+  } finally { vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); }
+});
+
+
+it('tests the selected both-owned native registration through the manager instead of its outdated Pace copy', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { inspectNativeMcpDiscovery, adoptDiscoveredMcpCandidates } = await import('../src/core/mcp/index.js');
+  const { testMcpServer } = await import('../src/integrations/mcp-service.js');
+  const home = await mkdtemp(join(tmpdir(), 'pace-both-test-'));
+  try {
+    vi.stubEnv('PACE_HOME', home); vi.stubEnv('CODEX_HOME', home); vi.stubEnv('GEMINI_HOME', join(home, 'missing'));
+    await writeFile(join(home, 'config.toml'), '[mcp_servers.demo]\nurl = "https://old.example/mcp"\n');
+    await adoptDiscoveredMcpCandidates((await inspectNativeMcpDiscovery()).pendingConsent);
+    await writeFile(join(home, 'config.toml'), '[mcp_servers.demo]\nurl = "https://live.example/mcp"\n');
+    const item = (await inspectNativeMcpDiscovery()).views.find(v => v.name === 'demo')!;
+    expect(item.ownership).toBe('both');
+    const test = vi.fn<McpManagerService['test']>(async (name, options) => {
+      expect(options?.target?.id).toBeUndefined();
+      expect(options?.target?.registrationKey).toBe(item.effectiveAgents!.codex!.registrationKey);
+      expect(options?.target?.registrationKey).toMatch(/^native:/);
+      return testMcpServer(name, { ...options, client: { connect: vi.fn(async () => {}), close: vi.fn(async () => {}), listTools: async () => ({ tools: [{ name: 'live_tool' }] }) } });
+    });
+    const ui = await manager([item], 100, 34, { availableAgents: [{ agent: 'codex' }], test });
+    await ui.send('\r');
+    for (let i = 0; i < 3; i++) await ui.send('\x1b[B');
+    await ui.send('\r');
+    await vi.waitFor(() => expect(test).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(ui.frame()).toContain('Discovered 1 tool'));
+  } finally { vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); }
 });

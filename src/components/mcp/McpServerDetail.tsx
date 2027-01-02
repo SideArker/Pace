@@ -77,7 +77,7 @@ export function getDetailActions(
     out.push({ id: "remove", label: "Remove", tone: "error" });
     return out;
   }
-  if (item.ownership === "native") {
+  if (item.ownership === "native" || item.ownership === "both") {
     const effValues = Object.values(item.effectiveAgents ?? {});
     const canEditNative = effValues.some(eff => eff?.canEdit);
     const canRemoveNative = effValues.some(eff => eff?.canRemove);
@@ -129,10 +129,11 @@ export function getDetailFocusItems(
     return [{ kind: "action", id: "back_from_diagnostics" }];
   }
   const items: DetailFocusItem[] = [];
-  if (agents.length > 0) {
+  if (agents.some(agent => item.effectiveAgents?.[agent]?.configured !== "removed")) {
     items.push({ kind: "agent_all" });
   }
   for (const agent of agents) {
+    if (item.effectiveAgents?.[agent]?.configured === "removed") continue;
     items.push({ kind: "agent", agent });
   }
   items.push({ kind: "tool_search" });
