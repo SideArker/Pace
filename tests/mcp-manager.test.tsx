@@ -910,18 +910,19 @@ it.each([false, true])('uses live native edit and consent, clearing inherited cr
     // Native config changes after adoption: the edit form must show the live endpoint.
     const live = initial.replace('old.example', 'live.example');
     await writeFile(path, live);
-    const listWithWarnings = async () => {
+    const listWithWarnings = vi.fn(async () => {
       const scan = await inspectNativeMcpDiscovery({ project: '/project' });
       return { views: scan.views, warnings: scan.warnings };
-    };
+    });
     const ui = await manager([], 120, 45, {
       availableAgents: [{ agent: 'codex' }], listWithWarnings,
       planNativeChange: defaultMcpManagerService.planNativeChange,
       applyNativeChange: defaultMcpManagerService.applyNativeChange,
     });
+    await vi.waitFor(() => expect(ui.frame()).toContain('live.example'));
     await ui.send('\r');
     await ui.send('e');
-    expect(ui.frame()).toContain('live.example');
+    await vi.waitFor(() => expect(ui.frame()).toContain('live.example'));
     await ui.send('\t'); // transport -> URL
     await ui.send('\x15'); // clear URL
     await ui.type('https://new.example/mcp');
@@ -958,8 +959,13 @@ it.each([false, true])('uses live native edit and consent, clearing inherited cr
     }, '/project')).rejects.toThrow('exact native registration');
     const plan = await defaultMcpManagerService.planNativeChange!('codex', request, '/project');
     await ui.send('e');
+    const readsBeforeChange = listWithWarnings.mock.calls.length;
     await writeFile(path, after.replace('new.example', 'replacement.example'));
-    await new Promise(resolve => setTimeout(resolve, 400));
+    await vi.waitFor(async () => {
+      expect(listWithWarnings.mock.calls.length).toBeGreaterThan(readsBeforeChange);
+      const refreshed = await listWithWarnings.mock.results.at(-1)!.value;
+      expect(JSON.stringify(refreshed.views.find(v => v.name === 'demo')?.transport)).toContain('replacement.example');
+    });
     // transport -> URL -> scope -> auth -> optional bearer -> all -> codex -> cancel -> save
     for (let i = 0; i < (reuse ? 8 : 7); i++) await ui.send('\t');
     await ui.send('\r');
